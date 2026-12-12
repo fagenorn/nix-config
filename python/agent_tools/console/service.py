@@ -92,6 +92,25 @@ cannot be pickled and the copy fails), `draw` (each `derive_view`, with the gues
 The state reads follow `rest` (#2712): `reads` counts the `/api/state` answers of the owner and guest doors, `at_bound` those whose wait for the
 pass (`need_view`) reached `state_wait`, and `read_cpu` is their processor time on the handler thread's `thread_cpu_clock`, from the start of
 the request (the owner's peer check included) to the end of its answer, noted by `note_state_read`.
+A second line follows the first at the same moment (#2723), `console: passes_cpu <hour> draw <part>=<s>,...,rest=<s> plan <step>=<s>,...,rest=<s> outside <part>=<s>,...,rest=<s> meter <s> timings <n>`,
+and covers the same hour: `cpu_meter` (`cpu_parts.Meter`, on `thread_cpu_clock`) keeps the seconds each named part spent, and `poll_pass_counts`
+takes and clears it with the counts, under `_pass_counts_lock`. `_rebuild_pass` runs as an `inside` frame, so what a pass run inline spends is
+counted in no part of the thread that ran it. `draw` names the parts of drawing, largest first and ties by name, each `<name>=<s>`: the sections
+`derive_view` laps (`held_checks`, `progress`, `cards`, `engine_lines`, `entries`, `lanes`, `host_time`, `statement`) and `guest`, the guest `scrub`,
+`mark_steer` and `picture_ids`; its `rest` is the first line's `draw` less them. `plan` names the steps of planning, each timed by `_planned`:
+`signature` (`_input_signature`), `compare` (`_same_signature`, `_check_signature`, `_same_member` and the digest compare), `plan` (each `_plan`,
+its pickled key included, the one `_check_signature` makes too) and `copy` (`_pin_signature`, `_repin_quiet` and the deep copy snapshot); its
+`rest` is the first line's `plan` less them, and a derive run under the lock is in neither. A group with no parts reads `-`, or its `rest` alone when its figure is not zero. `meter` is the processor
+seconds the measuring itself cost and `timings` the parts and laps it timed, so the cost per pass is `meter` over `skipped` plus `run`.
+`outside` names what the threads spend outside the passes, each charging itself on its own `thread_cpu_clock` (a thread cannot read another's
+processor clock on darwin): `_poll_round` (the body of `_poll_loop`) runs each step of `POLLS` as a part named by its label (`session_poll`,
+`engine_poll`, ..., `due_poll`), and the loops charge one part each, `spend` (`_spend_step`), `presence`, `tracker`, `activation`, `adoption`,
+`movement`, `suite_time`, `retention`, `digest`, `probe`, `signin`, `serve` and `watch`. The owner's door charges `door_get` and `door_post` and the
+guest door `guest_door`, per request; `_owner_peer` charges `peer`, nested in the door's part, so the door's own seconds leave it out. A stream is
+charged by each write (`_write_stream`), so its seconds land in the hour they were spent, and its handshake and first draw wait likewise. A pass run
+inline in any of these is an `inside` frame, so it is counted in no part here; `rest` is the process seconds less `inside` less the named parts, so a
+thread that charges nothing (the accept loops, garbage collection, the guest admission before a stream) is in it.
+The first line is unchanged and nothing is written per pass. The meter's state is in memory, so a restart starts it empty.
 The counts live in memory, so a restart starts a new count and the first line after a start covers a partial hour. A due pass, like any, runs only while a pass is
 claimed, that is while a reader is connected or a call asked for one. Every wait for the drawn page is bounded and says when its bound passes
 (`console: view_wait_expired <seconds>` on stderr): a state read waits for the pass it asked for at most `state_wait` (`STATE_WAIT_SECONDS`,
@@ -2234,7 +2253,7 @@ from urllib.parse import parse_qsl
 
 from agent_tools.console import (
     action_permit, card_entries, project_question, account_add, account_remove, activation, card_parts, checkout_remote, clock_due, activation_run, answer, approve, capacity, contract_draft, deliveries, digest, engine_runs, exclusion, held_checks, idle, inbox, low_allowance,
-    folder_trust, guest, manager, movement, nudge, peer, permission, permit, pin, plan_questions, presence, probe, question_records, prompt_card, register, release_card, request_timing, revive, pictures, sessions, signin, signin_run, spend, sprints, suite_time, transcript_digest, write_guard)
+    folder_trust, cpu_parts, guest, manager, movement, nudge, peer, permission, permit, pin, plan_questions, presence, probe, question_records, prompt_card, register, release_card, request_timing, revive, pictures, sessions, signin, signin_run, spend, sprints, suite_time, transcript_digest, write_guard)
 from agent_tools.console import activity as worked_activity  # `ConsoleService` takes an `activity` reader: the module needs another name
 from agent_tools.hosts import host_alerts_panel
 from agent_tools.system import github_remote
@@ -2604,10 +2623,11 @@ class ConsoleHandler(http.server.BaseHTTPRequestHandler):
             return True
         console = self.server.console
         asked = console.request_clock()
-        found = peer.refusal(self._peer_attempt(console), console.owner_uid)
-        second = found is not None and found[0] in ("unreadable", "not_found")
-        if second:
+        with console.cpu_meter.part("outside", "peer"):  # nested in the door's part, which leaves it out of its own (#2723)
             found = peer.refusal(self._peer_attempt(console), console.owner_uid)
+            second = found is not None and found[0] in ("unreadable", "not_found")
+            if second:
+                found = peer.refusal(self._peer_attempt(console), console.owner_uid)
         request_timing.add_peer(console.request_clock() - asked)
         if found is not None or second:
             with console._pass_counts_lock:
@@ -2692,6 +2712,11 @@ class ConsoleHandler(http.server.BaseHTTPRequestHandler):
             self.connection.settimeout(MANAGER_IDLE_SECONDS)
 
     def do_POST(self):
+        """Answer one POST as the `door_post` part of `cpu_meter` (#2723)."""
+        with self.server.console.cpu_meter.part("outside", "door_post"):
+            self._answer_post()
+
+    def _answer_post(self):
         request_timing.begin(self.server.console.request_clock)
         self._kept = False
         try:
@@ -4383,7 +4408,16 @@ class ConsoleHandler(http.server.BaseHTTPRequestHandler):
         except OSError:
             return
 
+    door_part = "door_get"  # the part a stream's writes are charged to (#2723)
+
     def do_GET(self):
+        """Answer one GET as the `door_get` part of `cpu_meter` (#2723); a stream is charged by its writes (`_write_stream`), not as a whole."""
+        if self.path.partition("?")[0] == STREAM_PATH:
+            return self._get()
+        with self.server.console.cpu_meter.part("outside", "door_get"):
+            self._get()
+
+    def _get(self):
         entered = self.server.console.thread_cpu_clock()  # before the peer check, which counts toward a state read (#2712)
         self._kept = False
         if not self._loopback():
@@ -4461,28 +4495,33 @@ class ConsoleHandler(http.server.BaseHTTPRequestHandler):
 
     def _write_stream(self, console: "ConsoleService", wait: Callable[[int], tuple[int, bytes | None] | None],
                       delivered: Callable[[int], None] | None):
-        self.send_response(200)
-        self.send_header("Content-Type", "text/event-stream; charset=utf-8")
-        self.send_header("Cache-Control", "no-store")
-        self.send_header("X-Content-Type-Options", "nosniff")
-        self.send_header("Connection", "close")
-        self.end_headers()
+        charged = console.cpu_meter.part  # each write is a part of its own, so its seconds land in the hour they were spent (#2723)
+        with charged("outside", self.door_part):
+            self.send_response(200)
+            self.send_header("Content-Type", "text/event-stream; charset=utf-8")
+            self.send_header("Cache-Control", "no-store")
+            self.send_header("X-Content-Type-Options", "nosniff")
+            self.send_header("Connection", "close")
+            self.end_headers()
         seen = -1
         try:
-            console.need_view()  # the first frame is drawn from every stored change
+            with charged("outside", self.door_part):
+                console.need_view()  # the first frame is drawn from every stored change
             while not console.closing:
                 change = wait(seen)
                 if change is None:
                     if console.closing:
                         return
-                    self.wfile.write(b": keepalive\n\n")
+                    with charged("outside", self.door_part):
+                        self.wfile.write(b": keepalive\n\n")
                     continue
                 seen, view = change
                 if view is None:
                     return
-                self.wfile.write(b"event: view\ndata: " + view + b"\n\n")
-                if delivered is not None:
-                    delivered(seen)
+                with charged("outside", self.door_part):
+                    self.wfile.write(b"event: view\ndata: " + view + b"\n\n")
+                    if delivered is not None:
+                        delivered(seen)
         except OSError:
             return
 
@@ -4509,6 +4548,7 @@ class GuestHandler(ConsoleHandler):
     """The guest port's one handler (#1237); it never calls the owner's route methods."""
 
     keeps_manager_connection = False
+    door_part = "guest_door"
 
     handle_expect_100 = http.server.BaseHTTPRequestHandler.handle_expect_100
     snapshot = guest.NO_SNAPSHOT
@@ -4521,6 +4561,13 @@ class GuestHandler(ConsoleHandler):
         super()._send(status, content_type, body, *headers, cache=cache)
 
     def _guest_request(self):
+        """Answer one request as the `guest_door` part of `cpu_meter` (#2723); a stream is charged by its writes (`_write_stream`)."""
+        if self.command == "GET" and self.path.partition("?")[0] == STREAM_PATH:
+            return self._answer_guest()
+        with self.server.console.cpu_meter.part("outside", "guest_door"):
+            self._answer_guest()
+
+    def _answer_guest(self):
         console = self.server.console
         entered = console.thread_cpu_clock()  # a state read's processor seconds begin here (#2712)
         snapshot = self.snapshot
@@ -5595,6 +5642,7 @@ class ConsoleService(ActionPermit):
         self._state_reads = self._state_reads_at_bound = 0  # the hour's state reads, and those that reached `state_wait` (#2712)
         self._state_read_cpu = 0.0  # the hour's processor seconds of the handler threads answering state reads (#2712)
         self._process_cpu_base = process_cpu_clock()  # the process clock when the hour's counts began (#2712)
+        self.cpu_meter = cpu_parts.Meter(thread_cpu_clock)  # the hour's seconds by named part; `poll_pass_counts` takes and clears it (#2723)
         self._passes_hour = int(clock() // 3600)  # the UTC hour (whole hours since the epoch) the counts began in
         self._rebuild_tally: dict[str, list] = {}  # cause -> [rebuild count, seconds]; in memory, lost on restart (#2473)
         # Keeps a sweep from deleting a picture an attach is storing; taken after `_ingest`, never before it.
@@ -6151,6 +6199,12 @@ class ConsoleService(ActionPermit):
             raise
 
     def _rebuild_pass(self) -> None:
+        """One pass, run as an `inside` frame of `cpu_meter` (#2723): a part it runs inline in (a poll step, a door's request) leaves
+        its seconds out of its own, and they are counted in no part. See `_run_pass`."""
+        with self.cpu_meter.part("inside", cpu_parts.INSIDE):
+            self._run_pass()
+
+    def _run_pass(self) -> None:
         """One pass: plan under `_ingest`, derive and encode outside it, publish under `_published`.
 
         The plan clears the stale mark and records the writes it covers. A pass that is not forced is skipped
@@ -6170,24 +6224,34 @@ class ConsoleService(ActionPermit):
                 covered = self._marked
                 cause = "due" if forced else first
                 last = self._last_rebuild
-                signature = self._input_signature(guests)
+                with self._planned("signature"):
+                    signature = self._input_signature(guests)
                 if not forced and last is not None:
-                    if self._last_signature is not None and _same_signature(self._last_signature, signature):
+                    with self._planned("compare"):
+                        unchanged = self._last_signature is not None and _same_signature(self._last_signature, signature)
+                    if unchanged:
                         if self._verify_signature:
-                            self._check_signature(guests, last)
-                        by_capacity, by_last_listed = (not _same_member(self._last_signature[at], signature[at]) for at in (CAPACITY_AT, LAST_LISTED_AT))
+                            with self._planned("compare"):
+                                self._check_signature(guests, last)
+                        with self._planned("compare"):
+                            by_capacity, by_last_listed = (not _same_member(self._last_signature[at], signature[at]) for at in (CAPACITY_AT, LAST_LISTED_AT))
                         if by_capacity or by_last_listed:
                             self._count_quiet(by_capacity, by_last_listed)
-                            self._last_signature = self._repin_quiet(signature)  # the next reading is compared with this one (#2701)
+                            with self._planned("copy"):
+                                self._last_signature = self._repin_quiet(signature)  # the next reading is compared with this one (#2701)
                         self._count_skipped()
                         with self._published:
                             self._drawn = covered
                             self._published.notify_all()
                         self._resolve_writes(covered)
                         return
-                    key = self._plan(guests, last[1]).key
-                    if key is not None and hashlib.sha256(key).digest() == last[0]:
-                        self._last_signature = self._pin_signature(signature)
+                    with self._planned("plan"):
+                        key = self._plan(guests, last[1]).key
+                    with self._planned("compare"):
+                        same = key is not None and hashlib.sha256(key).digest() == last[0]
+                    if same:
+                        with self._planned("copy"):
+                            self._last_signature = self._pin_signature(signature)
                         self._count_skipped()
                         with self._published:
                             self._drawn = covered
@@ -6196,14 +6260,19 @@ class ConsoleService(ActionPermit):
                         return
                 reason = self._pass_reason(signature)
                 started = time.monotonic()
-                plan = self._plan(guests, self._real_clock())
+                with self._planned("plan"):
+                    plan = self._plan(guests, self._real_clock())
                 self._keep_numbers(plan)
-                pinned = self._pin_signature(self._input_signature(guests))  # after the numbers the plan kept, which are inputs too
+                with self._planned("signature"):
+                    current = self._input_signature(guests)  # after the numbers the plan kept, which are inputs too
+                with self._planned("copy"):
+                    pinned = self._pin_signature(current)
                 tailnet, epoch = self._tailnet_addresses, self._guest_epoch
                 derived = snapshot = None
                 if plan.key is None:  # unpicklable: a deep copy under the lock stands in for the key's snapshot
                     try:
-                        snapshot = copy.deepcopy((plan.owner, plan.guests))
+                        with self._planned("copy"):
+                            snapshot = copy.deepcopy((plan.owner, plan.guests))
                     except Exception as error:
                         self._warn_once("rebuild_copy", f"console: rebuild_copy_unavailable {type(error).__name__}: {error}")
                         before = self.thread_cpu_clock()
@@ -6238,6 +6307,11 @@ class ConsoleService(ActionPermit):
                 if seconds > request_timing.SLOW_REBUILD_SECONDS:
                     print(request_timing.slow_rebuild_line(cause, seconds), file=sys.stderr)
 
+    def _planned(self, step: str):
+        """The part of `step` (`signature`, `compare`, `plan` or `copy`) in the hourly parts line's plan group (#2723): a context timing the
+        planning step it wraps on `cpu_meter`, its seconds taken from the part it runs inside."""
+        return self.cpu_meter.part("plan", step)
+
     @contextlib.contextmanager
     def _planning(self):
         """Time the planning block of a pass on this thread's processor clock and add it to the hour's plan (#2712).
@@ -6251,9 +6325,12 @@ class ConsoleService(ActionPermit):
         finally:
             self._add_cpu(plan=self.thread_cpu_clock() - began - derived_cpu[0])
 
-    def _add_cpu(self, inside: float = 0.0, plan: float = 0.0, draw: float = 0.0, write: float = 0.0) -> None:
-        """Add processor seconds to the hour's totals for the hourly line (#2712)."""
+    def _add_cpu(self, inside: float = 0.0, plan: float = 0.0, draw: float = 0.0, write: float = 0.0,
+                 parts: "cpu_parts.Batch | None" = None) -> None:
+        """Add processor seconds to the hour's totals for the hourly line (#2712), and the `parts` batch that makes up the drawing's (#2723)."""
         with self._pass_counts_lock:
+            if parts is not None:
+                self.cpu_meter.commit(parts)
             self._cpu_inside += inside
             self._cpu_plan += plan
             self._cpu_draw += draw
@@ -6334,6 +6411,12 @@ class ConsoleService(ActionPermit):
         and `picture_ids`), `write` (`encode_view`) and `rest`, the unattributed remainder. The totals and the process baseline reset
         with the other counts. The state reads follow (#2712): `reads` answered, `at_bound` of them at the `state_wait` bound, and
         `read_cpu`, the handler threads' processor seconds in them (`note_state_read`), reset too.
+
+        A second line follows it from the same values (#2723), `console: passes_cpu <hour> draw <part>=<s>,...,rest=<s> plan <step>=<s>,...,rest=<s> outside <part>=<s>,...,rest=<s>
+        meter <s> timings <n>`: `cpu_meter.take()` is called once, in the same block, so its parts cover the hour the counts do. `outside` is the process seconds less
+        `inside`, split by the parts the threads charge themselves (`_outside`: the poll round's steps, the loops, the doors, `peer`). Each group lists its
+        parts largest first and ties by name, then its `rest`, the first line's figure less the parts, and reads `-` with none and a zero figure (its `rest` alone with seconds left); `meter` and
+        `timings` are the measuring's own cost and count (`request_timing.pass_parts_line`).
         """
         hour = int(self._real_clock() // 3600)
         with self._pass_counts_lock:
@@ -6345,11 +6428,16 @@ class ConsoleService(ActionPermit):
             if hour == self._passes_hour:
                 return
             process = self.process_cpu_clock()
+            spent = process - self._process_cpu_base
             line = request_timing.pass_counts_line(self._passes_hour, self._passes_skipped, self._passes_run, self._pass_reasons,
                                                      self._quiet_reasons, self._write_seconds, self._peer_counts, held,
-                                                     process - self._process_cpu_base, self._cpu_inside, self._cpu_plan,
+                                                     spent, self._cpu_inside, self._cpu_plan,
                                                      self._cpu_draw, self._cpu_write, self._state_reads,
                                                      self._state_reads_at_bound, self._state_read_cpu)
+            taken = self.cpu_meter.take()  # the same hour as the counts above: both are cleared under this lock
+            parts_line = request_timing.pass_parts_line(
+                self._passes_hour, taken.totals.get("draw", {}), self._cpu_draw, taken.totals.get("plan", {}), self._cpu_plan,
+                taken.totals.get("outside", {}), spent - self._cpu_inside, taken.cost, taken.count)
             self._passes_hour, self._passes_skipped, self._passes_run = hour, 0, 0
             self._cpu_inside = self._cpu_plan = self._cpu_draw = self._cpu_write = 0.0
             self._process_cpu_base = process
@@ -6360,6 +6448,7 @@ class ConsoleService(ActionPermit):
             self._write_seconds = []
             self._peer_counts.clear()
         print(line, file=sys.stderr)
+        print(parts_line, file=sys.stderr)
 
     def _held_bytes(self) -> int:
         """The bytes the last pass's pinned signature holds of its own (#2667): the deep size of each member that is not the live
@@ -6409,7 +6498,8 @@ class ConsoleService(ActionPermit):
         live = self._capacity, self._last_listed
         self._capacity, self._last_listed = self._drawn_capacity, self._drawn_last_listed  # the quiet members are the drawn pass's: the key holds them (#2701)
         try:
-            key = self._plan(guests, last[1]).key
+            with self._planned("plan"):
+                key = self._plan(guests, last[1]).key
         finally:
             self._capacity, self._last_listed = live
         if key is not None and hashlib.sha256(key).digest() != last[0] and not self._same_values(key):
@@ -6498,27 +6588,39 @@ class ConsoleService(ActionPermit):
         draw = write = 0.0  # the processor seconds of this thread spent in the derives and in the encodes (#2712)
         views: dict[str, bytes] = {}
         seen_pictures: dict[str, frozenset[str]] = {}
+        meter = self.cpu_meter
+        held = None
         try:
-            with clock_due.collecting() as due:
+            with clock_due.collecting() as due, cpu_parts.active(meter) as held:  # `derive_view` laps its sections to `held` (#2723)
                 began = clock()
-                derived = derive_view(**owner)
-                drawn = clock()
+                try:
+                    derived = derive_view(**owner)
+                finally:
+                    drawn = clock()
+                    draw = drawn - began  # counted before the encode, so one that raises leaves no drawing's parts without it
                 view = encode_view(derived)
                 written = clock()
-                draw, write = drawn - began, written - drawn
+                write = written - drawn
                 if guests:
                     for login, kwargs, pool, running, own, started, steered in members:
                         began = clock()
-                        derived = guest.mark_steer(
-                            guest.scrub(derive_view(**kwargs), pool, running, own_signin=own), login, started, steered)
-                        drawn = clock()
+                        try:
+                            derived = derive_view(**kwargs)
+                            with meter.part("draw", "guest"):
+                                derived = guest.mark_steer(guest.scrub(derived, pool, running, own_signin=own), login, started, steered)
+                        finally:
+                            drawn = clock()
+                            draw += drawn - began
                         views[login] = encode_view(derived)
                         written = clock()
-                        seen_pictures[login] = guest.picture_ids(derived)
-                        draw += (drawn - began) + (clock() - written)
                         write += written - drawn
+                        try:
+                            with meter.part("draw", "guest"):
+                                seen_pictures[login] = guest.picture_ids(derived)
+                        finally:
+                            draw += clock() - written
         finally:
-            self._add_cpu(draw=draw, write=write)
+            self._add_cpu(draw=draw, write=write, parts=held)  # the parts and their total reach the hour together
         return view, views, seen_pictures, due.at_ms
 
     def _publish_derived(self, plan: "_RebuildPlan", derived: tuple[bytes, dict, dict], tailnet: frozenset,
@@ -9279,7 +9381,8 @@ class ConsoleService(ActionPermit):
     def _signin_loop(self) -> None:
         while not self._stop.wait(SIGNIN_TICK_SECONDS):
             try:
-                self.expire_signins()
+                with self._outside("signin"):
+                    self.expire_signins()
             except Exception as error:
                 print(f"console: signin_expire_failed {type(error).__name__}", file=sys.stderr)
 
@@ -9318,7 +9421,8 @@ class ConsoleService(ActionPermit):
     def _probe_loop(self) -> None:
         while not self._stop.wait(self._probe_tick_seconds):
             try:
-                self.probe_round()
+                with self._outside("probe"):
+                    self.probe_round()
             except Exception as error:
                 print(f"console: probe_round_failed {type(error).__name__}: {error}",
                       file=sys.stderr)
@@ -12969,23 +13073,35 @@ in place of the quota wait, with no cause for the manager and no `cancelled` rea
             self._due_ms = None
             self._publish(cause="due")
 
-    def _poll_loop(self) -> None:
-        polls = (("poll_sessions", "session_poll"), ("poll_deliveries", "delivery_poll"),
-                 ("poll_engine_runs", "engine_poll"), ("renudge", "renudge"), ("finish_stops", "stop_poll"),
-                 ("revive", "revive"), ("nudge_idle", "idle_nudge"), ("retry_lost", "retry"),
-                 ("poll_due", "due_poll"), ("poll_pass_counts", "pass_counts_poll"))
-        while not self._stop.wait(self._session_poll_seconds):
-            for method, label in polls:
-                try:
+    def _outside(self, name: str):
+        """The part of `name` in the hourly parts line's outside group (#2723): a context timing what a thread spends outside the passes
+        on `cpu_meter`. A pass run inside it is an `inside` frame and leaves its seconds out of this part's."""
+        return self.cpu_meter.part("outside", name)
+
+    POLLS = (("poll_sessions", "session_poll"), ("poll_deliveries", "delivery_poll"),
+             ("poll_engine_runs", "engine_poll"), ("renudge", "renudge"), ("finish_stops", "stop_poll"),
+             ("revive", "revive"), ("nudge_idle", "idle_nudge"), ("retry_lost", "retry"),
+             ("poll_due", "due_poll"), ("poll_pass_counts", "pass_counts_poll"))
+
+    def _poll_round(self) -> None:
+        """One round of `_poll_loop`: each of `POLLS` in turn, run as an `outside` part named by its label, a failure printed and the round on (#2723)."""
+        for method, label in self.POLLS:
+            try:
+                with self._outside(label):
                     getattr(self, method)()
-                except Exception as error:
-                    print(f"console: {label}_failed {type(error).__name__}: {error}", file=sys.stderr)
+            except Exception as error:
+                print(f"console: {label}_failed {type(error).__name__}: {error}", file=sys.stderr)
+
+    def _poll_loop(self) -> None:
+        while not self._stop.wait(self._session_poll_seconds):
+            self._poll_round()
 
     def _presence_loop(self) -> None:
         """Read presence (#2445) every poll period on a thread of its own, so its listings never hold up a poll, nudge or revive."""
         while not self._stop.wait(self._session_poll_seconds):
             try:
-                self.read_presence()
+                with self._outside("presence"):
+                    self.read_presence()
             except Exception as error:
                 print(f"console: presence_poll_failed {type(error).__name__}: {error}", file=sys.stderr)
 
@@ -13120,7 +13236,8 @@ in place of the quota wait, with no cause for the manager and no `cancelled` rea
     def _retain_loop(self) -> None:
         while not self._stop.wait(self._retention_seconds):
             try:
-                self.retain()
+                with self._outside("retention"):
+                    self.retain()
             except Exception as error:
                 print(f"console: retention_failed {type(error).__name__}: {error}",
                       file=sys.stderr)
@@ -13128,7 +13245,8 @@ in place of the quota wait, with no cause for the manager and no `cancelled` rea
     def _expire_loop(self) -> None:
         while not self._stop.wait(self._digest_seconds):
             try:
-                self.expire_digest()
+                with self._outside("digest"):
+                    self.expire_digest()
             except Exception as error:
                 print(f"console: digest_expiry_failed {type(error).__name__}: {error}",
                       file=sys.stderr)
@@ -13174,7 +13292,8 @@ in place of the quota wait, with no cause for the manager and no `cancelled` rea
         if not self._spend_lock.acquire(blocking=wait):
             return
         try:
-            self._poll_spend()
+            with self._outside("spend"):
+                self._poll_spend()
         except Exception as error:
             print(f"console: spend_poll_failed {type(error).__name__}: {error}",
                   file=sys.stderr)
@@ -13836,7 +13955,8 @@ in place of the quota wait, with no cause for the manager and no `cancelled` rea
     def _adopt(self) -> None:
         while True:
             try:
-                self.poll_adoptions()
+                with self._outside("adoption"):
+                    self.poll_adoptions()
             except Exception as error:
                 print(f"console: adoption_poll_loop_failed {type(error).__name__}: {error}",
                       file=sys.stderr)
@@ -14095,10 +14215,11 @@ in place of the quota wait, with no cause for the manager and no `cancelled` rea
     def _move(self) -> None:
         while True:
             try:
-                if self._pull_reader is not None:
-                    self.poll_movement()
-                self.poll_titles()
-                self.poll_issue_states()
+                with self._outside("movement"):
+                    if self._pull_reader is not None:
+                        self.poll_movement()
+                    self.poll_titles()
+                    self.poll_issue_states()
             except Exception as error:
                 print(f"console: movement_poll_failed {type(error).__name__}: {error}", file=sys.stderr)
             if self._stop.wait(self._movement_seconds):
@@ -14107,7 +14228,8 @@ in place of the quota wait, with no cause for the manager and no `cancelled` rea
     def _suite_times(self) -> None:
         while True:
             try:
-                self.poll_suite_time()
+                with self._outside("suite_time"):
+                    self.poll_suite_time()
             except Exception as error:
                 print(f"console: suite_time_poll_failed {type(error).__name__}: {error}", file=sys.stderr)
             if self._stop.wait(self._suite_time_seconds):
@@ -14116,7 +14238,8 @@ in place of the quota wait, with no cause for the manager and no `cancelled` rea
     def _track(self) -> None:
         while True:
             try:
-                self.poll_tracker()
+                with self._outside("tracker"):
+                    self.poll_tracker()
             except Exception as error:
                 print(f"console: tracker_poll_failed {type(error).__name__}: {error}", file=sys.stderr)
             if self._stop.wait(self._tracker_seconds):
@@ -14124,14 +14247,16 @@ in place of the quota wait, with no cause for the manager and no `cancelled` rea
 
     def _serve_loop(self) -> None:
         while True:
-            self.poll_serve()
+            with self._outside("serve"):
+                self.poll_serve()
             if self._stop.wait(self._serve_seconds):
                 return
 
     def _activate(self) -> None:
         while True:
             try:
-                self.poll_activation()
+                with self._outside("activation"):
+                    self.poll_activation()
             except Exception as error:
                 print(f"console: activation_poll_failed {type(error).__name__}: {error}",
                       file=sys.stderr)
@@ -14140,15 +14265,16 @@ in place of the quota wait, with no cause for the manager and no `cancelled` rea
 
     def _watch(self) -> None:
         while not self._stop.wait(self._poll_seconds):
-            current = register.signature(self.registry)
-            if current == self._signature:
-                continue
-            try:
-                self.refresh()
-            except Exception as error:
-                print(f"console: refresh_failed {type(error).__name__}: {error}", file=sys.stderr)
-            else:
-                self._signature = current
+            with self._outside("watch"):
+                current = register.signature(self.registry)
+                if current == self._signature:
+                    continue
+                try:
+                    self.refresh()
+                except Exception as error:
+                    print(f"console: refresh_failed {type(error).__name__}: {error}", file=sys.stderr)
+                else:
+                    self._signature = current
 
     def _settle_looks(self) -> None:
         """Mark each approval a stopped console left posting as failed, so it shows Retry."""
