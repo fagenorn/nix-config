@@ -184,7 +184,7 @@ one line `sprint: warning: rewrite "<sentence>" without "<word>"; write instead:
 listed word (`WORD_ROWS`) that the notice's text, area or end time uses, once each and in list order;
 the text is sent and stored as before and the exit stays 0.
 
-`sprint problem` (#2489, ADR-console-135) reads the secret the same way and sends `POST /api/problem`, no `Origin`:
+`sprint problem` (#2489, ADR-console-137) reads the secret the same way and sends `POST /api/problem`, no `Origin`:
 with `--kind`, `--what` and `--evidence` the body is `{"sprint_id", "secret", "problem": {"kind", "what",
 "evidence"}}`, which records one problem (`kind` one of environment, tool, task or credential; `what` one line of at
 most 200 characters; evidence at most 2000 characters, never a secret); with `--closed <id>` (an integer of at least 1,
@@ -1345,7 +1345,7 @@ CHECK_PROBLEM = "a repeat of a report counts again, so look at `sprint inbox` be
 
 
 def send_problem(args: argparse.Namespace, sprint: str) -> str:
-    """Report one problem, or close one with `--closed` (ADR-console-135); the console checks every member."""
+    """Report one problem, or close one with `--closed` (ADR-console-137); the console checks every member."""
     given = [args.what, args.evidence]
     if args.closed is not None or args.problem_file is not None:
         if any(value is not None for value in given):
