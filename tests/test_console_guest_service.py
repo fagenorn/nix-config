@@ -25,12 +25,13 @@ import time
 import types
 import unittest
 from collections.abc import Mapping
+from datetime import datetime, timezone
 from pathlib import Path
 from unittest import mock
 
 from agent_tools.console import (
     account_add, account_remove, capacity, console, guest, peer, pin, project_question, serve_probe_check,
-    service, signin, write_guard)
+    question_records, service, signin, sprints, write_guard)
 from agent_tools.console.activation import Activation
 from agent_tools.console.spend import Tokens
 from agent_tools.console.transcript_digest import PhaseFigures, RunDigest
@@ -435,6 +436,94 @@ class GuestQuestionTest(GuestCase):
         self.assertEqual((status, body), (403, guest.OWNER_ONLY_TEXT.encode() + b"\n"))
         self.assertEqual(support.log_rows(self.store), before)
 
+    def test_a_guests_all_projects_records_hold_only_their_listed_projects_and_no_spend_or_account(self):
+        svc, asked = self.question_service(project_question_dispatch=lambda job: job())
+        svc._spend_view = {"approximate": False, "days": [
+            {"day": "2026-01-01", "session": {}, "project": {}, "project_items": {}}]}
+        svc._owner_notices = {
+            "owner/p01": (sprints.Notice(1, "2026-11-17T08:00:03+00:00", "heads-up", "p01 is paused"),),
+            "owner/p00": (sprints.Notice(2, "2026-11-17T08:00:04+00:00", "heads-up", "p00 note"),)}
+        svc._publish()
+        svc.ask_project_question(project_question.ALL_PROJECTS, "the owners private whole question?")
+        asked.clear()
+        status, body = self.post(
+            svc, "/api/project-question", {"project_id": project_question.ALL_PROJECTS, "question": "what runs?"})
+        self.assertEqual((status, body), (204, b""))
+        (ask,) = asked
+        self.assertEqual((ask.console, ask.project_id, ask.roots, ask.profile),
+                         (True, "*", (), "colleague-1"))
+        self.assertEqual(sorted(ask.unlisted), ["/srv/p00", "/srv/p01"])
+        records = json.loads(ask.records)
+        self.assertEqual(set(records), {"written_at", "view_at", *question_records.CONSOLE_SECTIONS})
+        self.assertEqual({e["project_id"] for e in records["notices"]}, {"owner/p01"})
+        self.assertEqual({e["text"] for e in records["notices"]}, {"p01 is paused"})
+        for name in question_records.CONSOLE_SECTIONS:
+            with self.subTest(name):
+                self.assertEqual({e["project_id"] for e in records[name]} - {"owner/p01"}, set())
+        for absent in ("owner/p00", "p00 note", "spend", "dollars", "colleague-1", "work-zq5", "corp-zq.invalid"):
+            self.assertNotIn(absent, ask.records)
+        _, _, state = self.guest(svc, "GET", "/api/state")
+        shown = json.loads(state)["console_questions"]
+        self.assertEqual([q["question"] for t in shown["threads"] for q in t["questions"]], ["what runs?"])
+        self.assertNotIn(b"owners private", state)
+        status, body = self.post(svc, "/api/project-question", {"project_id": "owner/p00", "question": "why?"})
+        self.assertEqual((status, body), (409, guest.NOT_YOUR_PROJECT_TEXT.encode() + b"\n"))
+        self.assertTrue(svc._guest_still_allowed(project_question.ALL_PROJECTS, guest.GuestActor(
+            COLLEAGUE, TAILNET, svc._guest_epoch)))
+        svc.set_sharing(False)
+        self.assertFalse(svc._guest_still_allowed(project_question.ALL_PROJECTS, guest.GuestActor(
+            COLLEAGUE, TAILNET, svc._guest_epoch)))
+
+    def test_an_all_projects_thread_covering_a_project_no_longer_listed_is_hidden_and_not_continued(self):
+        svc, asked = self.question_service(project_question_dispatch=lambda job: job())
+        actor = guest.GuestActor(COLLEAGUE, TAILNET, None)
+        svc.set_colleague(COLLEAGUE, ("owner/p00", "owner/p01"))
+        status, _ = self.post(
+            svc, "/api/project-question", {"project_id": project_question.ALL_PROJECTS, "question": "what runs?"})
+        self.assertEqual(status, 204)
+        thread = svc._project_questions[project_question.ALL_PROJECTS][0].question_id
+        _, _, state = self.guest(svc, "GET", "/api/state")
+        self.assertEqual(len(json.loads(state)["console_questions"]["threads"]), 1)
+        svc.set_colleague(COLLEAGUE, ("owner/p01",))  # access narrows: the answer may hold p00's records
+        _, _, state = self.guest(svc, "GET", "/api/state")
+        self.assertIsNone(json.loads(state)["console_questions"])
+        asked.clear()
+        with self.assertRaises(project_question.Refused) as refused:
+            svc.ask_project_question(
+                project_question.ALL_PROJECTS, "and then?", thread_id=thread, by=actor)
+        self.assertEqual(str(refused.exception), project_question.THREAD_UNKNOWN)
+        self.assertEqual(asked, [])
+        svc.set_colleague(COLLEAGUE, ("owner/p00", "owner/p01"))  # listed again: the thread is theirs again
+        _, _, state = self.guest(svc, "GET", "/api/state")
+        self.assertEqual(len(json.loads(state)["console_questions"]["threads"]), 1)
+
+    def test_a_guests_all_projects_records_name_the_time_of_their_own_view_not_a_later_owner_only_publish(self):
+        now, jobs = [READ_AT], []
+        svc, asked = self.question_service(project_question_dispatch=jobs.append, clock=lambda: now[0])
+        svc.ask_project_question(project_question.ALL_PROJECTS, "what waits?", by=guest.GuestActor(
+            COLLEAGUE, TAILNET, svc._guest_epoch))
+        first = datetime.fromtimestamp(svc._guest_view_at, timezone.utc).isoformat(timespec="seconds")
+        now[0] = READ_AT + 600
+        svc._publish(guests=False, cause="due")  # the owner's view is built again; the guest's cached view stands
+        self.assertEqual(svc._view_at, READ_AT + 600)
+        jobs.pop()()
+        self.assertEqual(json.loads(asked[-1].records)["view_at"], first)
+        self.assertNotEqual(first, datetime.fromtimestamp(READ_AT + 600, timezone.utc).isoformat(timespec="seconds"))
+
+    def test_a_held_checks_card_waits_on_the_people_its_checks_are_addressed_to(self):
+        def view(*addressed):
+            return json.dumps({"inbox": {"open": [{
+                "project_id": "owner/p01", "reason": "held_checks", "headline": "2 checks", "waiting_since": "t",
+                "answered": False, "checks": [{"to": to} for to in addressed]}]}, "entries": []}).encode()
+
+        def waits(*addressed):
+            cards, _ = service._view_cards_and_notices(view(*addressed), {"owner/p01"})
+            return cards["owner/p01"][0]["waits_on"]
+
+        self.assertEqual(waits(COLLEAGUE, COLLEAGUE), COLLEAGUE)  # a guest's card holds only their own checks
+        self.assertEqual(waits(None), "owner")
+        self.assertEqual(waits(COLLEAGUE, None), f"{COLLEAGUE} and owner")
+
     def question_service(self, **kwargs):
         self.seed()
         self.append([account_add.added("colleague-1", by=COLLEAGUE),
@@ -448,8 +537,9 @@ class GuestQuestionTest(GuestCase):
             asked.append(ask)
             return project_question.Outcome("answered", answer="Answer: it builds.")
 
+        kwargs.setdefault("clock", lambda: READ_AT)
         svc = self.start(
-            profile_dirs=[profile], project_asker=asker, clock=lambda: READ_AT,
+            profile_dirs=[profile], project_asker=asker,
             project_reach=lambda root: project_question.Reach((), None), **kwargs)
         return svc, asked
 

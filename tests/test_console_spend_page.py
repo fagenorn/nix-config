@@ -404,6 +404,20 @@ class SpendRenderTest(unittest.TestCase):
                 self.assertEqual([n["text"] for n in find(rows["Questions"], "p", "tokens questions-budget")], line)
                 self.assertEqual([n["text"] for n in find(section, "p", "tokens questions-budget")], line)  # once, in that row
 
+    def test_the_questions_scopes_are_rows_under_the_questions_row_and_a_day_without_them_adds_none(self) -> None:
+        fx = spend_view_fixture()
+        for day in fx["spend"]["days"][-3:]:
+            day["question_scope"] = {"*": tokens(.04), "owner/web": tokens(.02)}
+        (week, today) = [
+            [r for s in find(snap["breakdowns"], "section", "breakdown") if s["children"][0]["text"] == "By aspect"
+             for r in find(s, "li", "scope-row")]
+            for snap in render_spend([{"frame": fx}, {"snapshot": True}, {"click": "Today"}, {"snapshot": True}])["snapshots"]]
+        names = lambda rows: [(find(r, "span", "row-name")[0]["text"], find(r, "span", "usd")[0]["text"]) for r in rows]
+        self.assertEqual(names(week), [("All projects", "~$0.12"), ("owner/web", "~$0.06")])
+        self.assertEqual(names(today), [("All projects", "~$0.04"), ("owner/web", "~$0.02")])
+        (bare,) = render_spend([{"frame": spend_view_fixture()}, {"snapshot": True}])["snapshots"]
+        self.assertEqual(find(bare["breakdowns"], "li", "scope-row"), [])
+
     def test_every_dollar_figure_is_labelled_an_estimate(self) -> None:
         fx = spend_view_fixture()
         shots = render_spend([

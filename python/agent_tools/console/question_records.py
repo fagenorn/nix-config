@@ -110,6 +110,10 @@ starts the member (exactly one space, then `"<name>": `) and `limit` the lines u
 next top-level member or the closing brace. Lines are counted by `text.split("\n")`, never
 `splitlines()`: `encode` keeps U+2028, U+2029 and U+0085 raw inside a string and Read counts only LF.
 It reads no JSON, never raises for any `str`, and gives a name that is not present no key.
+
+Whole console (ADR-console-138). `console_records` writes one document for the All projects choice: the
+top-level `written_at`, `view_at` and `CONSOLE_SECTIONS`, each section a flat list whose entries carry
+`project_id`, with no spend and no transcripts member. See its docstring.
 """
 
 from __future__ import annotations
@@ -503,6 +507,30 @@ def _is_held(item: Mapping) -> bool:
         reason.startswith(HELD_PREFIX) or reason == inbox_module.REVIEW_REASON)
 
 
+def _owned_sections(
+    project_id: str, root: str, rows: Sequence[Event], live_runs: Collection[tuple[str, str]],
+    sprint_states: Mapping[str, sprints.SprintState], inbox: Mapping[tuple[str, str], "InboxRecord"], guest: bool,
+) -> dict[str, list[dict]]:
+    """The `sprints`, `deliveries`, `held_checks` and `activations` of one project with the ownership cut (`rows` ascending by `seq`).
+
+    One reader of these four for both scopes (`project_records` and `console_records`), so a fix to what a project owns
+    reaches the one-project file and the whole-console file alike.
+    """
+    seen_rows = [e for e in rows if e.kind == deliveries.DELIVERY_SEEN and e.project == project_id]
+    left = _earlier_owner_left(rows, project_id, root)
+    own = sorted((s for s in sprint_states.values() if s.project_id == project_id),
+                 key=lambda state: -state.stated_seq)
+    held = sorted((_held(record) for key, record in inbox.items()
+                   if key[0] == project_id and _is_held(record.item)),
+                  key=lambda entry: (str(entry["waiting_since"]), str(entry["key"])))
+    return {
+        "sprints": [_sprint_entry(state, guest) for state in own],
+        "deliveries": _deliveries(seen_rows, live_runs),
+        "held_checks": held,
+        "activations": _activations(
+            rows, root, max(_owned_since(rows, project_id, root), 0 if left is None else left.seq))}
+
+
 def project_records(
     project_id: str, *, root: str, events: Iterable[Event], spend: Mapping | None, spend_state: str,
     live_runs: Collection[tuple[str, str]], sprint_states: Mapping[str, sprints.SprintState],
@@ -516,22 +544,55 @@ def project_records(
     profile name either: no section carries one (a sprint's `stop_reason`, which can name a profile, is `GUEST_STOP_REASON`), so a guest's file and the owner's differ only in those figures.
     """
     rows = sorted(events, key=lambda event: event.seq)
-    seen_rows = [e for e in rows if e.kind == deliveries.DELIVERY_SEEN and e.project == project_id]
-    left = _earlier_owner_left(rows, project_id, root)
-    own_sprints = sorted((s for s in sprint_states.values() if s.project_id == project_id),
-                         key=lambda state: -state.stated_seq)
-    held = sorted((_held(record) for key, record in inbox.items()
-                   if key[0] == project_id and _is_held(record.item)),
-                  key=lambda entry: (str(entry["waiting_since"]), str(entry["key"])))
+    owned = _owned_sections(project_id, root, rows, live_runs, sprint_states, inbox, guest)
     return {
         "project_id": project_id, "written_at": written_at,
         "spend": None if guest or spend is None else _spend(
             project_id, spend, {run: list(issues) for run, issues in run_issues(rows, project_id).items()},
             sprint_states, _excluded_through(rows, project_id, root)),
         "spend_state": spend_state, "spend_state_note": SPEND_STATE_NOTE,
-        "sprints": [_sprint_entry(state, guest) for state in own_sprints],
-        "deliveries": _deliveries(seen_rows, live_runs),
-        "activations": _activations(
-            rows, root, max(_owned_since(rows, project_id, root), 0 if left is None else left.seq)),
-        "held_checks": held,
+        "sprints": owned["sprints"], "deliveries": owned["deliveries"],
+        "activations": owned["activations"], "held_checks": owned["held_checks"],
         "transcripts": None if transcripts is None else transcripts_part(transcripts, guest)}
+
+
+CONSOLE_SECTIONS = ("sprints", "cards", "notices", "deliveries", "held_checks", "activations")
+CARD_FIELDS = ("reason", "headline", "waiting_since", "waits_on")
+NOTICE_FIELDS = ("title", "text", "at")
+
+
+def _tagged(project_id: str, entries: Iterable[Mapping], fields: Sequence[str]) -> list[dict]:
+    return [{"project_id": project_id, **{name: entry.get(name) for name in fields}} for entry in entries]
+
+
+def console_records(
+    projects: Iterable[tuple[str, str]], *, events: Iterable[Event], live_runs: Collection[tuple[str, str]],
+    sprint_states: Mapping[str, sprints.SprintState], inbox: Mapping[tuple[str, str], "InboxRecord"],
+    cards: Mapping[str, Sequence[Mapping]] | None, notices: Mapping[str, Sequence[Mapping]] | None,
+    view_at: str | None, written_at: str, guest: bool = False,
+) -> dict:
+    """The records of a whole-console question (ADR-console-138): every listed project's sections in one document.
+
+    `projects` are the listed `(project_id, root)` pairs; a project not among them has no entry in any
+    section. The top level is `written_at`, `view_at` and `CONSOLE_SECTIONS`, each section a flat list
+    whose entries carry `project_id`; there is no spend and no transcripts member. `sprints`,
+    `deliveries`, `held_checks` and `activations` are those of `project_records`, with its ownership cut.
+    `cards` (`CARD_FIELDS`) and `notices` (`NOTICE_FIELDS`) map a project id to the open cards and notices
+    of the view the asker's page shows, built at `view_at`; while no view is built they are None, and
+    `view_at`, `cards` and `notices` are written null, never as an empty list, so a missing view is never
+    read as nothing waiting. A `guest`'s file scrubs a sprint's `stop_reason` and holds no `dollars`.
+    """
+    rows = sorted(events, key=lambda event: event.seq)
+    sections: dict[str, list[dict] | None] = {name: [] for name in CONSOLE_SECTIONS}
+    sections["cards"] = None if cards is None or view_at is None else []
+    sections["notices"] = None if notices is None or view_at is None else []
+    for project_id, root in projects:
+        found = _owned_sections(project_id, root, rows, live_runs, sprint_states, inbox, guest)
+        for name, entries in found.items():
+            sections[name].extend({"project_id": project_id, **entry} for entry in entries)
+        if sections["cards"] is not None and cards is not None:
+            sections["cards"].extend(_tagged(project_id, cards.get(project_id, ()), CARD_FIELDS))
+        if sections["notices"] is not None and notices is not None:
+            sections["notices"].extend(_tagged(project_id, notices.get(project_id, ()), NOTICE_FIELDS))
+    document = {"written_at": written_at, "view_at": view_at, **sections}
+    return _without_dollars(document) if guest else document

@@ -551,6 +551,12 @@ class ReconciledCopyTest(ApproveCase):
 
 
 class ApplyGateTest(ApproveCase):
+    """A guard on `Fake.apply`'s gate, a line that landed on main with #2761, not with this change.
+
+    These pass without this change by construction. Their evidence is the by-hand red run: with `Fake.apply`
+    ignoring the wait's result, both tests fail.
+    """
+
     def test_an_apply_gate_that_times_out_fails_the_apply_instead_of_releasing_it(self):
         gate = mock.Mock()
         gate.wait.return_value = False  # the bound passed with the gate still closed
