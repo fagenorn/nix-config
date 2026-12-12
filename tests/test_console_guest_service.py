@@ -25,6 +25,7 @@ import time
 import types
 import unittest
 from collections.abc import Mapping
+from datetime import datetime, timezone
 from pathlib import Path
 from unittest import mock
 
@@ -496,6 +497,33 @@ class GuestQuestionTest(GuestCase):
         _, _, state = self.guest(svc, "GET", "/api/state")
         self.assertEqual(len(json.loads(state)["console_questions"]["threads"]), 1)
 
+    def test_a_guests_all_projects_records_name_the_time_of_their_own_view_not_a_later_owner_only_publish(self):
+        now, jobs = [READ_AT], []
+        svc, asked = self.question_service(project_question_dispatch=jobs.append, clock=lambda: now[0])
+        svc.ask_project_question(project_question.ALL_PROJECTS, "what waits?", by=guest.GuestActor(
+            COLLEAGUE, TAILNET, svc._guest_epoch))
+        first = datetime.fromtimestamp(svc._guest_view_at, timezone.utc).isoformat(timespec="seconds")
+        now[0] = READ_AT + 600
+        svc._publish(guests=False, cause="due")  # the owner's view is built again; the guest's cached view stands
+        self.assertEqual(svc._view_at, READ_AT + 600)
+        jobs.pop()()
+        self.assertEqual(json.loads(asked[-1].records)["view_at"], first)
+        self.assertNotEqual(first, datetime.fromtimestamp(READ_AT + 600, timezone.utc).isoformat(timespec="seconds"))
+
+    def test_a_held_checks_card_waits_on_the_people_its_checks_are_addressed_to(self):
+        def view(*addressed):
+            return json.dumps({"inbox": {"open": [{
+                "project_id": "owner/p01", "reason": "held_checks", "headline": "2 checks", "waiting_since": "t",
+                "answered": False, "checks": [{"to": to} for to in addressed]}]}, "entries": []}).encode()
+
+        def waits(*addressed):
+            cards, _ = service._view_cards_and_notices(view(*addressed), {"owner/p01"})
+            return cards["owner/p01"][0]["waits_on"]
+
+        self.assertEqual(waits(COLLEAGUE, COLLEAGUE), COLLEAGUE)  # a guest's card holds only their own checks
+        self.assertEqual(waits(None), "owner")
+        self.assertEqual(waits(COLLEAGUE, None), f"{COLLEAGUE} and owner")
+
     def question_service(self, **kwargs):
         self.seed()
         self.append([account_add.added("colleague-1", by=COLLEAGUE),
@@ -509,8 +537,9 @@ class GuestQuestionTest(GuestCase):
             asked.append(ask)
             return project_question.Outcome("answered", answer="Answer: it builds.")
 
+        kwargs.setdefault("clock", lambda: READ_AT)
         svc = self.start(
-            profile_dirs=[profile], project_asker=asker, clock=lambda: READ_AT,
+            profile_dirs=[profile], project_asker=asker,
             project_reach=lambda root: project_question.Reach((), None), **kwargs)
         return svc, asked
 

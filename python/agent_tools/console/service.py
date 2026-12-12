@@ -2283,11 +2283,19 @@ from agent_tools.project_contract import agent_platform
 from agent_tools.system.forge_api import ForgeError
 from agent_tools.verification import verify_answer
 
+
+def _waits_on(item: Mapping) -> str:
+    """Who an open card waits on: a held-checks card the people its checks are addressed to (each check's `to`, None the owner), else its `to`, else the owner."""
+    if item.get("reason") == held_checks.REASON and item.get("checks"):
+        return " and ".join(dict.fromkeys(check.get("to") or "owner" for check in item["checks"]))
+    return item.get("to") or "owner"
+
+
 def _view_cards_and_notices(shown: bytes, listed: Collection[str]) -> tuple[dict | None, dict | None]:
     """The open cards and notices of a published view, by listed project id, for a whole-console question (ADR-console-137).
 
     A card is an open `inbox.open` entry naming a listed project (`reason`, `headline`, `waiting_since`, and `waits_on`:
-    the colleague it is with, else the owner); a notice is one of a project entry's open notices (the poster as `title`,
+    the colleague it is with, for a held-checks card the people its checks are with, else the owner); a notice is one of a project entry's open notices (the poster as `title`,
     `text`, `at`). A view that cannot be read gives (None, None), unknown and never empty.
     """
     try:
@@ -2298,7 +2306,7 @@ def _view_cards_and_notices(shown: bytes, listed: Collection[str]) -> tuple[dict
             if item.get("project_id") in cards and not item.get("answered"):
                 cards[item["project_id"]].append({
                     "reason": item.get("reason"), "headline": item.get("headline"),
-                    "waiting_since": item.get("waiting_since"), "waits_on": item.get("to") or "owner"})
+                    "waiting_since": item.get("waiting_since"), "waits_on": _waits_on(item)})
         for entry in document["entries"]:
             for project in entry["projects"] if entry.get("type") == "quiet_group" else (entry,):
                 if project.get("project_id") in notices:
@@ -5704,6 +5712,7 @@ class ConsoleService(ActionPermit):
         self._view = b""
         self._reserved_roots: tuple[str, ...] = ()  # checkouts of registry entries named `project_question.ALL_PROJECTS`
         self._view_at: float | None = None  # the clock of the pass that built `_view` (set under `_published`)
+        self._guest_view_at: float | None = None  # the clock of the pass that derived the guests' cached views (an owner-only pass leaves it)
         self._version = 0
         self._delivered = -1
         # The key of the failed commit's evidence card in the view and the first version that carried it.
@@ -6728,6 +6737,7 @@ class ConsoleService(ActionPermit):
                 self._view = view
                 self._guest = guest.Snapshot(
                     guest.Policy(plan.access, plan.name, tailnet), views, seen_pictures, revoked, epoch)
+                self._guest_view_at = plan.at
             self._track_evidence_card(plan.evidence_key)
             self._drawn = covered
             self._published.notify_all()
@@ -7650,7 +7660,7 @@ class ConsoleService(ActionPermit):
                 and held.repo is not None and project_for(held.repo, self._states) in listed}
         with self._published:
             shown = self._view if guest_login is None else self._guest.views.get(guest_login)
-            built = self._view_at
+            built = self._view_at if guest_login is None else self._guest_view_at
         cards, notices = _view_cards_and_notices(shown, listed) if shown and built is not None else (None, None)
         return question_records.encode(question_records.console_records(
             projects, events=events, live_runs=live_runs, sprint_states=sprint_states, inbox=inbox,
