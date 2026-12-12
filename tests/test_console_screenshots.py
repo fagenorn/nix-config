@@ -3,6 +3,7 @@
 Run: just agent-workflow-tests
 """
 import base64
+import collections
 import dataclasses
 import http.client
 import json
@@ -30,7 +31,9 @@ from . import accounts_sandbox
 from . import console_screenshots as shots
 from . import console_test_support as support
 from .console_screenshot_controls import END_FOLD, OPEN_SPRINT_FOLDS
-from .console_screenshot_desk_rows import DESK_BUSY_IDLE_STATE, DESK_BUSY_TITLE, DESK_IDLE_TITLE, DESK_LANE_PAUSES_STATE, DESK_PAUSED_DELIVERY_STATE, PAUSED_DELIVERY_TITLE
+from .console_screenshot_desk_rows import (
+    DESK_BUSY_IDLE_STATE, DESK_BUSY_TITLE, DESK_IDLE_TITLE, DESK_LANE_PAUSES_STATE, DESK_MANY_ROWS_OPEN_STATE, DESK_MANY_ROWS_STATE,
+    DESK_PAUSED_DELIVERY_STATE, PAUSED_DELIVERY_TITLE, PAUSED_FOLD_SUMMARY)
 from . import console_screenshot_coming_up as coming_up
 from .console_screenshot_coming_up import CHOSEN_ROW, CHOSEN_ROW_KEY, CHOSEN_TEXT, COMING_UP_FOCUS
 from .console_browser import chromium_or_skip
@@ -1139,7 +1142,7 @@ class ScreenshotsTest(unittest.TestCase):
 
 class ScreenshotFixtureTest(unittest.TestCase):
     def test_the_set_is_eighty_states_at_two_widths(self) -> None:
-        self.assertEqual(len(shots.STATES), 87)
+        self.assertEqual(len(shots.STATES), 89)
         self.assertEqual(shots.STATES[shots.STATES.index("stopped-runs") + 1], "console-faults")
         self.assertEqual(shots.STATES.index("accounts-reads"), shots.STATES.index("accounts-panel") + 1)
         self.assertEqual(shots.STATES[shots.STATES.index("manager-cannot-hear") + 1:][:5],
@@ -1180,6 +1183,7 @@ class ScreenshotFixtureTest(unittest.TestCase):
         self.assertEqual(shots.STEP_STATES, ("manager-in-step", "manager-step-read"))
         self.assertEqual(shots.STATES[shots.STATES.index("desk-busy-idle"):][:3], ("desk-busy-idle", DESK_LANE_PAUSES_STATE, DESK_PAUSED_DELIVERY_STATE))
         self.assertEqual(shots.STATES.index("spend-page"), shots.STATES.index(DESK_PAUSED_DELIVERY_STATE) + 1)
+        self.assertEqual(shots.STATES[shots.STATES.index("spend-page"):][:3], ("spend-page", DESK_MANY_ROWS_STATE, DESK_MANY_ROWS_OPEN_STATE))
         self.assertEqual(shots.WIDTHS, (1440, 480))
 
     def test_the_spend_reading_state_seeds_a_console_whose_first_read_has_not_landed(self) -> None:
@@ -1488,6 +1492,31 @@ class ScreenshotFixtureTest(unittest.TestCase):
         self.assertEqual(page.row_open_reads, 2)
         self.assertEqual([size["width"] for size in page.viewports], [390])
         self.assertEqual(shot.row_open, ())
+
+    def test_the_desk_many_rows_states_seed_thirteen_running_sprints_and_the_open_state_taps_the_paused_fold_at_390(self) -> None:
+        self.assertEqual(shots.STATES.index(DESK_MANY_ROWS_STATE), shots.STATES.index("spend-page") + 1)
+        self.assertEqual(shots.STATES.index(DESK_MANY_ROWS_OPEN_STATE), shots.STATES.index(DESK_MANY_ROWS_STATE) + 1)
+        with tempfile.TemporaryDirectory() as tmp:
+            now_s = time.time()
+            fixture = shots.build_fixture(Path(tmp), DESK_MANY_ROWS_STATE, now_s)
+            svc = shots.start_service(fixture, now_s)
+            try:
+                view = support.published_view(svc)
+            finally:
+                svc.close()
+        running = [s for s in all_sprints(view) if s["ended_at"] is None]
+        self.assertEqual(len(running), 13)
+        self.assertIsNotNone(view["time"], "the lanes and the phone's lane line are drawn")
+        self.assertEqual(sorted(collections.Counter(s["turn"] for s in running).items()),
+                         [("moving", 7), ("owner", 1), ("paused", 5)])
+        for state, present, taps in ((DESK_MANY_ROWS_STATE, set(), []),
+                                     (DESK_MANY_ROWS_OPEN_STATE, {PAUSED_FOLD_SUMMARY}, [PAUSED_FOLD_SUMMARY]),
+                                     (DESK_MANY_ROWS_OPEN_STATE, set(), [])):  # a base console draws no fold: nothing to tap
+            with self.subTest(state=state, present=present), tempfile.TemporaryDirectory() as tmp:
+                browser, page = fake_browser(present)
+                shots._shoot(browser, "http://console.test/", state, 1440, Path(tmp))
+            self.assertEqual(page.clicks, taps)
+            self.assertEqual([size["width"] for size in page.viewports][:1], [390] if taps else [])
 
     def test_the_desk_lanes_state_seeds_four_sprints_ledgers_and_opens_one_row(self) -> None:
         self.assertIn("desk-lanes", shots.STATES)
