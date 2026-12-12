@@ -35,7 +35,7 @@ from agent_tools.console import pictures
 
 from . import console_screenshot_clock as shot_clock
 from .console_desk_moments import (
-    COLLEAGUE, HELPER_NOW, MOMENT_8_NOW, NOW, UNWAKEABLE_NOW, WAIT_REASON, moment_1, moment_2, moment_3, moment_4, moment_5, moment_6,
+    COLLEAGUE, HELPER_NOW, HELPER_REASON, MOMENT_8_NOW, NOW, UNWAKEABLE_NOW, WAIT_REASON, moment_1, moment_2, moment_3, moment_4, moment_5, moment_6,
     moment_7, moment_8, moment_9, moment_10)
 from .test_console_view import MIN, R
 
@@ -61,12 +61,19 @@ MOMENTS = (
     (10, moment_10, HELPER_NOW, "You're done for now", [("moving on its own", "Working on: “Resume the import”")]),
 )
 
+# The helper line (#2490) the page draws under the row of a typed wait, by moment; the other moments draw none.
+HELPER_LINES = {9: f"{HELPER_REASON}: still running, waited 12 min", 10: f"{HELPER_REASON}: gone, waited 12 min"}
+
 # The drawn headline and each running row's label and sentence, as the page holds them.
 READING = """() => ({
   headline: [...document.querySelectorAll('#statement h1')].map((n) => n.textContent.trim()),
   rows: [...document.querySelectorAll('#projects li.sprint')].map((row) => [
     (row.querySelector('.sprint-ball') || {textContent: ''}).textContent.trim(),
     (row.querySelector('.sp-now') || {textContent: ''}).textContent.trim()]),
+  helpers: [...document.querySelectorAll('#projects li.sprint .sp-helper')].map((n) => {
+    const box = n.getBoundingClientRect();
+    return {text: n.textContent.trim(), left: box.left, right: box.right, height: box.height};
+  }),
   scroll_width: document.documentElement.scrollWidth,
 })"""
 
@@ -141,9 +148,18 @@ def _shoot(browser, number: int, derived: dict, clock_ms: int, width: int, out: 
         server.server_close()
 
 
-def moment_misses(label: str, reading: dict, headline: str, rows: list) -> list[str]:
-    """What a drawn page's reading gets wrong about the headline and the rows the moment's view tests expect."""
+def moment_misses(label: str, reading: dict, headline: str, rows: list, helper: str | None = None,
+                  width: int | None = None) -> list[str]:
+    """What a drawn page's reading gets wrong about the headline, the rows and the helper line the moment's view tests expect.
+
+    The helper lines drawn must be exactly `helper` (none when it is None), and each must show: some height, and inside `width`."""
     misses = []
+    lines = reading.get("helpers", [])
+    if [line["text"] for line in lines] != ([] if helper is None else [helper]):
+        misses.append(f"{label}: the helper lines read {[line['text'] for line in lines]}, not {[] if helper is None else [helper]}")
+    for line in lines:
+        if line["height"] <= 0 or line["left"] < 0 or (width is not None and line["right"] > width):
+            misses.append(f"{label}: the helper line is not shown inside the page ({line['left']}..{line['right']}, height {line['height']})")
     if reading["headline"] != [headline]:
         misses.append(f"{label}: the headline reads {reading['headline']}, not {[headline]}")
     for row in rows:
@@ -154,9 +170,10 @@ def moment_misses(label: str, reading: dict, headline: str, rows: list) -> list[
     return misses
 
 
-def reading_misses(label: str, reading: dict, headline: str, rows: list, width: int, size: int, branch: bool) -> list[str]:
+def reading_misses(label: str, reading: dict, headline: str, rows: list, width: int, size: int, branch: bool,
+                   helper: str | None = None) -> list[str]:
     """The misses of one picture: the moment's text on a branch run, then a sideways scroll and an oversize picture on any run."""
-    misses = moment_misses(label, reading, headline, rows) if branch else []
+    misses = moment_misses(label, reading, headline, rows, helper, width) if branch else []
     if reading["scroll_width"] > width:
         misses.append(f"{label}: scrolls sideways ({reading['scroll_width']} > {width})")
     if size > pictures.MAX_BYTES:
@@ -189,7 +206,8 @@ def shoot_desk_moments(out: Path, widths: tuple[int, ...] = MOMENT_WIDTHS,
                 for width in widths:
                     path, reading = _shoot(browser, number, derived, clock_ms, width, out)
                     paths.append(path)
-                    misses += reading_misses(path.name, reading, headline, rows, width, path.stat().st_size, branch)
+                    misses += reading_misses(path.name, reading, headline, rows, width, path.stat().st_size, branch,
+                                             HELPER_LINES.get(number))
         finally:
             browser.close()
     return paths, misses

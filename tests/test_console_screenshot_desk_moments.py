@@ -206,6 +206,22 @@ class DeskMomentsJudgeTest(unittest.TestCase):
         self.assertEqual(len(count), 1)
         self.assertTrue(count[0].endswith("1 rows are drawn, not 0"))
 
+    def test_a_typed_wait_s_helper_line_must_be_drawn_whole_inside_the_page_or_the_moment_misses(self):
+        line = {"text": "the check: gone, waited 12 min", "left": 16, "right": 370, "height": 18}
+        reading = {"headline": ["h"], "rows": [["waits on you", "B"]], "helpers": [line], "scroll_width": 390}
+        rows = [("waits on you", "B")]
+        self.assertEqual(moments.moment_misses("m", reading, "h", rows, line["text"], 390), [])
+        for label, drawn, helper, width in (
+                ("the line is absent", {**reading, "helpers": []}, line["text"], 390),
+                ("a line where none is expected", reading, None, 390),
+                ("the wrong text", reading, "the check: still running, waited 12 min", 390),
+                ("no height", {**reading, "helpers": [{**line, "height": 0}]}, line["text"], 390),
+                ("past the right edge at 390 px", {**reading, "helpers": [{**line, "right": 430}]}, line["text"], 390)):
+            with self.subTest(label):
+                (miss,) = moments.moment_misses("m", drawn, "h", rows, helper, width)
+                self.assertTrue(miss.startswith("m: the helper line"))
+        self.assertEqual(moments.HELPER_LINES[9][-len("still running, waited 12 min"):], "still running, waited 12 min")
+
 
 if __name__ == "__main__":
     unittest.main()
