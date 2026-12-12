@@ -178,7 +178,7 @@ class OutlineRefusalTest(OutlineScenario):
         schema = json.loads((PROCEDURES / "outline.reply.json").read_text("utf-8"))
         properties = schema["properties"]
         self.assertEqual(set(properties), {"status", "approach", "rejected", "slices", "criteria", "risks", "questions",
-                                           "obsolete_facts"})
+                                           "obsolete_facts", "problems"})
         self.assertEqual(properties["status"], {"enum": ["planned", "blocked", "no-longer-applies"]})
         slice_schema = properties["slices"]["items"]
         self.assertEqual(set(slice_schema["properties"]), {
@@ -191,7 +191,8 @@ class OutlineRefusalTest(OutlineScenario):
         self.assertEqual(criterion["properties"]["kind"], {"enum": ["code", "evidence", "human", "note"]})
         for node in (schema, slice_schema, criterion):
             self.assertIs(node["additionalProperties"], False)
-            optional = {"depends", "decided_in", "extends", "expensive_reason"} if node is slice_schema else set()
+            optional = ({"depends", "decided_in", "extends", "expensive_reason"} if node is slice_schema
+                        else {"problems"} if node is schema else set())  # `problems` is optional on every reply (#2489)
             self.assertEqual(set(node["required"]), set(node["properties"]) - optional)
         self.assertEqual(properties["risks"], {"type": "array", "items": {"type": "string"}})
         self.assertEqual(properties["questions"], {"type": "array", "items": {"type": "string"}})

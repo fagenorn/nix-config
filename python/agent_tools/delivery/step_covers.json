@@ -10,7 +10,8 @@
         "tests/test_engine_land_*.py",
         "tests/test_engine_stubbed_landing*.py",
         "tests/test_engine_look_land_on_dotnet.py",
-        "tests/test_engine_look_shape.py"
+        "tests/test_engine_look_shape.py",
+        "tests/test_engine_step_problems.py"
       ]
     },
     "look": {
@@ -32,7 +33,8 @@
         "tests/engine_verify_*"
       ],
       "members": [
-        "tests/test_engine_verify_*.py"
+        "tests/test_engine_verify_*.py",
+        "tests/test_engine_step_problems.py"
       ]
     },
     "review": {
@@ -43,7 +45,8 @@
       ],
       "members": [
         "tests/test_engine_stubbed_review*.py",
-        "tests/test_engine_direct_procedures.py"
+        "tests/test_engine_direct_procedures.py",
+        "tests/test_engine_step_problems.py"
       ]
     },
     "outline": {
@@ -60,7 +63,8 @@
       "members": [
         "tests/test_engine_outline*.py",
         "tests/test_engine_stubbed_planned*.py",
-        "tests/test_engine_plan_facts_on_dotnet.py"
+        "tests/test_engine_plan_facts_on_dotnet.py",
+        "tests/test_engine_step_problems.py"
       ]
     },
     "close-out": {
@@ -72,7 +76,8 @@
       ],
       "members": [
         "tests/test_engine_stubbed_close_out*.py",
-        "tests/test_engine_close_out_main_red_on_dotnet.py"
+        "tests/test_engine_close_out_main_red_on_dotnet.py",
+        "tests/test_engine_step_problems.py"
       ]
     },
     "setup": {
@@ -105,7 +110,8 @@
         "tests/test_engine_fail_proof_on_dotnet.py",
         "tests/test_engine_fail_proof_stop_on_dotnet.py",
         "tests/test_engine_prove_error_answer_on_dotnet.py",
-        "tests/test_engine_prove_resolve_on_dotnet.py"
+        "tests/test_engine_prove_resolve_on_dotnet.py",
+        "tests/test_engine_step_problems.py"
       ]
     },
     "caps": {
@@ -124,6 +130,7 @@
       "python/agent_tools/delivery/brief_evidence.py",
       "python/agent_tools/delivery/cut_save.py",
       "python/agent_tools/delivery/session_spend.py",
+      "python/agent_tools/delivery/step_problems.py",
       "python/agent_tools/delivery/planner_reads.py",
       "python/agent_tools/delivery/host_admission.py",
       "python/agent_tools/delivery/issue_reads.py",
