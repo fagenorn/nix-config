@@ -206,7 +206,7 @@ from agent_tools.delivery import (
     cut_save, engine_carry, engine_check, engine_commands, engine_core, engine_guard, engine_housekeeping,
     engine_ledger, engine_process_events, engine_reply, engine_resume, engine_rounds, engine_runnable, engine_runs,
     engine_session, engine_slots, engine_standards, engine_stop, engine_strays, engine_trials, engine_migrate, host_admission,
-    procedure_terms, rule_reader, session_spend, stacked_branch,
+    procedure_terms, rule_reader, session_spend, stacked_branch, step_problems,
 )
 from agent_tools.delivery.engine_admission import Admission
 from agent_tools.delivery.engine_commands import CommandTable, UnknownCommand
@@ -672,6 +672,8 @@ def _continue_at(run_dir: Path, table: CommandTable, inputs: dict, answer: str |
         graded = any(e["event"] == "outcome_graded" for e in here)
         moved = any(e["event"] == "transition_taken" for e in here) or name in members
         if (stored or graded) and not (graded and moved):
+            if stored and not graded:
+                step_problems.recover(run_dir, name, visit, os.environ)  # a kill before the grade left entries unsent
             outcome = next(e["outcome"] for e in here) if graded else stored[0]["outcome"]
             _graded(run_dir, steps[name], visit, outcome, graded=graded, moved=moved,
                     member=name in members, bound=outcome == procedure_terms.OUT_OF_BOUNDS)
@@ -1378,7 +1380,7 @@ def _visit_session(run_dir: Path, root: str, step: dict, action: engine_core.Sta
         _record(run_dir, "step_entered", step=name, visit=visit, stage=step["stage"])
         template = (staged / action.prompt).read_text(encoding="utf-8")
         prompt, answered = engine_rounds.with_standing(
-            run_dir, template, engine_session.step_prompt(template, action.args, role.name))
+            run_dir, template, engine_session.step_prompt(template, action.args, role.name, schema))
         if scope.standards and role.name in STANDARDS_ROLES:  # a resumed session reuses the stored text below
             prompt += "\n\n" + engine_standards.standards_section(scope.standards)
         session = str(uuid.uuid4())
@@ -1427,14 +1429,13 @@ def _visit_session(run_dir: Path, root: str, step: dict, action: engine_core.Sta
                     + (f": {reason}" if reason else ""))
     problem = engine_reply.reply_problem(schema, reply, "reply", step.get("nonblank"), step["outcome_from"], step.get("refuse"), args)
     if problem is None and engine_reply.cites_rules(reply):
-        blanked = engine_reply.without_unknown_rules(reply, rule_reader.known_ids(
+        reply = engine_reply.blanked(schema, reply, rule_reader.known_ids(
             agent_platform.standards_dir(), Path(root) / rule_reader.PROJECT_STANDARDS))
-        if engine_reply.reply_problem(schema, blanked) is None:  # only a schema that admits the blank
-            reply = blanked
     outcome = reply.get(step["outcome_from"])
     store(reply, outcome if problem is None and isinstance(outcome, str) else None)
     if problem is not None:
         raise Fault(f"step {name} gave a reply that breaks its schema or rule: {problem}")
+    step_problems.post_visit(run_dir, name, visit, reply.get("problems"), os.environ)
     if not isinstance(outcome, str):
         raise Fault(f"step {name} has no mapping for the outcome {outcome}")
     _graded(run_dir, step, visit, outcome, member=member)
