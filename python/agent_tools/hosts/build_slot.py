@@ -835,7 +835,7 @@ def _admit_by_budget(directory: Path, count: int, waiting: Waiting, queue: Seque
     if admission.floor is not None:  # a reading taken before the last holder ended shows memory that holder has freed since
         admission = dataclasses.replace(admission, floor=admission.floor._replace(
             settled=admission.floor.available_at > last_ended(directory, count)))
-    since = None if admission.floor is None else admission.floor.available_at
+    since = None if admission.floor is None else admission.floor.since
     admitted = [claim.charge for claim in held if since is not None and claim.admitted_at is not None and claim.admitted_at >= since]
     reserving = admission.reserver(charges, line, freeing)
     first = None if reserving is None else service[reserving].arrived

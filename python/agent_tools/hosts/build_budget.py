@@ -63,31 +63,39 @@ and is never starved.
 `inputs(declaration, directory, clock)` reads what the decision needs: the slot history in `directory` and the floor record that
 `verify_memory` names, the one the watcher enforces. `clock` is a callable answering the epoch second (`time.time` by default),
 and `now` is taken from it after both reads, the history first and then the floor record's fields: a record the watcher rewrites
-while the history is read is stamped no later than that `now`, so a slow read cannot make a fresh record look future-stamped. A stamp at most `FLOOR_AHEAD_SECONDS` (5 s) ahead of that `now`, which
-only a clock step can produce, is read as fresh and its `available_at` is clamped to `now`, the cautious side; one further ahead
-is refused as stamped in the future. It
-answers None for a host that states no `memory_budget_gib` (both counts stay as declared), else an `Admission`. When either input is absent, unreadable, malformed or stale (its `available_at` more than
-`FLOOR_STALE_SECONDS` old, or more than `FLOOR_AHEAD_SECONDS` (5 s) ahead of `now`), the `Admission` is a count: `FALLBACK_COUNT` (four)
+while the history is read is stamped no later than that `now`, so a slow read cannot make a fresh record look future-stamped. A stamp
+at most `FLOOR_AHEAD_SECONDS` (5 s) ahead of that `now`, which only a clock step can produce, is read as fresh and its `available_at`
+is clamped to `now`; one further ahead is refused as stamped in the future. Whatever `now` is, a reading's `counted_from` is its stamp
+less `FLOOR_AHEAD_SECONDS`, a time fixed by the sample: the holders admitted at or after it are `admitted`, and an alone claim fits
+only on a reading whose `counted_from` is after the claim's start, so the clock step is on the cautious side and two readers of one
+sample never drop a charge between them. It answers None for a host that states no `memory_budget_gib` (both counts stay as
+declared), else an `Admission`. When either input is absent, unreadable, malformed or stale (its `available_at` more than
+`FLOOR_STALE_SECONDS` old, or more than `FLOOR_AHEAD_SECONDS` ahead of `now`), the `Admission` is a count: `FALLBACK_COUNT` (four)
 holders at once, never unlimited and never by memory, and never while a holder runs alone: a held alone claim admits nothing on
-this count either. The `Admission` records the failed input's name in `unread`, for the waiting words. It writes one stderr line naming the input that failed, once per process
-(`_fallback_said`, which lives as long as the process), however many decisions follow.
+this count either. The `Admission` records the failed input's name in `unread`, for the waiting words. It writes one stderr line
+naming the input that failed, once per process (`_fallback_said`, which lives as long as the process), however many decisions follow.
 
 The decision's cost is bounded by reuse. `_history_cache`, which lives as long as the process and is never written to disk, holds per
-history path its charge table and its 7-day `ci_held_peak`, keyed by the file's `os.stat` (device, inode, size, `st_mtime_ns`) taken
-before the read. A decision whose stat equals the cached one skips `verify_history.read` and `charges`; one whose stat differs (a
-line appended, or the file replaced) reads again, computes at its `now` and stores. Only a successful read is stored, so an absent,
-unreadable or malformed history fails every decision as it does without the cache. The effective budget is the declared figure
-less the cached peak (never under `MIN_CHARGE_BYTES`), so a change of declaration needs no recompute. A reused table keeps the
-7-day window of the `now` it was computed at until the next append.
+history path the parsed records, keyed by the file's device, inode, size and `st_mtime_ns`, taken from a descriptor opened as
+`verify_history.read` opens it (no symlink followed, a regular file with one link, readable): every decision opens the file, so a file
+that is replaced by a link, unlinked or made unreadable falls back whatever the cache holds. A decision whose key equals the cached one
+skips `verify_history.read`; one whose key differs reads again. Only a successful read is stored, and it is stored before the floor
+record is judged, so a decision that falls back on the floor record leaves the records for the next. The derived charge table and
+`ci_held_peak` are kept with the span of `now` over which they cannot change (between two of the times a line enters or leaves the 7-day
+window or a hold crosses its start): a `now` outside the span computes them again. The effective budget is the declared figure less the
+cached peak (never under `MIN_CHARGE_BYTES`), so a change of declaration needs no recompute.
 """
 
 from __future__ import annotations
 
+import bisect
 from collections import defaultdict
 from collections.abc import Callable, Iterable, Mapping, Sequence
 from dataclasses import dataclass, field
 from datetime import datetime
 import json
+import math
+import os
 from pathlib import Path
 import sys
 import time
@@ -109,7 +117,6 @@ FLOOR_STALE_SECONDS = 60  # the same bound as `verify_slot.MEMORY_STALE_SECONDS`
 FLOOR_AHEAD_SECONDS = 5  # a stamp this far ahead of `now` is a small clock step, read as fresh
 FALLBACK_LINE = "build-budget: the {name} is {why}; admitting {count} at a time until it can be read"
 _fallback_said = False
-_history_cache: dict[Path, tuple[tuple[int, int, int, int], dict[str, int], int]] = {}
 
 
 class FloorReading(NamedTuple):
@@ -120,6 +127,12 @@ class FloorReading(NamedTuple):
     floor_bytes: int
     available_at: float
     settled: bool = True
+    counted_from: float | None = None  # the time the admitted charges count from, fixed by the sample; None: `available_at`
+
+    @property
+    def since(self) -> float:
+        """The time from which holders' admissions are not yet in the reading's available memory."""
+        return self.available_at if self.counted_from is None else self.counted_from
 
 
 def record_start(record: Mapping) -> float:
@@ -313,7 +326,7 @@ class Admission:
     def alone_fits(self, charge: int, since: float | None) -> bool:
         """True when a claim that runs alone, charged `charge` and admitted at `since`, would now fit as an ordinary job: a reading
         taken after it started shows its whole charge free above the floor, so the claim no longer holds the pool."""
-        return (self.budget is not None and self.floor is not None and since is not None and self.floor.available_at > since
+        return (self.budget is not None and self.floor is not None and since is not None and self.floor.since > since
                 and min(charge, self.budget) <= self.floor.available_bytes - self.floor.floor_bytes)
 
     def reserver(self, held: Sequence[int], line: Sequence[int], freeing: Sequence[int] | None = None) -> int | None:
@@ -327,10 +340,23 @@ class Admission:
         return self.budget is not None and self.floor is not None and runs_alone(min(charge, self.budget), held, self.floor, freeing)
 
 
-def _read_history(directory: Path) -> list[dict]:
-    path = verify_history.history_path(directory)
-    if not path.exists():  # `verify_history.read` answers an absent file as an empty history
-        raise Unread("slot history", "absent")
+def _history_key(path: Path) -> tuple[int, int, int, int]:
+    """The history file's identity and version, from a descriptor opened as `verify_history.read` opens it: no symlink followed, a
+    regular file with one link, readable. A file that fails that is unread, whatever the cache holds."""
+    try:
+        descriptor = verify_history.regular_descriptor(os.open(path, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK), path)
+    except FileNotFoundError:
+        raise Unread("slot history", "absent") from None
+    except OSError as error:
+        raise Unread("slot history", f"unreadable ({error})") from None
+    try:
+        status = os.fstat(descriptor)
+    finally:
+        os.close(descriptor)
+    return status.st_dev, status.st_ino, status.st_size, status.st_mtime_ns
+
+
+def _read_history(path: Path) -> list[dict]:
     try:
         records, skipped = verify_history.read(path)
     except FileNotFoundError:
@@ -342,13 +368,35 @@ def _read_history(directory: Path) -> list[dict]:
     return records
 
 
-def _history_key(path: Path) -> tuple[int, int, int, int] | None:
-    """The history file's identity and version, or None when it cannot be stat-ed (the read then says why)."""
-    try:
-        stat = path.stat()
-    except OSError:
-        return None
-    return stat.st_dev, stat.st_ino, stat.st_size, stat.st_mtime_ns
+@dataclass
+class _Cached:
+    """The parsed records of one history file at one `key`, and the charge table and CI peak derived from them, valid for a `now`
+    in `valid` (empty until first derived)."""
+
+    key: tuple[int, int, int, int]
+    records: list[dict]
+    valid: tuple[float, float] = (math.inf, -math.inf)
+    table: dict[str, int] = field(default_factory=dict)
+    peak: int = 0
+
+    def derive(self, now: float) -> None:
+        """Work out the table and peak at `now`, unless an earlier `now` in the same span did."""
+        if self.valid[0] <= now < self.valid[1]:
+            return
+        times = set()
+        for line in self.records:
+            end = record_end(line)
+            times.update((end, end + WINDOW_SECONDS))
+            hold = record_hold(line)
+            if hold is not None:
+                times.update((*hold, hold[0] + WINDOW_SECONDS, hold[1] + WINDOW_SECONDS))
+        ordered = sorted(times)
+        below = bisect.bisect_right(ordered, now)  # the table and the peak change only at these times
+        self.valid = (ordered[below - 1] if below else -math.inf, ordered[below] if below < len(ordered) else math.inf)
+        self.table, self.peak = charges(self.records, now), ci_held_peak(self.records, now - WINDOW_SECONDS, now)
+
+
+_history_cache: dict[Path, _Cached] = {}
 
 
 def _read_floor_fields(record: Path) -> tuple[int, int, float]:
@@ -376,12 +424,13 @@ def _read_floor_fields(record: Path) -> tuple[int, int, float]:
 def _judge_floor(fields: tuple[int, int, float], now: float) -> FloorReading:
     """The reading of the floor record's `fields` judged against `now`, taken after the record was read."""
     available, floor, sampled = fields
+    stamp = sampled
     if sampled > now + FLOOR_AHEAD_SECONDS:
         raise Unread("floor record", "stamped in the future")
     sampled = min(sampled, now)  # a stamp up to FLOOR_AHEAD_SECONDS ahead is clamped: every comparison stays on times no later than now
     if now - sampled > FLOOR_STALE_SECONDS:
         raise Unread("floor record", "stale")
-    return FloorReading(available, floor, sampled)
+    return FloorReading(available, floor, sampled, True, stamp - FLOOR_AHEAD_SECONDS)
 
 
 def fallback(name: str, why: str) -> Admission:
@@ -400,10 +449,11 @@ def inputs(declaration: dict, directory: Path, clock: Callable[[], float] = time
     if declared is None:
         return None
     path = verify_history.history_path(directory)
-    key = _history_key(path)  # taken before the read: a line appended during it can only cost one more read later
-    cached = _history_cache.get(path)
     try:
-        records = None if cached is not None and cached[0] == key else _read_history(directory)
+        key = _history_key(path)  # taken before the read: a line appended during it can only cost one more read later
+        cached = _history_cache.get(path)
+        if cached is None or cached.key != key:
+            cached = _history_cache[path] = _Cached(key, _read_history(path))  # stored before the floor record is judged
         member = host_admission.verify_memory(declaration, None)
         if member is None:
             raise Unread("floor record", "not declared")
@@ -412,8 +462,5 @@ def inputs(declaration: dict, directory: Path, clock: Callable[[], float] = time
         floor = _judge_floor(fields, now)
     except Unread as unread:
         return fallback(unread.name, unread.why)
-    if records is not None:  # a miss: computed at the post-floor `now`, stored only for a history that was read
-        cached = (key, charges(records, now), ci_held_peak(records, now - WINDOW_SECONDS, now))
-        if key is not None:
-            _history_cache[path] = cached
-    return Admission(_budget(declared, cached[2]), cached[1], floor)
+    cached.derive(now)
+    return Admission(_budget(declared, cached.peak), cached.table, floor)

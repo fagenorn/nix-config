@@ -342,6 +342,7 @@ class FallbackTest(unittest.TestCase):
                 self.assertIsNone(admission.unread)
                 self.assertIsNotNone(admission.floor)
                 self.assertEqual(admission.floor.available_at, NOW.timestamp())  # clamped to now
+                self.assertEqual(admission.floor.since, NOW.timestamp() + ahead - build_budget.FLOOR_AHEAD_SECONDS)  # not to now
                 self.assertEqual(self.decide(11, 1), (0, ""))  # by memory: the twelfth job starts
 
         for ahead in (5.5, 30):
@@ -355,6 +356,54 @@ class FallbackTest(unittest.TestCase):
                 self.assertIsNone(answer)  # the count of four waits
                 self.assertEqual(len(said.splitlines()), 1, said)
                 self.assertIn("stamped in the future", said)
+
+    def test_two_readers_of_one_floor_sample_count_admissions_from_the_same_time(self) -> None:
+        stamp = NOW + timedelta(seconds=5)
+        self.write_floor(available_at=stamp.isoformat())
+        since = []
+        for reader in (NOW, NOW + timedelta(seconds=2), NOW + timedelta(seconds=7)):  # the last reads the stamp as in the past
+            admission = build_budget.inputs(self.declaration, self.history.parent, lambda: reader.timestamp())
+            since.append(admission.floor.since)
+        self.assertEqual(since, [stamp.timestamp() - build_budget.FLOOR_AHEAD_SECONDS] * 3)
+
+    def test_a_history_that_is_unreadable_or_a_link_falls_back_whatever_the_cache_holds(self) -> None:
+        build_budget.inputs(self.declaration, self.history.parent, self.clock)  # cached
+        self.history.chmod(0)
+        with contextlib.redirect_stderr(io.StringIO()):
+            self.assertEqual(build_budget.inputs(self.declaration, self.history.parent, self.clock).unread, "slot history")
+        self.history.chmod(0o644)
+        self.assertIsNone(build_budget.inputs(self.declaration, self.history.parent, self.clock).unread)
+
+        original = self.directory / "original.jsonl"
+        self.history.rename(original)
+        self.history.symlink_to(original)  # the same inode behind a link: `stat` follows it, the reader's open does not
+        with contextlib.redirect_stderr(io.StringIO()):
+            self.assertEqual(build_budget.inputs(self.declaration, self.history.parent, self.clock).unread, "slot history")
+
+    def test_a_decision_that_falls_back_on_the_floor_record_leaves_the_parsed_history_for_the_next(self) -> None:
+        reads = mock.Mock(wraps=verify_history.read)
+        self.floor.unlink()
+        with mock.patch.object(verify_history, "read", reads), contextlib.redirect_stderr(io.StringIO()):
+            for _ in range(2):
+                self.assertEqual(build_budget.inputs(self.declaration, self.history.parent, self.clock).unread, "floor record")
+            self.assertEqual(reads.call_count, 1)
+            self.write_floor()
+            self.assertIsNone(build_budget.inputs(self.declaration, self.history.parent, self.clock).unread)
+            self.assertEqual(reads.call_count, 1)
+
+    def test_a_charge_measured_over_the_window_reverts_when_a_sample_leaves_it_between_two_decisions(self) -> None:
+        kind = verify_history.job_kind(REPOSITORY, ["just", "test"])
+        self.history.unlink()
+        ends = [ago(days=6, hours=23)] + [ago(days=3, hours=step) for step in range(4)]  # the first leaves the window an hour on
+        for ended in ends:
+            line = record(["just", "test"], 3.0, ended)
+            verify_history.append(self.history, {**line, "tree_peak_at": line["started"]})
+        first = build_budget.inputs(self.declaration, self.history.parent, self.clock)
+        self.assertEqual(first.table[kind], 3 * GIB)
+        later = NOW.timestamp() + 2 * 3600  # the oldest sample is out of the window: four are left
+        self.write_floor(available_at=datetime.fromtimestamp(later - 5, timezone.utc).isoformat())
+        second = build_budget.inputs(self.declaration, self.history.parent, lambda: later)
+        self.assertEqual(second.table[kind], build_budget.UNMEASURED_BYTES)
 
     def test_a_second_decision_on_an_unchanged_history_does_not_parse_it_again(self) -> None:
         reads = mock.Mock(wraps=verify_history.read)

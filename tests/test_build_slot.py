@@ -956,6 +956,23 @@ class BuildSlotTest(unittest.TestCase):
         self.assertIsNotNone(taken)
         self.addCleanup(os.close, taken[1])
 
+    def test_the_charges_admitted_since_a_reading_count_from_the_time_its_sample_fixes(self) -> None:
+        gib, now = 1 << 30, time.time()
+        directory = build_slot.slot_dir()
+        holder = build_slot._take(directory, 12, build_slot.Claim("held", 8 * gib, now - 10))
+        self.addCleanup(os.close, holder[1])
+        waiting = build_slot.join(directory, "later", False, 1, 26 * gib, "heavy")
+        self.addCleanup(build_slot.leave, waiting)
+
+        def admission(counted_from: float) -> build_budget.Admission:  # 33 GiB free above the floor; the reading's own time is after the claim
+            return build_budget.Admission(40 * gib, {}, build_budget.FloorReading(43 * gib, 10 * gib, now - 5, True, counted_from))
+
+        # the sample may predate the claim (its stamp is up to 5 s ahead): the 8 GiB is not in it, so 25 GiB is free and 26 waits
+        self.assertIsNone(build_slot.try_admit(directory, 12, waiting, admission(now - 15)))
+        taken = build_slot.try_admit(directory, 12, waiting, admission(now - 1))  # the sample is after the claim: 33 GiB is free
+        self.assertIsNotNone(taken)
+        self.addCleanup(os.close, taken[1])
+
     def test_with_the_floor_or_history_unreadable_four_run_at_a_time_counting_holders_in_every_slot_file(self) -> None:
         directory = build_slot.slot_dir()
         admission = self.budget_admission(None)
