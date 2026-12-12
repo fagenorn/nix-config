@@ -3661,16 +3661,16 @@ def _shoot(browser, url: str, state: str, width: int, out: Path, *, question: st
             page.wait_for_selector(ASK_FIELD)
             overlaid = page.query_selector(CHAT_OVERLAY) is not None
             if overlaid:
-                field_shown = page.evaluate(ASK_FIELD_SHOWN)
                 page.click(CHAT_OVERLAY)
             if page.query_selector(ASK_FOLD):
                 for selector in ((ASK_FOLD, thread_line("1177a1")) if paneled
                                  else (ASK_FOLD, *ASK_THREADS)):
                     page.click(selector)
             ask = tuple(page.evaluate(ASK_READING))
-            if overlaid:  # the field is read open, then the page is read with the box closed, and the picture shows the box open again
-                ask = (field_shown, *ask[1:])
+            if overlaid:  # the page is read with the box closed; the box is opened again for the picture and its field is read open just before it
                 page.click("#chat-ask")
+                page.wait_for_selector(ASK_FIELD)
+                ask = (page.evaluate(ASK_FIELD_SHOWN), *ask[1:])
         goal = None
         if state == "ask-goal":
             if page.query_selector(ASK_FOLD):

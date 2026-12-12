@@ -97,6 +97,7 @@ def fake_browser(present):
             self.viewports = []
             self.cdp = []
             self.fresh_mutation = False
+            self.chat_open = False
             page = self
 
             class Session:
@@ -128,6 +129,10 @@ def fake_browser(present):
 
         def click(self, selector):
             self.clicks.append(selector)
+            if selector in (shots.ASK_OPEN, "#chat-ask"):
+                self.chat_open = True
+            elif selector == shots.CHAT_OVERLAY:
+                self.chat_open = False
 
         def fill(self, selector, text):
             self.fills.append((selector, text))
@@ -161,6 +166,8 @@ def fake_browser(present):
                         and arg[0]["name"] not in self.unbreakable):
                     found.append(f"{arg[0]['name']}: x is y")
                 return found
+            if expression == shots.ASK_FIELD_SHOWN:
+                return self.chat_open
             if expression == shots.ASK_READING:
                 self.reads += 1
                 return list(shots.HEAD_ASK if shots.READING_PANEL in present else shots.OPEN_ASK)
@@ -1813,6 +1820,12 @@ class ScreenshotFixtureTest(unittest.TestCase):
                  ("head, no Ask block before opening", "ask-box", head, opened, shots.OPEN_ASK),
                  # The page of #1177: li.asks holds the button and there is no fold.
                  ("base", "ask-box", {shots.ASK_OPEN, "li.asks"}, [shots.ASK_OPEN], shots.OPEN_ASK),
+                 # The chat box over the page: it is closed to read the page and opened again for the picture.
+                 ("head, the box over the page", "ask-box", panel | {shots.CHAT_OVERLAY},
+                  [shots.ASK_OPEN, shots.CHAT_OVERLAY, *through_panel[1:], "#chat-ask"], shots.HEAD_ASK),
+                 ("base, the box over the page", "ask-box", head | {"li.asks", shots.CHAT_OVERLAY},
+                  [shots.ASK_OPEN, shots.CHAT_OVERLAY, shots.ASK_FOLD, *shots.ASK_THREADS, "#chat-ask"],
+                  shots.OPEN_ASK),
                  ("no Ask control", "ask-box", set(), [], None),
                  ("other state", "live-several", head, [], None))
         for name, state, present, clicks, ask in cases:
@@ -1823,6 +1836,16 @@ class ScreenshotFixtureTest(unittest.TestCase):
                 self.assertEqual(shot.ask, ask)
                 self.assertEqual(page.reads, 1 if ask else 0)
                 self.assertEqual(field in page.waits, bool(clicks))
+
+    def test_the_box_over_the_page_must_be_open_when_the_picture_is_taken(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            browser, page = fake_browser({shots.ASK_OPEN, shots.ASK_FOLD, shots.READING_PANEL, shots.CHAT_OVERLAY})
+            real_click = page.click
+            page.click = lambda selector: None if selector == "#chat-ask" else real_click(selector)  # the driver's last click lost
+            shot = shots._shoot(browser, "http://console.test/", "ask-box", 480, Path(tmp))
+            self.assertIs(shot.ask[0], False)
+            self.assertNotIn(shot.ask, (shots.OPEN_ASK, shots.HEAD_ASK))
+            self.assertIn("screenshot", page.order)
 
     def test_an_activation_shot_without_its_line_and_button_fails_the_command(self) -> None:
         def run(shot):
