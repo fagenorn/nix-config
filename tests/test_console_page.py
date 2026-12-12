@@ -1605,6 +1605,19 @@ class PageAskTest(unittest.TestCase):
         self.assertIn("please", value)
         self.assertNotIn(secret, json.dumps(snap["page"]))
 
+    def test_a_credential_refusal_cuts_a_letters_only_value_whose_assignment_prefix_was_removed_while_it_pended(self) -> None:
+        paste = 'password = "elephants"'  # the console reads a quoted value of 8 or more characters as a credential
+        for edited in ("elephants", "elephants, please", "the value elephants"):
+            with self.subTest(edited=edited):
+                (snap,) = render([
+                    self.begin, {"frame": view([asking(project(0, []))])}, {"click": "ask-open"},
+                    {"type": {"class": "chat-text", "text": paste}}, {"hold": True}, {"click": "chat-send"},
+                    {"type": {"class": "chat-text", "text": edited}},
+                    {"release": {"status": 409, "text": project_question.CREDENTIAL + "\n"}},
+                    {"snapshot": "page"}])
+                self.assertNotIn("elephants", self.found(snap, "chat-text")[0]["value"])
+                self.assertNotIn("elephants", json.dumps(snap["page"]))
+
     def test_a_credential_refusal_cuts_the_credential_a_draft_edit_glued_punctuation_to(self) -> None:
         secret = "h" + "f_" + "abcd12" * 5
         paste = "my key is " + secret
