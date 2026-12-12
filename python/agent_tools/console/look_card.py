@@ -27,7 +27,7 @@ console with a hand-made `after` picture is refused as `sprint ask` refuses it. 
 stop (`look.pictures[].id`, hashed from the bytes it copied, kept in the folder's `ids.json`, and read from there by `rematch`, which refuses a file replaced since) and the console reads those recorded ids, never the files as they
 are now, so a file overwritten after the shoot is no picture of the stop; a stop with no recorded id (an older ledger) lists
 no picture. The console also sets the shoot's `NEW_STATE_LINE` on the `after` picture of a card it takes, whatever sentence
-the sender put there (`with_shoot_line`), as `sprint ask` does (ADR-console-137).
+the sender put there (`with_shoot_line`), as `sprint ask` does (ADR-console-138).
 
 A card with a `before` mark, or with no `after` mark, is as given (the console judges it).
 """
