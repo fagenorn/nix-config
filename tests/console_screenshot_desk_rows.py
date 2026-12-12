@@ -271,6 +271,13 @@ def row_open_misses(reading: dict) -> tuple[str, ...]:
     return tuple(misses)
 
 
+def open_paused_fold(page) -> None:
+    """Tap the phone's paused fold when its summary is drawn, so the paused rows' summaries can be tapped; a wide page draws no summary (ADR-console-133)."""
+    summary = page.locator(PAUSED_FOLD_SUMMARY)
+    if summary.count() > 0 and summary.first.is_visible():
+        summary.first.click()
+
+
 def whole_rows(rows: list[dict], floor: float, screen: float) -> list[dict]:
     """The `FIT_READING` rows drawn in full between `floor` and `screen`: shown, with a positive width and height."""
     return [r for r in rows if r["shown"] and r["width"] > 0 and r["bottom"] > r["top"]
