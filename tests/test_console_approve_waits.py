@@ -327,28 +327,31 @@ class ReconciledCopyTest(ApproveCase):
         self.assertEqual((root / "flake.lock").read_text(), "{}\n")
         git(root, "diff-index", "--quiet", "HEAD", "--")
 
-    def test_a_lock_that_goes_while_the_template_is_copied_neither_fails_the_copy_nor_reaches_it(self):
+    def test_a_git_temporary_file_that_goes_while_the_template_is_copied_neither_fails_the_copy_nor_reaches_it(self):
         reconciled(self.parent / "warm", contract=True)
         objects = case_support._RECONCILE_TEMPLATES["root"] / "contract" / "origin.git" / "objects"
-        lock = objects / "maintenance.lock"
-        lock.write_text("")
-        self.addCleanup(lambda: lock.unlink(missing_ok=True))
         listed = os.scandir
+        for name in ("maintenance.lock", "tmp_pack_x1y2z3"):
+            with self.subTest(name=name):
+                going = objects / name
+                going.write_text("")
+                self.addCleanup(lambda going=going: going.unlink(missing_ok=True))
 
-        def scandir_then_remove(path="."):
-            found = listed(path)
-            if Path(path) != objects:
-                return found
-            with found as entries:
-                names = list(entries)
-            lock.unlink()  # gone after the directory was listed, before anything is copied
-            return contextlib.nullcontext(names)
+                def scandir_then_remove(path=".", going=going):
+                    found = listed(path)
+                    if Path(path) != objects:
+                        return found
+                    with found as entries:
+                        names = list(entries)
+                    going.unlink(missing_ok=True)  # gone after the directory was listed, before anything is copied
+                    return contextlib.nullcontext(names)
 
-        with mock.patch.object(os, "scandir", scandir_then_remove):
-            root = reconciled(self.parent / "racing", contract=True)
-        self.assertFalse(lock.exists())
-        self.assertEqual(sorted(p.name for p in (self.parent / "racing" / "origin.git").rglob("*.lock")), [])
-        git(root, "diff-index", "--quiet", "HEAD", "--")
+                with mock.patch.object(os, "scandir", scandir_then_remove):
+                    root = reconciled(self.parent / ("racing-" + name), contract=True)
+                self.assertFalse(going.exists())
+                copied = self.parent / ("racing-" + name) / "origin.git"
+                self.assertEqual(sorted(p.name for p in copied.rglob("*") if p.name in (name,)), [])
+                git(root, "diff-index", "--quiet", "HEAD", "--")
 
     def test_a_reconciled_copy_without_a_contract_has_no_contract_file(self):
         root = reconciled(self.parent / "c")

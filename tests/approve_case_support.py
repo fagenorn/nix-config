@@ -26,16 +26,17 @@ def forget_reconcile_templates(root: Path) -> None:
         _RECONCILE_TEMPLATES.clear()
 
 
-def without_git_locks(root: Path, *, is_git_dir: bool = False):
-    """A `copytree` ignore that skips git lock files: `*.lock` inside a `.git` directory, or anywhere when `root` is one.
+def without_git_transients(root: Path, *, is_git_dir: bool = False):
+    """A `copytree` ignore that skips git's transient files: `*.lock` and `tmp_*`, inside a `.git` directory
+    or anywhere when `root` is one.
 
-    A lock is never repository content, and one that goes mid-copy would fail it. A working-tree
-    `*.lock` (a tracked `flake.lock`) is content and is kept.
+    A lock or a temporary pack or object is never repository content, and one that goes mid-copy would
+    fail it. A working-tree `*.lock` (a tracked `flake.lock`) is content and is kept.
     """
     def ignore(source: str, names: list[str]) -> list[str]:
         if not is_git_dir and ".git" not in Path(source).relative_to(root).parts:
             return []
-        return [name for name in names if name.endswith(".lock")]
+        return [name for name in names if name.endswith(".lock") or name.startswith("tmp_")]
 
     return ignore
 
@@ -58,9 +59,9 @@ def reconciled(parent: Path, *, contract: bool = False) -> Path:
     parent.mkdir(parents=True, exist_ok=True)
     copy = parent / "reconcile"
     shutil.copytree(template / "reconcile", copy, symlinks=True,
-                    ignore=without_git_locks(template / "reconcile"))
+                    ignore=without_git_transients(template / "reconcile"))
     shutil.copytree(template / "origin.git", parent / "origin.git", symlinks=True,
-                    ignore=without_git_locks(template / "origin.git", is_git_dir=True))
+                    ignore=without_git_transients(template / "origin.git", is_git_dir=True))
     git(copy, "remote", "set-url", "origin", str(parent / "origin.git"))
     git(copy, "update-index", "-q", "--refresh")
     return copy.resolve()
