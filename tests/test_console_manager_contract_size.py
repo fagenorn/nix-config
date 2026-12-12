@@ -15,7 +15,7 @@ BASE_WORD_BOUND = 6750
 LEAD_RULE_WORDS = 197
 WORD_BOUND = BASE_WORD_BOUND + LEAD_RULE_WORDS
 
-# The lead's eight standing rules (issue 2694): each is stated once, so each needle matches once.
+# The lead's eight standing rules (issue 2694) and the clauses a needle must also pin: each is stated once, so each needle matches once.
 LEAD_RULES = (
     ("filing", r"only for planned work or for a fault that stops, corrupts or hides work"),
     ("tests and bounds", r"Never loosen, skip or edit a test or a bound to make a check pass"),
@@ -25,6 +25,13 @@ LEAD_RULES = (
     ("unanswered cards", r"unanswered for 15 minutes"),
     ("host declarations", r"a host declaration member never lands in the same change as the code that first accepts it"),
     ("look approvals", r"only from a look card carrying `look`"),
+    ("filing: closed on merge", r"An issue is closed when its change merges"),
+    ("tests and bounds: edited assertion named", r"name any edited existing assertion in the proof"),
+    ("status lines: says what failed", r"It says what failed"),
+    ("look mark: the slices it marks",
+     r"Mark each slice that changes the look, a grant, the guard, a run's lifecycle or what the owner is asked, with one acceptance criterion"),
+    ("look mark: a missing mark is added", r"when step 3 calls for it, adding it if missing"),
+    ("asking: taste is named in the context", r"each answer that is a matter of taste named in `context`"),
 )
 
 # Each rule: a name and a regex matched against the text `sprint contract` prints, whitespace flattened.
