@@ -90,6 +90,19 @@ class EngineDeliveryContractTest(unittest.TestCase):
         look = self.text.partition("## A look before merge")[2].partition("\n## ")[0]
         return _flat(look.partition("\n2. ")[2].partition("\n3. ")[0])
 
+    def test_a_look_card_names_its_fix_and_changes_options_and_the_console_records_them(self) -> None:
+        """The card's `look` names the exact texts of its fix and changes options (#2754), and the console records
+        those answers itself, so the manager does not post them again."""
+        look = self.text.partition("## A look before merge")[2].partition("\n## ")[0]
+        card = _flat(look.partition("\n3. ")[2].partition("\n4. ")[0])
+        for needle in ("`fix`", "`changes`", "the exact text of the option"):
+            with self.subTest(card=needle):
+                self.assertIn(needle, card)
+        give = _flat(look.partition("\n4. ")[2].partition("\n\n")[0])
+        for needle in ("`fix` or `changes`", "records it itself", "never post it again", "only for a card without them"):
+            with self.subTest(give=needle):
+                self.assertIn(needle, give)
+
     def test_a_look_stop_puts_its_pictures_on_the_card_and_is_read_from_the_engine_status(self) -> None:
         step = self.look_step()
         for needle in (
