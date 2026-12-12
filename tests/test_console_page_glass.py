@@ -199,6 +199,30 @@ class GlassContrastTest(unittest.TestCase):
                         failures.append(f"{name} on {surface} over the {point} reads {got:.2f}:1")
         self.assertEqual(failures, [], f"under {MIN_RATIO}:1:\n" + "\n".join(failures))
 
+    def test_the_floating_panels_read_at_4_5_over_a_white_screenshot_because_they_take_the_thick_fill(self) -> None:
+        tokens = root_tokens(self.blocks, supported=True)
+        white = (255.0, 255.0, 255.0, 1.0)  # the chat, the account panels and the goal box float over whatever the page shows, a white screenshot included
+        failures = []
+        for panel in (".chat", ".acct-panel", ".goal-box"):
+            raw = cascaded(self.blocks, panel, "background", True, False)
+            self.assertIsNotNone(raw, f"{panel} has no fill")
+            fill = over(parse_colour(resolved(raw, self.blocks, True, False), tokens), white)
+            for name in dict.fromkeys((*STATE_COLOURS, *TEXT_COLOURS)):
+                got = ratio(over(parse_colour(f"var({name})", tokens), fill), fill)
+                if got < MIN_RATIO:
+                    failures.append(f"{name} on {panel} over a white screenshot reads {got:.2f}:1")
+        self.assertEqual(failures, [], f"under {MIN_RATIO}:1:\n" + "\n".join(failures))
+
+    def test_main_stacks_above_the_side_column_so_the_goal_box_hanging_below_a_short_main_is_not_covered(self) -> None:
+        # The blur makes main and aside.side each a stacking context; with equal order the later side column paints over the box (#2627).
+        def stacking(selector: str) -> tuple[str | None, str | None]:
+            return (cascaded(self.blocks, selector, "position", True, False), cascaded(self.blocks, selector, "z-index", True, False))
+
+        position, z_main = stacking("main")
+        self.assertIn(position, ("relative", "absolute", "sticky"), "main's z-index takes no effect")
+        _, z_side = stacking("aside.side")
+        self.assertGreater(int(z_main or 0), int(z_side or 0), "the side column is not below main")
+
     def test_the_main_and_side_columns_each_take_the_glass_fill_and_blur_from_the_shared_tokens_and_go_solid_under_reduced_transparency(self) -> None:
         def rules(column: str, matches) -> list[str]:
             return [body for at, sel, body in self.blocks

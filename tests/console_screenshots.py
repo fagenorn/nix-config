@@ -1653,7 +1653,7 @@ def _placeholder_rows():
 def _glass_rows():
     """The rest of the glass look (#2627): rows and the lead card are drawn by the light edge and soft shadow alone,
     an opened sprint's report sits on a solid mantle panel, and the goal box, the top-bar panels and the open chat
-    box take the glass fill with no blur of their own (the blurred ancestor is their backdrop root; the phone chat
+    box take the thick glass fill with no blur of their own (the blurred ancestor is their backdrop root; the phone chat
     overlay is solid mantle)."""
     fill, edge = _GLASS_COLOURS["--glass-fill"], _GLASS_COLOURS["--glass-edge"]
     rows = []
@@ -1681,8 +1681,9 @@ def _glass_rows():
                                   ("goal-field-closed", _NOTHING, ".goal-in"),
                                   ("chat", "ask-box", ".chat[data-open]")):
         widths = (1440,) if name == "chat" else _BOTH
+        panel_fill = fill if name.startswith("goal-field") else _GLASS_COLOURS["--glass-fill-bar"]  # the floating panels take the thick fill
         rows += [
-            _row(f"glass-{name}-fill", state, selector, "background-color", "equals", fill, _RGB, widths=widths),
+            _row(f"glass-{name}-fill", state, selector, "background-color", "equals", panel_fill, _RGB, widths=widths),
             _row(f"glass-{name}-no-blur", state, selector, "backdrop-filter", "equals", "none", "blur(4px)",
                  widths=widths)]
     return rows
