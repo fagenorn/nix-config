@@ -471,6 +471,24 @@ class BuildSlotRunTest(unittest.TestCase):
         self.assertEqual(said["budget"], "")
         self.assertEqual(said["counted"], build_slot_run.WAITING_LINE.format(count=12) + "\n")
 
+    def test_a_run_on_a_budget_host_that_gives_up_says_no_room_in_the_memory_budget_came_free(self) -> None:
+        @contextlib.contextmanager
+        def none_free(*_args, **_kwargs):
+            raise build_slot.NoBuildSlot(12, 7)
+            yield  # pragma: no cover
+
+        said: dict[str, tuple[int, str]] = {}
+        for host, budget in (("budget", 30.0), ("counted", None)):
+            with mock.patch.object(build_slot, "declared", return_value=12), \
+                    mock.patch.object(build_slot, "budget_gib", return_value=budget), \
+                    mock.patch.object(build_slot, "hold", none_free), contextlib.redirect_stderr(io.StringIO()) as stderr:
+                code = build_slot_run.run_command([sys.executable, "-c", "pass"], 7)
+            said[host] = (code, stderr.getvalue())
+
+        self.assertEqual(said["budget"], (75, "build-slot: no room in the memory budget of this host came free within 7s; nothing ran\n"))
+        self.assertNotIn("no build slot came free", said["budget"][1])
+        self.assertEqual(said["counted"], (75, build_slot_run.NO_SLOT_LINE.format(limit=7) + "\n"))
+
 
 if __name__ == "__main__":
     unittest.main()
