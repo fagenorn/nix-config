@@ -1,10 +1,12 @@
 """`sprint ask` (`look_card`) checks a look card against the shoot that took its pictures (issue 2707).
 
-A shoot is the `look/<head>/` folder of an engine run the ledger records for the card's issue; a folder shaped like one
-anywhere else, or one the engine's run never took, is no shoot.
+A shoot is the pictures of a `stop_reached` event the engine's run records for the card's issue, in its
+`look/<head>/` folder; a folder shaped like one anywhere else, files now in a run directory the run never recorded, or
+a recorded pair whose before file has since gone, is no after-only shoot.
 
 Run: just agent-workflow-tests
 """
+import json
 import tempfile
 import unittest
 from pathlib import Path
@@ -33,15 +35,24 @@ class LookCardAgainstShootTest(unittest.TestCase):
         """`card` read against the one run directory this case names for issue 7 (and none for another issue)."""
         return look_card.checked_against_shoot(card, lambda issue: [self.run_dir] if issue == 7 else [])
 
+    def record(self, stop, run_dir=None, head=HEAD):
+        """The `stop_reached` event the engine appends to a run's ledger for `stop`'s pictures."""
+        event = {"event": "stop_reached", "at": "2026-12-12T09:00:00Z", "step": "looking", "stop": "awaiting-look",
+                 "need": "owner-look", "look": {"head": head, "pictures": stop}}
+        with ((run_dir or self.run_dir) / "events.jsonl").open("a", encoding="utf-8") as events:
+            events.write(json.dumps(event) + "\n")
+
     def shoot(self, **names):
-        """A shoot's folder holding `names` (run -> file names), and the stop's pictures `look_shoot.listed` names."""
+        """A shoot's folder holding `names` (run -> file names); the stop's pictures `look_shoot.listed` names, recorded."""
         for run in ("before", "after"):  # a shoot always leaves both folders, `before/` empty for a new state
             (self.final / run).mkdir(parents=True, exist_ok=True)
         for run, found in names.items():
             for name in found:
                 (self.final / run / name).parent.mkdir(parents=True, exist_ok=True)
                 (self.final / run / name).write_bytes(b"png")
-        return look_shoot.listed(self.final, {"before": [], "after": [], **names})
+        stop = look_shoot.listed(self.final, {"before": [], "after": [], **names})
+        self.record(stop)
+        return stop
 
     def card(self, *members):
         question = {"question": "Does the page look right?", "blocks": "the settings slice", "options": OPTIONS,
@@ -116,6 +127,38 @@ class LookCardAgainstShootTest(unittest.TestCase):
                 self.checked(card)
             self.assertIn("only a shoot's after file", str(caught.exception))
 
+    def test_an_after_only_card_for_files_no_recorded_stop_lists_is_refused(self):
+        """Files in a run directory the engine never recorded as a stop's pictures are no shoot's."""
+        (self.final / "before").mkdir(parents=True)
+        (self.final / "after").mkdir()
+        (self.final / "after" / "settings-1280.png").write_bytes(b"png")
+        with self.assertRaises(look_card.Refused) as caught:
+            self.checked(self.card((str(self.final / "after" / "settings-1280.png"), "after")))
+        self.assertIn("only a shoot's after file", str(caught.exception))
+
+    def test_a_recorded_pair_whose_before_file_has_gone_is_not_an_after_only_shoot(self):
+        stop = self.shoot(before=["settings-1280.png"], after=["settings-1280.png"])
+        after = next(item["path"] for item in stop if item["kind"] == "after")
+        Path(next(item["path"] for item in stop if item["kind"] == "before")).unlink()
+        with self.assertRaises(look_card.Refused) as caught:
+            self.checked(self.card((after, "after")))
+        self.assertIn("leaves out the before picture the shoot made (settings-1280.png)", str(caught.exception))
+
+    def test_an_after_only_card_is_refused_when_the_runs_shared_no_name_and_the_before_run_took_pictures(self):
+        """No shared name lists the before run's picture as kind `picture`, but the before run did take it."""
+        stop = self.shoot(before=["settings-1280.png"], after=["settings-1440.png"])
+        after = next(item["path"] for item in stop if item["kind"] == "after")
+        with self.assertRaises(look_card.Refused) as caught:
+            self.checked(self.card((after, "after")))
+        self.assertIn("leaves out the before picture the shoot made (settings-1280.png)", str(caught.exception))
+
+    def test_a_card_that_marks_an_unpaired_detail_for_the_after_picture_is_refused(self):
+        stop = self.shoot(after=["settings-1280.png", "settings-390.png"])
+        after, detail = (item["path"] for item in stop if item["kind"] in ("after", "picture"))
+        with self.assertRaises(look_card.Refused) as caught:
+            self.checked(self.card((detail, "after"), (after, None)))
+        self.assertIn("only a shoot's after file", str(caught.exception))
+
     def test_a_shoot_that_listed_no_picture_gives_no_after_only_card(self):
         (self.final / "before").mkdir(parents=True)
         (self.final / "after").mkdir()
@@ -133,6 +176,7 @@ class LookCardAgainstShootTest(unittest.TestCase):
         (run / "look" / HEAD / "after").mkdir()
         (run / "look" / HEAD / "after" / "settings-1280.png").write_bytes(b"png")
         stop = look_shoot.shot_pictures(str(run), HEAD)
+        self.record(stop, run)
         with mock.patch.object(engine_ledger, "runs_root", return_value=home / ".agents" / "state" / "engine" / "runs"):
             checked = look_card.checked_against_shoot(self.card((stop[0]["path"], "after")))
         self.assertEqual(checked["questions"][0]["pictures"][0]["line"], NEW_STATE)

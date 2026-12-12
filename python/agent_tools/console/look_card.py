@@ -1,17 +1,20 @@
-"""`sprint ask` reads a look card against the shoot that took its files (issue 2707).
+"""`sprint ask` reads a look card against the shoot the engine recorded for it (issue 2707).
 
-A shoot keeps `<run-dir>/look/<head>/{before,after}/<name>.png` and `look_shoot.shot_pictures` names its pair. A look card
-whose pictures carry an `after` mark and no `before` mark is an after-only card; only a shoot can give one, and a folder
-shaped like a shoot's is not a shoot:
+A shoot keeps `<run-dir>/look/<head>/{before,after}/<name>.png` and the engine records its pictures on the run's
+`stop_reached` event as `look.pictures`. A look card whose pictures carry an `after` mark and no `before` mark is an
+after-only card; only a shoot can give one, and neither a folder shaped like a shoot's nor the files now in a run
+directory is a shoot: the recorded stop is.
 
-- the card's `look` names an `issue` and a 40-hex `head`, and the shoot is the one `<run-dir>/look/<head>/` of a root run
-  directory the engine's ledger records for that issue (`engine_run_dirs`). The card cannot name its run (it carries the
-  issue, not the run id), so the console confines the check as far as it knows: to the runs recorded for the card's issue;
-  an issue whose runs belong to several projects names no run, so a card for it is refused;
-- that shoot's listing (`look_shoot.shot_pictures`) is not empty, and every `file` the card carries is one of its `after`
-  or `picture` paths; the `after` picture is under that folder's `after/`, never a picture id or a file taken elsewhere;
-- the listing has no `before` item, else the card is refused naming the before picture it leaves out (a shoot's pair is
-  the first name both runs wrote, whichever `after` file the card marks);
+- the card's `look` names an `issue` and a 40-hex `head`, and the shoot is the last `stop_reached` event with a
+  `look.pictures` for that head, whose pictures all lie under `<run-dir>/look/<head>/`, in a root run directory the engine's
+  ledger records for that issue (`engine_run_dirs`). The card cannot name its run (it carries the issue, not the run id),
+  so the console confines the check as far as it knows: to the runs recorded for the card's issue; an issue whose runs
+  belong to several projects names no run, so a card for it is refused;
+- the marked `after` file is the stop's `after` item, and every other `file` of the card is one of its `picture` items;
+  never a picture id or a file taken elsewhere, and never an unpaired detail standing for the `after` picture;
+- the stop holds no picture of the before run (a `before` item, or a `picture` under `before/` when the runs shared no
+  file name), else the card is refused naming it: it leaves out a before the shoot made, and the new-state line would
+  be false;
 - only then does the shoot, not the manager, give that picture `NEW_STATE_LINE` as its line.
 
 A card with a `before` mark, or with no `after` mark, is as given (the console judges it).
@@ -40,9 +43,26 @@ def engine_run_dirs(issue: int) -> list[Path]:
         return []
 
 
+def recorded_pictures(run_dir: Path, head: str) -> list[dict]:
+    """The pictures of the last `stop_reached` of `run_dir` that carries a look of `head` whose pictures all lie under
+    `<run-dir>/look/<head>/`; none when the run records no such stop or its ledger cannot be read."""
+    final = os.path.realpath(run_dir / "look" / head)
+    try:
+        events = engine_ledger.replay(run_dir / "events.jsonl")
+    except (engine_ledger.LedgerError, OSError):
+        return []
+    found: list[dict] = []
+    for event in events:
+        look = event.get("look") if event["event"] == "stop_reached" else None
+        if (isinstance(look, dict) and look.get("head") == head and "pictures" in look
+                and all(os.path.realpath(item["path"]).startswith(final + os.sep) for item in look["pictures"])):
+            found = look["pictures"]
+    return found
+
+
 def shoot_listing(question: dict, after: dict, run_dirs: Callable[[int], list[Path]]) -> list[dict] | None:
-    """The pictures one recorded shoot lists for the card's `look`, or None when `after` is no file of a shoot's
-    `after/` folder in it or another `file` of the card is none of the shoot's `after` or `picture` paths."""
+    """The pictures one recorded shoot lists for the card's `look`, or None when `after` or another `file` of the card
+    is none of that stop's `after` or `picture` paths."""
     look = question.get("look")
     issue, head = (look.get("issue"), look.get("head")) if isinstance(look, dict) else (None, None)
     if (not isinstance(after.get("file"), str) or not isinstance(issue, int) or isinstance(issue, bool)
@@ -50,11 +70,10 @@ def shoot_listing(question: dict, after: dict, run_dirs: Callable[[int], list[Pa
         return None
     files = [os.path.realpath(m["file"]) for m in question["pictures"]
              if isinstance(m, dict) and isinstance(m.get("file"), str)]
-    chosen = os.path.realpath(after["file"])
     for run_dir in run_dirs(issue):
-        listing = look_shoot.shot_pictures(str(run_dir), head)
+        listing = recorded_pictures(run_dir, head)
         held = {os.path.realpath(item["path"]) for item in listing if item["kind"] in ("after", "picture")}
-        if chosen in held and Path(chosen).parent.name == "after" and all(path in held for path in files):
+        if os.path.realpath(after["file"]) in held and all(path in held for path in files):
             return listing
     return None
 
@@ -67,15 +86,16 @@ def checked_question(n: int, question: dict, run_dirs: Callable[[int], list[Path
     if after is None or any(m.get("pair") == "before" for m in pictures):
         return question
     shot = shoot_listing(question, after, run_dirs)
-    if shot is None:
-        raise Refused(f"{REFUSED} question {n} is a look card with an after picture and no before: only a shoot's "
-                      "after file (look/<head>/after/ of the engine run recorded for the card's look issue, with every "
-                      "other file of the card taken by that shoot) can stand alone, so attach the before picture "
-                      "marked \"pair\": \"before\"")
-    before = next((Path(item["path"]).name for item in shot if item["kind"] == "before"), None)
+    before = next((Path(item["path"]).name for item in shot or [] if Path(item["path"]).parent.name == "before"), None)
     if before is not None:
         raise Refused(f"{REFUSED} question {n} leaves out the before picture the shoot made ({before}): "
                       "attach it marked \"pair\": \"before\"")
+    if shot is None or {os.path.realpath(item["path"]) for item in shot if item["kind"] == "after"} != {
+            os.path.realpath(after["file"])}:
+        raise Refused(f"{REFUSED} question {n} is a look card with an after picture and no before: only a shoot's "
+                      "after file (the `after` picture of the stop the engine run recorded for the card's look issue, "
+                      "with every other file of the card a picture of that stop) can stand alone, so attach the "
+                      "before picture marked \"pair\": \"before\"")
     return {**question, "pictures": [{**m, "line": NEW_STATE_LINE} if m is after else m for m in listed]}
 
 
