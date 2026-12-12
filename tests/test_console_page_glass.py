@@ -70,5 +70,93 @@ class GlassStyleTest(unittest.TestCase):
         self.assertTrue(fields and all(declared(b, "display") == ["none"] for b in fields), "colour field layer stays shown")
 
 
+# --- contrast (#2627, the project lead's 4.5:1 condition) -------------------------------------------------------
+
+MIN_RATIO = 4.5
+STATE_COLOURS = ("--peach", "--green", "--red", "--yellow", "--ov2")  # waiting on you, moving, problems, waiting on the lead, paused
+TEXT_COLOURS = ("--text", "--sub1", "--sub0", "--ov2")
+Colour = tuple[float, float, float, float]
+
+
+def parse_colour(value: str, tokens: dict[str, str]) -> Colour:
+    value = value.strip()
+    if match := re.fullmatch(r"var\(\s*(--[\w-]+)\s*\)", value):
+        return parse_colour(tokens[match.group(1)], tokens)
+    if match := re.fullmatch(r"#([0-9a-fA-F]{6})", value):
+        return (*(int(match.group(1)[i:i + 2], 16) for i in (0, 2, 4)), 1.0)
+    if match := re.fullmatch(r"rgba?\(\s*([\d.]+)\s*,\s*([\d.]+)\s*,\s*([\d.]+)\s*(?:,\s*([\d.]+)\s*)?\)", value):
+        return (float(match.group(1)), float(match.group(2)), float(match.group(3)), float(match.group(4) or 1))
+    raise AssertionError(f"not a colour the contrast test reads: {value!r}")
+
+
+def over(top: Colour, below: Colour) -> Colour:
+    alpha = top[3] + below[3] * (1 - top[3])
+    return (*((top[i] * top[3] + below[i] * below[3] * (1 - top[3])) / alpha for i in range(3)), alpha)
+
+
+def luminance(colour: Colour) -> float:
+    lin = [(c / 255 / 12.92) if c / 255 <= 0.04045 else ((c / 255 + 0.055) / 1.055) ** 2.4 for c in colour[:3]]
+    return 0.2126 * lin[0] + 0.7152 * lin[1] + 0.0722 * lin[2]
+
+
+def ratio(a: Colour, b: Colour) -> float:
+    hi, lo = sorted((luminance(a), luminance(b)), reverse=True)
+    return (hi + 0.05) / (lo + 0.05)
+
+
+def root_tokens(blocks_: list[tuple[tuple[str, ...], str, str]], supported: bool) -> dict[str, str]:
+    """The :root custom properties; with `supported`, the @supports blur block's values on top."""
+    tokens: dict[str, str] = {}
+    for at, sel, body in blocks_:
+        if sel != ":root" or (at and not (supported and any(SUPPORTS_BLUR.match(a) for a in at))):
+            continue
+        tokens.update((name, value.strip()) for name, value in re.findall(r"(--[\w-]+)\s*:\s*([^;]+)", body))
+    return tokens
+
+
+class GlassContrastTest(unittest.TestCase):
+    def setUp(self) -> None:
+        self.blocks = blocks(style_text())
+
+    def test_every_turn_state_and_text_colour_reads_at_4_5_on_every_surface_over_the_lightest_and_darkest_background(self) -> None:
+        tokens = root_tokens(self.blocks, supported=True)
+        for name in ("--base", "--mantle", "--glass-fill", *STATE_COLOURS, *TEXT_COLOURS):
+            self.assertIn(name, tokens, f":root lacks {name}")
+        layer = "\n".join(body for at, sel, body in self.blocks if sel == "body::before")
+        stops = re.findall(r"radial-gradient\([^,()]*,\s*(var\(--field-[\w-]+\))", layer)
+        self.assertEqual(len(stops), 5, "the colour-field layer lacks its five fields")
+        base = parse_colour("var(--base)", tokens)
+        lightest = base
+        for stop in reversed(stops):  # the first gradient paints on top; every field at its peak alpha, all overlapping
+            lightest = over(parse_colour(stop, tokens), lightest)
+        points = {"darkest point (--base)": base, "lightest point (--base with every field at peak)": lightest}
+        mantle = parse_colour("var(--mantle)", tokens)
+        failures = []
+        for point, background in points.items():
+            surfaces = {
+                "glass fill": over(parse_colour("var(--glass-fill)", tokens), background),
+                "solid mantle fallback": over(mantle, background),
+                "opened report's solid panel": over(mantle, background),
+            }
+            for surface, fill in surfaces.items():
+                for name in dict.fromkeys((*STATE_COLOURS, *TEXT_COLOURS)):
+                    got = ratio(over(parse_colour(f"var({name})", tokens), fill), fill)
+                    if got < MIN_RATIO:
+                        failures.append(f"{name} on {surface} over the {point} reads {got:.2f}:1")
+        self.assertEqual(failures, [], f"under {MIN_RATIO}:1:\n" + "\n".join(failures))
+
+    def test_the_work_summary_the_digest_times_and_the_lane_axis_sit_inside_the_glass_columns(self) -> None:
+        text = PAGE.read_text(encoding="utf-8")
+        main = text[text.index("<main>"):text.index("</main>")]
+        aside = text[text.index('<aside class="side"'):text.index("</aside>")]
+        self.assertIn('id="digest"', main)  # the digest times
+        self.assertIn('id="projects"', aside)
+        # The Work summary (.turn-count) and the lane axis are drawn into #projects, in the side column.
+        draw = text[text.index('document.getElementById("projects")'):]
+        draw = draw[:draw.index("\nfunction ")]
+        self.assertIn('"turn-count"', draw)
+        self.assertIn("drawLaneTop(", draw)
+
+
 if __name__ == "__main__":
     unittest.main()

@@ -647,7 +647,7 @@ body::before { content: ""; display: none; position: fixed; inset: 0; z-index: -
     radial-gradient(55vmax 45vmax at 92% 85%, var(--field-blue), transparent 70%),
     radial-gradient(40vmax 35vmax at 50% 55%, var(--field-green), transparent 70%); }
 @supports ((backdrop-filter: blur(1px)) or (-webkit-backdrop-filter: blur(1px))) {
-  :root { --glass-fill: rgba(30, 32, 48, .7); }
+  :root { --glass-fill: rgba(30, 32, 48, .82); }
   body::before { display: block; }
   main, aside.side, .top { -webkit-backdrop-filter: var(--glass-blur); backdrop-filter: var(--glass-blur); }
 }
