@@ -7,12 +7,16 @@ trial declares: a trial adds its name there with the behaviour it switches. A va
 refused (`TrialError`), never read as every switch off, because a typo would otherwise put a run in the wrong arm.
 
 `read` answers `{switch: bool}` for every switch of `SWITCHES`; a run records that answer on its first ledger event
-(`run_started`) and in its history line (`trials`). A child run records its root run's answer. This module changes no
-delivery behaviour: nothing reads a switch to decide a step."""
+(`run_started`) and in its history line (`trials`). A child run records its root run's answer. `recorded` reads that record back from a run's store, so a
+switch decides a step from what its run was created under, never from what the host has set since: the one-builder
+switch steers the outline route's `lanes` step (`issue_setup`, `outline-lanes`)."""
 
 from __future__ import annotations
 
+from pathlib import Path
 from typing import Mapping
+
+from agent_tools.delivery import engine_ledger
 
 ENV = "ENGINE_TRIAL_SWITCH"
 SWITCHES = ("one-builder",)
@@ -28,3 +32,11 @@ def read(environ: Mapping[str, str]) -> dict[str, bool]:
     if named and named not in SWITCHES:
         raise TrialError(f"{ENV} is {named!r}: it must name one of {', '.join(SWITCHES)} or be unset")
     return {name: name == named for name in SWITCHES}
+
+
+def recorded(run_dir: Path) -> dict[str, bool]:
+    """The switches a run recorded on its first event, or every switch off for a run made before the record."""
+    events = engine_ledger.replay(Path(run_dir) / "events.jsonl")
+    if events and events[0]["event"] == "run_started":
+        return dict(events[0]["trials"])
+    return read({})

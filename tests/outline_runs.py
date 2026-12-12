@@ -33,7 +33,7 @@ class RunTree:
         test_case.addCleanup(patcher.stop)
 
     def run(self, procedure: str, steps: list[dict], *, issue: int, inputs: dict,
-            parent: str | None = None) -> Path:
+            parent: str | None = None, trials: dict | None = None) -> Path:
         self.count += 1
         procedures = self.scratch / f"procedures-{self.count}"
         procedures.mkdir()
@@ -41,7 +41,7 @@ class RunTree:
         return engine_ledger.create_run(
             project="example/project", issue=issue, procedure=procedure, procedures_dir=procedures,
             platform_revision="0" * 40, host="host-a", inputs=dict(inputs), now=NOW,
-            token=f"{self.count:04x}", root=self.root, parent=parent)
+            token=f"{self.count:04x}", root=self.root, parent=parent, trials=trials)
 
     def result(self, run_dir: Path, step: str, visit: int, result: dict) -> None:
         engine_ledger.store_result(run_dir, step=step, visit=visit, result=result, at=AT, wall_seconds=0,
