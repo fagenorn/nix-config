@@ -90,6 +90,26 @@ class EventLogTest(unittest.TestCase):
         self.assertEqual(event.payload, {"question_ids": ["q1"], "thread_id": "q1", "asked": [fact]})
         self.assertNotIn(b"FIRST-QUESTION-TEXT", self.store.read_bytes())
 
+    def test_a_deletion_record_refuses_a_fact_that_carries_text_or_names_another_question(self):
+        log = self.open()
+        log.append([self.asked("q1", "FIRST-QUESTION-TEXT"), self.asked("q3", "y")])
+        before = rows(self.store)
+        good = {"question_id": "q1", "asked_at": "2026-01-01T00:00:00+00:00"}
+        for label, facts in (
+                ("a question text", [{**good, "question": "SMUGGLED-QUESTION"}]),
+                ("an answer text", [{**good, "answer": "SMUGGLED-ANSWER"}]),
+                ("another thread's id", [{**good, "question_id": "q3"}]),
+                ("the same question twice", [good, dict(good)]),
+                ("no time", [{"question_id": "q1"}]),
+                ("a non-text asker", [{**good, "by": 7}]),
+                ("a false deep flag", [{**good, "deep": "yes"}]),
+                ("not a mapping", ["q1"])):
+            with self.subTest(label), self.assertRaises(ValueError):
+                log.delete_question_thread("o/a", "q1", ["q1"], facts)
+            self.assertEqual(rows(self.store), before)
+        log.close()
+        self.assertNotIn(b"SMUGGLED", self.store.read_bytes())
+
     def test_a_raw_connection_cannot_delete_a_question_row_no_deletion_record_names(self):
         log = self.open()
         log.append([self.asked("q1", "x"), self.asked("q3", "y")])
