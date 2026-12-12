@@ -22,6 +22,7 @@ from pathlib import Path
 from unittest import mock
 
 from agent_tools.delivery import verify_queue, verify_slot
+from agent_tools.hosts import build_slot, slot_ancestry
 from agent_tools.delivery.verify_slot import (
     DEFERRING_LINE, QUEUED_LINE, REPORT_SKIPPED_LINE, SAME_REPOSITORY_LINE, SLOT_DIR_ENV,
     WAITING_LINE)
@@ -474,6 +475,21 @@ else:
 """
 
 
+# A machine reader whose counters grow on each call, standing in for `VERIFY_SLOT_MACHINE`.
+GROWING_MACHINE = """#!{python}
+import json, sys
+path = {counter!r}
+try:
+    with open(path) as handle:
+        calls = int(handle.read() or 0)
+except FileNotFoundError:
+    calls = 0
+with open(path, "w") as handle:
+    handle.write(str(calls + 1))
+print(json.dumps({{"load_1min": 2.5, "read_bytes": 1000 + calls * 8000000, "written_bytes": 2000 + calls * 20000000}}))
+"""
+
+
 class DoingTest(SlotHarness, unittest.TestCase):
     def ended_at_its_bound(self, argv, cwd):
         report = self.marks / "doing-report.json"
@@ -490,17 +506,29 @@ class DoingTest(SlotHarness, unittest.TestCase):
         lock.write_text("")
         waits, builds = ([sys.executable, "-c", NOTING_CHILD, mode, str(lock)] for mode in ("lock", "build"))
         quick = [sys.executable, "-c", "import sys; open(sys.argv[1] + '/built', 'w').close()", str(self.marks)]
-        self.declare(verify_short_lane={
+        self.declare(build_slots=1, verify_short_lane={
             "slots": 1, "bound_seconds": 1, "commands": {"example/alpha": [waits, {"argv": builds, "prepare": quick}]}})
         alpha = self.repository("alpha", "git@github.com:example/alpha.git")
-        with open(lock) as held:
+        machine = Path(self.home) / "machine"
+        machine.write_text(GROWING_MACHINE.format(python=sys.executable, counter=str(Path(self.home) / "machine-calls")))
+        machine.chmod(0o755)
+        build_directory = Path(self.home) / "build-slots"
+        build_directory.mkdir()
+        slot = os.open(build_directory / slot_ancestry.SLOT_FILE.format(index=0), os.O_RDWR | os.O_CREAT, 0o666)
+        self.addCleanup(os.close, slot)
+        fcntl.flock(slot, fcntl.LOCK_EX)
+        build_slot._write(slot, build_slot._claim_bytes(build_slot.Claim("example/beta just build", 1, time.time())))
+        marker = build_slot._hold_activation(build_directory)
+        self.addCleanup(os.close, marker)
+        with mock.patch.dict(os.environ, {"VERIFY_SLOT_MACHINE": str(machine)}), open(lock) as held:
             fcntl.flock(held, fcntl.LOCK_EX)
             after, report = self.ended_at_its_bound(waits, alpha)
         self.assertTrue(after[0].startswith("verify-slot:"), after)
         self.assertIn("fixture-member", after[0])
         self.assertIn(str(lock), after[0])
         self.assertEqual(report["doing"], {"member": "fixture-member", "lock": str(lock), "build": None})
-        after, report = self.ended_at_its_bound(builds, alpha)
+        with mock.patch.dict(os.environ, {"VERIFY_SLOT_MACHINE": str(machine)}):
+            after, report = self.ended_at_its_bound(builds, alpha)
         self.assertIn("fixture-member", after[0])
         self.assertIn("fixture#build", after[0])
         self.assertEqual(report["doing"], {"member": "fixture-member", "lock": None, "build": "fixture#build"})
@@ -508,11 +536,12 @@ class DoingTest(SlotHarness, unittest.TestCase):
                          "the caller's stderr lacks the child's lines before the bound line")
         self.assertEqual(list(self.slots.glob("*doing*")), [])
         killed_waits, killed_builds = self.history()
-        self.assertEqual({key: value for key, value in killed_builds.get("at_bound", {}).items() if key != "seconds"},
+        doing_keys = ("member", "lock", "build", "last_output")
+        self.assertEqual({key: value for key, value in killed_builds.get("at_bound", {}).items() if key in doing_keys},
                          {"member": "fixture-member", "lock": None, "build": "fixture#build",
                           "last_output": "last words before the stall"}, "the builds line lacks its at_bound")
         self.assertEqual(killed_builds["at_bound"]["seconds"], 1)
-        self.assertEqual({key: value for key, value in killed_waits.get("at_bound", {}).items() if key != "seconds"},
+        self.assertEqual({key: value for key, value in killed_waits.get("at_bound", {}).items() if key in doing_keys},
                          {"member": "fixture-member", "lock": str(lock), "build": None, "last_output": None},
                          "the waits line lacks its at_bound")
         self.assertEqual(report["at_bound"], killed_builds["at_bound"])
@@ -523,6 +552,14 @@ class DoingTest(SlotHarness, unittest.TestCase):
         self.assertEqual(killed_builds["exit"], verify_slot.BOUND_EXIT)
         self.assertNotIn("prepare_seconds", killed_waits)
         self.assertNotIn("prepare_started", killed_waits)
+        state = killed_builds["at_bound"]
+        self.assertEqual(state.get("load_1min"), 2.5, "the builds line lacks the machine's load at the bound")
+        self.assertGreater(state.get("disk_read_bytes_per_second") or 0, 0, "the machine's read rate is missing")
+        self.assertGreater(state.get("disk_write_bytes_per_second") or 0, 0, "the machine's write rate is missing")
+        held_slots = state.get("held_slots") or []
+        self.assertIn({"slot": "build", "kind": "example/beta just build"}, held_slots, "the held build slot is missing")
+        self.assertIn("verify-short", [entry["slot"] for entry in held_slots], "the run's own verify slot is missing")
+        self.assertIs(state.get("switch_on"), True, "the switch-on marker is not seen")
 
 
 PREPARED_COMMAND = """

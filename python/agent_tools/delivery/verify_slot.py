@@ -134,6 +134,18 @@ null when it wrote none. To know it, a bounded child's stdout and stderr that ar
 stream that is a terminal is inherited as before and gives no line. The group is reaped and the relays joined (a short
 timeout) before the line is made, and a run that ends within its bound joins them too, so it loses no output. A run
 that passes has no `at_bound`.
+`at_bound` also names the machine at the bound (`agent_tools.hosts.bound_state`): `load_1min`, the 1-minute load;
+`disk_read_bytes_per_second` and `disk_write_bytes_per_second`, the disk rates over the last `DISK_WINDOW_SECONDS` of the
+run (or since the child started, for a shorter bound), each null when either of its two counter readings is missing;
+`held_slots`, `[{"slot": "verify-long" | "verify-short" | "build", "kind"}]` of every slot held then, the run's own
+included, the build slots counted by the host's declaration (none read without one), null when unreadable; and
+`switch_on`, whether a process holds the build slots' activation marker (the console's switch-on does through its
+platform rebuild; a hand `just switch` does not). The first counters reading is taken in `_wait_bounded` at the later of
+the child's start and `DISK_WINDOW_SECONDS` before the bound, so a run that ends sooner pays for none and is held in
+memory for the one run; the second, `held_slots` and `switch_on` are read right after the doing log and before the group
+is signalled, each reader with a short timeout. `VERIFY_SLOT_MACHINE`, a program that prints `{"load_1min",
+"read_bytes", "written_bytes"}`, replaces the load and disk readers, a test seam beside `VERIFY_SLOT_FOOTPRINT`. None of
+it changes the bound, the exit code or the lines printed.
 The file is removed when the run ends; a run killed by SIGKILL leaves it, and since its name carries the pid and the
 start time no later run reads it.
 
@@ -265,7 +277,7 @@ import sys
 import time
 
 from agent_tools.delivery import bound_doing, host_admission, output_tail, verify_history, verify_queue, verify_tree
-from agent_tools.hosts import build_slot
+from agent_tools.hosts import bound_state, build_slot
 from agent_tools.project_contract.derived_values import normalize_remote_url
 from agent_tools.verification import verified_tree
 
@@ -307,6 +319,7 @@ PREPARE_FAILED_LINE = "verify-slot: the prepare {argv} failed with exit {code}"
 BOUND_ENV = "VERIFY_SLOT_BOUND_SECONDS"
 BOUND_EXIT = 124
 SHORT_GRACE_SECONDS = 5.0
+DISK_WINDOW_SECONDS = 5.0  # the disk rates at the bound are those of at most this many last seconds
 
 _open_slot = verify_queue.open_shared
 _held = verify_queue.held
@@ -425,6 +438,7 @@ class _Run:
         self.doing: dict[str, str | None] | None = None  # its fold, read at the bound before the group is signalled
         self.relay: output_tail.Relay | None = None  # relays the bounded child's non-terminal output, keeping its last line
         self.at_bound: dict | None = None  # what the run knew at the bound, written to its history line
+        self.first_reading: bound_state.Reading | None = None  # the disk counters read a few seconds before the bound
 
     def handle(self, signum: int, _frame: object) -> None:
         self.received = signum
@@ -850,6 +864,10 @@ def _end_group(child: subprocess.Popen, bound: int, run: _Run) -> int:
     """End a short child's whole group past its bound; the doing log is read and the group told before the report."""
     run.bound_ended = bound
     run.doing = bound_doing.doing(run.doing_path) if run.doing_path else {"member": None, "lock": None, "build": None}
+    reading = bound_state.counters()  # the machine at the bound, read before the group is told
+    read_rate, write_rate = bound_state.rates(run.first_reading, reading)
+    held = bound_state.held_slots(slot_dir(), build_slot.slot_dir(), _build_count())
+    switch = bound_state.switch_on(build_slot.slot_dir())
     _kill_group(child.pid, signal.SIGTERM)
     try:
         _say(SHORT_BOUND_LINE.format(bound=bound))
@@ -860,18 +878,32 @@ def _end_group(child: subprocess.Popen, bound: int, run: _Run) -> int:
     if run.relay is not None:
         run.relay.join()
     run.at_bound = {"seconds": bound, **run.doing,
-                    "last_output": run.relay.last_output() if run.relay is not None else None}
+                    "last_output": run.relay.last_output() if run.relay is not None else None,
+                    "load_1min": reading.load_1min, "disk_read_bytes_per_second": read_rate,
+                    "disk_write_bytes_per_second": write_rate, "held_slots": held, "switch_on": switch}
     return BOUND_EXIT
+
+
+def _build_count() -> int | None:
+    """The host's declared build slot count, `None` without a declaration or when it cannot be read."""
+    try:
+        return build_slot.declared()
+    except Exception:  # a value that cannot be read costs the line that value and nothing else
+        return None
 
 
 def _wait_bounded(child: subprocess.Popen, bound: int, run: _Run) -> int:
     """The child's code, or `BOUND_EXIT` once it ran `bound` seconds and its group was ended."""
     end = time.monotonic() + bound
+    first = max(time.monotonic(), end - DISK_WINDOW_SECONDS)  # the disk counters are read here, so a short run pays nothing
     while (remaining := end - time.monotonic()) > 0:
         try:
+            if run.first_reading is None:
+                return child.wait(timeout=max(0.0, min(remaining, first - time.monotonic())))
             return child.wait(timeout=remaining)
         except subprocess.TimeoutExpired:
-            pass
+            if run.first_reading is None and time.monotonic() >= first:
+                run.first_reading = bound_state.counters()
     return _end_group(child, bound, run)
 
 

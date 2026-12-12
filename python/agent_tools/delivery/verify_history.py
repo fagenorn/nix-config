@@ -60,7 +60,11 @@ The line has one more key when, and only when, the run was a short command ended
 an object with `seconds` (the bound), `member`, `lock` and `build` (the doing log's fold, each a string or null, as
 `agent_tools.delivery.bound_doing.doing`) and `last_output`, the last non-empty line the command wrote to stdout or
 stderr, cut to 200 characters, or null when it wrote none or its output went to a terminal
-(`agent_tools.delivery.output_tail`). A run that passed, and a line of an older generation, has no `at_bound`.
+(`agent_tools.delivery.output_tail`). It holds the machine at the bound too (`agent_tools.hosts.bound_state`): `load_1min`,
+the 1-minute load; `disk_read_bytes_per_second` and `disk_write_bytes_per_second`, the disk rates over the last seconds of
+the run; `held_slots`, a list of `{"slot": "verify-long" | "verify-short" | "build", "kind"}` for the slots held then (the
+run's own included); and `switch_on`, whether the build slots' activation marker was held. Each is null when it could not
+be read (the test seam is `VERIFY_SLOT_MACHINE`). A run that passed, and a line of an older generation, has no `at_bound`.
 
 The file is created with mode 0666, so every account of the host appends to it; it is opened
 without following a symlink or blocking, and a path that is not a regular file with a single link
