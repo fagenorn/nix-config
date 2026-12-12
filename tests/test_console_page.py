@@ -1840,7 +1840,7 @@ class PageChatChromiumTest(unittest.TestCase):
                         page.locator("button.ask-open").nth(3).click()
                         self.assertEqual(page.inner_text("#chat .chat-for"), "Asking about owner/p03")
                         page.close()
-                for width in (520, 640):
+                for width in (520, 560):
                     with self.subTest(width=width, header="wrapped"):
                         page = self.open_page(browser, width, 900)
                         longer = [ask(id=f"q{n}", question=f"question {n}?", state="answered", state_text="Answered", answered_at=utc(30000), answer="An answer long enough to fill a line of the box. " * 4) for n in range(20)]
