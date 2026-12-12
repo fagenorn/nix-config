@@ -102,6 +102,7 @@ def fake_browser(present):
             self.fresh_mutation = False
             self.chat_open = False
             self.chat_thread = False
+            self.chat_sources = False
             page = self
 
             class Session:
@@ -138,6 +139,7 @@ def fake_browser(present):
             elif selector == shots.CHAT_OVERLAY:
                 self.chat_open = False
                 self.chat_thread = False
+                self.chat_sources = False
             elif selector == shots.CHAT_ANSWERED_THREAD:
                 self.chat_thread = True
 
@@ -175,8 +177,11 @@ def fake_browser(present):
                 return found
             if expression == shots.ASK_FIELD_SHOWN:
                 return self.chat_open
-            if expression == shots.CHAT_ANSWER_SHOWN:
-                return shots.ASK_READ_LINE if self.chat_open and self.chat_thread else None  # the answered thread is drawn in the open box only
+            if expression == shots.CHAT_SOURCES_OPEN:
+                self.chat_sources = self.chat_open and self.chat_thread
+                return None
+            if expression == shots.CHAT_ANSWER_SHOWN:  # the answered thread is drawn in the open box only, its Read line inside the sources disclosure that opens closed
+                return shots.ASK_READ_LINE if self.chat_open and self.chat_thread and self.chat_sources else None
             if expression == shots.ASK_READING:
                 self.reads += 1
                 return list(shots.HEAD_ASK if shots.READING_PANEL in present else shots.OPEN_ASK)

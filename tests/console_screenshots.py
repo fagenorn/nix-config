@@ -3409,6 +3409,8 @@ TELL_READING = """(() => {
 
 CHAT_ANSWERED_THREAD = f'#chat button.chat-thread:has(.chat-thread-first:text-is({json.dumps(ASK_ANSWERED_QUESTION)}))'
 CHAT_ANSWER = "#chat li.ask p.ask-read"
+# The Read line sits in the answer's sources disclosure, which opens closed: the driver opens each in the box before it waits for the line.
+CHAT_SOURCES_OPEN = "document.querySelectorAll('#chat details.ask-sources').forEach((fold) => { fold.open = true; })"
 # The answer the open box draws, read only when it is on screen inside the box: one hidden behind the overlay or scrolled out of it reads null.
 CHAT_ANSWER_SHOWN = f"""(() => {{
   const node = document.querySelector({json.dumps(CHAT_ANSWER)});
@@ -3694,6 +3696,7 @@ def _shoot(browser, url: str, state: str, width: int, out: Path, *, question: st
                 page.click("#chat-ask")
                 page.wait_for_selector(ASK_FIELD)
                 page.click(CHAT_ANSWERED_THREAD)
+                page.evaluate(CHAT_SOURCES_OPEN)
                 page.wait_for_selector(CHAT_ANSWER)
                 ask = (page.evaluate(ASK_FIELD_SHOWN), ask[1], page.evaluate(CHAT_ANSWER_SHOWN))
         goal = None
