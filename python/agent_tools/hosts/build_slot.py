@@ -65,7 +65,8 @@ as never fitting only on a reading taken after the last holder ended (`last_ende
 ordinary session is not started alone on a reading older than the memory its predecessors freed. A nested start (`inherited`) never waits: one of a kind charged more than its holder's
 claim raises that claim in the slot file for its block and puts it back. When the history or the floor record cannot be read
 the admission is `build_budget.FALLBACK_COUNT` holders at a time (those of every file of the pool counted, a new one taking
-one of the first four files) under today's first-waiter rule; so it is when the declaration cannot be read as a start begins.
+one of the first four files) under today's first-waiter rule; so it is when the declaration cannot be read as a start begins. The
+count `Admission` names the input that failed (`unread`), and `_blocker` says that input cannot be read, not always the history or the floor record.
 A holder whose runner samples its process tree (`build-slot run`, `verify-slot run`, through `verify_tree.TreePeak`) rewrites the
 claim it took with `used`/`used_at` at each reading (`publish_use`: one try under `queue.lock`, skipped when that lock is busy);
 a use older than 60 s, or stamped ahead of now, is stale, and it is gone when the next taker writes its claim. The never-fits judgement
@@ -371,7 +372,7 @@ def _blocker(admission: build_budget.Admission, held: Sequence[int], mine: int, 
     if alone_held:
         return BUDGET_ALONE_HELD_TEXT
     if admission.budget is None or admission.floor is None:
-        return f"{build_budget.FALLBACK_COUNT} jobs at a time while the history or the floor record cannot be read"
+        return f"{build_budget.FALLBACK_COUNT} jobs at a time while the {admission.unread or 'history or the floor record'} cannot be read"
     if alone_ahead is not None:
         return BUDGET_ALONE_AHEAD_TEXT.format(ahead=alone_ahead / gib)
     ever = build_budget.most_free(held, admission.floor, freeing)

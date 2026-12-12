@@ -65,7 +65,7 @@ and is never starved.
 stay as declared), else an `Admission`. When either input is absent, unreadable, malformed or stale (its `available_at` more than
 `FLOOR_STALE_SECONDS` old, or ahead of `now`, as `verify_slot.memory_wait` reads it), the `Admission` is a count: `FALLBACK_COUNT` (four)
 holders at once, never unlimited and never by memory, and never while a holder runs alone: a held alone claim admits nothing on
-this count either. It writes one stderr line naming the input that failed, once per process
+this count either. The `Admission` records the failed input's name in `unread`, for the waiting words. It writes one stderr line naming the input that failed, once per process
 (`_fallback_said`, which lives as long as the process), however many decisions follow.
 """
 
@@ -274,6 +274,7 @@ class Admission:
     budget: int | None
     table: Mapping[str, int] = field(default_factory=dict)
     floor: FloorReading | None = None
+    unread: str | None = None  # on the count fallback, the name of the input that failed (`fallback`)
 
     def charge(self, kind: str) -> int:
         """The bytes `kind` is charged, `UNMEASURED_BYTES` for a kind the history does not measure, capped at the budget."""
@@ -354,7 +355,7 @@ def fallback(name: str, why: str) -> Admission:
     if not _fallback_said:
         _fallback_said = True
         print(FALLBACK_LINE.format(name=name, why=why, count="four"), file=sys.stderr)
-    return Admission(None)
+    return Admission(None, unread=name)
 
 
 def inputs(declaration: dict, directory: Path, now: float) -> Admission | None:

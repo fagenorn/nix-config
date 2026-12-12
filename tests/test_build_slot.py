@@ -724,6 +724,9 @@ class BuildSlotTest(unittest.TestCase):
         self.assertEqual(sorted(path.name for path in directory.glob("slot-*.lock")), [f"slot-{index}.lock" for index in range(4)])
         self.assertIn("build-budget: the host declaration is unreadable", stderr.getvalue())
         self.assertIn("admitting four at a time", stderr.getvalue())
+        self.assertTrue(said[0].endswith("4 jobs at a time while the host declaration cannot be read"), said[0])  # names the input that failed
+        self.assertNotIn("history", said[0])
+        self.assertNotIn("floor record", said[0])
 
     def test_a_lock_file_with_no_claim_counts_8_gib_and_a_holder_that_is_killed_counts_nothing(self) -> None:
         gib = 1 << 30
