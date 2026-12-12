@@ -1990,6 +1990,14 @@ class PageChatChromiumTest(unittest.TestCase):
                 self.assertLessEqual(over["top"], 0)
                 self.assertGreaterEqual(over["right"], 390)
                 self.assertGreaterEqual(over["bottom"], 844)
+                # The full-page overlay is solid mantle, not the glass fill the desk-width box takes (#2627).
+                self.assertEqual(page.evaluate("() => getComputedStyle(document.getElementById('chat')).backgroundColor"),
+                                 "rgb(30, 32, 48)")
+                # Widened to the desk, the same open box turns to the thick glass fill: a translucent one, so the phone's solid mantle is no accident of the base (#2627).
+                page.set_viewport_size({"width": 1440, "height": 900})
+                self.assertEqual(page.evaluate("() => getComputedStyle(document.getElementById('chat')).backgroundColor"),
+                                 "rgba(30, 32, 48, 0.94)")
+                page.set_viewport_size({"width": 390, "height": 844})
                 page.click("button.chat-close")
                 self.assertFalse(page.is_visible("#chat"))
                 self.assertEqual(page.evaluate("() => window.scrollY"), before)
