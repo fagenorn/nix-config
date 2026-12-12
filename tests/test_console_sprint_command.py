@@ -1347,6 +1347,8 @@ class OldConsoleInboxTest(unittest.TestCase):
                 requests.append((self.path, json.loads(body)))
                 if self.path == service.NOTICES_PATH:
                     status, answer = 200, b'{"notices":[],"overlaps":[]}'
+                elif self.path == service.PROBLEMS_PATH:
+                    status, answer = 200, b'{"problems":[]}'
                 elif self.path == service.INBOX_PATH and "confirms" in json.loads(body):
                     status, answer = 400, b"bad inbox"
                 else:
@@ -1375,8 +1377,8 @@ class OldConsoleInboxTest(unittest.TestCase):
         self.assertEqual(len(sprint.OLD_CONSOLE_TEXT.splitlines()), 1)
         for words in ("nothing was read", "run `sprint inbox` again after the console restarts"):
             self.assertIn(words, err.getvalue())
-        self.assertEqual([path for path, _ in requests], [service.NOTICES_PATH, service.INBOX_PATH])
-        self.assertEqual(requests[1][1]["confirms"], True)
+        self.assertEqual([path for path, _ in requests], [service.NOTICES_PATH, service.PROBLEMS_PATH, service.INBOX_PATH])
+        self.assertEqual(requests[2][1]["confirms"], True)
 
 
 class ConsoleBeforeProblemsInboxTest(unittest.TestCase):

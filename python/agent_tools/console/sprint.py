@@ -1424,7 +1424,8 @@ def read_notice_block(port: int, sprint: str, secret: str) -> str:
         raise Refused(f"sprint: refused 200: unreadable answer: {error}") from error
 
 
-OLD_CONSOLE_NO_PROBLEMS = ("sprint: refused 404:", "sprint: refused 405:")  # the console before the route: 405 is its unknown-route answer
+# The console before the route answers it 404 or 405 (its unknown-route answer).
+OLD_CONSOLE_NO_PROBLEMS = ("sprint: refused 404:", "sprint: refused 405:")
 
 
 def read_problem_block(port: int, sprint: str, secret: str) -> str:
