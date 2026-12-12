@@ -119,16 +119,17 @@ def pass_parts_line(hour: int, draw_parts: Mapping[str, float], draw: float, pla
     outside <parts> meter <s> timings <n>`, `hour` as there.
 
     Each group is the seconds of its named parts, `<name>=<s>` largest first and ties by name, then `rest=<s>`: the group's figure
-    (`draw`, `plan` and `outside`, the processor seconds the first line carries or derives) less its parts. A group with no parts is `-`.
+    (`draw`, `plan` and `outside`, the processor seconds the first line carries or derives) less its parts. A group with no parts and a figure that rounds to zero is `-`; one with no parts and seconds left is its `rest` alone.
     Two decimals each; the rest is taken from the unrounded parts. `meter` is the processor seconds the measuring itself cost
     (`cpu_parts.Meter.take`) and `timings` the parts and laps it timed, so the cost per pass is `meter` over the passes."""
     stamp = datetime.fromtimestamp(hour * 3600, timezone.utc).strftime("%Y-%m-%dT%H")
 
     def group(parts: Mapping[str, float], figure: float) -> str:
-        if not parts:
+        rest = figure - sum(parts.values())
+        if not parts and abs(rest) < 0.005:
             return "-"
         named = [f"{name}={seconds:.2f}" for name, seconds in sorted(parts.items(), key=lambda item: (-item[1], item[0]))]
-        return ",".join([*named, f"rest={figure - sum(parts.values()):.2f}"])
+        return ",".join([*named, f"rest={rest:.2f}"])
 
     return (f"console: passes_cpu {stamp} draw {group(draw_parts, draw)} plan {group(plan_parts, plan)}"
             f" outside {group(outside_parts, outside)} meter {meter:.2f} timings {timings}")

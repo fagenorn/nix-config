@@ -100,7 +100,7 @@ counted in no part of the thread that ran it. `draw` names the parts of drawing,
 `mark_steer` and `picture_ids`; its `rest` is the first line's `draw` less them. `plan` names the steps of planning, each timed by `_planned`:
 `signature` (`_input_signature`), `compare` (`_same_signature`, `_check_signature`, `_same_member` and the digest compare), `plan` (each `_plan`,
 its pickled key included, the one `_check_signature` makes too) and `copy` (`_pin_signature`, `_repin_quiet` and the deep copy snapshot); its
-`rest` is the first line's `plan` less them, and a derive run under the lock is in neither. A group with no parts reads `-`. `meter` is the processor
+`rest` is the first line's `plan` less them, and a derive run under the lock is in neither. A group with no parts reads `-`, or its `rest` alone when its figure is not zero. `meter` is the processor
 seconds the measuring itself cost and `timings` the parts and laps it timed, so the cost per pass is `meter` over `skipped` plus `run`.
 `outside` names what the threads spend outside the passes, each charging itself on its own `thread_cpu_clock` (a thread cannot read another's
 processor clock on darwin): `_poll_round` (the body of `_poll_loop`) runs each step of `POLLS` as a part named by its label (`session_poll`,
@@ -6411,7 +6411,7 @@ class ConsoleService(ActionPermit):
         A second line follows it from the same values (#2723), `console: passes_cpu <hour> draw <part>=<s>,...,rest=<s> plan <step>=<s>,...,rest=<s> outside <part>=<s>,...,rest=<s>
         meter <s> timings <n>`: `cpu_meter.take()` is called once, in the same block, so its parts cover the hour the counts do. `outside` is the process seconds less
         `inside`, split by the parts the threads charge themselves (`_outside`: the poll round's steps, the loops, the doors, `peer`). Each group lists its
-        parts largest first and ties by name, then its `rest`, the first line's figure less the parts, and reads `-` with none; `meter` and
+        parts largest first and ties by name, then its `rest`, the first line's figure less the parts, and reads `-` with none and a zero figure (its `rest` alone with seconds left); `meter` and
         `timings` are the measuring's own cost and count (`request_timing.pass_parts_line`).
         """
         hour = int(self._real_clock() // 3600)
