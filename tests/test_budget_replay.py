@@ -64,11 +64,11 @@ def fixture() -> list[dict]:
 
 
 class BudgetReplayTest(unittest.TestCase):
-    def replay(self, *arguments: str) -> tuple[int, str, str]:
+    def replay(self, *arguments: str, records: list[dict] | None = None) -> tuple[int, str, str]:
         out, err = io.StringIO(), io.StringIO()
         with tempfile.TemporaryDirectory() as scratch, contextlib.redirect_stdout(out), contextlib.redirect_stderr(err):
             path = Path(scratch) / verify_history.HISTORY_FILE
-            for record in fixture():
+            for record in fixture() if records is None else records:
                 verify_history.append(path, record)
             code = budget_replay.main([str(path), "--day", "2026-12-10", *arguments])
         return code, out.getvalue(), err.getvalue()
@@ -103,6 +103,14 @@ class BudgetReplayTest(unittest.TestCase):
         # beside it (3 GiB more): 25 - 20 - 3
         self.assertIn("lowest free memory: 2.0 GiB (floor 10.0 GiB)", out.splitlines())
         self.assertIn("lowest free memory reached at 2026-12-10T10:05:00Z", out.splitlines())
+
+    def test_a_suite_check_kind_with_no_earlier_sample_is_replayed_at_its_20_gib_charge_not_8(self) -> None:
+        # two overlapping long-lane lines of the kind `lite-checks`, nothing measured: at 8 GiB each both fit the 30 GiB budget at
+        # once (no wait); at the 20 GiB the live admission charges, the second waits for the first to end (900 - 30 = 870 s)
+        checks = [{**line("test", at(10, 0, offset), 900.0), "kind": "lite-checks"} for offset in (0, 30)]
+        code, out, err = self.replay("--headroom-gib", "43", "--floor-gib", "10", records=checks)
+        self.assertEqual((code, err), (0, ""), out)
+        self.assertIn("requests: 2 (waits over 600 s: 1, longest wait: 870.0 s)", out.splitlines())
 
 
 if __name__ == "__main__":
