@@ -282,6 +282,35 @@ class LookShootTest(unittest.TestCase):
         head, result = self.failure("pass\n")
         self.assertEqual(result, {"verdict": "failed", "look": {"head": head, "reason": "the before run wrote no PNG"}})
 
+    def test_a_new_state_is_never_paired_with_another_states_before_picture(self):
+        """Issue 2707: the pair is the first file name both runs wrote; a state only the head wrote stays unpaired."""
+        stub = PNG_SOURCE + (
+            "from pathlib import Path\n"
+            "out = Path('shots')\n"
+            "out.mkdir(exist_ok=True)\n"
+            "names = ['settings-390.png']\n"
+            "if Path('new-state.txt').exists():\n"
+            "    names.append('dashboard-390.png')\n"
+            "for name in names:\n"
+            "    (out / name).write_bytes(png(name.encode()))\n"
+        )
+        with tempfile.TemporaryDirectory() as tmp:
+            root, _tip = self.repository(tmp, {"stub.py": stub})
+            git(root, "checkout", "-q", "-b", "issue")
+            (root / "new-state.txt").write_text("x", encoding="utf-8")
+            git(root, "add", "new-state.txt")
+            git(root, "commit", "-q", "-m", "head")
+            head = git(root, "rev-parse", "HEAD")
+            run_dir = Path(tmp).resolve() / "run"
+            resolved = snapshot(root, {"command": "shoot", "output": "shots"})
+            result = self.shoot(root, run_dir, "main", head, resolved)
+            shot = run_dir / "look" / head
+            expected = [{"kind": "before", "path": str(shot / "before" / "settings-390.png")},
+                        {"kind": "after", "path": str(shot / "after" / "settings-390.png")},
+                        {"kind": "picture", "path": str(shot / "after" / "dashboard-390.png")}]
+            self.assertEqual(result["look"]["pictures"], expected)
+            self.assertEqual(look_shoot.shot_pictures(str(run_dir), head), expected)
+
 
 if __name__ == "__main__":
     unittest.main()

@@ -27,11 +27,12 @@ prints one JSON object on one stdout line with a `verdict`. Exit 0 for `shot`, `
    entry declares (and `PATH`, `HOME`, `LANG`, `TMPDIR`) passed through, and `RUN_SECONDS` as its
    bound.
    A before run that wrote no `.png` while the after run wrote some is no failure (issue 2707): the look is
-   after-only, `before/` is an empty folder, its first after picture is kind `after`, every other kind `picture`,
-   and there is no `before` item.
+   after-only, `before/` is an empty folder, and there is no `before` item.
 4. A run's pictures are the regular `*.png` files the run left in `output`, sorted by name. The
-   first of the before run is kind `before`, the first of the after run kind `after`, and every
-   other file kind `picture` (the before run's, then the after run's). They are copied, before the
+   pair is the first file name both runs wrote (a `<state>-<width>.png`, so one state at one width):
+   it is kind `before` in the before run and kind `after` in the after run, and every
+   other file kind `picture` (the before run's, then the after run's). With no name in common (issue 2707) the look is
+   after-only: the after run's first file is kind `after`, every other file kind `picture`, and there is no `before` item. They are copied, before the
    checkout is removed, into `<run-dir>/look/<head>/{before,after}/`, which replaces any earlier
    `<run-dir>/look/<head>/` whole and never merges with it.
 5. It prints `{"verdict": "shot", "look": {"head", "pictures": [{"kind", "path"}]}}`, each path
@@ -221,14 +222,19 @@ def shoot(repo_root: str, integration_branch: str, head: str, run_dir: str, stat
 
 
 def listed(final: Path, names: dict[str, list[str]]) -> list[dict]:
-    """The look's pictures by kind: the first of `before` is kind `before`, the first of `after` kind `after`, every other `picture`.
+    """The look's pictures by kind: the pair, then every other picture as kind `picture`.
 
-    `names` maps a run to its picture file names, sorted; the others are the before run's, then the after run's.
-    A look whose before run is empty is after-only: it has no `before` item.
+    `names` maps a run to its picture file names, sorted. The pair is the first name both runs wrote (a
+    recipe names a picture `<state>-<width>.png`, so it is one state at one width): that name in `before` is kind
+    `before`, in `after` kind `after`. The others are the before run's, then the after run's, each in name order.
+    With no name in common (a state new at the head, issue 2707) the look is after-only: its first `after` picture
+    is kind `after`, there is no `before` item and every before picture is a `picture`.
     """
-    runs = tuple(run for run in ("before", "after") if names[run])
-    items = [{"kind": run, "path": str(final / run / names[run][0])} for run in runs]
-    items += [{"kind": "picture", "path": str(final / run / name)} for run in runs for name in names[run][1:]]
+    shared = sorted(set(names["before"]) & set(names["after"]))
+    paired = {"before": shared[:1], "after": shared[:1]} if shared else {"before": [], "after": names["after"][:1]}
+    items = [{"kind": run, "path": str(final / run / name)} for run in ("before", "after") for name in paired[run]]
+    items += [{"kind": "picture", "path": str(final / run / name)}
+              for run in ("before", "after") for name in names[run] if name not in paired[run]]
     return items
 
 
