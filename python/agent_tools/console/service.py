@@ -5496,7 +5496,8 @@ class ConsoleService(ActionPermit):
         self._spend = spend.SpendReader(repo_of=repo_of, record=Path(store).with_name(spend.RECORD_FILE))  # opened by the first read (#2619)
         self._spend_view: dict | None = None
         self._spend_state = "reading"  # in memory only: `reading` again on every process start (#2606)
-        self._spend_read_at: float | None = None  # the clock when the read behind `_spend_view` began; None for a view set otherwise
+        self._spend_read_at: float | None = None  # the clock when the last complete read behind `_spend_view` began; None for a view set otherwise or before one
+        self._spend_partial = False  # the last read published a view lacking what it could not list or read (`spend.SpendReader.some_root_unreadable`)
         self._question_ended_at: float | None = None  # the clock when the latest question session ended, answered or not
         self._spend_lock = threading.Lock()
         self._spend_profiles: dict[str, str] = {}
@@ -7375,7 +7376,8 @@ class ConsoleService(ActionPermit):
                 self._every_question(),
                 self._spend_view, None if by is None else by.login, self._now(), self._question_zone)
             limited = limited or question_limits.unjudged_refusal(
-                self._every_question(), self._spend_view, self._now(), self._question_zone, self._born_at)
+                self._every_question(), None if self._spend_unjudgeable() else self._spend_view,
+                self._now(), self._question_zone, self._born_at)
             if limited is None and self._question_spend_unread():
                 limited = question_limits.UNREAD_TEXT  # the read just made failed or has not landed: the ceiling cannot be judged
             if limited is not None:
@@ -7513,7 +7515,7 @@ class ConsoleService(ActionPermit):
                 outcome = project_question.Outcome(
                     project_question.FAILED, reason=project_question.STOPPED_TEXT)
             self._record_project_answer(question_id, project_id, outcome)
-            if deep or self._spend_read_at is not None:
+            if deep or self._spend_read_at is not None or self._spend_partial:
                 self._spend_step(wait=False)  # the session's own spend shows now, not at the next poll; skipped while a read runs (ADR-console-128)
 
     def _scrub_session(self, session_id: str) -> None:
@@ -7557,9 +7559,18 @@ class ConsoleService(ActionPermit):
         """
         if self._question_ended_at is None:
             return False
-        if self._spend_view is None:
+        if self._spend_view is None or self._spend_unjudgeable():
             return True
         return self._spend_read_at is not None and self._question_ended_at > self._spend_read_at
+
+    def _spend_unjudgeable(self) -> bool:
+        """Under the ingest lock: whether the spend view is only a partial first read (ADR-console-135).
+
+        A read that could not list or open everything under a transcript root publishes what it found but never
+        sets `_spend_read_at`; with no complete read before it, the view holds none of the dollars of what was
+        not read, so it judges nothing: it stands for no view at all, and a question whose cost is unknown waits.
+        """
+        return self._spend_partial and self._spend_read_at is None
 
     def _guest_still_allowed(self, project_id: str, by: "guest.GuestActor") -> bool:
         """Whether, now and under the ingest lock, the guest may still ask about `project_id` (the admission's checks again)."""
@@ -13334,6 +13345,7 @@ class ConsoleService(ActionPermit):
                 project_of=lambda repo: project_for(repo, self._states),
                 profiles=self._spend_profiles, questions=self._spend_questions)
             self._spend_state = "read"
+            self._spend_partial = self._spend.some_root_unreadable
             if not self._spend.some_root_unreadable:  # a view re-drawn from stale totals, or lacking one root's sessions, does not cover the sessions that ended since
                 self._spend_read_at = began
             self._publish(cause="poll_spend")

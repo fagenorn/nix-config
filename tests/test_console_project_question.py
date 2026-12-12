@@ -4039,6 +4039,50 @@ class QuestionLimitServiceTest(QuestionCase):
         restarted.ask_project_question(WHY, "after the read?")
         self.assertEqual(len(self.asked), calls + 1)
 
+    def _partial_read(self, svc, *, partial):
+        """One poll through the service whose reader lists everything (`partial` False) or lacks one root's sessions."""
+        with mock.patch.object(svc._spend, "read"):
+            svc._spend.roots_unreadable = False
+            svc._spend.some_root_unreadable = partial
+            svc.poll_spend()
+
+    def test_after_a_restart_a_partial_first_spend_read_holds_the_next_question_until_a_complete_read_lands(self):
+        now = [T0 + 3600]
+        svc = self.start(first_read=False, **_clocks(now))
+        svc.ask_project_question(WHY, "before the restart?")
+        svc.close()
+        now[0] += 120
+        restarted = self.start(first_read=False, **_clocks(now))
+        self._partial_read(restarted, partial=True)  # one profile's projects directory could not be listed
+        self.assertIsNotNone(restarted._spend_view)
+        calls, rows = len(self.asked), self.question_rows()
+        for _ in range(2):  # the partial view holds none of the unreadable root's dollars, so it clears no hold
+            with self.assertRaises(project_question.Refused) as caught:
+                restarted.ask_project_question(WHY, "after it?")
+            self.assertEqual(str(caught.exception), question_limits.UNREAD_TEXT)
+            self.assertEqual((len(self.asked), self.question_rows()), (calls, rows))
+        self._partial_read(restarted, partial=False)
+        restarted.ask_project_question(WHY, "after the complete read?")
+        self.assertEqual(len(self.asked), calls + 1)
+
+    def test_a_question_that_ended_under_a_partial_first_spend_read_asks_a_read_and_holds_the_next_until_one_is_complete(self):
+        now, held = [T0 + 3600], []
+        svc = self.start(first_read=False, **_clocks(now), project_question_dispatch=held.append)
+        self._partial_read(svc, partial=True)
+        svc.ask_project_question(WHY, "one?")  # nothing earlier today: nothing to be over
+        now[0] += 5
+        with mock.patch.object(svc, "_spend_step") as step:
+            held.pop()()
+        step.assert_called_once_with(wait=False)  # the end asks for a read although no complete one has landed
+        with self.assertRaises(project_question.Refused) as caught:
+            svc.ask_project_question(WHY, "two?")
+        self.assertEqual(str(caught.exception), question_limits.UNREAD_TEXT)
+        now[0] += 30
+        self._partial_read(svc, partial=False)
+        svc.ask_project_question(WHY, "two?")
+        self.assertEqual(len(held), 1)
+        held.pop()()
+
     def test_a_question_that_ended_before_the_first_spend_read_landed_holds_the_next_until_one_does(self):
         now = [T0 + 3600]
         svc = self.start(first_read=False, **_clocks(now))

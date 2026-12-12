@@ -23,7 +23,8 @@ did not list, loses its cursor; but a directory whose listing fails with an `OSE
 kept and only bytes appended since are read once it lists again. `roots_unreadable` is True after a `read` whose every
 `projects` directory failed to list that way (an absent one is empty, not a failure): the empty totals then say nothing
 about spend, and a caller with no view yet must not publish them as zero. `some_root_unreadable` is True when at least one
-`projects` directory failed so: the totals may lack the sessions under it, so a caller must not take them as current. `read` never raises for a missing
+`projects` directory, or any directory listed below one, failed so, or a transcript under one could not be opened or read: the totals may
+lack the sessions under it, so a caller must not take them as current. `read` never raises for a missing
 or unreadable directory or file.
 
 A `read` takes an optional `stop` callable, checked before each transcript, journal and agent file it
@@ -415,6 +416,7 @@ class _Walk:
     def __init__(self, stop: Callable[[], bool] | None = None) -> None:
         self.listed: set[Path] = set()
         self.failed: list[Path] = []
+        self.unread = False  # a transcript or journal could not be opened or read
         self.stop = stop
         self.stopped = False
 
@@ -578,7 +580,7 @@ class SpendReader:
             walked.add(real)
             self._walk_projects(Path(real), since, walk)
         self.roots_unreadable = bool(walked) and all(Path(real) in walk.failed for real in walked)
-        self.some_root_unreadable = any(Path(real) in walk.failed for real in walked)
+        self.some_root_unreadable = bool(walk.failed) or walk.unread  # the engine's directories are listed after this line
         if walk.halted():
             self.stopped = True
             return
@@ -662,6 +664,7 @@ class SpendReader:
             return
         except OSError:
             walk.listed.add(path)
+            walk.unread = True
             return
         if not S_ISREG(moved.st_mode):
             return
@@ -680,6 +683,7 @@ class SpendReader:
             return
         self._known.add(path)
         if not isinstance(chunk, Chunk):
+            walk.unread = True
             return
         file_id = self._put_row(path)
         if source is None:

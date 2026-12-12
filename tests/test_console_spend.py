@@ -374,6 +374,30 @@ class ReaderTest(unittest.TestCase):
         self.assertIs(reader.roots_unreadable, False)
         self.assertIs(reader.some_root_unreadable, False)
 
+    def test_a_failed_listing_below_a_root_or_an_unreadable_transcript_leaves_the_read_incomplete(self):
+        self.transcript("s1", assistant("A", DAY, input=1))
+        slug = self.slug
+        failing = [True]
+
+        def scandir(directory):
+            if failing[0] and os.path.realpath(directory) == os.path.realpath(slug):
+                raise PermissionError(13, "denied")
+            return os.scandir(directory)
+
+        reader = self.reader(scandir=scandir)
+        reader.read([self.projects], SINCE)
+        self.assertEqual((reader.roots_unreadable, reader.some_root_unreadable), (False, True))  # the root lists; a directory in it does not
+        failing[0] = False
+        reader.read([self.projects], SINCE)
+        self.assertIs(reader.some_root_unreadable, False)
+        self.opener.fail = [True]
+        self.transcript("s2", assistant("B", DAY, input=2))
+        reader.read([self.projects], SINCE)
+        self.assertIs(reader.some_root_unreadable, True)  # a transcript that cannot be opened
+        self.opener.fail = None
+        reader.read([self.projects], SINCE)
+        self.assertIs(reader.some_root_unreadable, False)
+
     def test_failed_listing_keeps_cursors(self):
         path = self.transcript("s1", assistant("A", DAY, input=1), assistant("B", DAY, input=2))
         failing = [False]
