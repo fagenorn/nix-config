@@ -134,8 +134,8 @@ any word target of which is outside (`_word_targets`), a declared command includ
 that names a path outside the roots (a database of another checkout) is refused like any other; a denied command with such a target (a `git -C <other>` that
 `reads_denied` would refuse) is given `OUTSIDE_ROOT` in place of that sentence, except a lifecycle verb,
 which keeps `LIFECYCLE_DENIED`. The protected checks run first, so a transcript or another question's
-records keep `RECORDS_DENIED`. A search walk inside a root keeps the symlink rule above (protected
-roots only): a symlink the checkout itself holds is part of its declared content. Confinement is of the
+records keep `RECORDS_DENIED`. A search walk inside a root keeps the symlink rule above and also refuses a symlink whose real path is outside
+every root (`OUTSIDE_ROOT`): a link to a checkout the asker is not listed for is not part of the allowed content. Confinement is of the
 session's own tool calls; the child processes of a declared read-only command are outside it (ADR-console-058).
 
 Output. Stdout is exactly one line, `json.dumps(output(decision, reason))`, the client's PreToolUse
@@ -667,6 +667,8 @@ def _tree_reaches(root: str, c: Confinement, env_files: bool = False) -> str | N
                     return denied
                 if _secret(real, "/", c):
                     return path_denied
+                if _outside(real, "/", c):
+                    return _outside_root(c)  # a link out of every root: a search would read the unlisted checkout it names
                 walk = os.path.isdir(real)
             else:
                 real, walk = entry.path, entry.is_dir(follow_symlinks=False)

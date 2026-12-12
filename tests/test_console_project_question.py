@@ -1464,6 +1464,12 @@ class DeepHookTest(unittest.TestCase):
             with self.subTest(label):
                 self.assertEqual(self.decision(name, tool_input), expected)
 
+    def test_a_search_of_the_checkout_refuses_a_symlink_to_a_checkout_outside_the_roots(self):
+        (self.root / "elsewhere").symlink_to(self.other)
+        for name, tool_input in (("Grep", {"pattern": "x"}), ("Glob", {"pattern": "**/*.md"})):
+            with self.subTest(name=name):
+                self.assertEqual(self.decision(name, tool_input), ("deny", self.outside()))
+
     def test_a_bad_root_is_malformed(self):
         private, records = str(self.state), str(self.own)
         for root in ("rel", str(self.state / "x")):
@@ -2871,6 +2877,27 @@ class QuestionServiceTest(QuestionCase):
             self.assertNotIn(token.encode(), path.read_bytes())
             self.assertNotIn(email.encode(), path.read_bytes())
 
+    def test_a_failure_reason_holding_a_credential_or_an_email_is_withheld_before_it_is_logged_or_stored(self):
+        token = FAKE_CREDENTIALS["github"]
+        email = "someone@example.org"
+        for label, kind in (("a failed outcome", "outcome"), ("a raised error", "raises")):
+            with self.subTest(label):
+                setattr(self, "outcome" if kind == "outcome" else "raises", (
+                    project_question.Outcome("failed", reason=f"client error\nsaw {token}\nmail {email}\nend")
+                    if kind == "outcome" else RuntimeError(f"stderr {token} {email}")))
+                svc = self.start()
+                stderr = io.StringIO()
+                with contextlib.redirect_stderr(stderr):
+                    svc.ask_project_question(WHY, "why?")
+                stored = self.question_rows()[-1][2]
+                for text in (stored["reason"], svc.view_bytes.decode(), stderr.getvalue()):
+                    self.assertNotIn(token, text)
+                    self.assertNotIn(email, text)
+                self.assertTrue(stored["reason"].endswith(project_question.WITHHELD_TEXT))
+                for path in self.store.parent.glob(self.store.name + "*"):
+                    self.assertNotIn(token.encode(), path.read_bytes())
+                    self.assertNotIn(email.encode(), path.read_bytes())
+
     def test_a_credential_is_refused_before_every_other_refusal(self):
         token = FAKE_CREDENTIALS["github"]
         svc = self.start()
@@ -3847,6 +3874,28 @@ class QuestionLimitServiceTest(QuestionCase):
         now[0] = midnight.timestamp() + 60  # a new local day starts the count again
         ask("a new day?", di)
         self.assertEqual(len(self.asked), 7)
+
+    def test_a_question_that_ended_after_the_last_spend_read_is_refused_until_a_read_covers_it(self):
+        now, held = [T0 + 3600], []
+        svc = self.start(**_clocks(now), project_question_dispatch=held.append)
+        svc._spend_view = {"approximate": False, "days": [
+            {"day": "2026-01-01", "session": {}, "project": {}, "project_items": {}}]}
+        svc._spend_read_at = now[0]  # a poll's view, as the spend loop leaves it
+        with mock.patch.object(svc, "_spend_step") as step:
+            svc.ask_project_question(WHY, "one?")
+            now[0] += 5
+            held.pop()()
+        step.assert_called_once_with(wait=False)  # the end of a session asks for a read at once
+        rows, calls, queued = self.question_rows(), len(self.asked), len(held)
+        now[0] += 30  # a poll is due only a minute after the last
+        with self.assertRaises(project_question.Refused) as caught:
+            svc.ask_project_question(WHY, "two?")
+        self.assertEqual(str(caught.exception), question_limits.UNREAD_TEXT)
+        self.assertEqual((self.question_rows(), len(self.asked), len(held)), (rows, calls, queued))
+        svc._spend_read_at = now[0]  # the read the end asked for lands
+        svc.ask_project_question(WHY, "two?")
+        self.assertEqual(len(held), 1)
+        held.pop()()
 
     def test_the_next_allowed_time_is_read_in_the_question_zone_like_the_day_the_money_limit_counts(self):
         zone = timezone(timedelta(hours=5, minutes=30))

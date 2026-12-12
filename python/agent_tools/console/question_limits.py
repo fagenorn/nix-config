@@ -22,7 +22,8 @@ limit, so the view's UTC day keys never cut the day. The sums, rounded to cents,
 the owner) and over every asker, a deeper question included. It returns `OVER_PERSON_TEXT` when the asker's sum
 is at or past `BUDGET_PERSON` dollars, else `OVER_ALL_TEXT` when the all-askers sum is at or past `BUDGET_ALL`,
 else None (also None without a spend view, or for a row without a session). The refusal holds until local
-midnight. `budget_figures` is the same two sums for the owner against both limits, the spend wire's
+midnight. The service refuses with `UNREAD_TEXT` while a question session has ended since the read behind the view began
+(each end asks for a new read), so a view older than the last question's end never judges the ceiling. `budget_figures` is the same two sums for the owner against both limits, the spend wire's
 `questions_budget` member: `{"mine", "mine_limit", "all", "all_limit"}`. Nothing is stored: the figures come
 from the spend view the console already polls and the asked rows already kept.
 """
@@ -47,6 +48,7 @@ OVER_PERSON_TEXT = ("your questions cost ${spent:.2f} today, at the ${limit} a d
                     "the next is allowed after midnight, this computer's time")
 OVER_ALL_TEXT = ("all questions cost ${spent:.2f} today, at the ${limit} a day for everyone; "
                  "the next is allowed after midnight, this computer's time")
+UNREAD_TEXT = "the cost of the last question could not be counted just now; try again in a minute"
 DEEP_TEXT = "at most {limit} Dig deeper an hour; the next is allowed at {when}"
 
 

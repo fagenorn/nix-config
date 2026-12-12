@@ -5449,6 +5449,8 @@ class ConsoleService(ActionPermit):
         self._spend = spend.SpendReader(repo_of=repo_of, record=Path(store).with_name(spend.RECORD_FILE))  # opened by the first read (#2619)
         self._spend_view: dict | None = None
         self._spend_state = "reading"  # in memory only: `reading` again on every process start (#2606)
+        self._spend_read_at: float | None = None  # the clock when the read behind `_spend_view` began; None for a view set otherwise
+        self._question_ended_at: float | None = None  # the clock when the latest question session ended, answered or not
         self._spend_lock = threading.Lock()
         self._spend_profiles: dict[str, str] = {}
         self._spend_questions: dict[str, str] = {}
@@ -7269,6 +7271,8 @@ class ConsoleService(ActionPermit):
             limited = limited or question_limits.budget_refusal(
                 self._every_question(),
                 self._spend_view, None if by is None else by.login, self._now(), self._question_zone)
+            if limited is None and self._question_spend_unread():
+                limited = question_limits.UNREAD_TEXT  # the read just made failed or has not landed: the ceiling cannot be judged
             if limited is not None:
                 raise project_question.Refused(limited)
             profile = self._session_choice(
@@ -7299,7 +7303,7 @@ class ConsoleService(ActionPermit):
             self._project_question_dispatch(
                 lambda: self._run_project_question(
                     question_id, project_id, root, text, profile, session_id, thread, deep,
-                    None if by is None else by.login))
+                    by))
         except BaseException as error:
             self._record_project_answer(question_id, project_id, project_question.Outcome(
                 project_question.FAILED, reason=f"{type(error).__name__}: {error}"))
@@ -7330,8 +7334,13 @@ class ConsoleService(ActionPermit):
     def _run_project_question(self, question_id: str, project_id: str, root: str, text: str,
                               profile: str, session_id: str,
                               thread: "tuple[project_question.Turn, ...]" = (),
-                              deep: bool = False, guest_login: str | None = None) -> None:
-        """The job of one accepted question: stop check, routes, the session, then the one answer."""
+                              deep: bool = False, by: "guest.GuestActor | None" = None) -> None:
+        """The job of one accepted question: stop check, routes, the session, then the one answer.
+
+        A guest's question is authorised again just before its session starts (`_guest_still_allowed`): access
+        revoked since admission, while the job waited, ends it as a failed answer with `guest.REVOKED_TEXT`.
+        """
+        guest_login = None if by is None else by.login
         outcome = None
         try:
             if self._stop.is_set():
@@ -7368,6 +7377,9 @@ class ConsoleService(ActionPermit):
                                     outcome = project_question.Outcome(
                                         project_question.FAILED,
                                         reason=project_question.CHECKOUT_MOVED)
+                                elif by is not None and not self._guest_still_allowed(project_id, by):
+                                    outcome = project_question.Outcome(
+                                        project_question.FAILED, reason=guest.REVOKED_TEXT)
                                 else:
                                     ask = project_question.new_ask(
                                         question_id, project_id, root, text, profile, reach.routes,
@@ -7394,21 +7406,38 @@ class ConsoleService(ActionPermit):
                 outcome = project_question.Outcome(
                     project_question.FAILED, reason=project_question.STOPPED_TEXT)
             self._record_project_answer(question_id, project_id, outcome)
-            if deep:
-                self._spend_step(wait=False)  # the deeper session's own spend shows now, not at the next poll; skipped while a read runs (ADR-console-128)
+            if deep or self._spend_read_at is not None:
+                self._spend_step(wait=False)  # the session's own spend shows now, not at the next poll; skipped while a read runs (ADR-console-128)
 
     def _question_roots(self, guest_login: str | None = None) -> tuple[str, ...]:
-        """The paths a question session may read: the checkout of each project it may ask about and the engine run
-        directories whose run names one of those projects (ADR-console-134): the owner's every registered project,
-        a guest's the projects listed for them now."""
+        """The paths a question session may read: the checkout of each project it may ask about and, for the owner
+        only, the engine run directories whose run names one of those projects (ADR-console-134): the owner's every
+        registered project, a guest's the projects listed for them now. A run's ledger holds spend and account names,
+        which stay the owner's (ADR-console-086), so no run directory is a guest's root."""
         with self._ingest:
             listed = (frozenset(self._states) if guest_login is None
                       else self._access.colleagues.get(guest_login, frozenset()))
             roots = [state.root for project, state in self._states.items() if project in listed]
-            if self._engine is not None:
+            if self._engine is not None and guest_login is None:
                 roots += [str(self._engine.root / run.run) for run in self._engine_states
                           if run.project in listed and run.project in self._states]
         return tuple(dict.fromkeys(roots))
+
+    def _question_spend_unread(self) -> bool:
+        """Under the ingest lock: whether a question session ended after the read that built the spend view began (ADR-console-134).
+
+        Such a view cannot show that session's dollars, so the budget is not judged from it: the question is refused with
+        `question_limits.UNREAD_TEXT` until the read the session's end asks for lands. A view set otherwise than by a
+        read (no read time), or no view at all, is taken as it stands.
+        """
+        return (self._question_ended_at is not None and self._spend_read_at is not None
+                and self._question_ended_at > self._spend_read_at)
+
+    def _guest_still_allowed(self, project_id: str, by: "guest.GuestActor") -> bool:
+        """Whether, now and under the ingest lock, the guest may still ask about `project_id` (the admission's checks again)."""
+        with self._ingest:
+            return (guest.write_refusal(guest.Policy(self._access, self._tailnet_name), by, project_id) is None
+                    and (by.epoch is None or by.epoch == self._guest_epoch))
 
     def _holds_checkout(self, project_id: str, root: str) -> bool:
         """Whether, now and under the ingest lock, `project_id` is registered with `root` as its checkout."""
@@ -7472,14 +7501,15 @@ class ConsoleService(ActionPermit):
                                outcome: "project_question.Outcome") -> None:
         """Append the one answered row of an accepted question and release its open count."""
         try:
-            if outcome.outcome != project_question.ANSWERED:
-                print(f"console: project_question_unanswered {question_id} {outcome.reason}",
-                      file=sys.stderr)
             payload = {"question_id": question_id, "outcome": outcome.outcome}
             if outcome.outcome == project_question.ANSWERED:
                 payload["answer"] = project_question.withhold(outcome.answer)[0]
             else:
-                payload["reason"] = outcome.reason
+                # A failure's reason can carry the client's own error text or stderr: it is withheld like an answer
+                # before it is logged, stored or shown.
+                payload["reason"] = project_question.withhold(outcome.reason)[0]
+                print(f"console: project_question_unanswered {question_id} {payload['reason']}",
+                      file=sys.stderr)
             try:
                 with self._ingest:
                     self._apply(self.log.append(
@@ -7489,6 +7519,7 @@ class ConsoleService(ActionPermit):
                       f"{type(error).__name__}: {error}", file=sys.stderr)
         finally:
             with self._ingest:
+                self._question_ended_at = self._clock()
                 self._project_questions_open -= 1
                 self._project_questions_running.discard(question_id)
                 self._project_questions_done.notify_all()
@@ -13135,7 +13166,8 @@ class ConsoleService(ActionPermit):
             projects = Path(directory).parent / "projects"
             if projects not in projects_dirs:
                 projects_dirs.append(projects)
-        today = datetime.fromtimestamp(self._clock(), timezone.utc).date()
+        began = self._clock()
+        today = datetime.fromtimestamp(began, timezone.utc).date()
         since = (today - timedelta(days=spend.WINDOW_DAYS - 1)).isoformat()
         self._spend.read(projects_dirs, since, self._ping_log(), engine_root=None if self._engine is None else self._engine.root,
                          stop=self._stop.is_set)
@@ -13158,6 +13190,7 @@ class ConsoleService(ActionPermit):
                 project_of=lambda repo: project_for(repo, self._states),
                 profiles=self._spend_profiles, questions=self._spend_questions)
             self._spend_state = "read"
+            self._spend_read_at = began
             self._publish(cause="poll_spend")
 
     def _spend_step(self, *, wait: bool = True) -> None:

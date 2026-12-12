@@ -394,6 +394,45 @@ class GuestQuestionTest(GuestCase):
         self.assertEqual((status, body), (403, guest.OWNER_ONLY_TEXT.encode() + b"\n"))
         self.assertEqual(support.log_rows(self.store), before)
 
+    def question_service(self, **kwargs):
+        self.seed()
+        self.append([account_add.added("colleague-1", by=COLLEAGUE),
+                     signed_in_row("colleague-1", "c1-zq@corp-zq.invalid"),
+                     *reading_rows("colleague-1", 0.6, 0.5, 3 * 86400, 7200)])
+        profile = self.root / "accounts/profiles" / "colleague-1"
+        profile.mkdir(parents=True)
+        asked = []
+
+        def asker(ask, cancel):
+            asked.append(ask)
+            return project_question.Outcome("answered", answer="Answer: it builds.")
+
+        svc = self.start(
+            profile_dirs=[profile], project_asker=asker, clock=lambda: READ_AT,
+            project_reach=lambda root: project_question.Reach((), None), **kwargs)
+        return svc, asked
+
+    def test_a_guests_session_roots_hold_no_engine_run_directory_where_the_owners_do(self):
+        svc, _ = self.question_service(project_question_dispatch=lambda job: job())
+        svc._engine = types.SimpleNamespace(root=Path("/srv/engine-runs"))
+        svc._engine_states = [types.SimpleNamespace(run="run-1", project="owner/p01")]
+        self.assertIn("/srv/engine-runs/run-1", svc._question_roots(None))
+        self.assertEqual(svc._question_roots(COLLEAGUE), ("/srv/p01",))
+
+    def test_a_guest_revoked_while_their_question_waits_starts_no_session(self):
+        jobs = []
+        svc, asked = self.question_service(project_question_dispatch=jobs.append)
+        svc.ask_project_question(
+            "owner/p01", "why did it fail?", by=guest.GuestActor(COLLEAGUE, TAILNET, svc._guest_epoch))
+        (job,) = jobs
+        svc.set_sharing(False)  # the owner revokes before the queued session starts
+        job()
+        self.assertEqual(asked, [])
+        answered = [json.loads(row[4]) for row in support.log_rows(self.store)
+                    if row[2] == "project_question.answered"]
+        self.assertEqual([(one["outcome"], one["reason"]) for one in answered],
+                         [("failed", guest.REVOKED_TEXT)])
+
     def test_a_follow_up_never_crosses_between_the_owners_thread_and_a_guests(self):
         self.seed()
         self.append([account_add.added("colleague-1", by=COLLEAGUE),
