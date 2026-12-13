@@ -342,9 +342,8 @@ so the deny rules and the `PreToolUse` hooks keep judging the call.
 `sprint limits` (#2479) sends `GET /api/state` (the view the page draws, which needs no secret) and prints plain lines
 (`agent_tools.console.limits` says which and in what order): the manager's account and the share of its weekly allowance
 left, every other account with room, the sprint's age, each running delivery's issue, stage and age, which of the
-sprint's deliveries wait for a build slot (with the wait's age, the longest first) and which do not, one line per build slot
-of the host (taken, with the holder its claim records, or free) and the host's whole waiting line in order (the host
-lines read the slots only through `build_slot.read_slots`, which takes no lock and writes nothing), and last
+sprint's deliveries wait for a build slot (with the wait's age, the longest first) and which do not, each of the host's build
+slots and its whole waiting line (read only through `build_slot.read_slots`, which takes no lock), and last
 `console answered in <n> ms`, how long the console took to answer the call (measured around the request). It reads only
 the console's published copy and that reading, never takes the console's ingest lock and writes nothing, so it answers while the
 console is busy writing. A sprint the view does not list is
@@ -1545,8 +1544,7 @@ def now() -> float:
 
 
 def read_limits(args: argparse.Namespace, sprint: str) -> str:
-    """The lines of `limits.limits_lines` and the console's answer time: the console's published view and the host's slot
-    state, which is read only through `build_slot.read_slots`."""
+    """The lines of `limits.limits_lines` and the console's answer time; the console's published view and `build_slot.read_slots` only."""
     started = time.monotonic()
     text = ask(args.port, "GET", service.STATE_PATH)
     took = round((time.monotonic() - started) * 1000)

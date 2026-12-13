@@ -1307,11 +1307,9 @@ class SlotReadingTest(unittest.TestCase):
         (directory / "slot-1.lock").write_text('{"kind": "left by a kill", "admitted_at": 1.0}', encoding="utf-8")  # unlocked: free
         second = build_slot.join(directory, "second", False, 2_000_000_000)
         third = build_slot.join(directory, "third", False, 3_000_000_000)
-        with build_slot._queue(directory):  # a ticket that records another project's repository
-            other = build_slot.verify_queue.join(directory, "other", False, "owner/p02", time.time(), arrived=1_000_000_000)
-        for waiting in (second, third):
+        other = build_slot.join(directory, "other", False, 1_000_000_000, repository="owner/p02")  # another project's waiter
+        for waiting in (second, third, other):
             self.addCleanup(build_slot.leave, waiting)
-        self.addCleanup(build_slot.verify_queue.leave, other)
         before = self.snapshot()
 
         reading = build_slot.read_slots(10_000_000_000)
@@ -1322,6 +1320,33 @@ class SlotReadingTest(unittest.TestCase):
                                            build_slot.LineState("second", None, 8.0),
                                            build_slot.LineState("third", None, 7.0)))
         self.assertEqual(self.snapshot(), before)
+
+    def test_a_later_live_waiter_is_listed_after_an_older_ordinary_one_though_it_is_served_first(self) -> None:
+        self.declare(1)
+        directory = build_slot.slot_dir()
+        ordinary = build_slot.join(directory, "ordinary", False, 1_000_000_000)
+        live = build_slot.join(directory, "live", True, 2_000_000_000)
+        for waiting in (ordinary, live):
+            self.addCleanup(build_slot.leave, waiting)
+        self.assertEqual([waiter.key for waiter in build_slot.line()], ["live", "ordinary"])  # the service order
+
+        reading = build_slot.read_slots(5_000_000_000)
+
+        self.assertEqual(reading.waiting, (build_slot.LineState("ordinary", None, 4.0), build_slot.LineState("live", None, 3.0)))
+
+    def test_a_waiter_that_takes_a_slot_through_take_with_a_repository_is_listed_with_that_project(self) -> None:
+        self.declare(1)
+        taken = build_slot._take(build_slot.slot_dir(), 1)
+        self.addCleanup(os.close, taken[1])
+        seen: list[build_slot.SlotReading] = []
+
+        with self.assertRaises(build_slot.NoBuildSlot):
+            with build_slot.take(1, on_wait=lambda: seen.append(build_slot.read_slots()), on_waited=lambda: None, wait_limit=0,
+                                 key="waiter", repository="owner/p02"):
+                pass
+
+        self.assertEqual([[(waiter.key, waiter.project) for waiter in reading.waiting] for reading in seen],
+                         [[("waiter", "owner/p02")]])
 
     def test_a_host_with_no_declared_slot_reads_nothing_and_creates_no_directory(self) -> None:
         self.declare(None)

@@ -192,6 +192,14 @@ class SprintLimitsTest(ReviveCase):
 
 
 class LinesTest(unittest.TestCase):
+    def test_a_held_slot_whose_admission_time_is_not_a_finite_number_is_listed_as_taken_with_no_age(self):
+        for stamp in (float("inf"), float("-inf"), float("nan")):
+            with self.subTest(stamp=stamp):
+                reading = build_slot.SlotReading((build_slot.SlotState(0, True, "owner/p02 session", stamp),), ())
+                self.assertEqual(limits.slot_lines(reading, 1000.0), [
+                    "host build slots: 1 declared", "  slot 0: taken by owner/p02 session",
+                    "waiting for a build slot on this host: nobody"])
+
     def test_a_delivery_with_no_known_start_is_running_for_an_unknown_time_and_waiters_are_listed_longest_first(self):
         sprint_entry = {"stated_at": "2027-01-15T08:00:00Z", "running": [
             {"issue": 7, "run": "r-7", "started_at": None, "stage_text": "building", "build_wait_since": None},

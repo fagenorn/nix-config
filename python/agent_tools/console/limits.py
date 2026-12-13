@@ -31,11 +31,13 @@ signed out, not excluded, and not a second profile on an account already counted
 of its profiles, is never listed among the others. A running delivery with an open `host-build` wait is listed as
 waiting, the longest wait first (then by run), with the wait's age; one without it is listed as not waiting. The build lines
 carry no slot count, no place in the line and no holder's name: those are the host's, and the host lines give them from
-the slot reading, in service order, with a waiter's project or age left out when its ticket records none.
+the slot reading, the waiting line in arrival order, with a slot's age left out when its claim records no usable time
+and a waiter's project or age left out when its ticket records none.
 """
 
 from __future__ import annotations
 
+import math
 from collections.abc import Mapping
 from datetime import datetime
 
@@ -148,7 +150,7 @@ def slot_lines(reading: build_slot.SlotReading, now: float) -> list[str]:
             lines.append(f"  slot {slot.index}: free")
             continue
         who = ", holder not recorded" if slot.kind is None else f" by {slot.kind}"
-        since = "" if slot.admitted_at is None else f", for {age_words(now - slot.admitted_at)}"
+        since = "" if slot.admitted_at is None or not math.isfinite(slot.admitted_at) else f", for {age_words(now - slot.admitted_at)}"
         lines.append(f"  slot {slot.index}: taken{who}{since}")
     lines.append(f"waiting for a build slot on this host: {len(reading.waiting) or 'nobody'}")
     for place, waiter in enumerate(reading.waiting, 1):
