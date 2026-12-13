@@ -71,7 +71,8 @@ Rules, each with the program line it ports:
 - `unpassed_merges(holder)` (issue 2389): the `merge_commit` of every `merge-of` result graded `review`, in `counting`
   order, that no `merge-review` or `merge-rereview` pass settled (a refused merge review, or a route that left it at
   `land`); a pass settles only the merge its own run's latest `merge-of` review read, so a later refusal never hides an
-  earlier one. A `review` result with no merge commit is `ledger_unreadable`. `held_refusal(holder, git, target)` is the
+  earlier one; an `answer-graded` `clear` of a `land-answer` round (the owner's answer, its fix reviewed) settles the latest one
+  still named, never an earlier one (issue 2759). A `review` result with no merge commit is `ledger_unreadable`. `held_refusal(holder, git, target)` is the
   first of them that `target` holds (`git` runs one git command and answers its exit status and text): a merge missing from
   the object store is held by nothing, and any exit other than 0 or 1 of the ancestry check is `git_failed`.
   `landing prepare` and `landing head` refuse a head that holds one.
@@ -577,6 +578,7 @@ def unpassed_merges(holder: str, root: Path | None = None) -> list[str]:
     pending: list[str] = []
     for run in counting(holder, root):
         read = None  # the merge this run's latest `merge-of` review read: the one a pass of its run settles
+        answering = _procedure(run) == ROUND
         for step, visit, outcome in _graded(run):
             if (step, outcome) == (MERGE_OF, "review"):
                 read = stored(run, step, visit).get("merge_commit")
@@ -586,6 +588,8 @@ def unpassed_merges(holder: str, root: Path | None = None) -> list[str]:
                     pending.append(read)
             elif (step, outcome) in (("merge-review", "pass"), ("merge-rereview", "pass")) and read in pending:
                 pending.remove(read)
+            elif (step, outcome) == ("answer-graded", "clear") and pending and answering:
+                pending.pop()  # the owner's answer to the latest refusal, its fix reviewed and passed
     return pending
 
 
