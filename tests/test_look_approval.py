@@ -799,19 +799,27 @@ class CarryVerbTest(unittest.TestCase):
         self.seed([self.pics(5)], self.merges([(A, [FORK]), (HEAD, [A])]))
         self.assert_needed("not-merges")
 
-    def test_a_pictured_approval_with_no_pictures_answers_moved_and_not_merges_before_pictures_missing(self):
-        # Pictures cannot settle a head that is not a merges-only head of an open pull request: that answer comes first.
+    def test_a_pictured_approval_with_no_pictures_carries_by_the_look_files_rule(self):
+        # Issue 2800: no picture flag takes the look-files rule; a non-merge commit and a closed pull request answer first.
         argv = ["carry", *POST, "--from", A]
-        cases = {"merges only": (None, {}, (0, "needed", "pictures-missing")),
-                 "non-merge commit": (self.merges([(A, [FORK]), (HEAD, [A])]), {}, (0, "needed", "not-merges")),
-                 "closed pull request": (None, {"state": "closed"}, (1, "moved", None))}
-        for name, (compares, extra, want) in cases.items():
+        cases = {"merges only": (self.files(), {}, (0, "carried", None, "look-files", 100), 1),
+                 "non-merge commit": (self.files(tail=[(A, [FORK]), (HEAD, [A])]), {}, (0, "needed", "not-merges", "look-files", None), 0),
+                 "closed pull request": (self.files(), {"state": "closed"}, (1, "moved", None, "look-files", None), 0)}
+        for name, (compares, extra, want, posts) in cases.items():
             with self.subTest(name):
                 self.world = ForgeWorld(self)
                 self.seed([self.pics(5)], compares, **extra)
                 code, out = run(*argv)
-                self.assertEqual((code, out["verdict"], out["reason"]), want)
-                self.assertEqual((out["rule"], out["comment_id"], self.posted()), ("pictures", None, []))
+                self.assertEqual((code, out["verdict"], out["reason"], out["rule"], out["comment_id"]), want)
+                self.assertNotEqual(out["reason"], "pictures-missing")
+                self.assertEqual(len(self.posted()), posts)
+        # A repeat names the existing look-files line (the write matches it and deletes its own post), never the digest line.
+        self.world = ForgeWorld(self)
+        self.seed([self.pics(5), comment(6, self.LINE), comment(7, lm.carry_body(7, 12, A, HEAD, None))], self.files())
+        code, out = run(*argv)
+        self.assertEqual((code, out["verdict"], out["rule"], out["comment_id"]), (0, "carried", "look-files", 7))
+        self.assertIn(["api", "-X", "DELETE", f"repos/{SLUG}/issues/comments/100"], self.world.argvs("gh"))
+        self.assertEqual([c["id"] for c in self.world.stored()], [5, 6, 7])
 
     def test_no_carried_approval_carries_nothing(self):
         cases = {
@@ -1082,8 +1090,8 @@ class CarryVerbTest(unittest.TestCase):
                            "id": hashlib.sha256(b"extra").hexdigest()}])
         self.assertEqual(self.posted(), [])
         kept = look_approval.keep_result(SLUG, ISSUE, PR, HEAD)
-        self.assertEqual((kept["verdict"], kept["reason"], kept["comment_id"]),
-                         ("needed", "a shoot and rematch decide", None))
+        # Issue 2800: the merge changes no look file and B...A equals B...H, so the look-files rule keeps the approval though the rematch asked.
+        self.assertEqual((kept["verdict"], kept["reason"], kept["comment_id"]), ("approved", None, 5))
         with self.subTest("the approved pictures are not kept"):
             shutil.rmtree(self.tmp / "run" / "look" / A)
             code, out = self.rematch()
@@ -1201,7 +1209,7 @@ class CarryVerbTest(unittest.TestCase):
                 self.assertEqual((code, out["verdict"], out["look"].get("before_ran")), (0, "asked", ran))
 
     def test_status_does_not_read_an_own_files_carry_line_as_a_kept_approval(self):
-        self.seed([self.pics(5), self.own_files_comment(6)])
+        self.seed([self.pics(5), self.own_files_comment(6)], self.files((TESTF,), (TESTF, PAGE)))
         code, out = run(*STATUS)
         self.assertEqual((code, out["verdict"], out["comment_id"], out["kept_from"]), (0, "needed", None, None))
 
@@ -1295,7 +1303,7 @@ class CarryVerbTest(unittest.TestCase):
         for change in ({"pictures": None}, {"pictures": "0" * 64}):
             with self.subTest(change=change):
                 self.world = ForgeWorld(self)
-                self.seed([self.pics(5), self.pm_line(6, **change)])
+                self.seed([self.pics(5), self.pm_line(6, **change)], self.files((TESTF,), (TESTF, PAGE)))
                 code, out = run(*STATUS)
                 self.assertEqual((code, out["verdict"], out["kept_from"]), (0, "needed", None))
 
@@ -1311,7 +1319,7 @@ class CarryVerbTest(unittest.TestCase):
             lm.carry_fields(7, 12, A, HEAD, None, lm.PICTURE_MATCH_RULE)
 
     def test_a_line_naming_own_files_and_pictures_carries_nothing(self):
-        self.seed([self.pics(5), self.own_files_comment(6, pictures=self.DIG)])
+        self.seed([self.pics(5), self.own_files_comment(6, pictures=self.DIG)], self.files((TESTF,), (TESTF, PAGE)))
         code, out = run(*STATUS)
         self.assertEqual((code, out["verdict"]), (0, "needed"))
 

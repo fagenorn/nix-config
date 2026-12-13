@@ -131,9 +131,9 @@ Every call prints one JSON object on one stdout line with `command` (`look-appro
    digest `look_marker.picture_digest` over each id with its role, so a card whose before and after
    pictures swapped is another card); an unreadable file is a usage error (exit 2) before any `gh`
    call. The approval names the rule, `look_marker.carry_rule`: `pictures` when it carries a valid
-   `pictures` field (the re-rendered pictures must be unchanged), `look-files` when it carries none
-   (the pull request's change to the look files must be unchanged, read from the look file set at
-   the base). A `pictures` field that is not a digest names no rule.
+   `pictures` field and pictures are given (the re-rendered pictures must be unchanged), `look-files` when it
+   carries none, or carries one and none are given (issue 2800; the pull request's change to the look files must
+   be unchanged, read from the look file set at the base). A `pictures` field that is not a digest names no rule.
    Output keys, in order: `command`, `action`, `repo`, `issue`, `pr`, `head`, `verdict`, `from` (the
    head of the latest approval, or null), `reason` (null unless `needed`), `rule` (`pictures`,
    `look-files` or null; null for `unmarked`, `approved`, `no-approval`, `source-differs` and
@@ -146,7 +146,7 @@ Every call prints one JSON object on one stdout line with `command` (`look-appro
    field is malformed; no pull request or compare is read), under the pictures rule
    `pictures-differ` (pictures were given and its digest is not theirs; no pull request or compare is
    read), then after one read of the pull request and of the compares, `not-merges`, then under the
-   pictures rule `pictures-missing` (no picture was given: only pictures can settle it), and under the look-files rule `no-look-files` (the look file
+   look-files rule `no-look-files` (the look file
    set is absent at the base) or `look-files-differ` (the change to the look files differs, or a
    merge brought a look file in, even one a later merge took out again); `moved` (exit 1: the pull request is not open or its head is
    not `--head`, decided right after the pictures checks); then `carried` (0) with the comment id of
@@ -167,8 +167,10 @@ Every call prints one JSON object on one stdout line with `command` (`look-appro
    No name rule carries an approval (issue 2673): there is no own-files or page-files carry, so a merge of
    the integration branch carries a pictured approval only through the pictures, by this verb with the pictures
    given (the digest line) or by `rematch` (the picture-match line), and each line names exact from and to
-   heads. An approval with a `pictures` digest and no picture given is `needed` with `pictures-missing` and
-   `rule` `pictures`: only pictures can settle it, and nothing is written; `moved` and `not-merges` are answered first.
+   heads. A pictured approval given no picture is carried by the look-files rule (issue 2800): `rule` is
+   `look-files`, `moved` and `not-merges` are answered first, then `no-look-files` or `look-files-differ`, else a
+   look-files line is written or the existing one for these heads is reused (never the candidate's digest line,
+   which only the pictures rule reuses). With pictures given nothing changes (`pictures-differ`, the digest line).
    A `--own-files` flag is a usage error. An old own-files line already on an issue counts for nothing here
    and for no reader of an open head (`look_marker.kept`); only `look_marker.merged_under_look` still reads one
    of a merged pull request.
@@ -527,8 +529,11 @@ def carry_result(repo: str, issue: int, pr: int, head: str, from_head: str | Non
     rule = lm.carry_rule(comments, candidate)
     if rule is None:
         return needed("pictures-unreadable")
+    if rule == lm.PICTURES_RULE and args.digest is None:
+        # Issue 2800: a pictured approval given no pictures is carried by the look-files rule, as a pictureless one is.
+        rule = lm.LOOK_FILES_RULE
     state["rule"] = rule
-    if rule == lm.PICTURES_RULE and args.digest is not None and candidate.pictures != args.digest:
+    if rule == lm.PICTURES_RULE and candidate.pictures != args.digest:
         return needed("pictures-differ")
     pull = forge_api.gh_json(["api", f"repos/{args.repo}/pulls/{args.pr}"])
     if not _open_at(pull, args.head):
@@ -538,9 +543,6 @@ def carry_result(repo: str, issue: int, pr: int, head: str, from_head: str | Non
         base = _base_tip(args, pull)
         if not lm.settle_merges(args.from_head, args.head, base, read):
             return needed("not-merges")
-        if rule == lm.PICTURES_RULE and args.digest is None:
-            # Only the pictures can carry a pictured approval: none were given (a shoot and rematch take them).
-            return needed("pictures-missing")
         if rule == lm.LOOK_FILES_RULE:
             if read(lm.contents_path(base)) is None:
                 return needed("no-look-files")
@@ -549,7 +551,8 @@ def carry_result(repo: str, issue: int, pr: int, head: str, from_head: str | Non
     except lm.Unreadable as error:
         raise forge_api.ForgeError("payload_invalid", str(error)) from None
     existing = candidate.line
-    if existing is not None:
+    if existing is not None and (rule == lm.PICTURES_RULE or candidate.pictures is None):
+        # A pictured approval's line is a digest or picture-match line: only the pictures rule reuses it (issue 2800).
         return finish("carried", comment_id=existing)
     pictures = args.digest if rule == lm.PICTURES_RULE else None
     verdict, written = _record(args, pictures, None, lm.carry_sentence(args.pr, args.from_head, args.head, rule))
