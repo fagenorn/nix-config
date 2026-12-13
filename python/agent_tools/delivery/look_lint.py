@@ -20,7 +20,12 @@ any case (`look_marker.near_misses`); prose is never one.
 `refused` lists each refusal of a criterion that is no look marker and no near miss (issue 2272,
 `hold_reasons.refusals`), each with `line`, `text`, `reason` and `detail`: `no_hold_reason` for a `[human]` or
 `[evidence]` criterion that names no allowed after-merge reason (production, money, a customer or a number with a
-threshold), `no_gathering_command` for an `[evidence]` criterion whose measure clause has no `command:`. The verdict is `malformed` when
+threshold), `no_gathering_command` for an `[evidence]` criterion whose measure clause has no `command:`. It also lists each
+bad `look states:` line (issue 2707, `look_marker.states_refusals`) with reason `look_states`: the one indented line
+directly under a before-merge marker, `  look states: <state>, <state>`, names one or two page states, each of the form
+`[a-z0-9][a-z0-9-]*`. A second line, one not directly under a marker, an empty list, a bad name, a state named twice or a third state is
+refused, and the detail of a third state names the 8-picture bound of a shoot (2 states x 2 widths x before and after).
+`refused` is in line order. The verdict is `malformed` when
 there is a near miss, else `refused` when there is a refusal, else `ok`.
 
 This module reads no network, runs no subprocess and reads no environment.
@@ -75,7 +80,13 @@ def main(argv: list[str] | None = None) -> int:
     look = lm.read_look(body)
     misses = lm.near_misses(body)
     missed = {miss.line for miss in misses}
-    refused = [found for found in hold_reasons.refusals(body) if found.line not in missed]
+    refused = sorted(
+        [
+            *((found.line, found.text, found.reason, found.detail) for found in hold_reasons.refusals(body) if found.line not in missed),
+            *((found.line, found.text, "look_states", found.detail) for found in lm.states_refusals(body)),
+        ],
+        key=lambda item: item[0],
+    )
     emit(
         {
             "command": COMMAND,
@@ -84,8 +95,8 @@ def main(argv: list[str] | None = None) -> int:
             "covers": list(look.covers),
             "malformed": [{"line": miss.line, "text": miss.text} for miss in misses],
             "refused": [
-                {"line": found.line, "text": found.text, "reason": found.reason, "detail": found.detail}
-                for found in refused
+                {"line": line, "text": text, "reason": reason, "detail": detail}
+                for line, text, reason, detail in refused
             ],
         }
     )

@@ -29,7 +29,8 @@ from unittest import mock
 from agent_tools.delivery import landing, look_marker
 from agent_tools.delivery.engine_core import Done, RunCommand, Stop
 from agent_tools.system import forge_api
-from tests.engine_look_support import ASKED, HOLDER, PLACED, WORKTREE, Replayed, edges_of, ended, step_argv
+from tests.engine_look_support import (ASKED, HOLDER, PICTURELESS, PLACED, WORKTREE, Replayed, edges_of, ended,
+                                       step_argv)
 from tests.engine_plan_fixtures import PLAN_TASK
 from tests.engine_procedure_copies import PROCEDURES
 from tests.engine_step_coverage import StepCoverage
@@ -197,30 +198,30 @@ class LookLandTest(LedgerMaker, Replayed):
         answering = self.walk("look", *asked)
 
         self.assertEqual((answering.action.step, dict(answering.action.args)["expect.head"]), ("answer", H2))
-        needed = [*asked, ("answer", "needed", {"verdict": "needed", "pr": PR, "head": H2}), ("keep", "needed"),
-                  ("shoot", "none")]
+        needed = [*asked, ("answer", "needed", {"verdict": "needed", "pr": PR, "head": H2}), ("keep", "needed", PICTURELESS),
+                  ("shoot-ready", "none")]
         result = self.walk("look", *needed)
         self.assertEqual(result.action, Stop("awaiting-look", "owner-look", "look-answered"))
         edges = edges_of(result)
         position = -1
         for edge in (("looked", "first"), ("prepare", "unverified"), ("reverify", "done"), ("prepare", "ready"),
-                     ("gate", "green"), ("required", "green"), ("probe", "clean"), ("answer", "needed"), ("keep", "needed"), ("shoot", "none")):
+                     ("gate", "green"), ("required", "green"), ("probe", "clean"), ("answer", "needed"), ("keep", "needed"), ("shoot-ready", "none")):
             self.assertIn(edge, edges[position + 1:], f"{edge} not after position {position} of {edges}")
             position = edges.index(edge, position + 1)
         self.assertEqual(self.sessions("look", *needed), [])
 
         asking = [("renew", "renewed"), LOOKED, ("reread", "needed", {"answer": None, "words": None}),
-                  ("rekeep", "needed")]
+                  ("rekeep", "needed", PICTURELESS)]
 
         self.assertEqual(self.walk("look", *asking).action.step, "standing")  # the conflict read, before the stop
         asking.append(("standing", "clear"))
-        self.assertEqual(self.walk("look", *asking).action.step, "reshoot")  # the look shot again, before the stop
-        asking.append(("reshoot", "none"))
+        self.assertEqual(self.walk("look", *asking).action.step, "reshoot-ready")  # asked whether there is anything to shoot, before the stop
+        asking.append(("reshoot-ready", "none"))
 
         continued = self.walk("look", *asking)
 
         self.assertEqual(continued.action, Stop("awaiting-look", "owner-look", "look-answered"))
-        self.assertEqual(edges_of(continued), [*ASKED, ("standing", "clear"), ("reshoot", "none")])
+        self.assertEqual(edges_of(continued), [*ASKED, ("standing", "clear"), ("reshoot-ready", "none")])
         self.assertEqual(self.sessions("look", *asking), [])
 
     def test_recheck_asks_again_over_a_merge_of_main_unless_a_picture_match_line_names_the_head(self):
@@ -270,12 +271,12 @@ class LookLandTest(LedgerMaker, Replayed):
         self.assertEqual(self.sessions("look", *approved), [])
 
     def test_a_changes_answer_for_the_head_that_moved_in_land_is_fixed_at_the_first_continue(self):
-        fixing = [("renew", "renewed"), LOOKED, ("reread", "needed", {"answer": "changes", "words": WORDS}), ("rekeep", "needed"), FIXED,
+        fixing = [("renew", "renewed"), LOOKED, ("reread", "needed", {"answer": "changes", "words": WORDS}), ("rekeep", "needed", PICTURELESS), FIXED,
                   ("owner-fixed", "committed"),
                   ("owner-review", "pass", {"verdict": "pass", "findings": []}),
                   ("prepare", "ready", WORKTREE), *read_at(H3)]
-        asked = [*fixing, ("answer", "needed", {"verdict": "needed", "pr": PR, "head": H3}), ("keep", "needed"),
-                  ("shoot", "none")]
+        asked = [*fixing, ("answer", "needed", {"verdict": "needed", "pr": PR, "head": H3}), ("keep", "needed", PICTURELESS),
+                  ("shoot-ready", "none")]
 
         result = self.walk("look", *asked)
 
