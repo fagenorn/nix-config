@@ -206,6 +206,26 @@ class HomeReopenedTest(HomeCase):
         self.assertEqual([posted(p)["choices"] for p in resent["posts"] if p["url"] == "/api/answer"], [[1], [0]])
 
 
+class HomeKeptWordsTest(HomeCase):
+    def test_words_whose_question_left_during_the_undo_window_stay_on_home_and_it_is_not_caught_up(self) -> None:
+        """The desk's rule (test_a_question_that_left_during_the_undo_window_keeps_the_words_reachable): nothing the owner wrote is lost to a frame."""
+        shown, kept, dismissed = render_home([
+            HOME_START, {"frame": home_frame([QC])}, {"snapshot": "page"}, {"key": "3"},
+            {"type": {"class": "words-text", "text": "make the line shorter"}}, {"click": "send"},
+            {"frame": home_frame([])}, {"clock": 5000}, {"snapshot": "page"},
+            {"click": "kept-words-dismiss"}, {"snapshot": "page"}])
+        self.featured(shown, QC["key"])
+        (home,) = [n for n in kept["page"]["children"] if has_class(n, "home")]
+        (area,) = [n for n in nodes(kept["page"]) if has_class(n, "kept-words-text")]
+        self.assertEqual(area["value"], "make the line shorter")
+        self.assertFalse([n for n in nodes(kept["page"]) if has_class(n, "kept-words")][0]["hidden"])
+        self.assertNotIn("You're caught up.", full(kept["page"]))
+        self.assertEqual([p for p in kept["posts"] if p["url"] == "/api/round-answer"], [])
+        self.assertEqual([n for n in nodes(dismissed["page"]) if has_class(n, "kept-words")], [])
+        self.assertIn("You're caught up.", full(dismissed["page"]))
+        self.assertFalse(home["hidden"])
+
+
 class HomeHeldMembersTest(HomeCase):
     """A daily card holds one expanded answer form: the first member still to answer; the others open from their own Answer line."""
 

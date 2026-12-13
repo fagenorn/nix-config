@@ -6409,7 +6409,7 @@ function pageSignins(view, named) {
   return made;
 }
 // `guest` is null on the owner's door; on the guest's it is { fresh }, the guest's own cards only: renderGuest alone assigns lastView, to the whole frame.
-// `only` is the key of the one item Home seats (issue 2801; "" seats none): every item still holds its state, but nothing else is drawn, and the key hint, the answered lines and the Coming up lines are left out. An item is matched by its key, as the sign-ins `pageSignins` makes anew on each call have no identity to match.
+// `only` is the key of the one item Home seats (issue 2801; "" seats none): every item still holds its state, but nothing else is drawn but the words of a question that left before they were sent, and the key hint, the answered lines and the Coming up lines are left out. An item is matched by its key, as the sign-ins `pageSignins` makes anew on each call have no identity to match.
 function drawInbox(view, guest = null, only = null) {
   const fresh = guest === null ? view !== lastView : guest.fresh;
   const seated = (items) => only === null ? items : items.filter((item) => item.key === only);
@@ -6557,7 +6557,7 @@ function drawInbox(view, guest = null, only = null) {
   seatKinds(ownFirst);
   for (const item of seated(signins)) section.appendChild(signinCard(item));
   for (const [id, state] of answers) {
-    if (only !== null || present.has(id) || !keptWords(state)) continue;
+    if (present.has(id) || !keptWords(state)) continue;
     const kept = keptWordsCard(id, state);
     if (guest !== null) kept.dataset.steer = "1";
     section.appendChild(kept);
@@ -8293,8 +8293,11 @@ function renderHome(view) {
   homeFeatured = featured === undefined ? null : featured;
   // Every item keeps its state; the card of the featured one alone is seated.
   holdPictures(() => drawInbox(view, null, featured === undefined ? "" : featured.key));
-  inbox.hidden = featured === undefined;
-  if (featured !== undefined && inbox.firstElementChild !== null) dressHomeCard(inbox.firstElementChild, featured);
+  // Words a question left unsent stay on Home, whole, until the owner dismisses them: they are not a card of the order, and Home is not caught up while they are there.
+  const kept = Array.from(inbox.children).some((node) => node.classList.contains("kept-words"));
+  inbox.hidden = featured === undefined && !kept;
+  const focal = Array.from(inbox.children).find((node) => !node.classList.contains("kept-words"));
+  if (featured !== undefined && focal !== undefined) dressHomeCard(focal, featured);
   const queue = items.filter((item) => item !== featured);
   next.replaceChildren();
   next.hidden = queue.length === 0;
@@ -8331,7 +8334,7 @@ function renderHome(view) {
   const total = active.length + home.projects.quiet;
   // A project that may be stuck is named in the console's one sentence: it takes the reassuring second line's place when caught up, and is the line above the card otherwise. Paused and unable to confirm have no sentence; their rows say so.
   const stuck = active.filter((project) => project.state === "may_be_stuck" && project.sentence);
-  const caughtUp = items.length === 0 && active.every((project) => !project.state.startsWith("waiting_for"));
+  const caughtUp = items.length === 0 && !kept && active.every((project) => !project.state.startsWith("waiting_for"));
   const sentences = [];
   if (caughtUp) {
     sentences.push(el("p", "home-line", "You're caught up."));
