@@ -34,10 +34,7 @@ nothing is added, and when they cannot be read it ends `Size findings unavailabl
 `bindings.workflow.tests.record` (issue 2140), `Suite time: ...` follows (`suite_record.suite_line` of the declared timings file
 at the merge base with `refs/remotes/origin/<integration>`, read by `git show`, and in the worktree, the changed paths being
 those of `git diff` between them, made guard-safe; `Suite time unavailable: <reason>` when it cannot be read). The body ends in ` Accepted head: <head>`, the worktree's `HEAD`. Findings and the
-suite line inform and never gate: the verdict is that of the worktree and the tree alone.
-
-The body also carries `Review calibration: on; ...` after the fallback sentence when a review of the delivery used the
-`review-calibration` trial switch (issue 2484; `calibration_body.sentence` holds the rules).
+suite line inform and never gate: the verdict is that of the worktree and the tree alone (a `Review calibration` sentence, `calibration_body`, follows the fallback sentence).
 
 `body --repo <o/n> --pr <n> --body <text> [--head <sha>]` refreshes the findings and the head of a pull request already
 open for a pushed head: with `--head`, `<text>` is first made to end in `Accepted head: <sha>` (an earlier such closing
@@ -317,7 +314,6 @@ UNSETTLED_STATES = ("PENDING", "EXPECTED")
 # GitHub's `YYYY-MM-DDTHH:MM:SSZ`, a year from 1970 on (the guard's `ROLLUP_STARTED_AT_PATTERN`).
 TREE_ID = re.compile(r"^[0-9a-f]{40}$")
 STARTED_AT = re.compile(r"^(19[7-9][0-9]|[2-9][0-9]{3})-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}Z$")
-LOCK_HELD = ("already_held", "moved")
 STATUS_HELD = ("held_by", "stale")  # the `land status` verdicts of a lock that exists, with its `lock_sha`
 # `mergeStateStatus` readings that let a branch behind `main` merge as it is, and the rule a `BEHIND` one names.
 DISJOINT_STATES = ("CLEAN", "UNSTABLE", "HAS_HOOKS")
