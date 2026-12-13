@@ -1970,7 +1970,7 @@ def sprint_quiet_for(state: SprintState, now_ms: int | None, listed: Collection[
     moves the sprint whatever its order against the failure. With no signal left, the sprint reads
     quiet at once, for the time since the goal was stated. A moving engine run of its issues moves it
     at once whatever its age. A typed wait on an ended helper reads from `waits.unnoticed_ms` as `helper_wait.unnoticed` says
-    (#2753), and `waits.picked_ms` is one more signal."""
+    (#2753) unless a session's output or check is inside the quiet window, and `waits.picked_ms` is one more signal."""
     if now_ms is None or WORKING in listed or waits.engine.moves:
         return None
     brief, report = state.brief, state.report
@@ -1991,8 +1991,9 @@ def sprint_quiet_for(state: SprintState, now_ms: int | None, listed: Collection[
     elapsed = max(0, now_ms - max(signals))
     clock_due.flips_at(now_ms, max(signals) + QUIET_AFTER_MS)  # the sprint reads quiet from then (#2590)
     if waits.unnoticed_ms is not None:  # a gone helper's wait nobody picked up: moving until then, quiet from then (#2753)
-        clock_due.flips_at(now_ms, waits.unnoticed_ms)
-        return elapsed if now_ms >= waits.unnoticed_ms else None
+        until = max([waits.unnoticed_ms] + [ms + QUIET_AFTER_MS for ms in (waits.output_ms, waits.check_ms) if ms is not None])  # a session's output or check inside the window still moves it, as `movement_check` holds
+        clock_due.flips_at(now_ms, until)
+        return elapsed if now_ms >= until else None
     return elapsed if elapsed >= QUIET_AFTER_MS else None
 
 

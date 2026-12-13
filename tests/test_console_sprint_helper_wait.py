@@ -15,7 +15,7 @@ from fractions import Fraction
 from agent_tools.console import nudge, revive, sessions as sessions_module, sprints
 from agent_tools.console.engine_runs import EngineRuns
 from agent_tools.console.event_log import Event
-from agent_tools.console.movement import ProjectMovement
+from agent_tools.console.movement import ProjectMovement, SessionMovement
 from agent_tools.console.sprints import Message
 
 from . import test_console_idle_service as idle_service
@@ -23,8 +23,8 @@ from . import test_console_sprint_command as commands
 from .test_console_reports import REPORT
 from .test_console_engine_runs import DEAD, LIVE, make_run
 from .test_console_sprint_command import run_sprint
-from .test_console_sprint_engine import BASE, ROOT, engine_state
-from .test_console_view import MIN, R, entry, idle_session, iso, line, session
+from .test_console_sprint_engine import BASE, ROOT, engine_state, session_movement
+from .test_console_view import A, MIN, R, entry, idle_session, iso, line, session
 from .console_desk_moments import folded_sprint
 from .test_console_revive import BASE as REVIVE_BASE, with_rows
 from .test_console_revive_service import T0, ReviveCase
@@ -93,6 +93,18 @@ def typed_wait(sprint_state, helper, until_ms=R + 25 * MIN):
     return dataclasses.replace(sprint_state, report=report)
 
 
+def poll_at(root, observed_ms, alive=DEAD):
+    """The runs under `root` polled by a console whose clock reads `observed_ms` (the first poll that read an ended run gone)."""
+    return EngineRuns(Path(root), alive=alive, clock=lambda: (observed_ms + 0.5) / 1000).poll()
+
+
+def ended_state(observed_ms, fixture="sprint-moving.jsonl"):
+    """The state of the fixture's run, whose engine a console polling at `observed_ms` finds gone."""
+    with tempfile.TemporaryDirectory() as tmp:
+        make_run(tmp, ROOT, fixture, issue=4, project="p00")
+        return poll_at(tmp, observed_ms).states[0]
+
+
 class HelperWaitStateTest(unittest.TestCase):
     now = R + 12 * MIN
 
@@ -143,11 +155,13 @@ class HelperWaitStateTest(unittest.TestCase):
 class HelperEndedUnnoticedTest(unittest.TestCase):
     """The run `sprint-moving.jsonl` ends at R + 2 s (its last event); the wait is stated at R and ends at R + 25 min."""
     END = R + 2_000
+    MOVING = ("moving on its own", "moving", "manager", "on_track")
+    STUCK = ("may be stuck", "nobody", "nobody", "quiet")
 
-    def shown(self, now, until_ms=R + 25 * MIN, sprint_state=BASE, polled=None):
-        states, earlier = ([engine_state("sprint-moving.jsonl", DEAD)], []) if polled is None else polled
+    def shown(self, now, until_ms=R + 25 * MIN, sprint_state=BASE, polled=None, **extra):
+        states, earlier = ([ended_state(self.END)], []) if polled is None else polled
         return entry(line(typed_wait(sprint_state, ("delivery", ROOT), until_ms), now, sessions=[idle_session],
-                          engine_runs=states, engine_earlier=earlier))
+                          engine_runs=states, engine_earlier=earlier, **extra))
 
     def read(self, got):
         return (got["turn_text"], got["sign"], got["ball"], got["state"])
@@ -162,7 +176,7 @@ class HelperEndedUnnoticedTest(unittest.TestCase):
                             "visit": 1}) + "\n"
                 + json.dumps({"at": iso(started_ms), "event": "process_started", "pid": 4343, "started": iso(started_ms),
                               "step": "build", "visit": 1}) + "\n")
-            polled = EngineRuns(Path(tmp), alive=DEAD).poll()
+            polled = poll_at(tmp, self.END)
             return list(polled.states), list(polled.earlier)
 
     def test_an_ended_run_reads_as_needing_its_manager_from_5_minutes_or_its_stated_time_unless_picked_up(self):
@@ -190,6 +204,47 @@ class HelperEndedUnnoticedTest(unittest.TestCase):
         with self.subTest("another run whose process started before the end is no pickup"):
             runs = self.another_run(R + 1_000)
             self.assertEqual(self.read(self.shown(self.END + 6 * MIN, polled=runs)), stuck)
+
+    def test_a_run_that_died_unrecorded_reads_from_the_poll_that_first_found_it_gone_not_from_its_last_event(self):
+        observed = R + 10 * MIN  # the run's last event is at R + 2 s: it ran silent for ten minutes, then its engine was gone
+        polled = ([ended_state(observed)], [])
+        self.assertEqual(self.read(self.shown(observed + 4 * MIN, polled=polled)), self.MOVING)
+        self.assertEqual(self.read(self.shown(observed + 5 * MIN, polled=polled)), self.STUCK)
+
+    def test_a_poll_dates_a_run_from_its_first_poll_with_no_engine_and_again_once_it_lived_between(self):
+        clock, up = [1000.0], [False]
+        with tempfile.TemporaryDirectory() as tmp:
+            make_run(tmp, ROOT, "sprint-moving.jsonl", issue=4, project="p00")
+            runs = EngineRuns(Path(tmp), alive=lambda pid, started: up[0], clock=lambda: clock[0])
+            dates = []
+            for at, alive in ((1000, False), (2000, False), (3000, True), (4000, False)):
+                clock[0], up[0] = at, alive
+                dates.append(runs.poll().states[0].gone_ms)
+        self.assertEqual(dates, [1_000_000, 1_000_000, None, 4_000_000])
+
+    def test_a_report_that_renews_the_wait_after_the_run_ended_is_a_pickup_though_it_restarts_the_waits_age(self):
+        at = iso(self.END + MIN)
+        state = typed_wait(BASE, ("delivery", ROOT))
+        state = dataclasses.replace(state, report=dataclasses.replace(state.report, at=at, helper_since=at))
+        got = entry(line(state, self.END + 6 * MIN, sessions=[idle_session], engine_runs=[ended_state(self.END)]))
+        self.assertEqual(self.read(got), self.MOVING)
+
+    def test_a_reply_half_a_millisecond_after_the_end_is_a_pickup(self):
+        at = datetime.fromtimestamp(self.END / 1000, timezone.utc) + timedelta(microseconds=500)
+        message = Message(9, "text", iso(R), None, "hi", replies=(("on it", at.isoformat()),))
+        replied = dataclasses.replace(BASE, messages=(message,))
+        self.assertEqual(self.read(self.shown(self.END + 6 * MIN, sprint_state=replied)), self.MOVING)
+
+    def test_a_session_writing_or_checking_inside_the_quiet_window_keeps_the_wait_moving_as_the_movement_check_holds(self):
+        now = self.END + 6 * MIN
+        for kind, output, check in (("output", now - MIN, None), ("check", None, now - MIN)):
+            with self.subTest(kind):
+                movement = session_movement(SessionMovement("m-1", A, output, check, None, read_ms=now - MIN))
+                self.assertEqual(self.read(self.shown(now, movement=movement)), self.MOVING)
+        with self.subTest("output older than the window"):
+            old = now - 16 * MIN
+            self.assertEqual(self.read(self.shown(now, movement=session_movement(
+                SessionMovement("m-1", A, old, None, None, read_ms=old)))), self.STUCK)
 
 
 class HelperEndedPickupTest(unittest.TestCase):
@@ -239,7 +294,7 @@ class HelperEndedPickupTest(unittest.TestCase):
             make_run(tmp, "4-20261112T100500Z-cd34", None, issue=4, project="p00", sequence=2)
             other = Path(tmp) / "4-20261112T100500Z-cd34"
             (other / "events.jsonl").write_text("".join(json.dumps(event) + "\n" for event in stored))
-            polled = EngineRuns(Path(tmp), alive=DEAD).poll()
+            polled = poll_at(tmp, self.END)
             self.assertIsNone(polled.states[0].process)
             session_helper = dataclasses.replace(session("h1", "idle"), state_ms=self.END - MIN)
             got = entry(line(typed_wait(BASE, ("session", "h1"), self.UNTIL), self.END + 6 * MIN,
@@ -258,7 +313,7 @@ class HelperEndedPickupTest(unittest.TestCase):
                 json.dumps({"at": started, "event": "step_entered", "stage": "building", "step": "build", "visit": 1})
                 + "\n" + json.dumps({"at": started, "event": "process_started", "pid": 4343, "started": started,
                                      "step": "build", "visit": 1}) + "\n")
-            polled = EngineRuns(Path(tmp), alive=DEAD).poll()
+            polled = poll_at(tmp, self.END)
             runs = list(polled.states)
             got = entry(line(typed_wait(BASE, ("delivery", ROOT), R + 25 * MIN), R + 2_000 + 9 * MIN,
                              sessions=[idle_session], engine_runs=runs, engine_earlier=list(polled.earlier)))

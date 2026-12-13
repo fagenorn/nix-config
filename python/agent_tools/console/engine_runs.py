@@ -77,7 +77,9 @@ needs a reading of the process table that a console poll does not take. The rule
 
 - P16. A poll reads a run through `engine_ledger.read_state`, as `engine status` does: a run with no final event and no live
   engine reads stopped at `no-record`, need `retry`; an `engine-fault` stop reads as stopped unless a live engine that took
-  the lock after it (its `started` later than the stop) walks on.
+  the lock after it (its `started` later than the stop) walks on. The `no-record` stop has no time of its own, so the poll
+  dates it: `RunState.gone_ms` is the poll clock at the first poll that read the run so (kept across polls, dropped once it reads
+  otherwise, and a restart dates it afresh), which `helper_wait.ended_ms` reads as the end (#2753).
 
 - P17. The service posts one `sprint.messaged` row with `engine_stop` (`stop_key`, which a housekeeping event such as a
   stray sweep's `process_stopped` does not move, and which carries the ledger position of the last decisive event) and `stop_message`'s text per stop of a
@@ -89,6 +91,7 @@ No line says a run is quiet or stuck: a live engine is moving, whatever the time
 
 import json
 import os
+import time
 from dataclasses import dataclass, field, replace
 from pathlib import Path
 from typing import BinaryIO, Callable, Collection, Iterable, Mapping, NamedTuple, Sequence
@@ -507,8 +510,10 @@ def _one_per_head(found: Iterable[DeliveryRerun]) -> list[DeliveryRerun]:
 
 class EngineRuns:
     def __init__(self, root: Path, alive: Callable[[int, str], bool] | None = None,
-                 opener: Callable[[Path], BinaryIO] = _open_binary):
+                 opener: Callable[[Path], BinaryIO] = _open_binary, clock: Callable[[], float] = time.time):
         self._root, self._alive, self._opener = Path(root), alive or engine_ledger.process_alive, opener
+        self._clock = clock
+        self._gone: dict[str, int] = {}  # run name -> `RunState.gone_ms`, kept while the run reads with no engine and no recorded end
         self._probe = alive is None  # the lock is probed as `engine status` does; a given `alive` is the whole reading
         self._documents: dict[str, dict] = {}
         self._tails: dict[str, _Tail] = {}
@@ -540,7 +545,7 @@ class EngineRuns:
         chosen = {name for _, name in newest.values()}
         descendants = {name: root for name in parents if (root := _root_of(name, parents)) in issue_of}
         older = set(issue_of) - chosen
-        for cache in (self._tails, self._states):
+        for cache in (self._tails, self._states, self._gone):
             for name in [name for name in cache if name not in chosen and name not in descendants and name not in older]:
                 del cache[name]
         for name in sorted(chosen):
@@ -619,9 +624,14 @@ class EngineRuns:
         except (LedgerError, OSError) as error:
             unreadable.append((name, _reason(error) if isinstance(error, OSError) else str(error)))
             return
-        self._states[name] = engine_ledger.read_state(engine_ledger.fold(
+        state = engine_ledger.read_state(engine_ledger.fold(
             self._documents[name], events, self._alive, engine_ledger.read_holder(run_dir)), events,
             not self._probe or engine_ledger.lock_holder(run_dir) is not None)
+        if state.stop is not None and state.stop["name"] == engine_ledger.NO_RECORD:  # its end is unrecorded: the first poll that saw it is its date (#2753)
+            state = replace(state, gone_ms=self._gone.setdefault(name, int(self._clock() * 1000)))
+        else:
+            self._gone.pop(name, None)
+        self._states[name] = state
 
     def _child_events(self, name: str, unreadable: list[tuple[str, str]]) -> tuple[dict, ...]:
         """A child run's events; none for a child it cannot read."""

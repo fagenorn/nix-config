@@ -950,6 +950,7 @@ class RunState:
     tracker: str | None = None  # the tracker identity of the run's issue, set by the console poll; not in `as_json`
     started_at: str | None = None  # the `started` of the run's latest `process_started`, kept once its result is stored; not in `as_json`
     decided_at: str | None = None  # the `at` of the run's last decisive event (not `NOT_DECISIVE`, not a host build wait); not in `as_json`
+    gone_ms: int | None = None  # the console clock (epoch ms) at the first poll that read the run with no engine and no recorded end, until it reads otherwise; not in `as_json`
 
     def as_json(self) -> dict:
         return {"run": self.run, "project": self.project, "issue": self.issue,
