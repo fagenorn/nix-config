@@ -101,6 +101,7 @@
 // refuses focus inside an inert subtree. The harness still performs no native activation and no
 // native focus move: a key never clicks the focused button and Tab never moves focus by itself;
 // both are checked in a browser.
+// A start with {layout: "home"} sets the console-layout meta to home before the page's script runs, as the service does for Home.
 // A start with {phone: true} gives window a matchMedia that matches the page's `(max-width: 479.98px)` query only.
 // window has scrollY (default 0) and scrollTo(x, y), which sets scrollY to y; a {scroll: y}
 // step sets scrollY as the owner scrolling would, and a snapshot adds scroll_y.
@@ -134,6 +135,8 @@ class Text {
     this.text = text;
     this.parentNode = null;
   }
+  get textContent() { return this.text; }
+  set textContent(value) { this.text = String(value); }
 }
 
 function loseFocus(removed) {
@@ -227,6 +230,44 @@ class Elem {
     this.selectionStart = start;
     this.selectionEnd = end;
   }
+  // Home's layout (ADR-console-145) uses these: the class list, the variadic inserts, matches and the element-scoped queries.
+  get classList() {
+    const owner = this;
+    const names = () => owner.className.split(/\s+/).filter((k) => k !== "");
+    return {
+      add(...added) { owner.className = [...new Set([...names(), ...added])].join(" "); },
+      remove(...gone) { owner.className = names().filter((k) => !gone.includes(k)).join(" "); },
+      contains(name) { return names().includes(name); },
+    };
+  }
+  _made(nodes) { return nodes.map((n) => (typeof n === "string" ? new Text(n) : n)); }
+  append(...nodes) { for (const node of this._made(nodes)) this.appendChild(node); }
+  prepend(...nodes) {
+    noteMutation(this);
+    const added = this._made(nodes);
+    for (const node of added) this._adopt(node);
+    for (const node of added) node.parentNode = this;
+    this.kids = [...added, ...this.kids];
+  }
+  insertBefore(node, ref) {
+    if (ref === null || ref === undefined) return this.appendChild(node);
+    noteMutation(this);
+    this._adopt(node);
+    const at = this.kids.indexOf(ref);
+    if (at < 0) throw new Error("insertBefore: the reference is not a child");
+    this.kids.splice(at, 0, node);
+    return node;
+  }
+  matches(selector) {
+    return selectorChains(selector).some((chain) => matchesChain(this, chain, chain.length - 1));
+  }
+  querySelectorAll(selector) {
+    const chains = selectorChains(selector);
+    return attached(this).filter((n) => chains.some((chain) => matchesChain(n, chain, chain.length - 1)));
+  }
+  querySelector(selector) {
+    return this.querySelectorAll(selector)[0] || null;
+  }
   get isConnected() {
     for (let n = this; n; n = n.parentNode) if (n === root) return true;
     return false;
@@ -293,6 +334,10 @@ function parseSelector(selector) {
     }
     return compound;
   });
+}
+
+function selectorChains(selector) {
+  return selector.split(",").map(parseSelector);
 }
 
 function matches(node, c) {
@@ -366,6 +411,7 @@ if (steps.length > 0 && "start" in steps[0]) {
   state.focused = steps[0].start.focused;
   state.clock = steps[0].start.clock;
   state.phone = steps[0].start.phone === true;
+  state.layout = steps[0].start.layout;
   steps.shift();
 }
 
@@ -492,6 +538,19 @@ const document = {
   get visibilityState() {
     return state.visibility;
   },
+  // The text nodes under `scope`, in document order (the page's SHOW_TEXT walk over a card).
+  createTreeWalker(scope) {
+    const found = [];
+    const walk = (node) => {
+      for (const child of node.kids) {
+        if (child.isText) found.push(child);
+        else walk(child);
+      }
+    };
+    walk(scope);
+    let at = 0;
+    return { nextNode: () => found[at++] || null };
+  },
   createElement: (tag) => {
     const made = new Elem(tag);
     if (made.tagName === "CANVAS") {
@@ -508,8 +567,8 @@ const document = {
     return attached(root).find((n) => n.id === id) || null;
   },
   querySelectorAll(selector) {
-    const chain = parseSelector(selector);
-    return attached(root).filter((n) => matchesChain(n, chain, chain.length - 1));
+    const chains = selectorChains(selector);
+    return attached(root).filter((n) => chains.some((chain) => matchesChain(n, chain, chain.length - 1)));
   },
   querySelector(selector) {
     return this.querySelectorAll(selector)[0] || null;
@@ -538,8 +597,14 @@ const newest = () => sources[sources.length - 1];
 
 const pageContext = vm.createContext({
   document, window, fetch, EventSource, Date: HarnessDate, JSON, String, Math, Number, Array, Object, console,
-  setTimeout, clearTimeout, URL, createImageBitmap, btoa,
+  setTimeout, clearTimeout, URL, createImageBitmap, btoa, NodeFilter: { SHOW_TEXT: 4 },
 });
+// A start with {layout: "home"} serves the page as the service serves Home: the layout meta set to home (ADR-console-145).
+if (state.layout !== undefined) {
+  const meta = root.kids.find((n) => n.id === "console-layout");
+  if (!meta) throw new Error("the page has no console-layout meta");
+  meta.content = state.layout;
+}
 vm.runInContext(script, pageContext);
 
 function node(n) {
@@ -710,7 +775,7 @@ async function run() {
     } else if (step.pagehide) {
       fire("window", "pagehide");
     } else if (step.snapshot) {
-      const byId = (id) => root.kids.find((n) => n.id === id) || null;
+      const byId = (id) => attached(root).find((n) => n.id === id) || null; // Home moves some sections under its columns
       const unmanaged = byId("unmanaged");
       const field = document.activeElement;
       snapshots.push({

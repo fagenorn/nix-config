@@ -87,7 +87,20 @@ needs a reading of the process table that a console poll does not take. The rule
 - P17. The service posts one `sprint.messaged` row with `engine_stop` (`stop_key`, which a housekeeping event such as a
   stray sweep's `process_stopped` does not move, and which carries the ledger position of the last decisive event) and `stop_message`'s text per stop of a
   shown stopped run whose stop waits on someone (need not `nothing`, and not `engine-updated`, which the engine continues
-  itself by reload), to its newest open sprint, once the issue is read open or cannot be read.
+  itself by reload, and not a run `lapsed` names, P18), to its newest open sprint, once the issue is read open or cannot be read.
+
+- P18. Work reads as stopped only when it was being built or checked and no longer is (issue 2770). Two stops of a shown run are
+  no stop of work and show on no run line, count in no sprint's `stopped` and move nothing (`lapsed`; the run's sessions stay the
+  sprint's, as for a closed issue): a merged change waiting for a reading, which is a run whose last stage is `closing out`
+  (the `deliver` procedure enters it only after its landing ended `done`) stopped at `hold` (`HELD_CLOSE_STOPS`: the close-out
+  hold the merged change's criteria wait on); its other stops (`close-out`, a dirty worktree or a failed issue close, `code-unmet`
+  and `close-main-red`) need someone to act and read stopped; and a `claim-lost`
+  stop (the claim renewal failed, as when the manager's session moved to another account) of a run whose engine lives, or of an
+  issue whose newer run (the greater run id of the project and issue) reads moving or waiting. A run whose engine is gone and
+  is not merged, and a claim lost with no live engine and no newer moving run, still read stopped.
+  The page says nothing new where merged changes wait for readings, and adds no count line: those changes already show as held
+  checks (the daily card's checks, `held_checks`) and as their issues the tracker still reads open, so a line of their own
+  would say it twice, and a count beside stopped work would read as stopped work again.
 
 No line says a run is quiet or stuck: a live engine is moving, whatever the time since its last event.
 """
@@ -126,6 +139,9 @@ WHO_TEXT = {"request": "held on request", "turn": "waiting for its turn", "you":
 # The `retry` stops that only wait for a shared thing to free; a stop not listed reads as its manager's.
 TURN_STOPS = frozenset({"land-contended", "sync-contention", "checks-pending", "look-checks-pending", "blocker-unlanded",
                         "main-red", "claim", procedure_terms.QUOTA_WAIT, procedure_terms.ENGINE_UPDATED})
+# The stage a run enters only after its change merged, and the one stop there that is a wait for a reading (P18).
+CLOSING_STAGE = "closing out"
+HELD_CLOSE_STOPS = frozenset({"hold"})
 ENDED_SHOWN_MS = 24 * 60 * 60 * 1000
 # How long a run stopped with its manager goes unmoved before its line says since when (P8).
 STOPPED_SINCE_MS = 24 * 60 * 60 * 1000
@@ -293,6 +309,28 @@ def engine_entry(state: RunState, now_ms: int | None, spend: Mapping | None = No
             "tests_reason": state.tests_reason if state.tests_measured is False else None}
 
 
+def _moves(state: RunState) -> bool:
+    return reading(state) in ("moving", "waiting")
+
+
+def lapsed(states: Iterable[RunState]) -> frozenset[str]:
+    """The run ids of `states` whose stopped reading is no stopped work (P18): a merged change waiting for a reading, and a
+    claim lost while the run's engine lives or a newer run of its issue moves."""
+    states = list(states)
+    found: set[str] = set()
+    for state in states:
+        if reading(state) != "stopped":
+            continue
+        name = state.stop["name"]  # type: ignore[index]
+        if state.stage == CLOSING_STAGE and name in HELD_CLOSE_STOPS:
+            found.add(state.run)
+        elif name == procedure_terms.CLAIM_LOST and (state.engine_alive or any(
+                other.project == state.project and other.issue == state.issue and other.run > state.run
+                and _moves(other) for other in states)):
+            found.add(state.run)
+    return frozenset(found)
+
+
 def ended_changes(states: Iterable[RunState], recorded: Collection[str],
                   now_ms: int) -> list[tuple[str, str, dict]]:
     """The `engine_run.ended` rows to append: one per shown run that ended (see P10) and is not in `recorded`."""
@@ -346,7 +384,11 @@ def project_lines(states: Iterable[RunState], now_ms: int | None, spend: Mapping
     them (`who`). Without it no run has a card.
     """
     lines: dict[str, list[dict]] = {}
+    states = list(states)
+    skipped = lapsed(states)
     for state in states:
+        if state.run in skipped:
+            continue
         entry = engine_entry(state, now_ms, spend, state.issue in (cards or {}).get(state.project, ()))
         if entry is not None:
             lines.setdefault(state.project, []).append(entry)
@@ -443,11 +485,13 @@ def sprint_engine(states: Iterable[RunState], project: str, issues: Collection[i
     moving, stopped, waits, sessions, shown, limits, stages = False, False, set(), set(), set(), [], []
     building: set[int] = set()
     running: list[tuple[int, str, str | None, str, str | None]] = []
+    states = list(states)
+    skipped = lapsed(state for state in states if state.project == project)
     for state in states:
         if state.project != project or (state.issue not in issues and not _started(state, is_manager)):
             continue
         sessions.update(state.sessions)
-        if engine_entry(state, now_ms) is None:
+        if state.run in skipped or engine_entry(state, now_ms) is None:
             continue
         kind = reading(state)
         if kind == "stopped" and state.issue in closed:
