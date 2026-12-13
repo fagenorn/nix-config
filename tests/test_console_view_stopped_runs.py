@@ -96,15 +96,16 @@ def live(issue):
 
 class MergedWaitingTest(unittest.TestCase):
     def test_a_merged_change_waiting_for_a_dated_reading_is_not_listed_as_stopped(self):
-        waiting = [merged_waiting(issue, stop) for issue, stop in ((11, "hold"), (12, "hold"), (13, "close-out"),
-                                                                    (14, "claim-lost"))]
+        waiting = [merged_waiting(issue, "hold") for issue in (11, 12)]
         derived, lines = run_lines(*waiting, live(1099), gone(7))
         self.assertEqual(lines, [(7, "stopped"), (1099, "moving")])
         self.assertEqual(derived["statement"]["inbox_items"], 0)
 
-    def test_a_merged_change_stopped_on_a_red_main_or_unmet_code_still_reads_stopped(self):
-        _, lines = run_lines(merged_waiting(11, "close-main-red"), merged_waiting(12, "code-unmet"))
-        self.assertEqual(lines, [(11, "stopped"), (12, "stopped")])
+    def test_a_merged_change_stopped_on_anything_but_the_hold_still_reads_stopped(self):
+        # `close-out` is a dirty worktree or an issue close that failed; `code-unmet` and `close-main-red` are the code's or main's own.
+        stops = ("close-out", "close-main-red", "code-unmet", "claim-lost")
+        _, lines = run_lines(*[merged_waiting(11 + n, stop) for n, stop in enumerate(stops)])
+        self.assertEqual(lines, [(11 + n, "stopped") for n in range(len(stops))])
 
 
 class MovedAccountsTest(unittest.TestCase):
