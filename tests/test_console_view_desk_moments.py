@@ -7,6 +7,7 @@ from agent_tools.console.deliveries import DeliveryState, IssueStage
 from agent_tools.console.sprints import LOOK_POSTING, NOW_DECISION_TEXT, Question
 
 from .accounts_sandbox import setUpModule, tearDownModule  # noqa: F401 -- module fixtures
+from .console_screenshot_desk_moments import MOMENTS
 from .console_desk_moments import (
     CARD_QUESTION, COLLEAGUE, HELPER_REASON, STATED_UNTIL, TITLES, WAIT_REASON, deaf_only, folded_sprint, moment_1, moment_2, moment_3, moment_4,
     moment_5, moment_6, moment_8, moment_9, moment_10)
@@ -156,3 +157,7 @@ class DeskMomentsViewTest(unittest.TestCase):
                                           "since": iso(R), "waited_text": "waited 12 min"})
         self.assertNotEqual(gone["now_text"], "waiting until")
         self.assertNotEqual(gone["ball"], "waiting")
+        self.assertEqual((alive["turn_text"], alive["sign"]), ("moving on its own", "moving"))
+        self.assertEqual((gone["turn_text"], gone["sign"]), ("may be stuck", "nobody"))
+        table = next(rows for number, _, _, _, rows in MOMENTS if number == 10)
+        self.assertEqual([(gone["turn_text"], gone["now_text"])], table)

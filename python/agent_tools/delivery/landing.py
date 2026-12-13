@@ -664,12 +664,12 @@ def looked(args: argparse.Namespace) -> dict:
 
 
 def answer_place(args: argparse.Namespace) -> dict:
-    """`{verdict: placed, worktree_path, branch, integration_branch, head, base, read}`: where an owner answer's fix
+    """`{verdict: placed, worktree_path, branch, integration_branch, head, base, read, merge}`: where an owner answer's fix
     works. `head` is the worktree's `HEAD`, `base` the head the delivery published, else the `base` of the placement a
-    pending review covers (`_pending_base`), else `head`, and `read` whether a step read the standing answer. A
-    worktree with uncommitted tracked edits is `dirty_worktree`, a published head that is not under `HEAD` is
-    `base_unreachable`, and a pending review with no published head and no recorded base is refused, as its base is
-    unknown."""
+    pending review covers (`_pending_base`), else `head`, `read` whether a step read the standing answer and `merge` what
+    `_refused_merge` names for `head` (issue 2823). A worktree with uncommitted tracked edits is `dirty_worktree`, a
+    published head that is not under `HEAD` is `base_unreachable`, and a pending review with no published head and no
+    recorded base is refused, as its base is unknown."""
     bound = (args.worktree_path, args.branch, args.integration_branch)
     if any(bound) and not all(bound):
         raise Failure("usage", "answer-place takes --worktree-path, --branch and --integration-branch together")
@@ -698,7 +698,7 @@ def answer_place(args: argparse.Namespace) -> dict:
     read = (_tally(land_tally.answer_read, args.holder) and not cut_apply
             and not _tally(land_tally.answer_fix_pending, args.holder))
     return {"verdict": "placed", **{key: place[key] for key in ("worktree_path", "branch", "integration_branch")},
-            "head": head, "base": base, "read": read}
+            "head": head, "base": base, "read": read, "merge": _refused_merge(args.holder, path, head)}
 
 
 def merged(args: argparse.Namespace) -> dict:

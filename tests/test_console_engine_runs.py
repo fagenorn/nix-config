@@ -17,6 +17,7 @@ from unittest import mock
 
 from agent_tools.console import console, deliveries, engine_runs, guest, inbox, service, sprint, sprints, view
 from agent_tools.console.engine_runs import NO_ENGINE, EngineRuns, SprintEngine
+from agent_tools.console.event_log import Event
 from agent_tools.delivery import engine, engine_ledger, engine_stop, procedure_check, procedure_terms
 from agent_tools.delivery.engine_ledger import RunState
 from agent_tools.hosts import build_slot
@@ -313,6 +314,25 @@ class ReadingTest(unittest.TestCase):
 
 
 class EngineRunsTest(unittest.TestCase):
+    def test_the_poll_date_of_a_run_with_no_recorded_end_is_logged_per_date_and_read_back_by_a_restarted_poll(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            make_run(tmp, RUN_ID, "moving.jsonl", holder=None)
+            first = EngineRuns(Path(tmp), alive=DEAD, clock=lambda: 1000.0).poll().states
+            (state,) = first
+            self.assertEqual(state.gone_ms, 1_000_000)
+            (row,) = engine_runs.gone_changes(first, {})
+            self.assertEqual(row, (engine_runs.ENGINE_RUN_GONE, "acme/app", {"run_id": RUN_ID, "gone_ms": 1_000_000}))
+            self.assertEqual(engine_runs.gone_changes(first, {RUN_ID: 1_000_000}), [])
+            events = [Event(1, "t", row[0], row[1], row[2]),
+                      Event(2, "t", engine_runs.ENGINE_RUN_GONE, "acme/app", {"run_id": RUN_ID, "gone_ms": 3_000_000}),
+                      Event(3, "t", engine_runs.ENGINE_RUN_GONE, "acme/app", {"run_id": "x", "gone_ms": "no"})]
+            dates = engine_runs.gone_dates(events[:1])
+            self.assertEqual(dates, {RUN_ID: 1_000_000})
+            self.assertEqual(engine_runs.gone_dates(events[1:], dates), {RUN_ID: 3_000_000})
+            restarted = EngineRuns(Path(tmp), alive=DEAD, clock=lambda: 9000.0)
+            restarted.date_gone(dates)
+            self.assertEqual(restarted.poll().states[0].gone_ms, 1_000_000)
+
     def test_a_poll_carries_each_shown_runs_events_with_its_child_runs_in_time_order(self):
         with tempfile.TemporaryDirectory() as tmp:
             root = Path(tmp)

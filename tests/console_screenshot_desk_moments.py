@@ -27,6 +27,7 @@ import argparse
 import json
 import sys
 import threading
+from collections.abc import Collection
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 
@@ -59,7 +60,7 @@ MOMENTS = (
         ("waits on you", "waiting for your answer: Which store keeps the checkpoints?"),
         ("waits on " + COLLEAGUE, f"waiting for {COLLEAGUE}'s approval of the brief")]),
     (9, moment_9, HELPER_NOW, "You're done for now", [("moving on its own", "Building 1 issue: “Resume the import”")]),
-    (10, moment_10, HELPER_NOW, "You're done for now", [("moving on its own", "Working on: “Resume the import”")]),
+    (10, moment_10, HELPER_NOW, "You're done for now", [("may be stuck", "nothing is running")]),
 )
 
 # The helper line (#2490) the page draws under the row of a typed wait, by moment; the other moments draw none.
@@ -182,11 +183,11 @@ def reading_misses(label: str, reading: dict, headline: str, rows: list, width: 
     return misses
 
 
-def shoot_desk_moments(out: Path, widths: tuple[int, ...] = MOMENT_WIDTHS,
-                       branch: bool | None = None) -> tuple[list[Path], list[str]]:
+def shoot_desk_moments(out: Path, widths: tuple[int, ...] = MOMENT_WIDTHS, branch: bool | None = None,
+                       numbers: Collection[int] | None = None) -> tuple[list[Path], list[str]]:
     """Draw each moment at each width under `out`; the pictures and the misses (empty when every moment reads as expected).
 
-    `branch` None means `branch_run()`: a base run judges the layout only."""
+    `branch` None means `branch_run()`: a base run judges the layout only. `numbers` None draws every moment, else only those."""
     branch = branch_run() if branch is None else branch
     try:
         from playwright.sync_api import Error, sync_playwright
@@ -202,7 +203,7 @@ def shoot_desk_moments(out: Path, widths: tuple[int, ...] = MOMENT_WIDTHS,
         except Error as error:
             raise Unavailable(f"no Chromium to launch: {' '.join(str(error).split())[:120]}") from error
         try:
-            for number, derive, clock_ms, headline, rows in MOMENTS:
+            for number, derive, clock_ms, headline, rows in (m for m in MOMENTS if numbers is None or m[0] in numbers):
                 derived = derive()
                 for width in widths:
                     path, reading = _shoot(browser, number, derived, clock_ms, width, out)
