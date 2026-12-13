@@ -148,7 +148,8 @@ Every call prints one JSON object on one stdout line with `command` (`look-appro
    read), then after one read of the pull request and of the compares, `not-merges`, then under the
    look-files rule `no-look-files` (the look file
    set is absent at the base) or `look-files-differ` (the change to the look files differs, or a
-   merge brought a look file in, even one a later merge took out again); `moved` (exit 1: the pull request is not open or its head is
+   merge brought a look file in, even one a later merge took out again), which for a pictured approval no
+   picture was given for (issue 2800) is `pictures-missing` with `rule` `pictures`: only pictures can settle it; `moved` (exit 1: the pull request is not open or its head is
    not `--head`, decided right after the pictures checks); then `carried` (0) with the comment id of
    the carry line, an existing one posting nothing. A look file set `look_marker.read_look_files`
    rejects and a listing `look_marker.compare_files` rejects are `look_marker.Unreadable`. Each
@@ -168,9 +169,12 @@ Every call prints one JSON object on one stdout line with `command` (`look-appro
    the integration branch carries a pictured approval only through the pictures, by this verb with the pictures
    given (the digest line) or by `rematch` (the picture-match line), and each line names exact from and to
    heads. A pictured approval given no picture is carried by the look-files rule (issue 2800): `rule` is
-   `look-files`, `moved` and `not-merges` are answered first, then `no-look-files` or `look-files-differ`, else a
+   `look-files`, `moved` and `not-merges` are answered first, then (when the files differ) `pictures-missing` with
+   `rule` `pictures`, else a
    look-files line is written or the existing one for these heads is reused (never the candidate's digest line,
-   which only the pictures rule reuses). With pictures given nothing changes (`pictures-differ`, the digest line).
+   which only the pictures rule reuses; found by `look_marker.carry_line`, so a repeat posts nothing). The files
+   judge it as `look_marker.kept` does, `look_files_unchanged` with `pictured`: no `PICTURE_TOOL_FILES` change and
+   every merge clean over every file. With pictures given nothing changes (`pictures-differ`, the digest line).
    A `--own-files` flag is a usage error. An old own-files line already on an issue counts for nothing here
    and for no reader of an open head (`look_marker.kept`); only `look_marker.merged_under_look` still reads one
    of a merged pull request.
@@ -544,15 +548,26 @@ def carry_result(repo: str, issue: int, pr: int, head: str, from_head: str | Non
         if not lm.settle_merges(args.from_head, args.head, base, read):
             return needed("not-merges")
         if rule == lm.LOOK_FILES_RULE:
+            pictured = candidate.pictures is not None
             if read(lm.contents_path(base)) is None:
-                return needed("no-look-files")
-            if not lm.settle_look_files(args.from_head, args.head, base, read):
-                return needed("look-files-differ")
+                refused = "no-look-files"
+            elif not lm.settle_look_files(args.from_head, args.head, base, read, pictured=pictured):
+                refused = "look-files-differ"
+            else:
+                refused = None
+            if refused is not None and pictured:
+                # The files cannot keep a pictured approval no picture was given for: only pictures can settle it.
+                return finish("needed", reason="pictures-missing", rule=lm.PICTURES_RULE)
+            if refused is not None:
+                return needed(refused)
     except lm.Unreadable as error:
         raise forge_api.ForgeError("payload_invalid", str(error)) from None
-    existing = candidate.line
-    if existing is not None and (rule == lm.PICTURES_RULE or candidate.pictures is None):
-        # A pictured approval's line is a digest or picture-match line: only the pictures rule reuses it (issue 2800).
+    # A pictured approval's own line is a digest or picture-match line, which only the pictures rule reuses; its
+    # look-files line is found by its fields (issue 2800), so a repeat posts nothing.
+    pictured_files = rule == lm.LOOK_FILES_RULE and candidate.pictures is not None
+    existing = lm.carry_line(comments, args.issue, args.pr, args.from_head, args.head, None) if pictured_files \
+        else candidate.line
+    if existing is not None:
         return finish("carried", comment_id=existing)
     pictures = args.digest if rule == lm.PICTURES_RULE else None
     verdict, written = _record(args, pictures, None, lm.carry_sentence(args.pr, args.from_head, args.head, rule))

@@ -597,11 +597,33 @@ class StatusMergeCarryTest(unittest.TestCase):
             f"compare/{A}...{HEAD}": cmp(["docs/x.md"]),
             f"compare/{B}...{HEAD}": cmp([PAGE], commits=[(A, [FORK]), (HEAD, [A, self.X])]),
             f"contents/.github/look-files.json?ref={B}": CONSOLE,
+            # The merge changes what main changed and nothing else: a clean merge over every file, not a hand-resolved one.
+            f"compare/{self.X}...{HEAD}": cmp(),
+            f"compare/{A}...{self.X}": cmp(["docs/x.md"]),
+            f"compare/{self.X}...{A}": cmp(),
         })
-        code, out = run(*STATUS)
+        with mock.patch.object(look_shoot, "shoot") as shoot, mock.patch.object(look_shoot, "run_in_checkout") as shot:
+            code, out = run(*STATUS)
         self.assertEqual((code, out["verdict"], out["answer"], out["comment_id"], out["kept_from"]),
                          (0, "approved", "approved", 5, A))
         self.assertEqual([a for a in self.world.argvs("gh") if a[:3] == ["api", "-X", "POST"]], [])
+        shoot.assert_not_called()  # no screenshot command ran, and no picture was given
+        shot.assert_not_called()
+
+    def test_a_pictured_approval_is_not_kept_by_the_file_rules_across_a_merge_resolved_by_hand(self):
+        # Issue 2800 review: the merge edits a file neither parent diverges on, so it is no clean merge of its parents.
+        self.seed([self.pics(5)])
+        serve(self.world, SLUG, {
+            f"compare/{B}...{A}": cmp([PAGE], commits=[(A, [FORK])]),
+            f"compare/{A}...{HEAD}": cmp(["docs/x.md", "src/hand.py"]),
+            f"compare/{B}...{HEAD}": cmp([PAGE], commits=[(A, [FORK]), (HEAD, [A, self.X])]),
+            f"contents/.github/look-files.json?ref={B}": CONSOLE,
+            f"compare/{self.X}...{HEAD}": cmp(),
+            f"compare/{A}...{self.X}": cmp(["docs/x.md"]),
+            f"compare/{self.X}...{A}": cmp(),
+        })
+        code, out = run(*STATUS)
+        self.assertEqual((code, out["verdict"], out["kept_from"]), (0, "needed", None))
 
     def test_tick_ticks_a_carried_merged_head(self):
         pull = {"number": 12, "merged": True, "head": {"sha": HEAD}, "base": {"ref": "main"},
@@ -813,12 +835,26 @@ class CarryVerbTest(unittest.TestCase):
                 self.assertEqual((code, out["verdict"], out["reason"], out["rule"], out["comment_id"]), want)
                 self.assertNotEqual(out["reason"], "pictures-missing")
                 self.assertEqual(len(self.posted()), posts)
-        # A repeat names the existing look-files line (the write matches it and deletes its own post), never the digest line.
+        # The files cannot carry it, or the merge is no clean merge: only pictures can settle it, and nothing is written.
+        refused = {"a look file differs": self.files(h_files=(TESTF, PAGE)),
+                   "a merge resolved by hand": self.files(ah_files=("docs/x.md", "src/hand.py")) | {
+                       f"compare/{A}...{self.X}": cmp(["docs/x.md"])},
+                   "a screenshot tool changed": self.files(ah_files=(lm.PICTURE_TOOL_FILES[0],))}
+        for name, compares in refused.items():
+            with self.subTest(name):
+                self.world = ForgeWorld(self)
+                self.seed([self.pics(5)], compares)
+                code, out = run(*argv)
+                self.assertEqual((code, out["verdict"], out["reason"], out["rule"], out["comment_id"]),
+                                 (0, "needed", "pictures-missing", "pictures", None))
+                self.assertEqual(self.posted(), [])
+        # A repeat names the existing look-files line and writes nothing, not even a post it would delete (never the digest line).
         self.world = ForgeWorld(self)
         self.seed([self.pics(5), comment(6, self.LINE), comment(7, lm.carry_body(7, 12, A, HEAD, None))], self.files())
         code, out = run(*argv)
         self.assertEqual((code, out["verdict"], out["rule"], out["comment_id"]), (0, "carried", "look-files", 7))
-        self.assertIn(["api", "-X", "DELETE", f"repos/{SLUG}/issues/comments/100"], self.world.argvs("gh"))
+        self.assertEqual(self.posted(), [])
+        self.assertFalse([a for a in self.world.argvs("gh") if "DELETE" in a])
         self.assertEqual([c["id"] for c in self.world.stored()], [5, 6, 7])
 
     def test_no_carried_approval_carries_nothing(self):
@@ -903,6 +939,10 @@ class CarryVerbTest(unittest.TestCase):
             f"compare/{A}...{HEAD}": cmp(ah_files),
             f"compare/{B}...{HEAD}": cmp(h_files, commits=tail or [(A, [FORK]), (HEAD, [A, self.X])]),
             self.TESTCONTENTS: CONSOLE,
+            # The merge's other compares, read for a pictured approval only: main changed what A...H lists, nothing else.
+            f"compare/{self.X}...{HEAD}": cmp(),
+            f"compare/{A}...{self.X}": cmp(ah_files),
+            f"compare/{self.X}...{A}": cmp(),
         }
 
     def plain(self, cid):
@@ -1090,8 +1130,9 @@ class CarryVerbTest(unittest.TestCase):
                            "id": hashlib.sha256(b"extra").hexdigest()}])
         self.assertEqual(self.posted(), [])
         kept = look_approval.keep_result(SLUG, ISSUE, PR, HEAD)
-        # Issue 2800: the merge changes no look file and B...A equals B...H, so the look-files rule keeps the approval though the rematch asked.
-        self.assertEqual((kept["verdict"], kept["reason"], kept["comment_id"]), ("approved", None, 5))
+        # Issue 2800 review: the merge changed a screenshot tool, so no file rule keeps the approval the rematch asked about.
+        self.assertEqual((kept["verdict"], kept["reason"], kept["comment_id"]),
+                         ("needed", "a shoot and rematch decide", None))
         with self.subTest("the approved pictures are not kept"):
             shutil.rmtree(self.tmp / "run" / "look" / A)
             code, out = self.rematch()

@@ -111,7 +111,10 @@ without pictures is judged by the issue 1211 rule exactly as before. An approval
 no line is kept by the issue 1597 rule below, `look_files_unchanged`, and by nothing else (issue 2800):
 not by the issue 1211 rule, so a non-merge commit after it keeps nothing, and not by a missing line, so
 it needs no digest line and no picture. A clean merge of the integration branch that changes no look
-file keeps it, and the pull request's own look-file diff must be the same at A and at H.
+file keeps it, and the pull request's own look-file diff must be the same at A and at H. Nothing shot
+settles it, so it is judged more strictly than a pictureless one (`look_files_unchanged` with `pictured`):
+`A...H` lists no file of `PICTURE_TOOL_FILES`, which a shoot's pictures are rendered by, and every merge is a
+clean merge over every file (`_clean_merge` on the four compares of the merge), never a hand-resolved one.
 
 Carried look files (issue 1597). An `approved` approval with no `pictures` field at all is carried by
 a trusted live `look-carry` line that names the look-files rule instead of a digest:
@@ -1025,11 +1028,21 @@ def _look_diff(compare: Any, globs: tuple[str, ...]) -> dict[str, tuple[Any, ...
     return found
 
 
-def look_files_unchanged(approved_head: str, head: str, carry: Carry) -> Kept:
+def _every_name(compare: Any) -> set[str]:
+    """Every name a compare lists: `_clean_merge` then judges a merge over every file, not only the look files."""
+    return set(compare_files(compare) or ())
+
+
+def look_files_unchanged(approved_head: str, head: str, carry: Carry, pictured: bool = False) -> Kept:
     """Whether only merges came in and the pull request's change to the look files is the same (issue 1597).
 
     The look files are every set's globs. A merge that brought a look file in from the integration
     branch is refused, because `A...H` then lists it.
+
+    `pictured` (issue 2800) is the stricter reading for an approval of pictures that no line vouches for,
+    which no shoot has compared: no file the pictures are rendered from may change (`A...H` lists no name of
+    `PICTURE_TOOL_FILES`), and every merge must be a clean merge of its parents over every file, read from the
+    four compares of the merge, so a hand-resolved merge or one that edits a file by itself is refused.
     """
     base, reads = carry.base, carry.reads
     if not (_sha(base) and _sha(approved_head) and _sha(head)) or approved_head == head:
@@ -1054,6 +1067,8 @@ def look_files_unchanged(approved_head: str, head: str, carry: Carry) -> Kept:
             raise Unreadable(path)
     if any(glob_match(g, n) for g in globs for n in compare_files(reads[a_head]) or ()):
         return Kept(False)
+    if pictured and any(n in PICTURE_TOOL_FILES for n in compare_files(reads[a_head]) or ()):
+        return Kept(False)
     side_a, side_h = _look_diff(reads[base_a], globs), _look_diff(reads[base_h], globs)
     if side_a is None or side_a != side_h:
         return Kept(False)
@@ -1063,16 +1078,20 @@ def look_files_unchanged(approved_head: str, head: str, carry: Carry) -> Kept:
     if chain is None:
         return Kept(False)
     steps = tuple(dict.fromkeys(compare_path(own_h[commit][0], commit) for commit in chain))
-    missing = tuple(p for p in steps if p not in reads)
+    wanted = tuple(dict.fromkeys(steps + tuple(_wanted(chain, own_h)))) if pictured else steps
+    missing = tuple(p for p in wanted if p not in reads)
     if missing:
         return Kept(False, missing)
-    if any(reads[p] is None for p in steps):
+    if any(reads[p] is None for p in wanted):
         return Kept(False)
-    for path in steps:
+    for path in wanted:
         names = compare_files(reads[path])
         if names is None:
             raise Unreadable(path)
-        if any(glob_match(g, n) for g in globs for n in names):
+        if path in steps and any(glob_match(g, n) for g in globs for n in names):
+            return Kept(False)
+    if pictured:
+        if not all(_clean_merge(own_h[commit], commit, reads, _every_name) for commit in chain):
             return Kept(False)
     return Kept(True)
 
@@ -1081,7 +1100,7 @@ def kept(candidate: Candidate, head: str, carry: Carry) -> Kept:
     """Whether the candidate's approval still holds at `head`, or the reads still needed to say."""
     if candidate.answer == "approved" and candidate.pictures is not None:
         if candidate.line is None:
-            return look_files_unchanged(candidate.head, head, carry)
+            return look_files_unchanged(candidate.head, head, carry, pictured=True)
         found = merges_only(candidate.head, head, carry)
         if found.kept or found.need or candidate.matched:
             return found
@@ -1188,9 +1207,10 @@ def settle(candidate: Candidate, head: str, base: str, read: Callable[[str], Any
     return _drive(lambda carry: kept(candidate, head, carry), base, read)
 
 
-def settle_look_files(approved_head: str, head: str, base: str, read: Callable[[str], Any]) -> bool:
+def settle_look_files(approved_head: str, head: str, base: str, read: Callable[[str], Any],
+                      pictured: bool = False) -> bool:
     """Run `look_files_unchanged` to a decision through `read`, within the same bounds as `settle`."""
-    return _drive(lambda carry: look_files_unchanged(approved_head, head, carry), base, read)
+    return _drive(lambda carry: look_files_unchanged(approved_head, head, carry, pictured), base, read)
 
 
 def settle_merges(approved_head: str, head: str, base: str, read: Callable[[str], Any]) -> bool:
