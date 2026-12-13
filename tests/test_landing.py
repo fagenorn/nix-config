@@ -1568,7 +1568,8 @@ class LookedTest(SharedLandingWorld, LedgerMaker, unittest.TestCase):
 
         self.assertEqual(status, 0, answer)
         self.assertEqual(answer, {"verdict": "placed", "worktree_path": str(other), "branch": "bound-branch",
-                                  "integration_branch": "main", "head": moved, "base": moved, "read": True})
+                                  "integration_branch": "main", "head": moved, "base": moved, "read": True,
+                                  "merge": None})
         self.assertNotEqual(moved, head)
 
     def answered_build(self, *, applied: bool) -> str:
