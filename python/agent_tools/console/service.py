@@ -116,8 +116,9 @@ A third line follows at the same moment (#2778), `console: plan_cpu <hour> gathe
 (beside `cpu_meter`, so the second line is unchanged) and a per-pass `request_timing.PlanTally`, opened by `_planning` under `_ingest`, takes the
 seconds from entry to just before `_input_key` as `gather` and the `_input_key` call as `pack`; `_planning` commits it with the plan figure through
 `_add_cpu` into an hourly tally that `poll_pass_counts` takes and clears under `_pass_counts_lock`. `_run_pass` also notes each pass's ending in it:
-`signature`, `first_key`, or `drew` once the pass has published (counted straight into the hour, so a failed pass is none and a draw spanning
-the hour is in the hour it ends in). In memory only, lost on restart.
+`signature`, or `drew` once the pass has published (counted straight into the hour, so a failed pass is none and a draw spanning
+the hour is in the hour it ends in). A pass makes at most one plan, at the real clock, so `first=` reads 0.00/0 and `first_key=` 0 (#2794): a pass that ends
+at that plan's key being the last drawing's is charged to `second=` and counted under no ending (it is `skipped` in the first line). In memory only, lost on restart.
 One more line is written once per start, at two minutes or at close: `agent_tools.console.start_cost` (#2728).
 The counts live in memory, so a restart starts a new count and the first line after a start covers a partial hour. A due pass, like any, runs only while a pass is
 claimed, that is while a reader is connected or a call asked for one. Every wait for the drawn page is bounded and says when its bound passes
@@ -6400,8 +6401,8 @@ class ConsoleService(ActionPermit):
         """One pass: plan under `_ingest`, derive and encode outside it, publish under `_published`.
 
         The plan clears the stale mark and records the writes it covers. A pass that is not forced is skipped
-        (no derive, no encode, no version bump, no count) when the arguments of its `derive_view` calls, read at
-        the last rebuild's clock, equal the last rebuild's. A pass counts under the cause that first marked it
+        (no derive, no encode, no version bump, no count) when the arguments of its `derive_view` calls equal the last rebuild's:
+        its one plan is made at the real clock and its key compared with the last rebuild's, which ends the pass with no draw and no run (#2794). A pass counts under the cause that first marked it
         (`due` when forced), and one over `request_timing.SLOW_REBUILD_SECONDS` writes
         `console: slow_rebuild <cause> <seconds>`. The derive runs outside `_ingest` from the key's unpickled bytes, or
         from a deep copy of the plan's derive arguments when the key cannot be pickled (ADR-console-126).
@@ -6438,24 +6439,23 @@ class ConsoleService(ActionPermit):
                             self._published.notify_all()
                         self._resolve_writes(covered)
                         return
-                    with self._planned("plan"):
-                        key = self._plan(guests, last[1], key="first").key
+                reason = self._pass_reason(signature)
+                started = time.monotonic()
+                with self._planned("plan"):
+                    plan = self._plan(guests, self._real_clock(), key="second")
+                if not forced and last is not None:
                     with self._planned("compare"):
-                        same = key is not None and hashlib.sha256(key).digest() == last[0]
-                    if same:
+                        same = plan.key is not None and hashlib.sha256(plan.key).digest() == last[0]
+                    if same:  # the one plan's key is the last drawing's: nothing to draw, and the pass is not a run or timed (#2794)
+                        started = reason = None
                         with self._planned("copy"):
                             self._last_signature = self._pin_signature(signature)
                         self._count_skipped()
-                        self._pass_tally.end("first_key")  # ended at the same key (#2778)
                         with self._published:
                             self._drawn = covered
                             self._published.notify_all()
                         self._resolve_writes(covered)
                         return
-                reason = self._pass_reason(signature)
-                started = time.monotonic()
-                with self._planned("plan"):
-                    plan = self._plan(guests, self._real_clock(), key="second")
                 self._keep_numbers(plan)
                 with self._planned("signature"):
                     current = self._input_signature(guests)  # after the numbers the plan kept, which are inputs too
@@ -6513,7 +6513,7 @@ class ConsoleService(ActionPermit):
 
         Yields a one-item list the block adds to the processor seconds of a derive it ran under the lock, which are drawing
         and writing out, not planning, and are left out of the plan. It opens the pass's `PlanTally` (`_pass_tally`, under `_ingest`,
-        which `_plan` fills when given a `key` and `_run_pass` ends with the pass's ending: `signature` or `first_key`; `drew` is counted in the hour once the pass has published) and commits it with the plan figure, in one `_add_cpu` step (#2778)."""
+        which `_plan` fills when given a `key` and `_run_pass` ends with the pass's ending: `signature`; `drew` is counted in the hour once the pass has published) and commits it with the plan figure, in one `_add_cpu` step (#2778)."""
         derived_cpu = [0.0]
         tally = self._pass_tally = request_timing.PlanTally()
         began = self.thread_cpu_clock()
@@ -6629,8 +6629,8 @@ class ConsoleService(ActionPermit):
         A third line follows (#2778), `console: plan_cpu <hour> gather=<s> pack=<s> first=<s>/<n> second=<s>/<n> drew=<n> first_key=<n> signature=<n> meter <s> timings <n>`
         (`request_timing.plan_cpu_line`): the hour's `PlanTally`, taken and cleared in the same block. `gather` and `pack` are the processor
         seconds of `_plan`'s two halves, read directly beside `cpu_meter` so the second line is unchanged.
-        `drew`, `first_key` and `signature` count the passes by ending: one that reached the second key (a forced pass and one with no
-        last rebuild go straight there), one that ended at the same first key, and one that ended at the unchanged signature.
+        `drew` and `signature` count the passes by ending: one that went on to draw, and one that ended at the unchanged signature. `first_key` stays 0:
+        a pass whose one plan, at the real clock, has the last drawing's key ends without drawing and is counted under no ending (#2794).
         """
         hour = int(self._real_clock() // 3600)
         with self._pass_counts_lock:
@@ -6936,9 +6936,8 @@ class ConsoleService(ActionPermit):
 
         A `key` (`first` or `second`) names the plan's place in the pass; with a pass's tally open (`_planning`), the plan then reads
         the thread clock four times and records the processor seconds from entry to just before `_input_key` as `gather`, the
-        `_input_key` call as `pack` and the reads' own cost as `meter` (#2778), and charges the two to the `key`: `first` is the plan at the last
-        redraw's clock that a pass makes to compare (`_run_pass`'s, and `_check_signature`'s, so with `verify_signature` on the first count can exceed the
-        passes that reached it), `second` the plan at the real clock. Without a `key` nothing is read or recorded."""
+        `_input_key` call as `pack` and the reads' own cost as `meter` (#2778), and charges the two to the `key`: `second` is the plan at the real clock,
+        the one plan of a pass (#2794), `first` the plan at the last redraw's clock that `_check_signature` makes under `verify_signature` (off in production). Without a `key` nothing is read or recorded."""
         tally = self._pass_tally if key is not None else None
         clock = self.thread_cpu_clock
         entered = clock() if tally is not None else 0.0

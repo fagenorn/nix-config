@@ -951,6 +951,27 @@ class PassCountTest(Case):
     def plan_lines(self, err):
         return [line for line in err.getvalue().splitlines() if line.startswith("console: plan_cpu")]
 
+    def test_a_pass_whose_input_signature_changed_makes_the_plan_once(self):
+        """One plan per pass, at the real clock, whether its key changed (a draw) or not (an end without one) (#2794)."""
+        now, thread = [self.START], [0.0]
+        svc = self.drawing_service(now, thread)
+        original, calls = svc._plan, []
+
+        def plan(guests, at, key=None):
+            calls.append((at, key))
+            return original(guests, at, key=key)
+
+        with mock.patch.object(svc, "_plan", plan):
+            for change in (lambda: svc._account_numbers.update(work=7),  # the signature changes, the key does not
+                           lambda: svc._suite_time.update({"owner/p00": suite_time.SuiteTime((111.0,), "Suite time 2 min")})):  # both change
+                now[0] += 5
+                with svc._ingest:
+                    svc._account_numbers = dict(svc._account_numbers)
+                    change()
+                calls.clear()
+                svc._publish(cause="poll_sessions")
+                self.assertEqual(calls, [(now[0], "second")])
+
     def test_the_hourly_plan_line_splits_the_plan_into_gathering_and_packing(self):
         now, thread = [self.START], [0.0]
         svc = self.drawing_service(now, thread)
@@ -986,21 +1007,21 @@ class PassCountTest(Case):
                 mock.patch.object(service, "_input_key", self.stepped(thread, service, "_input_key", 0.5)):  # each plan costs 1.5
             with svc._ingest:
                 svc._account_numbers = {**svc._account_numbers, "work": 7}
-            svc._publish(cause="poll_sessions")  # the first key is the last one's: ends unchanged there
+            svc._publish(cause="poll_sessions")  # the one plan's key is the last one's: ends there, charged to second
             with svc._ingest:
                 svc._suite_time["owner/p00"] = suite_time.SuiteTime((111.0,), "Suite time 2 min")
-            svc._publish(cause="poll_sessions")  # the first key differs: a second plan, and a draw
+            svc._publish(cause="poll_sessions")  # the one plan's key differs: a draw
             now[0] = self.START + self.HOUR
             svc.poll_pass_counts()
         lines = self.plan_lines(err)
         self.assertEqual(len(lines), 1)
-        self.assertRegex(lines[0], r" first=3\.00/2 second=1\.50/1 ")
+        self.assertRegex(lines[0], r" first=0\.00/0 second=3\.00/2 ")  # no plan at the last drawing's clock since #2794
 
-    def test_the_hourly_plan_line_counts_passes_that_drew_ended_at_the_first_key_and_at_the_signature(self):
+    def test_the_hourly_plan_line_reads_no_first_plan_and_no_first_key_and_counts_passes_that_drew_and_ended_at_the_signature(self):
         now, thread = [self.START], [0.0]
         svc = self.drawing_service(now, thread)
 
-        def first_key(work):  # the signature differs, the first key is the last one's: ends there
+        def same_key(work):  # the signature differs, the one plan's key is the last one's: ends there, under no ending (#2794)
             with svc._ingest:
                 svc._account_numbers = {**svc._account_numbers, "work": work}
             svc._publish(cause="poll_sessions")
@@ -1008,7 +1029,7 @@ class PassCountTest(Case):
         err = io.StringIO()
         with contextlib.redirect_stderr(err):
             svc._publish(cause="poll_sessions")  # nothing changed: ends at the signature (once)
-            first_key(7), first_key(8)  # twice
+            same_key(7), same_key(8)  # twice
             for _ in range(3):
                 svc._publish(cause="due")  # forced: goes straight to the second key and draws (three times)
             now[0] = self.START + self.HOUR
@@ -1016,7 +1037,7 @@ class PassCountTest(Case):
         lines = [line for line in err.getvalue().splitlines() if line.startswith("console: p")]
         self.assertEqual([line.split(" ")[1] for line in lines], ["passes", "passes_cpu", "plan_cpu"])
         self.assertRegex(lines[0], r"^console: passes \S+ skipped 3 run 3 ")
-        self.assertRegex(lines[2], r" drew=3 first_key=2 signature=1 ")
+        self.assertRegex(lines[2], r" first=0\.00/0 second=0\.00/5 drew=3 first_key=0 signature=1 ")  # five plans: two that ended at the key, three forced
 
     def test_a_pass_whose_second_plan_fails_is_not_counted_as_drawn(self):
         now, thread = [self.START], [0.0]
