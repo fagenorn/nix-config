@@ -66,7 +66,7 @@ class BoundStateTest(unittest.TestCase):
         verify = self.hold(self.verify / verify_queue.slot_name(verify_queue.SHORT_LANE, 0))
         verify_queue.record_holder(verify, "example/alpha", "just test")
         build = self.hold(self.build / slot_ancestry.SLOT_FILE.format(index=0))
-        build_slot._write(build, build_slot._claim_bytes(build_slot.Claim("example/beta just build", 1, time.time())))
+        build_slot._write(build, build_slot._claim_bytes(build_slot.Claim("example/beta just build", time.time())))
         self.assertEqual(bound_state.held_slots(self.verify, self.build, 1), [
             {"slot": "verify-short", "kind": "example/alpha just test"},
             {"slot": "build", "kind": "example/beta just build"}], "held slots with their kinds")
