@@ -1,16 +1,15 @@
 """Branch tests of the stops of the shipped `look` procedure before and around the owner's first answer: a third sync,
-three pending waits, a forge-required check that never reported, a head moved on the pull request, a wordless answer, a
-fix that commits nothing and a fix whose review finds something. Each is replayed in this process.
+a conflicting pull request met again after a continue, a wordless answer, a fix that commits nothing and a fix whose
+review finds something. Each is replayed in this process.
 
 `engine_core.replay` walks the shipped `look` procedure over prepared `entered` and `outcome` events (`replayed` in
 `tests/engine_look_support.py`): the core grades each decide step with the real `GRADERS` itself, and the action it takes
 next, with the transitions it took, is what each test reads. The module's coverage judges the steps (`JUDGED`) from those
 transitions: a step it names is walked here and run at step level elsewhere (`landing`'s commands in
 `tests/test_landing.py`, the look-answer grader in `tests/test_engine_graders.py`, the answer read in
-`tests/test_look_approval.py`, the claim renewal in `dotnet/Claims.Tests`). The one command with no step-level
-test of its branch, `landing pending` over a look run of a required check that never reported, runs here through
-`landing.main` with the argument list the shipped step's own `in` names, over a `LedgerMaker` run; the whole stubbed
-delivery of `tests/test_engine_look_on_dotnet.py` keeps the one walk of the route."""
+`tests/test_look_approval.py`, the claim renewal in `dotnet/Claims.Tests`). The look reads no checks before its
+question (issue 2828); the whole stubbed delivery of `tests/test_engine_look_on_dotnet.py` keeps the one walk of the
+route."""
 
 from __future__ import annotations
 
@@ -35,8 +34,8 @@ from tests.test_landing import CHECKS_VIEW, SLUG, lock_main
 
 TIER = "fast"  # the shipped procedure is replayed in this process; no repository is built and no child runs
 
-JUDGED = ("renew", "looked", "prepare", "expect", "pushed", "find-pull", "opened", "gate", "required", "probe",
-          "stalled", "pending", "presync", "merge-of", "reread", "reasked", "owner-fix", "owner-fixed")
+JUDGED = ("renew", "looked", "prepare", "expect", "pushed", "find-pull", "opened", "probe",
+          "presync", "merge-of", "reread", "reasked", "owner-fix", "owner-fixed")
 
 STEPS = StepCoverage(PROCEDURES, ("look",), only=JUDGED)
 
@@ -83,7 +82,7 @@ class Replayed(unittest.TestCase):
 
 class LookStopsTest(LedgerMaker, Replayed):
     def test_a_third_sync_in_the_look_stops_sync_contention(self):
-        again = [*FIRST_READ[2:], ("gate", "green"), ("required", "green"), ("probe", "behind")]
+        again = [*FIRST_READ[2:], ("probe", "behind")]
         synced = [("presync", "done"), ("merge-of", "clean")]
         steps = [*FIRST_READ[:2], *again, *synced, *again, *synced, *again]
 
@@ -93,58 +92,6 @@ class LookStopsTest(LedgerMaker, Replayed):
         self.assertEqual(self.sessions(*steps), [("presync", 1), ("presync", 2)])
         self.assertEqual(edges_of(result).count(("probe", "behind")), 3)
         self.assertEqual(edges_of(result)[-2:], [("probe", "behind"), ("presync", "exhausted")])
-
-    def test_three_pending_reads_spend_the_bound_and_stop_checks_pending_before_any_answer(self):
-        """The `spent` of `pending` is the verdict of the `landing pending` command that
-        `test_a_forge_required_check_that_never_reported_keeps_the_look_pending` runs for its third read, and the three
-        waits of a pending rollup are counted by `test_engine_look_sync`'s replay of a pending read on a behind branch
-        (over a look ledger, where `landing pending` answers them); the route from the verdict is the look
-        procedure's."""
-        read = [("gate", "pending"), ("stalled", "clean")]
-
-        result = self.replay(*FIRST_READ, *read, ("pending", "wait"), *read, ("pending", "wait"), *read,
-                             ("pending", "spent"))
-
-        self.assertEqual(result.action, Stop("checks-pending", "retry", "look-answered"))
-        edges = edges_of(result)
-        self.assertEqual(edges.count(("gate", "pending")), 3)
-        self.assertEqual(edges.count(("stalled", "clean")), 3)
-        self.assertEqual(edges.count(("pending", "spent")), 1)
-        self.assertNotIn("answer", {step for step, _ in edges})
-
-    def test_a_forge_required_check_that_never_reported_keeps_the_look_pending(self):
-        tmp = Path(self.enterContext(tempfile.TemporaryDirectory()))
-        self.enterContext(mock.patch.dict(os.environ, {"HOME": str(tmp)}))
-        self.use_home(tmp)
-        root = self.run_of("deliver")
-        run = self.run_of("look", parent=root)
-        self.call(root, run)
-        read = [("gate", "green"), ("required", "pending"), ("stalled", "clean")]
-        verdicts = []
-
-        for round_ in range(3):
-            for step, outcome in read:
-                self.visit(run, step, round_ + 1, outcome, {"verdict": outcome})
-            status, answer = lock_main(self, *step_argv(LOOK, "pending", {"run.holder": f"host-a/{root.name}"}))
-            self.assertEqual((status, answer.keys()), (0, {"verdict"}), answer)
-            verdicts.append(answer["verdict"])
-
-        self.assertEqual(verdicts, ["wait", "wait", "spent"])
-        result = self.replay(*FIRST_READ, *read, ("pending", verdicts[0]), *read, ("pending", verdicts[1]), *read,
-                             ("pending", verdicts[2]))
-        self.assertEqual(result.action, Stop("checks-pending", "retry", "look-answered"))
-        edges = edges_of(result)
-        self.assertEqual(edges.count(("gate", "green")), 3)
-        self.assertEqual(edges.count(("required", "pending")), 3)
-        self.assertEqual(edges.count(("stalled", "clean")), 3)
-        self.assertEqual(edges.count(("pending", "spent")), 1)
-        self.assertNotIn("answer", {step for step, _ in edges})
-
-    def test_a_head_moved_on_the_pull_request_stops_head_moved(self):
-        result = self.replay(*FIRST_READ, ("gate", "moved"))
-
-        self.assertEqual(result.action, Stop("head-moved", "owner-decision", "look-answered"))
-        self.assertEqual(edges_of(result)[-2:], [("opened", "open"), ("gate", "moved")])
 
     def test_a_wordless_changes_answer_stops_at_look_with_no_fix_then_a_fix_with_no_commit_stops_at_look_fix(self):
         wordless = [("renew", "renewed"), LOOKED, reread("changes", None), REKEEP]
@@ -234,14 +181,13 @@ class LookStopsTest(LedgerMaker, Replayed):
         gate = {"run.repo_root": "/r", "run.repo": SLUG, "opened.pr": PR, "expect.head": H1}
 
         # both reads, run in process at the shipped steps' arguments, answer conflicted
-        answers = [lock_main(self, *step_argv(attempt, "gate", gate)), lock_main(self, *step_argv(LOOK, "gate", gate)),
-                   lock_main(self, *step_argv(LOOK, "standing", looked))]
-        self.assertEqual(answers, [(0, {"verdict": "conflicted"})] * 3)
+        answers = [lock_main(self, *step_argv(attempt, "gate", gate)), lock_main(self, *step_argv(LOOK, "standing", looked))]
+        self.assertEqual(answers, [(0, {"verdict": "conflicted"})] * 2)
 
         pending = [*published(), ("probe", "clean"), ("gate", "pending")]
         chain = [("prepare", "ready", WORKTREE), ("expect", "clean", {"head": H1}), ("push", "ok"), ("pushed", "pushed"),
                  ("find-pull", "open", {"pr": PR}), ("refresh", "unchanged"), ("opened", "open", {"pr": PR}),
-                 ("gate", "conflicted")]
+                 ("probe", "conflicted")]
         carried = [("renew", "renewed"), ("looked", "open", {**PLACED, "pr": PR, "head": H1}),
                    ("reread", "needed", {"answer": None, "words": None}), REKEEP, ("standing", "conflicted")]
         stopped = {
@@ -271,7 +217,7 @@ class LookStopsTest(LedgerMaker, Replayed):
                     self.addCleanup(lambda reached=reached: STEPS.record({("look", step) for step in reached}))
                 self.assertIsInstance(result.action, StartSession)
                 self.assertEqual((result.action.step, result.action.visit), ("presync", 1))
-                self.assertEqual(edges_of(result)[-1], ("gate", "conflicted"))
+                self.assertEqual(edges_of(result)[-1], again[-1][:2])
                 self.assertNotEqual(result.action, earlier.action)
 
     def rejected_fix_ledger(self, reviewed: list[tuple]) -> str:
