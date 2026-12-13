@@ -319,6 +319,11 @@
       "ready": ["ready", "none", "error"]
     }
   },
+  "mechanical-fix": {
+    "subcommands": {
+      "lint": ["held", "rose", "error"]
+    }
+  },
   "memory-floor": null,
   "node-lint": null,
   "omlx-memory-watch": null,

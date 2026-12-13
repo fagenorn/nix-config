@@ -13,14 +13,17 @@ run was created under, never from what the host has set since: the one-builder s
 step (`issue_setup`, `outline-lanes`). `review-calibration` decides what blocks: with it on, the direct lane's independent review holds
 back its non-fault critical and important findings (`independent_review.calibrate`, `held` in its reply), so only a fault
 starts a fix round. It is off unless the host names it, and only the direct procedure is wired to it: a run of another
-procedure records the switch but its review stores no `calibrated` true, and the landing body and the trial report read that."""
+procedure records the switch but its review stores no `calibrated` true, and the landing body and the trial report read that.
+`mechanical-fix` replaces the review of a mechanical fix (a failed check's fix on the verify route, a red required check's
+fix and a merge from main on the landing and look routes) with the skipped-test lint of `mechanical_fix`; a route reads it
+through `mechanical_fix.switched_on` and, with it off, walks the steps it always walked."""
 
 from __future__ import annotations
 
 from typing import Mapping, Sequence
 
 ENV = "ENGINE_TRIAL_SWITCH"
-SWITCHES = ("one-builder", "review-calibration")
+SWITCHES = ("one-builder", "review-calibration", "mechanical-fix")
 
 
 class TrialError(Exception):
