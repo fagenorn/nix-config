@@ -8216,6 +8216,28 @@ function plainCardText(card) {
     if (plain !== node.textContent) node.textContent = plain;
   }
 }
+// A daily card holds one expanded answer form (issue 2801): the first member still to answer. Each other member's box opens from its own Answer line, and an answer moves the open form to the next member.
+function foldHeldMembers(card) {
+  let expanded = false;
+  for (const row of card.querySelectorAll(".held-member")) {
+    const box = row.querySelector(".abox");
+    if (box === null || box.querySelector("button") === null) continue;
+    const id = row.dataset.key;
+    const state = answers.get(id);
+    const answering = state === undefined || state.phase === "choosing" || state.phase === "failed";
+    if (answering && !expanded) {
+      expanded = true;
+      continue;
+    }
+    const fold = el("details", "home-member-answer");
+    fold.dataset.key = "home-member:" + id;
+    fold.open = homeDetailsOpen.has("member:" + id);
+    fold.addEventListener("toggle", () => { if (fold.open) homeDetailsOpen.add("member:" + id); else homeDetailsOpen.delete("member:" + id); });
+    fold.appendChild(detailSummary("Answer"));
+    row.insertBefore(fold, box);
+    fold.appendChild(box);
+  }
+}
 // Everything of the card but its question, its pictures, its answer and its action sits behind one Details; the writing space opens from Something else or from a choice that needs words.
 function dressHomeCard(card, item) {
   card.classList.add("home-focal");
@@ -8233,6 +8255,7 @@ function dressHomeCard(card, item) {
     const first = Array.from(card.children).find((node) => node.matches(".abox, .act, .held-members"));
     card.insertBefore(fold, first === undefined ? null : first);
   }
+  foldHeldMembers(card);
   const state = answers.get(id);
   for (const area of card.querySelectorAll("textarea.words-text")) {
     const wanted = homeWords.has(id) || area.value !== ""

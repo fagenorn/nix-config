@@ -9,6 +9,7 @@ import unittest
 
 from . import test_console_pictures as pics
 from .accounts_sandbox import setUpModule, tearDownModule  # noqa: F401 -- module fixtures
+from .test_console_page_held_checks import card as held_card, member as held_member, row_of
 from .test_console_page import (
     ANSWER, ANSWERABLE, GOAL_HEADERS, GOAL_FRAME, PERMISSION_ITEM, PICTURED, QC, Q0, SID, START, TOKEN, WAIT_TEXT, check_item,
     asks, frame, full, has_class, look_of, nodes, of_class, picture_posts, posted, question, render, sign_in_card, with_class)
@@ -158,6 +159,20 @@ class HomeReopenedTest(unittest.TestCase):
         self.assertEqual(with_class(sent["inbox"], "send"), [])
         self.assertEqual(len(with_class(again["inbox"], "send")), 1)
         self.assertEqual([posted(p)["choices"] for p in resent["posts"] if p["url"] == "/api/answer"], [[1], [0]])
+
+
+class HomeHeldMembersTest(unittest.TestCase):
+    """A daily card holds one expanded answer form: the first member still to answer; the others open from their own Answer line."""
+
+    def folded(self, snap: dict, key: str) -> list:
+        return [n for n in nodes(row_of(snap, key)) if n["tag"] == "details" and has_class(n, "home-member-answer")]
+
+    def test_a_daily_card_with_two_actionable_members_expands_one_form_and_the_answer_advances_to_the_next(self) -> None:
+        daily = held_card(held_member("A"), held_member("B"))
+        (shown, answered) = render([HOME_START, {"frame": home_frame([daily])}, {"snapshot": True},
+                                    {"click": "ans-passed"}, {"snapshot": True}])
+        self.assertEqual((self.folded(shown, "A"), len(self.folded(shown, "B"))), ([], 1))
+        self.assertEqual((len(self.folded(answered, "A")), self.folded(answered, "B")), (1, []))
 
 
 class HomePlainTextTest(unittest.TestCase):
