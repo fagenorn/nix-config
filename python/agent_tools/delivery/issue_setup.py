@@ -84,7 +84,9 @@ record HEAD added whose number `origin/<integration>` also uses (`adr_number.tak
 a run cut after the merge renumbers on its next `current`) is renumbered by `adr_number.renumber` in one commit, `Renumber
 <from> to <to> after taking in main`, from a clean tree only. The answer then gains `renumbered` (`{from, to, record, commit}`
 of each), the new `head`, a `report` naming each move and the same sentence in `detail`; a refusal of the tool or a dirty tree
-is `error` `renumber_refused`.
+is `error` `renumber_refused` (nothing committed for the refused record), with one `named` entry (`finding` the record that shares its
+number with main's, `restates` `adr-number refused: <code> (<detail>)`, or the dirty tree) that a procedure's `error` route reads
+into the stop, so continue-sync stops at out-of-date naming the tool's reason.
 
 `worktree-check` takes the same flags (the holder changes nothing it judges) and makes the same judgement with no fetch and no
 change: `absent`, `adopted`, `dirty` or `mismatch`. A clean detached HEAD at the branch tip is
@@ -289,13 +291,15 @@ REPOSITORY_ENV = ("GIT_DIR", "GIT_WORK_TREE", "GIT_COMMON_DIR", "GIT_INDEX_FILE"
 
 
 class Failure(Exception):
-    """A closed failure: the code, its detail and whether a retry may succeed."""
+    """A closed failure: the code, its detail, whether a retry may succeed and, when given, the `named` restated findings
+    `main` emits with the error (`engine_rounds.stop_names` reads them off the stored result)."""
 
-    def __init__(self, code: str, detail: object, transient: bool = False) -> None:
+    def __init__(self, code: str, detail: object, transient: bool = False, named: list[dict] | None = None) -> None:
         super().__init__(code)
         self.code = code
         self.detail = detail
         self.transient = transient
+        self.named = named
 
 
 class _Parser(argparse.ArgumentParser):
@@ -503,12 +507,15 @@ def _renumber_taken(path: str, base_ref: str) -> list[dict]:
     (`Renumber <from> to <to> after taking in main`); the `{from, to, record, commit}` of each, none when nothing collides.
     Read from git on each call, never stored; only from a clean tree, because the tool also rewrites uncommitted lines."""
     root = Path(_git(path, "rev-parse", "--show-toplevel").stdout.strip())
+    current: Path | None = None
     try:
         records = adr_number.taken(root, base_ref)
         if records and _git(path, "status", "--porcelain").stdout.strip():
-            raise Failure("renumber_refused", f"{path} holds uncommitted changes, which a renumber would rewrite too")
+            raise Failure("renumber_refused", f"{path} holds uncommitted changes, which a renumber would rewrite too",
+                          named=_refused_names(root, records[0], "the worktree holds uncommitted changes"))
         moves = []
         for record in records:
+            current = record
             done = adr_number.renumber(root, record, base_ref, None)
             _git(path, "rm", "--quiet", "--cached", "--ignore-unmatch", "--", record.relative_to(root).as_posix())
             _git(path, "add", "--", done["record"], *done["rewritten"])
@@ -516,8 +523,15 @@ def _renumber_taken(path: str, base_ref: str) -> list[dict]:
             moves.append({"from": done["from"], "to": done["to"], "record": done["record"],
                           "commit": _git(path, "rev-parse", "HEAD").stdout.strip()})
     except adr_number.NumberRefusal as refusal:
-        raise Failure("renumber_refused", f"adr-number refused: {refusal.code} ({refusal.detail})") from None
+        reason = f"adr-number refused: {refusal.code} ({refusal.detail})"
+        raise Failure("renumber_refused", reason, named=_refused_names(root, current, reason)) from None
     return moves
+
+
+def _refused_names(root: Path, record: Path | None, reason: str) -> list[dict]:
+    """The one `named` entry of a refused renumber: the record that shares its number with main's, and `reason`."""
+    where = record.relative_to(root).as_posix() if record else "a branch record"
+    return [{"finding": f"{where} shares its number with a record main holds", "restates": reason}]
 
 
 def _with_renumber(answer: dict, path: str, base_ref: str) -> dict:
@@ -1580,7 +1594,7 @@ def main(argv: list[str] | None = None) -> int:
         emit(COMMANDS[args.command](args))
     except Failure as failure:
         emit({"verdict": "error", "error": failure.code, "transient": failure.transient,
-              "detail": failure.detail})
+              "detail": failure.detail, **({"named": failure.named} if failure.named else {})})
         return 1
     except outline_record.RecordError as error:
         emit({"verdict": "error", "error": error.code, "transient": False, "detail": error.detail})

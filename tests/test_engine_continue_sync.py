@@ -170,6 +170,23 @@ class ContinueSyncTest(LedgerMaker, unittest.TestCase):
             self.assertEqual(engine_ledger.reports(run, engine_runs.load),
                              ["Renumbered ADR-console-134 to ADR-console-135 after taking in main."])
 
+    def test_a_continue_whose_renumber_is_refused_stops_out_of_date_naming_the_tool_s_reason(self):
+        self.use_home(Path(self.enterContext(tempfile.TemporaryDirectory())))
+        world = SyncWorld(self)
+        world.main_adds_record(134, "a")
+        world.branch_adds_record(134, "b", header="# ADR-console-999 — b\n\nThe b decision.\n")
+
+        for name, procedure, inputs, events, (code, answer) in self.each(world, world.unstacked):
+            replay = self.answered(name, procedure, inputs, events, answer)
+
+            self.assertEqual((code, answer["verdict"], answer["error"]), (1, "error", "renumber_refused"))
+            self.assertEqual(replay.action, Stop("out-of-date", "owner-decision", "continue-sync"))
+            run = self.run_of("deliver")  # the stop's card is read from the ledger: the stored result and the stop transition
+            self.visit(run, "continue-sync", replay.transitions[-1].visit, answer["verdict"], answer)
+            named = engine_rounds.stop_names(run, engine_ledger.replay(run / "events.jsonl"), replay.transitions[-1])
+            self.assertEqual(named, answer["named"])
+            self.assertIn("adr-number refused: header_mismatch", engine_rounds.named_sentence(named))
+
     def test_a_continue_after_a_refused_merge_review_stops_out_of_date_naming_the_merge_and_never_lands(self):
         world = SyncWorld(self)
         merge = world.merged_main()

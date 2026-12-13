@@ -139,6 +139,20 @@ class IntegrationSyncTest(unittest.TestCase):
         for name in ("134-a.md", "140-b.md"):
             self.assertTrue((w.worktree / self.RECORD / name).is_file(), name)
 
+    def test_a_renumber_the_tool_refuses_is_an_error_naming_its_reason_and_commits_nothing(self):
+        w = self.w
+        w.main_adds_record(134, "a")
+        w.branch_adds_record(134, "b", header="# ADR-console-999 — b\n\nThe b decision.\n")
+
+        code, answer = w.sync(w.unstacked)
+
+        self.assertEqual((code, answer["verdict"], answer["error"]), (1, "error", "renumber_refused"), answer)
+        self.assertEqual(len(answer["named"]), 1)
+        self.assertEqual(answer["named"][0]["finding"], "docs/areas/console/adr/134-b.md shares its number with a record main holds")
+        self.assertIn("adr-number refused: header_mismatch (", answer["named"][0]["restates"])
+        self.assertEqual(self.last_commit()[0], "Merge origin/main into issue-7-the-change")
+        self.assertEqual(self.porcelain(), "")
+
     def test_a_conflicting_merge_renumbers_nothing(self):
         w = self.w
         w.main_adds_record(134, "a")
