@@ -165,7 +165,7 @@ class SelectionTableTest(unittest.TestCase):
                     selection(changed, self.MEMBERS, reader(self.TEXTS),
                               source_roots=["python"], pairs=self.PAIRS, covers=self.COVERS,
                               build_globs=["*.nix"]),
-                    {"changed": changed, "full": full, "full_because": because,
+                    {"changed": changed, "full": full, "full_because": because, "near": [],
                      "selected": selected})
 
 
@@ -995,7 +995,7 @@ class TouchedTestsTest(FixtureRepoCase):
             self.run_main("--base", "HEAD~1", "--source-root", "python")
         self.assertEqual(json.loads(out.read_text()),
                          {"base": "HEAD~1", "changed": ["hosts/m.nix", "python/pkg/alpha.py"],
-                          "full": False, "full_because": [], "selected": ["tests/test_alpha.py"],
+                          "full": False, "full_because": [], "near": [], "selected": ["tests/test_alpha.py"],
                           "rules": {"build_when": [], "covers": {}, "dotnet_inputs": {},
                                     "dotnet_tests": False, "pairs": {}, "source_roots": ["python"],
                                     "suite_file": "justfile"}, "unmatched": []})
@@ -2365,12 +2365,15 @@ class RecipeTest(unittest.TestCase):
                 if any(fnmatch.fnmatchcase(m, g) for g in table["steps"][step]["members"])}
 
     def test_a_land_procedure_selects_the_land_tests_and_not_the_verify_look_or_outline_ones(self):
-        selected = set(self.selected_by_the_recipe([f"{DELIVERY}/procedures/land-attempt.json"]))
+        changed = [f"{DELIVERY}/procedures/land-attempt.json"]
+        selected = set(self.selected_by_the_recipe(changed))
+        # a member that lists the procedures directory reads the changed file whatever its step: it is near, not routed
+        by_step = selected - set(self.chosen_by_the_recipe(changed)[0]["near"])
         land = self.step_members("land")
         self.assertGreater(len(land), 3)
         self.assertEqual(land - selected, set())
-        self.assertEqual(selected & self.step_members("verify", "outline") - {self.SHARED_STEP_MEMBER}, set())
-        self.assertEqual((selected & self.step_members("look")) - land, set())
+        self.assertEqual(by_step & self.step_members("verify", "outline") - {self.SHARED_STEP_MEMBER}, set())
+        self.assertEqual((by_step & self.step_members("look")) - land, set())
         self.assertLess(selected & self.engine_tests(), self.engine_tests())
 
     def test_a_land_procedure_selects_the_land_members_of_a_table_whatever_the_files_are_called(self):
