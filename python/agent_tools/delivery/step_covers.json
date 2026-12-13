@@ -10,6 +10,7 @@
         "tests/test_engine_land_*.py",
         "tests/test_engine_stubbed_landing*.py",
         "tests/test_engine_look_land_on_dotnet.py",
+        "tests/test_engine_look_moves.py",
         "tests/test_engine_look_shape.py",
         "tests/test_engine_step_problems.py"
       ]

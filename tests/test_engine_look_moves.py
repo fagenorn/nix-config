@@ -12,20 +12,34 @@ names is walked here and run at step level elsewhere (`landing`'s commands in `t
 look-reviewed graders in `tests/test_engine_graders.py`, the answer read in `tests/test_look_approval.py`, the claim
 renewal in `dotnet/Claims.Tests`). The look's own verification is `verify_rounds`' window, which starts after a look
 run that made an owner fix (`tests/test_verify_rounds.py`); a continue that finds the base moved reads the same published
-head as one that finds it still (`LookedTest`)."""
+head as one that finds it still (`LookedTest`). One case runs the look's `answer` step (`look-approval status`) and the
+land attempt's `recheck` step (`landing held`) as the shipped steps name them, over one fake forge, with the real
+`look_approval.read_status`: an approval kept over clean merges of main holds at the merge for both."""
 
 from __future__ import annotations
 
 import json
+import os
 import sys
+import tempfile
 import unittest
+from contextlib import redirect_stdout
+from io import StringIO
+from pathlib import Path
+from unittest import mock
 
-from agent_tools.delivery import engine_core
-from agent_tools.delivery.engine_core import Done, RunCall, Stop
+from agent_tools.delivery import engine_core, landing, look_approval, look_marker
+from agent_tools.delivery.engine_core import Done, RunCall, RunCommand, Stop
+from agent_tools.system import forge_api
 from tests.engine_look_support import (DELIVERED, FIRST_READ, HEAD, HOLDER, LOOK, PICTURELESS, PLACED, WORKTREE,
-    Replayed, edges_of, ended, events_of)
+    Replayed, command_argv, edges_of, ended, events_of)
 from tests.engine_procedure_copies import PROCEDURES
 from tests.engine_step_coverage import StepCoverage
+from tests.forge_world import ForgeWorld
+from tests.land_ledger_support import LedgerMaker
+from tests.land_lock_child import ScriptedChild, install
+from tests.test_landing import ISSUE, OTHER, SHA, SLUG, lock_line
+from tests.test_look_approval import CONSOLE, PAGE, cmp, comment
 
 TIER = "fast"  # the shipped procedures are replayed in this process; no repository is built and no child runs
 
@@ -53,7 +67,7 @@ def part_finished() -> None:
     STEPS.finish_part(sys.modules[__name__], Replayed)
 
 
-class LookMovesTest(Replayed):
+class LookMovesTest(LedgerMaker, Replayed):
     steps = STEPS
 
     def test_a_marked_delivery_goes_through_the_look_gate_to_the_look_and_stops_at_awaiting_look(self):
@@ -148,6 +162,77 @@ class LookMovesTest(Replayed):
         with self.subTest("the pictures differ"):
             asked = self.walk("look", *rematch[:-2], ("rematched", "asked", {"verdict": "asked", **shot}))
             self.assertEqual(asked.action, Stop("awaiting-look", "owner-look", "look-answered"))
+
+    def test_a_kept_approval_over_clean_merges_of_main_reaches_the_merge_with_no_look_stop(self):
+        h1, h2, main_commit, base, fork = SHA, OTHER, "7" * 40, "4" * 40, "e" * 40
+        tmp = Path(self.enterContext(tempfile.TemporaryDirectory()))
+        self.enterContext(mock.patch.dict(os.environ, {"HOME": str(tmp)}))
+        self.use_home(tmp)
+        forge = ForgeWorld(self)
+        forge.answer_in_process(forge_api)
+        install(self, ScriptedChild({"acquire": lock_line("already_held", h2, pr=PR)}))  # the lock child is a .NET row
+        # the owner approved h1 and no carry line was written; the pull request is at h2, a merge of main into h1
+        forge.comment_store(SLUG, ISSUE, [comment(5, look_marker.approval_body(ISSUE, PR, h1, "approved", "m1"))],
+                            labels=[])
+        marked = "## Acceptance criteria\n\n- [ ] [human] before merge: the page at 390 px \u2014 measured: the owner\n"
+        forge.respond_json("gh", ["api", f"repos/{SLUG}/issues/{ISSUE}"], {"number": ISSUE, "body": marked})
+        forge.respond_json("gh", ["api", f"repos/{SLUG}/pulls/{PR}"],
+                           {"number": PR, "state": "open", "base": {"ref": "main"}, "head": {"sha": h2}})
+        forge.respond_json("gh", ["api", f"repos/{SLUG}/branches/main"], {"name": "main", "commit": {"sha": base}})
+        other = "python/agent_tools/console/other.html"  # a look file that main changed, not one of the pull request's own
+        served = {f"contents/.github/look-files.json?ref={base}": CONSOLE,
+                  f"compare/{base}...{h1}": cmp([PAGE], commits=[(h1, [fork])]),
+                  f"compare/{h1}...{h2}": cmp([other]), f"compare/{h1}...{main_commit}": cmp([other]),
+                  f"compare/{base}...{h2}": cmp(commits=[(h1, [fork]), (h2, [h1, main_commit])]),
+                  f"compare/{main_commit}...{h2}": cmp([PAGE]), f"compare/{main_commit}...{h1}": cmp([PAGE])}
+        for path, value in served.items():
+            forge.respond_json("gh", ["api", f"repos/{SLUG}/{path}"], value)
+        root = self.run_of("deliver")
+        self.call(root, self.run_of("look", parent=root), 1)  # the delivery has a look run: it is marked
+        land = self.run_of("land", parent=root)
+        self.call(root, land, 2)
+        attempt = self.run_of("land-attempt", parent=land)
+        self.call(land, attempt)
+        for visit, sha in enumerate((h1, h2), 1):
+            self.visit(attempt, "lock", visit, "held", {"verdict": "held", "lock": {"lock_sha": sha}})
+        holder = {**HOLDER, "holder": f"host-a/{root.name}", "repo": SLUG, "issue": str(ISSUE)}
+
+        asked = [FIRST_READ[0], FIRST_READ[1], FIRST_READ[2], ("expect", "clean", {"head": h2}), *FIRST_READ[4:6],
+                 ("find-pull", "absent"), ("create", "ok"), ("opened", "open", {"pr": PR}), *GREEN]
+        reading = self.walk("look", *asked, holder=holder).action
+        self.assertEqual(reading.step, "answer")
+        status, read = self.ran(look_approval.main, reading)
+        self.assertEqual((status, read["verdict"], read["answer"], read["kept_from"]), (0, "approved", "approved", h1), read)
+        looked = self.walk("look", *asked, ("answer", read["verdict"], read), holder=holder)
+        self.assertEqual(looked.action, Done())
+        self.assertNotIn("awaiting-look", {step for step, _ in edges_of(looked)})
+
+        again = [("expect", "clean", {"head": h2}), ("push", "ok"), ("pushed", "pushed"), ("find-pull", "open", {"pr": PR}),
+                 ("refresh", "unchanged"), ("opened", "open", {"pr": PR})]
+        walked = [("renew", "renewed"), ("prepare", "ready", {**WORKTREE, "head": h1}), ("settled", "unmerged"), *again,
+                  ("undraft", "already"), ("probe", "clean"), ("gate", "green"), ("main", "green"), ("lock", "held"),
+                  ("fresh", "forced"), ("sync-unlock", "released"), ("lock-sync", "done"), ("merge-of", "clean"), *again,
+                  ("undraft", "already"), ("probe", "clean"), ("gate", "green"), ("main", "green"), ("lock", "held"),
+                  ("fresh", "clean"), ("head", "pushed")]
+        rechecking = engine_core.replay(self.document("land-attempt"), holder, events_of(walked)).action
+        self.assertEqual(rechecking.step, "recheck")
+        status, held = self.ran(landing.main, rechecking)
+        self.assertEqual((status, held["verdict"], held["pr"], held["head"]), (0, "held", PR, h2), held)
+        merging = engine_core.replay(self.document("land-attempt"), holder,
+                                     events_of([*walked, ("recheck", held["verdict"], held)]))
+
+        self.assertEqual(merging.action.step, "merge-pr")
+        self.assertEqual(dict(merging.action.args)["expect.head"], h2)
+        self.assertIn(("recheck", "held"), edges_of(merging))
+        self.assertNotIn("awaiting-look", {step for step, _ in edges_of(merging)})
+
+    def ran(self, main, action: RunCommand) -> tuple[int, dict]:
+        """`main` run with the arguments the replay's `action` builds, as the engine would run its command: its exit
+        status and the one JSON line it prints."""
+        out = StringIO()
+        with redirect_stdout(out):
+            status = main(command_argv(action))
+        return status, json.loads(out.getvalue())
 
     def test_four_base_moves_after_approvals_each_stop_at_awaiting_look_and_the_last_head_still_merges(self):
         """The look the land hands back asks again each time its pictures differ: the bound on the look and land loop
