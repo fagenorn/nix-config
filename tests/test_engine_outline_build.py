@@ -39,8 +39,9 @@ JUDGED = ("outline.start", "outline.issue", "outline.look-gate", "outline.lookin
           "outline.verification", "outline.land-gate", "outline.landing", "outline.closing", "outline-build.preflight",
           "outline-build.lanes", "outline-build.build-slices", "outline-build.implement", "outline-build.implemented",
           "outline-build.lite-group", "outline-build.lite-review", "outline-build.lite-independent",
-          "outline-build.lite-tally", "outline-slice.slice", "outline-slice.build", "outline-slice.slice-built")
-STEPS = StepCoverage(PROCEDURES, ("outline", "outline-build", "outline-slice"), only=JUDGED)
+          "outline-build.lite-tally", "outline-slice.slice", "outline-slice.build", "outline-slice.slice-built",
+          "outline-together.read", "outline-together.build-all")
+STEPS = StepCoverage(PROCEDURES, ("outline", "outline-build", "outline-slice", "outline-together"), only=JUDGED)
 
 SLICES_PREFLIGHT = dict(BUILD_PREFLIGHT, slices=[1, 2])
 ADOPTED = "c" * 40
@@ -89,6 +90,9 @@ class OutlineBuildWalk(Replayed):
 
     def slice_of(self, item: int, *events: list[dict]) -> engine_core.Replay:
         return self.replay("outline-slice", {**SLICE_INPUTS, "item": item}, *events)
+
+    def together(self, *events: list[dict]) -> engine_core.Replay:
+        return self.replay("outline-together", {k: v for k, v in SLICE_INPUTS.items() if k != "item"}, *events)
 
     def edges(self, replay: engine_core.Replay) -> list[tuple[str, str]]:
         return [(taken.step, taken.outcome) for taken in replay.transitions]
@@ -198,6 +202,16 @@ class OutlineSlicesTest(OutlineBuildWalk):
         self.assertNotIn(SLICE_ONE["change"], selected[1])
         self.assertNotIn("diff --git a/fixture/one.txt", prompts[0])
         self.assertIn("diff --git a/fixture/one.txt", prompts[1])
+
+    def test_a_one_builder_session_whose_reply_records_every_part_is_read_as_built_and_the_route_leaves_the_build(self):
+        both = [dict(SLICE_ONE), dict(SLICE_TWO)]
+        reply = {"status": "done", "notes": "n", "slices": [slice_reply(n=1), slice_reply(n=2)]}
+
+        replay = self.together(reported("read", "read", {**slice_read(SLICE_ONE), "slices": both}),
+                               reported("build-all", "done", reply), reported("read", "built"))
+
+        self.assertEqual(self.edges(replay), [("read", "read"), ("build-all", "done"), ("read", "built")])
+        self.assertEqual(replay.action, Done())
 
     def test_a_blocked_slice_stops_its_run_and_the_build_at_task_before_the_next_slice_is_asked(self):
         slice_ = self.slice_of(1, reported("slice", "read", slice_read(SLICE_ONE)), reported("build", "blocked", slice_reply(status="blocked")))

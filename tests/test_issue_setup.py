@@ -1277,6 +1277,24 @@ class OutlineCommandsTest(unittest.TestCase):
 
         self.assertEqual((code, report["verdict"], [s["n"] for s in report["slices"]]), (0, "read", [2]), report)
 
+    def test_outline_together_counts_every_part_a_reply_records_done_on_the_branch_whether_or_not_it_names_a_criterion(self):
+        head = self.world.git(self.worktree, "rev-parse", "HEAD").strip()
+        holder = self.together_build([{**self.together_entry(1, head), "acceptance": []}, self.together_entry(2, head)])
+
+        code, report = self.command("outline-together", *self.holder_issue(holder), "--repo-root", str(self.root))
+
+        self.assertEqual((code, report), (0, {"verdict": "built"}))
+
+    def test_outline_together_reads_again_the_parts_a_reply_left_out_and_all_of_them_when_it_recorded_none(self):
+        head = self.world.git(self.worktree, "rev-parse", "HEAD").strip()
+        for entries, left in (([{**self.together_entry(1, head), "acceptance": []}], [2]), ([], [1, 2])):
+            with self.subTest(recorded=[entry["n"] for entry in entries]):
+                holder = self.together_build(entries)
+
+                code, report = self.command("outline-together", *self.holder_issue(holder), "--repo-root", str(self.root))
+
+                self.assertEqual((code, report["verdict"], [s["n"] for s in report["slices"]]), (0, "read", left), report)
+
     def test_outline_together_and_outline_built_refuse_a_worktree_on_another_branch_though_it_holds_the_commit(self):
         git = self.world.git
         git(self.worktree, "checkout", "--quiet", "-b", "unrelated")
