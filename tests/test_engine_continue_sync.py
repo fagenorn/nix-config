@@ -19,6 +19,7 @@ from pathlib import Path
 
 from agent_tools.delivery import engine_core, engine_ledger, engine_rounds, engine_runs
 from agent_tools.delivery.engine_core import RunCall, RunCommand, Stop
+from agent_tools.delivery.context_map_lint import ADR_HEADER_RE
 from tests.engine_look_support import edges_of, ended, events_of, step_argv
 from tests.engine_procedure_copies import PROCEDURES
 from tests.engine_step_coverage import StepCoverage
@@ -161,7 +162,8 @@ class ContinueSyncTest(LedgerMaker, unittest.TestCase):
                              "Renumber ADR-console-134 to ADR-console-135 after taking in main")
             self.assertEqual(sorted(world.worktree_git("show", "--name-only", "--no-renames", "--format=").stdout.split()),
                              [f"{record}/134-b.md", f"{record}/135-b.md", "docs/guides/cite.md"])
-            self.assertTrue((world.worktree / record / "135-b.md").read_text(encoding="utf-8").startswith("# ADR-console-135 "))
+            header = ADR_HEADER_RE.match(world.worktree_git("show", f"HEAD:{record}/135-b.md").stdout)  # the committed header names the new number
+            self.assertEqual(header and header.groups(), ("console", "135"))
             self.assertEqual((world.worktree / "docs/guides/cite.md").read_text(encoding="utf-8"), "See ADR-console-135.\n")
             self.assertCalls(replay, "verification")
             self.assertEqual(edges_of(replay)[-1], ("continue-sync", "merged"))

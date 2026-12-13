@@ -143,7 +143,11 @@ class LandingWorld:
         gh_dir = gh_only(self.forge, tmp / "gh")
         # the copy of the fake gh on PATH is answered in this process too, as the one in `forge.bin` is
         self.forge.answer_in_process(forge_api, also=[gh_dir])
-        self.env = {**self.world.env, "FORGE_WORLD": str(self.forge.state),
+        # a fixed git identity and no guessed one: a host with none configured must still commit (the renumber of `merge-of`)
+        identity = {"GIT_CONFIG_COUNT": "1", "GIT_CONFIG_KEY_0": "user.useConfigOnly", "GIT_CONFIG_VALUE_0": "true",
+                    "GIT_AUTHOR_NAME": "t", "GIT_AUTHOR_EMAIL": "t@example.invalid",
+                    "GIT_COMMITTER_NAME": "t", "GIT_COMMITTER_EMAIL": "t@example.invalid"}
+        self.env = {**self.world.env, **identity, "FORGE_WORLD": str(self.forge.state),
                     "VERIFY_SLOT_DIR": str(tmp / "slots"),
                     "PATH": os.pathsep.join([str(gh_dir), self.world.env["PATH"]])}
 
