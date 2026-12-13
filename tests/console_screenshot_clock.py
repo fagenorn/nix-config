@@ -9,6 +9,7 @@ import fcntl
 import os
 import shutil
 import stat
+import tempfile
 import time
 from argparse import ArgumentParser
 from datetime import datetime, timezone
@@ -143,3 +144,28 @@ def fixture_dirs(home: Path):
             os.unlink(made)
     finally:
         os.close(fd)
+
+
+def sandbox_environ(root: Path) -> dict[str, str]:
+    root = Path(root)
+    return {"HOME": str(root / "home"),
+            "CLAUDE_ACCOUNTS_DIR": str(root / "accounts"),
+            "CLAUDE_CONFIG_DIR": str(root / "config"),
+            "XDG_STATE_HOME": str(root / "state"),
+            "XDG_CONFIG_HOME": str(root / "xdg-config")}
+
+
+@contextlib.contextmanager
+def sandboxed_environ():
+    """Run the block with the home, accounts and config variables pointed into a fresh folder; restore them after."""
+    saved = {name: os.environ.get(name) for name in sandbox_environ(Path("."))}
+    with tempfile.TemporaryDirectory(prefix="console-shots-env-") as tmp:
+        os.environ.update(sandbox_environ(Path(tmp).resolve()))
+        try:
+            yield
+        finally:
+            for name, value in saved.items():
+                if value is None:
+                    os.environ.pop(name, None)
+                else:
+                    os.environ[name] = value

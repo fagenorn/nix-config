@@ -61,7 +61,7 @@ EXEMPT = {
 SHORT = {"conformance": "the host declares it short (verify_short_lane of eleven-m5): a short command takes no build slot"}
 HOST_DECLARATION = REPO_ROOT / "home/common/agent-skills/host-declarations/eleven-m5.json"
 WRAPPED = ["agent-tools-dotnet-build", "agent-workflow-tests", "build", "build", "conformance-tools", "console-browser-tests",
-           "test", "test-files", "test-proof", "test-touched"]
+           "look-screenshots", "test", "test-files", "test-proof", "test-touched"]
 HEADER = re.compile(r"^(@?[A-Za-z_][\w-]*)((?:\s[^:]*)?):(?!=)(.*)$")
 
 
