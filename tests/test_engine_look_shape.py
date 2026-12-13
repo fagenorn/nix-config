@@ -64,7 +64,7 @@ class LookShapeTest(unittest.TestCase):
                      "look-checks-fix-review"):
             self.assertEqual(procedure("deliver")["stops"][name], {"need": "owner-decision", "reenter": "looking"})
         self.assertEqual(procedure("deliver")["stops"]["look-checks-pending"],
-                         {"need": "retry", "reenter": "look-reverified"})
+                         {"need": "retry", "reenter": "looking"})
 
     def test_only_the_two_owner_answer_fix_checks_are_told_the_integration_branch(self):
         """A clean sync with main is graded `committed` only for an owner answer's fix (issue 2745): merge-fixed,

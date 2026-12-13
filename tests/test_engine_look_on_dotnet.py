@@ -6,9 +6,9 @@ the `look` steps it judges (`JUDGED`) from its own run, and its run takes its fi
 
 Every other branch of the look is a test of the step that decides it, in this process: the first stop, the look gate
 and the bound of the look and land loop in `tests/test_engine_look_moves.py`, the stops of the owner's fix and of the
-pull request in `tests/test_engine_look_closed.py`, the recovery from a red check in `tests/test_engine_look_red_check.py`,
-the owner's first answers in `tests/test_engine_look_stops.py` and `tests/test_engine_look_land_on_dotnet.py`, and the syncs in
-`tests/test_engine_look_sync.py`."""
+pull request in `tests/test_engine_look_closed.py`, the owner's first answers in `tests/test_engine_look_stops.py` and
+`tests/test_engine_look_land_on_dotnet.py`, and the syncs and the walk to the look with no check wait in
+`tests/test_engine_look_sync.py`. The look reads no check (issue 2828): the landing's gate does."""
 
 from __future__ import annotations
 
@@ -28,7 +28,7 @@ TIER = "integration"  # every run case builds a repository and runs the engine a
 FIXTURES = AdoptedFixtures()
 
 JUDGED = ("renew", "looked", "prepare", "expect", "push", "pushed", "find-pull", "refresh", "opened",
-          "gate", "required", "probe", "answer", "reread", "reasked", "owner-fix", "owner-fixed", "owner-review",
+          "probe", "answer", "reread", "reasked", "owner-fix", "owner-fixed", "owner-review",
           "owner-graded", "reverify")
 
 STEPS = StepCoverage(PROCEDURES, ("look",), only=JUDGED)

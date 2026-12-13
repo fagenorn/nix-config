@@ -126,7 +126,7 @@ class MigrateTest(LedgerMaker, unittest.TestCase):
                 document["steps"] = [item for item in document["steps"] if item["id"] not in ("standing", "kept")]
             (directory / f"{name}.json").write_text(json.dumps(document, indent=2) + "\n", encoding="utf-8")
 
-    def test_a_copy_saved_before_the_conflicted_verdict_is_migrated_with_the_four_checks_steps_changed(self):
+    def test_a_copy_saved_before_the_conflicted_verdict_is_migrated_with_the_three_checks_steps_changed(self):
         older, source = self.procedures("before-conflicted", self.before_conflicted_edit), self.procedures("source")
         run = self.run_of(older)
         before = snapshot(run / "procedure")
@@ -142,7 +142,7 @@ class MigrateTest(LedgerMaker, unittest.TestCase):
         self.assertIn("conflicted", text)
         self.assertEqual(result, engine_migrate.Migrated(
             from_digest, sums_digest(source),
-            ("land-attempt/gate", "land-attempt/policy", "land-attempt/retake", "look/gate", "look/kept", "look/reasked",
+            ("land-attempt/gate", "land-attempt/policy", "land-attempt/retake", "look/kept", "look/reasked",
              "look/reread", "look/standing")))
         self.assertEqual(snapshot(run / f"procedure-{from_digest}"), before)
 
@@ -172,8 +172,7 @@ class MigrateTest(LedgerMaker, unittest.TestCase):
         first = [("renew", "renewed", {}), ("looked", "first", placed),
                  ("prepare", "ready", {**placed, "title": "t", "body": "b"}), ("expect", "clean", {"head": head}),
                  ("push", "ok", {}), ("pushed", "pushed", {}), ("find-pull", "open", {"pr": 7}),
-                 ("refresh", "unchanged", {}), ("opened", "open", {"pr": 7}), ("gate", "green", {}),
-                 ("required", "green", {}), ("probe", "clean", {}),
+                 ("refresh", "unchanged", {}), ("opened", "open", {"pr": 7}), ("probe", "clean", {}),
                  ("answer", "needed", {"verdict": "needed", "pr": 7, "head": head})]
         carried = [("renew", "renewed", {}), ("looked", "open", {**placed, "pr": 7, "head": head}),
                    ("reread", "needed", {"answer": None, "words": None})]
@@ -185,8 +184,7 @@ class MigrateTest(LedgerMaker, unittest.TestCase):
 
         self.assertEqual(result, engine_migrate.Migrated(
             from_digest, sums_digest(source), ("land-attempt/gate", "land-attempt/policy", "land-attempt/retake",
-                                               "look/gate", "look/kept", "look/reasked", "look/reread",
-                                               "look/standing")))
+                                               "look/kept", "look/reasked", "look/reread", "look/standing")))
 
         graded = self.look_child("cd34", carried)
         before = snapshot(graded)
@@ -194,7 +192,7 @@ class MigrateTest(LedgerMaker, unittest.TestCase):
 
         self.assertIsInstance(result, engine_migrate.Migrated)
         self.assertEqual(result.changed, ("land-attempt/gate", "land-attempt/policy", "land-attempt/retake",
-                                          "look/gate", "look/kept", "look/reasked", "look/reread", "look/standing"))
+                                          "look/kept", "look/reasked", "look/reread", "look/standing"))
         self.assertEqual(engine_migrate.digest(graded / "procedure"), sums_digest(source))
         self.assertFalse((graded / ".procedure-next").exists())
 
@@ -209,7 +207,7 @@ class MigrateTest(LedgerMaker, unittest.TestCase):
                  ("standing", "conflicted", {}),
                  ("prepare", "ready", {**placed, "title": "t", "body": "b"}), ("expect", "clean", {"head": head}),
                  ("push", "ok", {}), ("pushed", "pushed", {}), ("find-pull", "open", {"pr": 7}),
-                 ("refresh", "unchanged", {}), ("opened", "open", {"pr": 7}), ("gate", "conflicted", {})]
+                 ("refresh", "unchanged", {}), ("opened", "open", {"pr": 7}), ("probe", "conflicted", {})]
         continued = [*events, {"type": "continued", "step": "renew", "visit": 1}]
         for step, outcome, result in chain:
             continued += [{"type": "entered", "step": step},

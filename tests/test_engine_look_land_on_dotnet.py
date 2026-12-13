@@ -41,7 +41,7 @@ from tests.test_look_approval import CONSOLE, PAGE, cmp, comment
 
 TIER = "fast"  # the shipped procedures are replayed in this process; no repository is built and no child runs
 
-JUDGED = ("renew", "looked", "prepare", "expect", "pushed", "find-pull", "opened", "gate", "required", "probe",
+JUDGED = ("renew", "looked", "prepare", "expect", "pushed", "find-pull", "opened", "probe",
           "answer", "reread", "reasked", "owner-fix", "owner-fixed", "owner-review", "owner-graded")
 
 STEPS = StepCoverage(PROCEDURES, ("look",), only=JUDGED)
@@ -74,8 +74,8 @@ def published(head: str) -> list[tuple]:
 
 
 def read_at(head: str) -> list[tuple]:
-    """The look's checks read of the published `head`, up to its answer."""
-    return [*published(head), ("gate", "green"), ("required", "green"), ("probe", "clean")]
+    """The look's probe of the published `head`, up to its answer: no check is read before it."""
+    return [*published(head), ("probe", "clean")]
 
 
 class LookLandTest(LedgerMaker, Replayed):
@@ -201,7 +201,7 @@ class LookLandTest(LedgerMaker, Replayed):
         edges = edges_of(result)
         position = -1
         for edge in (("looked", "first"), ("prepare", "unverified"), ("reverify", "done"), ("prepare", "ready"),
-                     ("gate", "green"), ("required", "green"), ("probe", "clean"), ("answer", "needed"), ("keep", "needed"), ("shoot-ready", "none")):
+                     ("probe", "clean"), ("answer", "needed"), ("keep", "needed"), ("shoot-ready", "none")):
             self.assertIn(edge, edges[position + 1:], f"{edge} not after position {position} of {edges}")
             position = edges.index(edge, position + 1)
         self.assertEqual(self.sessions("look", *needed), [])
