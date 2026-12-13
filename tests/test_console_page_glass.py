@@ -1,4 +1,5 @@
 """The desk page's glass: shared tokens, blur only where supported, solid under reduced transparency (#2627)."""
+import colorsys
 import re
 import unittest
 from pathlib import Path
@@ -353,6 +354,48 @@ class GlassControlTest(unittest.TestCase):
                         self.assertEqual(cascaded(self.blocks, rest, "border-color", supported, reduced, width), "var(--glass-edge)")
                         self.assertEqual(cascaded(self.blocks, rest, "box-shadow", supported, reduced, width), "inset 0 1px 0 var(--glass-edge-top)")
                         self.assertGreater(luminance(over(fills["hover"], base)), luminance(over(fills["rest"], base)), f"{kind}'s hover fill is not lighter")
+
+
+    def test_the_main_button_keeps_a_peach_glass_gradient_and_glow_and_drops_them_when_disabled(self) -> None:
+        # The main button is still orange, as tinted glass: a peach gradient over its peach colour, a light top highlight and a soft peach glow, all tokens;
+        # the disabled one is the solid --s1 button again.
+        rest = ".btn-primary"
+        hover = ".btn-primary:hover:not(:disabled):not([aria-disabled=\"true\"])"
+        disabled = (".btn-primary:disabled", ".btn-primary[aria-disabled=\"true\"]")
+        for width in (PHONE, DESK):
+            for supported, reduced in ENVIRONMENTS:
+                with self.subTest(width=width, supported=supported, reduced=reduced):
+                    tokens = root_tokens(self.blocks, supported)
+                    peach = parse_colour(resolved(cascaded(self.blocks, rest, "background", supported, reduced, width), self.blocks, supported, reduced, width), {})
+                    self.assertEqual(peach[:3], parse_colour("var(--peach)", tokens)[:3], "the main button lost its peach colour")
+                    crust = parse_colour("var(--crust)", tokens)
+                    lightness = {}
+                    for state, selector in (("rest", rest), ("hover", hover)):
+                        raw = cascaded(self.blocks, selector, "background-image", supported, reduced, width)
+                        self.assertRegex(raw or "none", r"^linear-gradient\(", f"{state} background-image is {raw}, not a gradient")
+                        names = re.findall(r"var\((--[\w-]+)\)", raw)
+                        self.assertGreaterEqual(len(names), 2, f"{state} gradient has fewer than two token stops: {raw}")
+                        stops = []
+                        for name in names:
+                            self.assertTrue(name.startswith("--glass-peach"), f"{state} stop {name} is no peach glass token")
+                            stop = over(parse_colour(resolved(f"var({name})", self.blocks, supported, reduced, width), {}), peach)
+                            hue = colorsys.rgb_to_hls(*(c / 255 for c in stop[:3]))[0] * 360
+                            self.assertTrue(10 <= hue <= 35, f"{state} stop {name} has hue {hue:.0f}, not peach")
+                            self.assertGreaterEqual(ratio(crust, stop), MIN_RATIO, f"crust on {state} stop {name} reads {ratio(crust, stop):.2f}")
+                            stops.append(stop)
+                        lightness[state] = sum(luminance(stop) for stop in stops) / len(stops)
+                    self.assertGreater(lightness["hover"], lightness["rest"], "the hover gradient is not lighter")
+                    shadow = cascaded(self.blocks, rest, "box-shadow", supported, reduced, width)
+                    match = re.fullmatch(r"inset 0 1px 0 var\((--glass-[\w-]+)\), 0 \d+px \d+px var\((--glass-peach-glow)\)", shadow or "")
+                    self.assertIsNotNone(match, f"box-shadow {shadow} is not a light top highlight and a peach glow token")
+                    self.assertGreater(luminance(parse_colour(resolved(f"var({match.group(1)})", self.blocks, supported, reduced, width), {})), luminance(peach), "the top highlight is not lighter than the peach")
+                    glow = parse_colour(resolved("var(--glass-peach-glow)", self.blocks, supported, reduced, width), {})
+                    self.assertTrue(10 <= colorsys.rgb_to_hls(*(c / 255 for c in glow[:3]))[0] * 360 <= 35 and glow[3] < 1, f"the glow {glow} is not a soft peach")
+                    for selector in disabled:
+                        background = cascaded(self.blocks, selector, "background", supported, reduced, width)
+                        self.assertEqual(background, "var(--s1)", f"{selector} background is {background}")
+                        self.assertIsNone(cascaded(self.blocks, selector, "background-image", supported, reduced, width), f"{selector} keeps a gradient")
+                        self.assertEqual(cascaded(self.blocks, selector, "box-shadow", supported, reduced, width), "none", f"{selector} keeps the glow")
 
 
 if __name__ == "__main__":

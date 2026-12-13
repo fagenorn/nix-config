@@ -21,6 +21,8 @@
   --glass-fill: var(--mantle);
   --glass-fill-bar: var(--mantle); /* the sticky bar scrolls, and the floating panels (chat, accounts, goal box) float, over any screenshot, so their fill is thicker than the columns' */
   --glass-control: var(--mantle); --glass-control-hover: var(--base); /* the quiet, danger and option buttons' dark glass, and the lighter glass under the pointer: solid here, translucent where the blur is, solid again under reduced transparency */
+  --glass-peach-top: #fbc9ac; --glass-peach-bottom: #f2a074; --glass-peach-top-hover: #fdd8c4; --glass-peach-bottom-hover: #f8bb98; /* the main button's peach gradient (#2628), lighter under the pointer; its stops are solid peach and read crust at 4.5:1 or better */
+  --glass-peach-lit: rgba(255, 244, 236, .6); --glass-peach-glow: rgba(245, 169, 127, .35); /* its light top highlight and its soft peach glow */
   --glass-blur: blur(20px) saturate(1.4);
   --glass-edge: rgba(202, 211, 245, .14);
   --glass-edge-top: rgba(202, 211, 245, .22);
@@ -70,11 +72,12 @@ summary { min-height: 24px; }
 .field-bare:focus-visible { outline: none; }
 /* end controls */
 /* controls: desk */
-.btn-primary { background: var(--peach); border-color: var(--peach); color: var(--crust); }
+/* The main button keeps its orange as tinted glass (#2628): a peach gradient over the peach colour, a light top highlight and a soft peach glow. The disabled one drops them below. */
+.btn-primary { background: var(--peach); background-image: linear-gradient(var(--glass-peach-top), var(--glass-peach-bottom)); border-color: var(--peach); color: var(--crust); box-shadow: inset 0 1px 0 var(--glass-peach-lit), 0 2px 12px var(--glass-peach-glow); }
 .btn-primary kbd { border-color: rgba(24, 25, 38, .28); color: var(--crust); }
 .btn-danger { color: var(--red); }
-.btn-primary:hover:not(:disabled):not([aria-disabled="true"]) { background: #f8bb98; border-color: #f8bb98; }
-.btn-primary:disabled, .btn-primary[aria-disabled="true"] { background: var(--s1); border-color: var(--s2); color: var(--sub0); }
+.btn-primary:hover:not(:disabled):not([aria-disabled="true"]) { background: #f8bb98; border-color: #f8bb98; background-image: linear-gradient(var(--glass-peach-top-hover), var(--glass-peach-bottom-hover)); }
+.btn-primary:disabled, .btn-primary[aria-disabled="true"] { background: var(--s1); border-color: var(--s2); color: var(--sub0); box-shadow: none; }
 .btn-option[aria-pressed="true"] { background: rgba(183, 189, 248, .10); }
 .btn-option[aria-pressed="true"] kbd { background: var(--lav); border-color: var(--lav); color: var(--crust); }
 .btn-option.keyless { grid-template-columns: minmax(0, 1fr) auto; }
