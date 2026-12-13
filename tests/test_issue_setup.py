@@ -44,7 +44,7 @@ ISSUE_READ = ["api", f"repos/{SLUG}/issues/7"]
 OPEN_PULLS = ["api", "--paginate", "--slurp", f"repos/{SLUG}/pulls?state=open&per_page=100"]
 COMMENTS = ["api", "--paginate", "--slurp", f"repos/{SLUG}/issues/7/comments?per_page=100"]
 PR_LIST = ["pr", "list", "--repo", SLUG, "--state", "all", "--search", "7", "--json",
-           "number,state,headRefName,closingIssuesReferences"]
+           "number,state,headRefName,closingIssuesReferences,isCrossRepository"]
 HEAD_LIST = ["pr", "list", "--repo", SLUG, "--head", "issue-7-add-a-greeting", "--state", "open", "--json", "number,baseRefName"]
 
 
@@ -74,9 +74,9 @@ class JudgeTest(unittest.TestCase):
             with self.subTest(issue=issue, pulls=pulls):
                 self.assertEqual(issue_setup.judge(issue, pulls, BRANCH, 7, frozenset()), want)
 
-    def test_an_open_pull_request_on_a_retired_branch_does_not_refuse_and_another_still_does(self):
-        self.assertEqual(issue_setup.judge(OPEN, [ELSEWHERE], BRANCH, 7, frozenset({"other"})), ("clear", None))
-        self.assertEqual(issue_setup.judge(OPEN, [ELSEWHERE], BRANCH, 7, frozenset({"another"})), ("open-pr", 11))
+    def test_an_open_pull_request_the_run_may_close_does_not_refuse_and_another_still_does(self):
+        self.assertEqual(issue_setup.judge(OPEN, [ELSEWHERE], BRANCH, 7, frozenset({11})), ("clear", None))
+        self.assertEqual(issue_setup.judge(OPEN, [ELSEWHERE], BRANCH, 7, frozenset({12})), ("open-pr", 11))
 
     def test_the_issue_text_holds_the_title_the_body_and_each_comment_in_order(self):
         self.assertEqual(
@@ -348,7 +348,8 @@ class ForgeCommandTest(unittest.TestCase):
     def test_preflight_closes_an_open_pull_request_on_a_retired_branch_with_a_comment_and_is_clear(self):
         issue = {"number": 7, "title": "Add a greeting", "body": "Say hi.", "state": "open", "labels": []}
         own = "issue-7-add-a-greeting"
-        pull = {"number": 31, "state": "OPEN", "headRefName": "issue-7-old", "closingIssuesReferences": []}
+        pull = {"number": 31, "state": "OPEN", "headRefName": "issue-7-old", "closingIssuesReferences": [],
+                "isCrossRepository": False}
         comment = ("The run that retired branch issue-7-old has ended, so this pull request is closed. "
                    f"The issue's run now works on branch {own} (pull request #21).")
         close = ["pr", "close", "31", "--repo", SLUG, "--comment", comment]
@@ -364,6 +365,27 @@ class ForgeCommandTest(unittest.TestCase):
         code, report = self.preflight()
         self.assertEqual((code, report["verdict"], report["pr"]), (0, "open-pr", 31), report)
         self.assertEqual([argv for argv in self.forge.argvs("gh") if argv[:2] == ["pr", "close"]], [])
+
+    def test_preflight_leaves_a_retired_name_pull_request_of_a_fork_or_of_another_issue_open(self):
+        """A pull request found by the issue number is closed only when it is headed in this repository on a
+        retired branch of this issue; a fork's same-named branch, another issue's retired branch that mentions
+        this issue and a pull request with no cross-repository answer all still refuse as `open-pr`."""
+        issue = {"number": 7, "title": "Add a greeting", "body": "Say hi.", "state": "open", "labels": []}
+        pull = {"number": 31, "state": "OPEN", "headRefName": "issue-7-old", "closingIssuesReferences": [],
+                "isCrossRepository": False}
+        self.world.git(self.root, "config", "retiredbranch.issue-7-old.run", "run-1 abc")
+        self.world.git(self.root, "config", "retiredbranch.issue-9-old.run", "run-2 abc")
+        rows = {"fork": dict(pull, isCrossRepository=True),
+                "another issue": dict(pull, headRefName="issue-9-old"),
+                "no answer": {key: value for key, value in pull.items() if key != "isCrossRepository"}}
+        for name, row in rows.items():
+            with self.subTest(name):
+                self.forge.reset()
+                self.register_reads(issue, pulls=[row])
+                code, report = self.preflight()
+                self.assertEqual((code, report["verdict"], report["pr"], report["closed_pulls"]),
+                                 (0, "open-pr", 31, []), report)
+                self.assertEqual([argv for argv in self.forge.argvs("gh") if argv[:2] == ["pr", "close"]], [])
 
     def routing_world(self, *, bar=True, shard=True, worktree=True):
         """Write or leave out the platform bar and python shard and the issue worktree."""
