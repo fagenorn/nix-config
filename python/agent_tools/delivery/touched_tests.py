@@ -220,7 +220,7 @@ from agent_tools.delivery.dotnet_format_lint import (
     Refusal, child_env, listed_projects, solution, sources, tools_directory)
 from agent_tools.delivery.dotnet_solution import SOLUTION_ROOT
 from agent_tools.delivery.local_suite import load_online_only
-from agent_tools.delivery.member_reads import listing_readers, name_readers
+from agent_tools.delivery.member_reads import changed_names, listing_readers, name_readers
 from agent_tools.delivery.new_test_judges import added_files, judges, nightly_files
 from agent_tools.delivery.new_test_judges import parse as parse_judges
 from agent_tools.delivery.recipe_changes import TableChange, recipe_change, row_change, table_members
@@ -1027,9 +1027,11 @@ def main(argv: Sequence[str] | None = None, *,
               for path in args.recipes if path in changed]
     tables += [row_change(path, committed(root, fork, path), committed(root, "HEAD", path))
                for path in args.rows if path in changed]
+    names = {path: changed_names(committed(root, fork, path) or "", committed(root, "HEAD", path) or "")
+             for path in changed if path.endswith(".py") and module_name(path, args.source_root)}
     chosen = selection(changed, members, read, source_roots=args.source_root, pairs=pairs,
                        covers=covers, cover_table=cover_table, exact=exact, build_globs=args.build_when,
-                       tables=tables,
+                       tables=tables, changed_names=names,
                        judges=judges(new_files, members, listed_judges or [], nightly_files(read(args.suite_file))))
     exact_members = (set(exact) & set(members)) - set(chosen["selected"])
     if exact_members:  # git quotes a non-ASCII name in the lines above; a member compares by its exact name

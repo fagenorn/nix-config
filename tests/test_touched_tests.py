@@ -874,6 +874,25 @@ class OnlineOnlyTest(FixtureRepoCase):
             {"name": "tests/test_delta.py", "seconds": 40, "reason": "runs online only"}])
         self.assertEqual(written["tests"], [])
 
+    def test_main_runs_the_online_only_member_that_reads_a_changed_function_before_a_faster_importer(self):
+        self.write("justfile", "agent-workflow-tests *args:\n  runner {{args}} \\\n    tests/test_alpha.py \\\n"
+                               "    tests/test_beta.py \\\n    tests/test_gamma.py \\\n    tests/test_delta.py\n")
+        self.write("python/pkg/alpha.py", "def edited():\n    return 1\n\n\ndef other():\n    return 1\n")
+        self.write("tests/test_gamma.py", "from pkg import alpha\nalpha.edited()\n")
+        self.write("tests/test_delta.py", "from pkg import alpha\nalpha.other()\n")
+        self.commit("two functions and two readers")
+        self.write("python/pkg/alpha.py", "def edited():\n    return 2\n\n\ndef other():\n    return 1\n")
+        self.commit("edit one function")
+        self.write("timings.json", json.dumps({"tests/test_gamma.py": 400, "tests/test_delta.py": 300}))
+        code, _, _ = self.run_main(
+            "--base", "HEAD~1", "--source-root", "python", "--timings", "timings.json", "--results", "out/results.json",
+            "--online-only", "tests/test_*.py")
+        self.assertEqual((code, [argv for argv, _ in self.calls]),
+                         (0, [[*RUNNER, "--results", mock.ANY, "tests/test_alpha.py", "tests/test_gamma.py"]]))
+        written = json.loads((self.root / "out/results.json").read_text(encoding="utf-8"))
+        self.assertEqual(written["left_out"], [
+            {"name": "tests/test_delta.py", "seconds": 300, "reason": "runs online only"}])
+
     def test_a_retry_carrying_an_online_only_member_reruns_it(self):
         out = self.root / "selection.json"
         retry = ["tests/test_alpha.py", "tests/test_beta.py"]
