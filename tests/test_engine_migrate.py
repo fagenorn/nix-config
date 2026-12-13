@@ -282,6 +282,50 @@ class MigrateTest(LedgerMaker, unittest.TestCase):
 
         self.assertEqual((type(action), action.step), (engine_core.RunCommand, "prove"))
 
+    @staticmethod
+    def before_merge_fold_edit(directory: Path) -> None:
+        """The outline-build copy as it was before `implement` merged the lanes: a `merge` step of its own (the retired
+        `outline-merge`) between `build-lanes` and `implement`, and no `conflict` edge on `implement`."""
+        path = directory / "outline-build.json"
+        document = json.loads(path.read_text(encoding="utf-8"))
+        steps = document["steps"]
+        for item in steps:
+            if item["id"] == "build-lanes":
+                item["on"]["done"] = "merge"
+            if item["id"] == "implement":
+                del item["on"]["conflict"]
+        merge = {"id": "merge", "stage": "building", "kind": "command", "command": "issue-setup",
+                 "subcommand": "outline-merge", "holds": "run", "in": ["run.holder", "run.issue"],
+                 "on": {"merged": "implement", "conflict": "slice-conflict", "error": "task", "refused": "task"}}
+        steps.insert(next(i for i, item in enumerate(steps) if item["id"] == "implement"), merge)
+        path.write_text(json.dumps(document, indent=2) + "\n", encoding="utf-8")
+
+    def test_a_build_interrupted_after_its_lanes_built_and_before_its_merge_is_migrated_to_the_implement_that_merges(self):
+        walked = [("preflight", "clear", "answer-located", BUILD_PREFLIGHT), ("answer-located", "error", "lanes", {}),
+                  ("lanes", "several", "build-lanes", {"lanes": [1, 2]}),
+                  ("build-lanes", "done", "merge", {"items": [{"end": "done", "item": item, "run": "/r"} for item in (1, 2)]})]
+        older, source = self.procedures("before-merge-fold", self.before_merge_fold_edit), self.procedures("source-fold")
+        run = engine_ledger.create_run(
+            project="project", issue=7, procedure="outline-build", procedures_dir=older, platform_revision="revision",
+            host="host", inputs={**INPUTS, "root_dir": str(self.base), "documents": "[]"},
+            now=datetime(2026, 11, 29, tzinfo=timezone.utc), token="ef58", root=self.base / "runs")
+        for step, outcome, to, result in walked:
+            engine_ledger.append_event(run, {"event": "step_entered", "at": NOW, "step": step, "visit": 1,
+                                             "stage": "building"})
+            engine_ledger.store_result(run, step=step, visit=1, result=result, at=NOW, wall_seconds=0, turns=0,
+                                       tokens=dict(NO_TOKENS), spend_usd=0)
+            for event, more in (("outcome_graded", {}), ("transition_taken", {"to": to})):
+                engine_ledger.append_event(run, {"event": event, "at": NOW, "step": step, "visit": 1,
+                                                 "outcome": outcome, **more})
+        pending = engine_migrate._pending(run, run / "procedure", engine_ledger.read_run(run))
+        self.assertEqual((type(pending), pending.step), (engine_core.RunCommand, "merge"))
+
+        result = engine_migrate.migrate(run, source, self.table)
+
+        self.assertIsInstance(result, engine_migrate.Migrated, result)
+        action = engine_migrate._pending(run, run / "procedure", engine_ledger.read_run(run))
+        self.assertEqual((type(action), action.step, action.subcommand), (engine_core.RunCommand, "implement", "outline-built"))
+
     def test_a_copy_that_checks_is_kept_and_nothing_is_written(self):
         run = self.run_of(self.procedures("current"))
         before = snapshot(run)

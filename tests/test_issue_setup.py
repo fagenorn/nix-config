@@ -1033,7 +1033,7 @@ class OutlineCommandsTest(unittest.TestCase):
         return self.command("outline-note", "--repo", SLUG, *self.holder_issue(),
                             "--digest", digest or self.read_digest())
 
-    def build_slice(self, item, build, digest="d", stopped=False):
+    def build_slice(self, item, build, digest="d", stopped=False, total=2):
         """A done `outline-slice` child for `item` holding `build` made under `digest`, under an `outline-build`
         child of the root; with `stopped` the child ended at its `task` stop instead."""
         parents = [c for c in self.built_parents if c]
@@ -1051,7 +1051,7 @@ class OutlineCommandsTest(unittest.TestCase):
             self.tree.stopped(child, "build", "task")
         else:
             self.tree.done(child)
-        self.tree.call(parent, "slices", 1, child, item - 1, 2)
+        self.tree.call(parent, "slices", 1, child, item - 1, total)
 
     built_parents: list
 
@@ -1199,7 +1199,7 @@ class OutlineCommandsTest(unittest.TestCase):
                          (0, {"verdict": "built"}))
 
     def test_outline_together_reads_a_slice_again_while_its_recorded_commit_is_not_on_the_issue_branch(self):
-        """A lane build of an earlier run is not in the issue branch until `outline-merge` takes it in."""
+        """A lane build of an earlier run is not in the issue branch until `outline-built` takes it in."""
         git = self.world.git
         self.built_parents = []
         self.store_note()
@@ -1291,15 +1291,124 @@ class OutlineCommandsTest(unittest.TestCase):
                 code, report = self.command(command, *self.holder_issue(holder), *extra)
                 self.assertEqual((code, report["error"]), (1, "branch_mismatch"), report)
 
-    def test_outline_merge_refuses_a_slice_whose_recorded_commit_is_an_option_not_a_commit_id(self):
+    def lane_commit(self, k, files):
+        """Lane `k`'s worktree and branch, made from the issue head as `outline-lanes` makes them, with one commit
+        writing `files` (a name to its text): that commit's id."""
         git = self.world.git
+        path, branch = f"{self.worktree}-lane-d-{k}", f"{OUTLINE_BRANCH}-lane-d-{k}"
+        if not Path(path).exists():  # a lane's next commit goes on its own worktree
+            git(self.worktree, "worktree", "add", "--no-track", "-b", branch, path, "HEAD")
+        for name, text in files.items():
+            (Path(path) / name).write_text(text, encoding="utf-8")
+            git(path, "add", name)
+        git(path, "commit", "--quiet", "-m", f"lane {k}")
+        return git(path, "rev-parse", "HEAD").strip()
+
+    def build_lanes(self, *commits, slices=None):
+        """Slice `n` of the two disjoint-file slices (or of `slices`) built at `commits[n - 1]`, under a root run of this
+        outline."""
+        slices = slices or [OUTLINE_SLICES[0], {**OUTLINE_SLICES[1], "depends": []}]  # disjoint files: two lanes
+        self.record = {**self.record, "outline": {**REPLY, "slices": slices}}
+        self.run_dir = self.tree.run("outline", OUTLINE_STEPS, issue=7, inputs={"issue": 7})
+        self.holder = f"host-a/{self.run_dir.name}"
         self.store_note()
         self.built_parents = []
-        head = git(self.worktree, "rev-parse", "HEAD").strip()
-        self.build_slice(1, {"status": "done", "start_head": head, "commit": head, "holds": head, "acceptance": []})
-        self.build_slice(2, {"status": "done", "start_head": head, "commit": "--abort", "holds": head, "acceptance": []})
+        base = self.world.git(self.worktree, "rev-parse", "HEAD").strip()
+        for n, commit in enumerate(commits, 1):
+            self.build_slice(n, {"status": "done", "start_head": base, "commit": commit, "holds": commit,
+                                 "acceptance": [{"id": "AC1", "text": "one", "kind": "code", "result": "r"}] if n == 1 else [],
+                                 "sensitive": False, "notes": f"n{n}", "tests": []}, total=len(slices))
 
-        code, report = self.command("outline-merge", *self.holder_issue())
+    def lane_state(self):
+        git = self.world.git
+        return (sorted(line for line in git(self.worktree, "worktree", "list", "--porcelain").splitlines()
+                       if "-lane-" in line),
+                sorted(line.strip("+* ") for line in git(self.worktree, "branch", "--list", "*-lane-*").splitlines()))
+
+    def test_outline_built_of_several_lanes_merges_each_unmerged_slice_in_order_removes_the_lanes_and_answers_a_conflict_with_the_lanes_kept(self):
+        git = self.world.git
+        self.with_git_identity()
+        (self.worktree / "shared.txt").write_text("base\n", encoding="utf-8")
+        git(self.worktree, "add", "shared.txt")
+        git(self.worktree, "commit", "--quiet", "-m", "shared")
+        first = self.lane_commit(1, {"a.py": "a\n"})
+        second = self.lane_commit(2, {"b.py": "b\n"})
+        self.build_lanes(first, second)
+
+        code, report = self.command("outline-built", *self.holder_issue())
+
+        head = git(self.worktree, "rev-parse", "HEAD").strip()
+        self.assertEqual((code, report["verdict"], report["commit"]), (0, "built", head), report)
+        self.assertNotIn(head, (first, second))
+        self.assertEqual(git(self.worktree, "log", "--merges", "--reverse", "--format=%s", "-2").splitlines(),
+                         ["Merge slice 1 of issue 7", "Merge slice 2 of issue 7"])
+        for commit in (first, second):
+            git(self.worktree, "merge-base", "--is-ancestor", commit, "HEAD")
+        self.assertEqual(self.lane_state(), ([], []))
+
+        # a repeat visit merges nothing more and finds the lanes already gone
+        code, again = self.command("outline-built", *self.holder_issue())
+        self.assertEqual((code, again["commit"]), (0, head), again)
+
+        # a lane edit that conflicts: the lanes are made again from the merged head
+        first = self.lane_commit(1, {"shared.txt": "one\n"})
+        second = self.lane_commit(2, {"shared.txt": "two\n"})
+        self.build_lanes(first, second)
+        before = git(self.worktree, "rev-parse", "HEAD").strip()
+        lanes = self.lane_state()
+
+        code, report = self.command("outline-built", *self.holder_issue())
+
+        self.assertEqual((code, report), (0, {"verdict": "conflict", "slice": 2, "lane": [2], "files": ["shared.txt"]}))
+        self.assertEqual(git(self.worktree, "status", "--porcelain").strip(), "")
+        self.assertFalse((self.worktree / git(self.worktree, "rev-parse", "--git-path", "MERGE_HEAD").strip()).exists())
+        self.assertEqual(git(self.worktree, "log", "-1", "--format=%s").strip(), "Merge slice 1 of issue 7")
+        self.assertNotEqual(git(self.worktree, "rev-parse", "HEAD").strip(), before)
+        self.assertEqual(self.lane_state(), lanes)
+        self.assertEqual(len(lanes[1]), 2)
+
+    def test_outline_built_of_several_lanes_names_every_slice_of_the_conflicting_lane_in_order(self):
+        git = self.world.git
+        self.with_git_identity()
+        (self.worktree / "shared.txt").write_text("base\n", encoding="utf-8")
+        git(self.worktree, "add", "shared.txt")
+        git(self.worktree, "commit", "--quiet", "-m", "shared")
+        slices = [{**OUTLINE_SLICES[0], "files": ["a.py"]}, {**OUTLINE_SLICES[1], "files": ["b.py"], "depends": []},
+                  {**OUTLINE_SLICES[1], "n": 3, "files": ["c.py"], "depends": [2]}]  # lanes [1] and [2, 3]
+        first = self.lane_commit(1, {"shared.txt": "one\n"})
+        second = self.lane_commit(2, {"shared.txt": "two\n"})
+        third = self.lane_commit(2, {"c.py": "c\n"})
+        self.build_lanes(first, second, third, slices=slices)
+
+        code, report = self.command("outline-built", *self.holder_issue())
+
+        self.assertEqual((code, report), (0, {"verdict": "conflict", "slice": 2, "lane": [2, 3], "files": ["shared.txt"]}))
+
+    def test_outline_built_of_several_lanes_refuses_an_issue_worktree_off_its_branch_and_merges_and_removes_nothing(self):
+        git = self.world.git
+        self.with_git_identity()
+        first = self.lane_commit(1, {"a.py": "a\n"})
+        second = self.lane_commit(2, {"b.py": "b\n"})
+        self.build_lanes(first, second)
+        head, lanes = git(self.worktree, "rev-parse", "HEAD").strip(), self.lane_state()
+
+        for name, move in (("detached", ("checkout", "--quiet", "--detach")), ("another branch", ("checkout", "--quiet", "-b", "unrelated"))):
+            with self.subTest(name):
+                git(self.worktree, *move)
+
+                code, report = self.command("outline-built", *self.holder_issue())
+
+                self.assertEqual((code, report["error"]), (1, "branch_mismatch"), report)
+                self.assertEqual(git(self.worktree, "rev-parse", "HEAD").strip(), head)
+                self.assertEqual(self.lane_state(), lanes)
+
+    def test_outline_built_of_several_lanes_refuses_a_slice_whose_recorded_commit_is_an_option_not_a_commit_id(self):
+        git = self.world.git
+        self.with_git_identity()
+        head = git(self.worktree, "rev-parse", "HEAD").strip()
+        self.build_lanes(head, "--abort")
+
+        code, report = self.command("outline-built", *self.holder_issue())
 
         self.assertEqual((code, report["error"]), (1, "slice_unbuilt"), report)
         self.assertIn("2", report["detail"])
