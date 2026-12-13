@@ -8220,12 +8220,15 @@ function renderHome(view) {
   }
   const active = home.projects.active;
   const total = active.length + home.projects.quiet;
-  const caughtUp = items.length === 0 && active.every((project) => project.state === "on_track");
+  // A project that may be stuck is named in the console's one sentence: it takes the reassuring second line's place when caught up, and is the line above the card otherwise. Paused and unable to confirm have no sentence; their rows say so.
+  const stuck = active.filter((project) => project.state === "may_be_stuck" && project.sentence);
+  const caughtUp = items.length === 0 && active.every((project) => !project.state.startsWith("waiting_for"));
   const sentences = [];
   if (caughtUp) {
     sentences.push(el("p", "home-line", "You're caught up."));
-    if (total > 0) sentences.push(el("p", "home-line", total === 1 ? "The project is on track." : "All " + total + " projects are on track."));
+    if (stuck.length === 0 && total > 0 && active.every((project) => project.state === "on_track")) sentences.push(el("p", "home-line", total === 1 ? "The project is on track." : "All " + total + " projects are on track."));
   }
+  for (const project of stuck) sentences.push(el("p", "home-line", project.sentence));
   lines.replaceChildren(...sentences);
   const row = (name, state) => {
     const link = el("a", "home-row");
@@ -8235,7 +8238,9 @@ function renderHome(view) {
     item.appendChild(link);
     return item;
   };
-  rows.replaceChildren(...active.map((project) => row(project.name, project.text)),
+  // A project whose every running sprint is paused reads Paused alone, not a count.
+  const stateOf = (project) => project.state === "paused" && Object.keys(project.counts).length === 1 ? "Paused" : project.text;
+  rows.replaceChildren(...active.map((project) => row(project.name, stateOf(project))),
     ...(home.projects.quiet > 0 ? [row("All", home.projects.quiet + " without work")] : []));
 }
 function ownerSays(text) {

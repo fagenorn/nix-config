@@ -134,5 +134,21 @@ def home_every_kind() -> dict:
     return with_cards(reviewed_workload(), every_kind())
 
 
-FIXTURES = {"home-caught-up": home_caught_up, "home-reviewed": home_reviewed, "home-one": home_one,
+STUCK_NOW = R + 20 * MIN  # past ADR-console-042's fifteen minutes since the sprints last reported
+UNREAD = ReadState(False, "2026-11-12T10:19:00.000000+00:00")
+
+
+def home_stuck() -> dict:
+    """Three projects: nix-config's sprint is quiet past fifteen minutes, jarbird's is paused, and nodo's tracker read failed."""
+    folders = dict(FOLDERS)
+    made = [(pid, *running_sprint(pid, folders[pid], sid, seq, issue, mode))
+            for seq, (pid, sid, issue, mode) in enumerate((("p00", "a" * 16, 100, "going"), ("p01", "h" * 16, 70, "paused"),
+                                                           ("p02", NODO_SPRINT, NODO_ISSUE, "going")), 1)]
+    projects = [dataclasses.replace(state(pid, seq, work=1), root=f"/srv/{folders[pid]}") for seq, (pid, _, _) in enumerate(made, 1)]
+    return derive_view(projects, sprints={sprint.sprint_id: sprint for _, sprint, _ in made}, now_ms=STUCK_NOW,
+                       sessions=[session for _, _, session in made],
+                       health={"p00": READ, "p01": READ, "p02": UNREAD})
+
+
+FIXTURES = {"home-caught-up": home_caught_up, "home-stuck": home_stuck, "home-reviewed": home_reviewed, "home-one": home_one,
             "home-every-kind": home_every_kind}

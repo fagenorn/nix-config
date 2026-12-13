@@ -11,7 +11,7 @@ from agent_tools.console.view import encode_view
 from .accounts_sandbox import setUpModule, tearDownModule  # noqa: F401 -- module fixtures
 from .console_browser import LAUNCH_ARGS, chromium_or_skip
 from .console_home_fixtures import (
-    FIXTURES, HOME_PAGE_TEXT, NOW, purchase_question, repeated_look, reviewed_workload, with_cards)
+    FIXTURES, HOME_PAGE_TEXT, NOW, home_stuck, purchase_question, repeated_look, reviewed_workload, with_cards)
 from .test_console_controls import CONSOLE_URL, PAGE_STUBS, SETTLE
 from .test_console_page import question
 
@@ -214,6 +214,33 @@ class HomeDraftTest(HomeCase):
         page.evaluate("(view) => window.__step({ frame: view })", later_frame(view, [second, first], answered=chosen))
         self.assertEqual(page.evaluate(FOCAL), [second])
         self.assertEqual(page.evaluate(TITLES), [headline[first]])
+
+
+STUCK = "nix-config may be stuck: nothing it reads has moved, so its work will not go on until someone looks."
+# The line of text above the focal card, by where it is drawn.
+ABOVE = """() => {
+  const line = document.querySelector("#home-lines .home-line");
+  const card = document.querySelector("#home-left .home-focal");
+  return {line: line === null ? null : line.textContent.trim(), above: line !== null && card !== null
+          && line.getBoundingClientRect().bottom <= card.getBoundingClientRect().top};
+}"""
+
+
+class HomeExceptionTest(HomeCase):
+    def test_a_stuck_project_is_named_in_one_sentence_apart_from_a_paused_and_an_unconfirmed_one(self):
+        for width, height in WIDTHS:
+            with self.subTest(width=width):
+                drawn = self.draw("home-stuck", width, height)
+                # Caught up with no card: the stuck project's one sentence stands where the reassuring second line stood.
+                self.assertEqual(drawn["lines"], ["You're caught up.", STUCK])
+                self.assertNotIn("on track", " ".join(drawn["lines"]))
+                # A paused project reads Paused alone, an unconfirmed one Unable to confirm, and neither is a stuck sentence.
+                self.assertCountEqual([row["text"] for row in drawn["rows"]], [
+                    "nix-config 1 may be stuck", "jarbird Paused", "nodo Unable to confirm"])
+        # With a card to answer, the sentence is the line above it.
+        page = self.opened_view(with_cards(home_stuck(), [purchase_question()]), 1440, 900)
+        self.assertEqual(page.evaluate(ABOVE), {"line": STUCK, "above": True})
+        self.assertEqual(page.evaluate(DRAWN)["lines"], [STUCK])
 
 
 if __name__ == "__main__":
