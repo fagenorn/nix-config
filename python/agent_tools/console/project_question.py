@@ -602,7 +602,7 @@ def _shape_spans(text: str) -> Iterator[tuple[str, int, int]]:
         at = text.find("@", at + 1)
 
 
-_PLAIN_WORD = re.compile(r"[A-Za-z][a-z]*", re.ASCII)
+_PLAIN_WORD = re.compile(r"[A-Za-z][a-z]*|[A-Z]{2,}", re.ASCII)
 _FIRST_WORD = re.compile(r"\s*\S+", re.ASCII)
 
 
@@ -625,7 +625,7 @@ def _split_pair(first: str, second: str) -> bool:
     it does not count: a line withheld on its own does not take its neighbour with it. Whatever else crosses the join does, even
     when `second` holds a shape of the same kind beside it. Two exceptions. A credential that runs to the end of `first` is never
     a pair: `_shown_lines` withholds the first word of `second` instead (ADR-console-142). Any other shape read on into `second`
-    by more than a plain word (a word or a capitalised word: the next sentence) counts: its extra digits, capitals or separators
+    by more than a plain word (a word, a capitalised word or an acronym: the next sentence) counts: its extra digits, capitals or separators
     are the rest of the secret.
     """
     if not first.strip() or not second.strip():
@@ -649,6 +649,16 @@ def _split_pair(first: str, second: str) -> bool:
 
 def _shown_lines(text: str) -> tuple[list[str], bool, bool]:
     """The lines `shown_text` keeps, whether the last line is kept and so still waiting for a neighbour, and whether any went.
+
+    The judging is `_judged`'s; this keeps the lines it did not drop.
+    """
+    lines, dropped, left, noted = _judged(text)
+    shown = [line for line, gone in zip(lines, dropped) if not gone]
+    return shown, bool(left) and not dropped[left[-1]], noted
+
+
+def _judged(text: str) -> tuple[list[str], list[bool], list[int], bool]:
+    """Each line of `text` (the first word of one trimmed), whether it is dropped, which lines held no shape alone, and whether any went.
 
     The line endings are made `\\n` first, so a `\\r` between two halves never hides their join. A line is dropped when it holds a
     shape alone (`withhold`'s rule) or is half of a neighbouring raw pair with a shape running across the join (`_split_pair`), even
@@ -679,9 +689,7 @@ def _shown_lines(text: str) -> tuple[list[str], bool, bool]:
             lines[index] = _without_first_word(lines[index])
             trimmed = True
             dropped[index] = not lines[index]
-    shown = [line for line, gone in zip(lines, dropped) if not gone]
-    waiting = bool(left) and not dropped[left[-1]]
-    return shown, waiting, noted or trimmed or any(dropped)
+    return lines, dropped, left, noted or trimmed or any(dropped)
 
 
 def _with_note(shown: Sequence[str], noted: bool) -> str:
@@ -1316,7 +1324,11 @@ def _last_line(stderr) -> str | None:
     stderr.seek(0)
     lines = [line.strip() for line in stderr.read().decode("utf-8", "replace").splitlines()]
     lines = [line for line in lines if line]
-    return lines[-1] if lines else None
+    if not lines:
+        return None
+    # The last line is judged with the lines before it, so a secret over the last two lines is not half served (ADR-console-142).
+    judged, dropped, _, _ = _judged("\n".join(lines))
+    return WITHHELD_TEXT if not judged or dropped[-1] else judged[-1]
 
 
 def run_question(ask: Ask, cancel: threading.Event | None = None, *, platform: str = sys.platform,

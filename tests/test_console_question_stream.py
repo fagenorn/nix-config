@@ -93,6 +93,14 @@ class ShownLinesTest(unittest.TestCase):
         # used to show 'after'. The test now withholds more.
         self.assertEqual(project_question.shown_text(f"why {token}\nafter"), NOTE)
 
+    def test_a_line_that_ends_in_an_address_leaves_the_next_line_whole_when_it_starts_with_an_acronym(self):
+        # The joined domain reads on into 'API' (a run of capitals), which is not a plain word, so the whole line used to go.
+        for first, second in (("write to x@example.org", "API checks passed"), ("x@example.org", "OK done")):
+            with self.subTest(second=second):
+                self.assertEqual(project_question.shown_text(f"{first}\n{second}"), f"{second}\n{NOTE}")
+        # An address cut over two lines is still withheld, whatever the second half starts with.
+        self.assertEqual(project_question.shown_text("write to someone@\nexample.org\nafter"), f"after\n{NOTE}")
+
     def test_the_first_word_after_a_line_that_ends_in_a_credential_is_withheld_and_the_rest_of_that_line_shown(self):
         token = FAKE_CREDENTIALS["github"]
         slack = "xo" + "xb-1234567890-abcdefghij"

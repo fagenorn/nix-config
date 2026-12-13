@@ -1190,6 +1190,9 @@ class LaunchTest(LaunchCase):
             ("missing binary", {"run": self.fake(error=FileNotFoundError())},
              "claude-account is not installed"),
             ("stderr", {"run": self.fake(code=1, stderr=b"first\n\nboom\n")}, "boom"),
+            ("stderr secret over its last two lines",
+             {"run": self.fake(code=1, stderr=f"saw {FAKE_CREDENTIALS['github'][:20]}\n{FAKE_CREDENTIALS['github'][20:]}\n".encode())},
+             project_question.WITHHELD_TEXT),
             ("exit", {"run": self.fake(code=2)}, "the session exited 2"),
             ("not json", {"run": self.fake(stdout=b"not json")}, project_question.UNREADABLE_TEXT),
             ("is_error", {"run": self.fake(stdout=b'{"is_error":true,"result":"Credit balance is too low"}')},
@@ -3312,6 +3315,22 @@ class QuestionServiceTest(QuestionCase):
                 for path in self.store.parent.glob(self.store.name + "*"):
                     self.assertNotIn(token.encode(), path.read_bytes())
                     self.assertNotIn(email.encode(), path.read_bytes())
+
+    def test_a_failure_reason_holding_a_secret_split_over_two_lines_is_withheld_before_it_is_logged_or_stored(self):
+        token = FAKE_CREDENTIALS["github"]
+        self.outcome = project_question.Outcome("failed", reason=f"client error\nsaw {token[:20]}\n{token[20:]}\nend")
+        svc = self.start()
+        svc._spend_view = {"approximate": False, "days": []}
+        stderr = io.StringIO()
+        with contextlib.redirect_stderr(stderr):
+            svc.ask_project_question(WHY, "why?")
+        stored = self.question_rows()[-1][2]
+        for text in (stored["reason"], svc.view_bytes.decode(), stderr.getvalue()):
+            self.assertNotIn(token[:20], text)
+            self.assertNotIn(token[20:], text)
+        self.assertEqual(stored["reason"], f"client error\nend\n{project_question.WITHHELD_TEXT}")
+        for path in self.store.parent.glob(self.store.name + "*"):
+            self.assertNotIn(token[20:].encode(), path.read_bytes())
 
     def test_a_credential_is_refused_before_every_other_refusal(self):
         token = FAKE_CREDENTIALS["github"]
