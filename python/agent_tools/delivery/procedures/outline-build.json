@@ -51,7 +51,7 @@
      "on": {"merged": "implement", "conflict": "slice-conflict", "error": "task", "refused": "task"}},
     {"id": "implement", "stage": "building", "kind": "command", "command": "issue-setup", "subcommand": "outline-built", "holds": "run",
      "in": ["run.holder", "run.issue"],
-     "on": {"built": "prove", "error": "task", "refused": "task"}},
+     "on": {"built": "prove", "conflict": "slice-conflict", "error": "task", "refused": "task"}},
     {"id": "prove", "stage": "building", "kind": "command", "heavy": true, "command": "fail-proof", "subcommand": "prove", "holds": "run", "max_visits": 3,
      "in": ["run.repo_root", "preflight.integration_branch", "preflight.branch", "run.root_dir", "run.documents", "run.accepted"],
      "on": {"proved": "implemented", "unmeasured": "implemented", "passing": "prove-gate", "error": "prove-failed", "refused": "task", "exhausted": "prove-unresolved"}},
