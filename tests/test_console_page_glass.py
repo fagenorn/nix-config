@@ -385,7 +385,8 @@ class GlassContrastTest(unittest.TestCase):
 
     def test_a_sprint_rows_progress_track_shows_at_3_to_1_against_the_glass_at_phone_and_desk_width(self) -> None:
         # The --mantle track over the --mantle-based column glass read about 1:1 (#2628): the track takes a 1px inset edge from a glass token, a box-shadow and no border so the 16px and 28px tracks keep their inner box;
-        # the edge, laid over the column glass at the darkest and the lightest background point, reads 3:1 or better against that glass, and the dark fill stays apart from the idle grey.
+        # the edge is drawn by the track's ::after, over its stretches (an opaque stretch fills the track and would paint over the track's own shadow);
+        # laid over the column glass at the darkest and the lightest background point it reads 3:1 or better against that glass, and the dark fill stays apart from the idle grey.
         tokens = root_tokens(self.blocks, supported=True)
         layer = "\n".join(body for at, sel, body in self.blocks if sel == "body::before")
         stops = re.findall(r"radial-gradient\([^,()]*,\s*(var\(--field-[\w-]+\))", layer)
@@ -398,9 +399,16 @@ class GlassContrastTest(unittest.TestCase):
         for selector in (".lane-track", ".lane-big .lane-track"):
             for width in (PHONE, DESK):
                 for supported, reduced in ENVIRONMENTS:
-                    shadow = cascaded(self.blocks, ".lane-track", "box-shadow", supported, reduced, width)
+                    edge_layer = ".lane-track::after"
+                    shadow = cascaded(self.blocks, edge_layer, "box-shadow", supported, reduced, width)
                     match = re.fullmatch(r"inset 0 0 0 1px (var\(--glass-[\w-]+\))", shadow or "")
-                    self.assertIsNotNone(match, f"the track's box-shadow {shadow} is not a 1px inset edge from a glass token at {width}px")
+                    self.assertIsNotNone(match, f"the track's ::after box-shadow {shadow} is not a 1px inset edge from a glass token at {width}px")
+                    for prop, want in (("content", '""'), ("position", "absolute"), ("inset", "0"), ("border-radius", "inherit"), ("pointer-events", "none")):
+                        self.assertEqual(cascaded(self.blocks, edge_layer, prop, supported, reduced, width), want, f"the edge layer's {prop} at {width}px")
+                    self.assertIsNone(cascaded(self.blocks, ".lane-track", "box-shadow", supported, reduced, width), "the track's own shadow is painted under its stretches")
+                    self.assertIsNone(cascaded(self.blocks, ".lane-big .lane-track::after", "box-shadow", supported, reduced, width), "the big track overrides the edge")
+                    self.assertIsNone(cascaded(self.blocks, ".lane-stretch", "z-index", supported, reduced, width), "a stretch is lifted over the edge")
+                    self.assertIsNone(cascaded(self.blocks, edge_layer, "z-index", supported, reduced, width), "the edge layer leaves the tree order that puts it over the stretches")
                     for prop in ("border", "border-width", "border-style", "border-color", "outline"):
                         self.assertIsNone(cascaded(self.blocks, selector, prop, supported, reduced, width), f"{selector} takes room with a {prop} at {width}px")
                     self.assertIsNone(cascaded(self.blocks, ".lane-big .lane-track", "box-shadow", supported, reduced, width), "the big track overrides the edge")

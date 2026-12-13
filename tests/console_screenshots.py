@@ -1800,12 +1800,12 @@ def _glass_contrast_rows():
 
 def _glass_track_rows():
     """A sprint row's progress track shows at every width (#2628): the --mantle track over the --mantle-based glass read about 1:1,
-    so it takes a 1px inset edge, a box-shadow and no border (the 16px and 28px tracks keep their inner box), read on the tracks
-    of `desk-rows` at the picture widths. The 390 reading is the fast test's: `STYLE_WIDTHS` holds no 390."""
+    so it takes a 1px inset edge, a box-shadow of its ::after drawn over the stretches that fill the track, and no border (the 16px
+    and 28px tracks keep their inner box), read on the tracks of `desk-rows` at the picture widths. The 390 reading is the fast test's: `STYLE_WIDTHS` holds no 390."""
     selector = ".lane-track"
     return [
         _row("glass-lane-track-edge", DESK_ROWS_STATE, selector, "box-shadow", "equals",
-             f"{_GLASS_COLOURS['--glass-track-edge']} 0px 0px 0px 1px inset", "none", every=True)]
+             f"{_GLASS_COLOURS['--glass-track-edge']} 0px 0px 0px 1px inset", "none", every=True, pseudo="::after")]
 
 
 _MOTION_RULE = ".style-motion i, .style-motion i::before, .style-motion i::after"
