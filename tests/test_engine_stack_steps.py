@@ -20,6 +20,7 @@ from agent_tools.delivery.engine_core import Stop
 from tests.engine_procedure_copies import PROCEDURES
 from tests.engine_route_walk import CLOSE_OUT_INPUTS, Replayed, reported
 from tests.engine_stubbed_world import DEFAULT_BODY
+from tests.integration_sync_world import SyncWorld
 from tests.guard_policy_world import GuardPolicyWorld, install_platform_manifest_in_environ
 from tests.outline_runs import RunTree
 from tests.test_engine_check import load
@@ -33,6 +34,9 @@ setUpModule = install_platform_manifest_in_environ
 SLUG = "example/setup"
 BLOCKER, DEPENDENT = 41, 43
 BRANCH, BLOCKER_BRANCH = "issue-43-the-dependent", "issue-41-the-blocker"
+RECORDS = "docs/areas/console/adr"
+RENUMBER = "Renumber ADR-console-134 to ADR-console-135 after taking in main"
+REPORT = "Renumbered ADR-console-134 to ADR-console-135 after taking in main."
 DROPPED = "blocker-dropped"
 GATE, UNLANDED = "land-gate", "blocker-unlanded"
 SYNCED_PROCEDURES = ("default", "deliver", "outline", "restack")
@@ -108,6 +112,39 @@ class StackStepsTest(unittest.TestCase):
         tip = self.git("-C", str(other), "rev-parse", "HEAD")
         self.git("-C", str(other), "push", "origin", "HEAD:refs/heads/main")
         return tip
+
+    def land_blocker_with_record(self, number: int, slug: str) -> str:
+        """The blocker lands (a merge commit on origin/main) and origin/main then gains one commit that adds the record
+        `<number>-<slug>`: the tip of origin/main."""
+        other = Path(self.world.home) / "main-clone"
+        self.git("worktree", "add", "--detach", str(other), self.base)
+        self.git("-C", str(other), "merge", "--no-ff", "-m", "merge the blocker", self.head)
+        path, text = SyncWorld.record(number, slug)
+        (other / path).parent.mkdir(parents=True, exist_ok=True)
+        (other / path).write_text(text, encoding="utf-8")
+        self.git("-C", str(other), "add", path)
+        self.git("-C", str(other), "commit", "-m", f"main adds {slug}")
+        self.git("-C", str(other), "push", "origin", "HEAD:refs/heads/main")
+        return self.git("-C", str(other), "rev-parse", "HEAD")
+
+    def dependent_adds_record(self, number: int, slug: str, header: str | None = None) -> None:
+        """The dependent commits the record `<number>-<slug>` (its `header` text when given) and a line citing it."""
+        path, text = SyncWorld.record(number, slug)
+        for name, content in ((path, header or text), ("docs/guides/cite.md", f"See ADR-console-{number:03d}.\n")):
+            (self.worktree / name).parent.mkdir(parents=True, exist_ok=True)
+            (self.worktree / name).write_text(content, encoding="utf-8")
+            self.git("-C", str(self.worktree), "add", name)
+        self.git("-C", str(self.worktree), "commit", "-m", f"the dependent adds {slug}")
+
+    def last_commit(self) -> tuple[str, list[str]]:
+        """(subject, sorted paths) of the commit at the dependent's HEAD."""
+        subject = self.git("-C", str(self.worktree), "log", "-1", "--format=%s")
+        paths = self.git("-C", str(self.worktree), "show", "--name-only", "--no-renames", "--format=").split()
+        return subject, sorted(paths)
+
+    def records(self) -> list[str]:
+        """The record files the dependent's worktree holds."""
+        return sorted(path.name for path in (self.worktree / RECORDS).glob("*.md"))
 
     def test_a_conflict_with_the_integration_branch_after_the_blocker_landed_is_given_to_the_resolver_and_resolves(self):
         tip = self.land_blocker(own="dependent\n", upstream="main\n")
@@ -241,6 +278,115 @@ class StackStepsTest(unittest.TestCase):
             self.assertEqual(again.action.step, "verification", name)
         code, landed = self.gate()
         self.assertEqual((code, landed["verdict"]), (0, "landed"), landed)
+
+    def test_a_landed_blocker_sync_renumbers_the_record_main_now_also_numbers(self):
+        tip = self.land_blocker_with_record(134, "a")
+        self.dependent_adds_record(134, "b")
+
+        code, sync = self.sync()
+
+        self.assertEqual((code, sync["verdict"], sync["tip"]), (0, "merged", tip), sync)
+        self.assertEqual(self.last_commit(), (RENUMBER, [f"{RECORDS}/134-b.md", f"{RECORDS}/135-b.md", "docs/guides/cite.md"]))
+        self.assertIn("Merge origin/main into", self.git("-C", str(self.worktree), "log", "-2", "--format=%s").splitlines()[1])
+        head = self.git("-C", str(self.worktree), "rev-parse", "HEAD")
+        self.assertEqual(sync["renumbered"], [{"from": "ADR-console-134", "to": "ADR-console-135", "commit": head,
+                                               "record": f"{RECORDS}/135-b.md"}])
+        self.assertEqual((sync["head"], sync["report"]), (head, REPORT))
+        self.assertEqual(self.records(), ["134-a.md", "135-b.md"])
+        self.assertEqual((self.worktree / "docs/guides/cite.md").read_text(encoding="utf-8"), "See ADR-console-135.\n")
+        self.assertEqual(self.git("-C", str(self.worktree), "status", "--porcelain"), "")
+
+    def test_the_landing_gate_renumbers_after_taking_in_main_and_sends_the_run_back_to_verification(self):
+        self.land_blocker_with_record(134, "a")
+        self.dependent_adds_record(134, "b")
+        spare = Path(self.world.home) / "already-merged"  # a second dependent that took origin/main in before the gate
+        self.git("worktree", "add", "--no-track", "-b", "issue-43-merged", str(spare), self.head)
+        self.worktree, held = spare, self.worktree
+        self.dependent_adds_record(134, "c")
+        self.git("-C", str(spare), "merge", "--no-ff", "-m", "merged by hand", "origin/main")
+        self.worktree = held
+
+        code, moved = self.gate()
+
+        self.assertEqual((code, moved["verdict"]), (0, "merged"), moved)
+        self.assertEqual(self.last_commit()[0], RENUMBER)
+        self.assertIn("Merge origin/main into", self.git("-C", str(self.worktree), "log", "-2", "--format=%s").splitlines()[1])
+        head = self.git("-C", str(self.worktree), "rev-parse", "HEAD")
+        self.assertEqual((moved["head"], [(m["from"], m["to"]) for m in moved["renumbered"]]),
+                         (head, [("ADR-console-134", "ADR-console-135")]))
+        self.assertEqual(moved["report"], REPORT)
+        self.assertEqual(self.records(), ["134-a.md", "135-b.md"])
+
+        self.worktree = spare  # HEAD already holds origin/main: `landed` before the change, `merged` once it renumbers
+        code, again = self.gate()
+        self.assertEqual((code, again["verdict"]), (0, "merged"), again)
+        self.assertEqual(self.last_commit()[0], RENUMBER)
+        self.assertEqual(again["head"], self.git("-C", str(spare), "rev-parse", "HEAD"))
+        self.assertEqual(self.records(), ["134-a.md", "135-c.md"])
+        code, settled = self.gate()
+        self.assertEqual((code, settled["verdict"]), (0, "landed"), settled)
+
+        built = reported("direct-lane", "done", Replayed.ended("done")) + reported("stack-sync-verify", "free", {"verdict": "free"}) \
+            + reported("verification", "done", Replayed.ended("done"))
+        default = read_issue(DEFAULT_BODY) + reported("stack-sync-route", "free", {"verdict": "free"}) + built
+        deliver = Replayed.events_to_direct_lane() + built
+        for name, inputs, events in (("default", INPUTS, default), ("deliver", CLOSE_OUT_INPUTS, deliver)):
+            replay = engine_core.replay(load(PROCEDURES, name), inputs, events + reported(GATE, "merged", again))
+            self.assertEqual(replay.action.step, "verification", name)
+
+    def test_a_sync_against_a_live_blocker_head_renumbers_nothing(self):
+        live = Path(self.world.home) / "blocker-clone"
+        self.git("worktree", "add", str(live), BLOCKER_BRANCH)
+        path, text = SyncWorld.record(134, "a")
+        (live / path).parent.mkdir(parents=True, exist_ok=True)
+        (live / path).write_text(text, encoding="utf-8")
+        self.git("-C", str(live), "add", path)
+        self.git("-C", str(live), "commit", "-m", "the blocker adds a")
+        self.dependent_adds_record(134, "b")
+
+        code, sync = self.sync()
+
+        self.assertEqual((code, sync["verdict"]), (0, "merged"), sync)
+        self.assertNotIn("renumbered", sync)
+        self.assertIn("Merge #41 head into", self.last_commit()[0])
+        self.assertEqual(self.records(), ["134-a.md", "134-b.md"])
+
+    def test_a_refused_stack_renumber_stops_at_the_restack_stop_naming_the_tool_s_reason(self):
+        self.land_blocker_with_record(134, "a")
+        self.dependent_adds_record(134, "b", header="# ADR-console-999 \u2014 b\n\nThe b decision.\n")
+
+        code, sync = self.sync()
+        merge = self.git("-C", str(self.worktree), "rev-parse", "HEAD")
+        code_gate, gate = self.gate()  # HEAD now holds origin/main: the `landed` read refuses the same renumber
+
+        for answer, exit_code in ((sync, code), (gate, code_gate)):
+            self.assertEqual((exit_code, answer["verdict"], answer["error"]), (1, "error", "renumber_refused"), answer)
+            self.assertEqual(len(answer["named"]), 1)
+            self.assertIn("adr-number refused: header_mismatch (", answer["named"][0]["restates"])
+        self.assertIn("Merge origin/main into", self.last_commit()[0])
+        self.assertEqual(self.git("-C", str(self.worktree), "rev-parse", "HEAD"), merge)
+        self.assertEqual(self.records(), ["134-a.md", "134-b.md"])
+
+        facts = {"verdict": "clear", "worktree_path": str(self.worktree), "branch": BRANCH, "integration_branch": "main"}
+        replay = engine_core.replay(load(PROCEDURES, "restack"), CLOSE_OUT_INPUTS,
+                                    reported("preflight", "clear", facts) + reported("sync", "error", sync))
+        self.assertEqual((replay.action.name, replay.transitions[-1].step), ("restack", "sync"))
+        direct = reported("direct-lane", "done", Replayed.ended("done"))
+        built = reported("stack-sync-verify", "error", sync)
+        stops = {
+            "default": (INPUTS, read_issue(DEFAULT_BODY) + reported("stack-sync-route", "free", {"verdict": "free"}) + direct + built,
+                        ("restack-verify", "stack-sync-verify")),
+            "deliver": (CLOSE_OUT_INPUTS, Replayed.events_to_direct_lane(synced=False) + reported("stack-sync-build", "error", sync),
+                        ("restack-build", "stack-sync-build")),
+        }
+        landed = direct + reported("stack-sync-verify", "free", {"verdict": "free"}) + reported("verification", "done", Replayed.ended("done"))
+        stops["land-gate default"] = (INPUTS, read_issue(DEFAULT_BODY) + reported("stack-sync-route", "free", {"verdict": "free"})
+                                      + landed + reported(GATE, "error", gate), ("restack-land", GATE))
+        stops["land-gate deliver"] = (CLOSE_OUT_INPUTS, Replayed.events_to_direct_lane() + landed + reported(GATE, "error", gate),
+                                      ("restack-land", GATE))
+        for name, (inputs, events, (stop, step)) in stops.items():
+            stopped = engine_core.replay(load(PROCEDURES, name.split()[-1]), inputs, events)
+            self.assertEqual((stopped.action.name, stopped.transitions[-1].step), (stop, step), name)
 
     def test_a_dropped_blocker_stops_the_dependent_at_blocker_dropped_naming_it(self):
         code, live = self.sync()
