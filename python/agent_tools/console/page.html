@@ -127,6 +127,26 @@ summary { min-height: 24px; }
 
 .desk-grid { max-width: 1360px; margin: 0 auto; padding: 30px 48px 72px; display: grid; grid-template-columns: minmax(0, 1fr) 460px; column-gap: 88px; align-items: start; }
 
+/* home layout (issue 2801, ADR-console-141): the header keeps the brand and gains Ask, New goal and one menu; the desk's grid, the Ask dock and the header's other parts are not drawn */
+.home-bar { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; margin-left: auto; }
+.home-bar[hidden] { display: none; }
+.home-menu { position: relative; }
+.home-menu-list { position: absolute; top: calc(100% + 6px); right: 0; z-index: 20; min-width: 12rem; display: flex; flex-direction: column; gap: 2px; padding: 6px; list-style: none; background: var(--glass-fill-bar); border: 1px solid var(--glass-edge); border-radius: var(--glass-radius-sm); box-shadow: var(--glass-shadow); }
+.home-menu-list[hidden] { display: none; }
+.home-menu-list .btn-quiet, .home-menu-list .nav { width: 100%; min-height: 32px; padding: 0 12px; justify-content: flex-start; font-size: .875rem; color: var(--sub1); }
+body.layout-home .desk-grid, body.layout-home .chat-ask { display: none; }
+body.layout-home .top-in > :not(.brand):not(.home-bar) { display: none; }
+.home { max-width: 1360px; margin: 0 auto; padding: 56px 48px 72px; display: grid; grid-template-columns: minmax(0, 1fr) 360px; column-gap: 88px; align-items: start; }
+.home[hidden] { display: none; }
+.home-left { min-width: 0; }
+.home-line { font: 650 2.25rem/1.15 var(--display); letter-spacing: -.02em; text-wrap: balance; color: var(--text); }
+.home-line + .home-line { margin-top: 12px; font-size: 1.125rem; font-weight: 400; line-height: 1.5; letter-spacing: normal; color: var(--sub1); }
+.home-rows { list-style: none; }
+.home-row { display: flex; align-items: baseline; justify-content: space-between; gap: 16px; min-height: 44px; padding: 12px 0; border-top: 1px solid var(--hair); color: var(--sub1); text-decoration: none; }
+.home-rows li:last-child .home-row { border-bottom: 1px solid var(--hair); }
+.home-row:hover { color: var(--text); }
+.home-row-state { color: var(--sub0); font-size: .875rem; white-space: nowrap; }
+
 .statement h1 { font: 650 3.5rem/1.04 var(--display); letter-spacing: -.028em; text-wrap: balance; }
 .statement .sub { margin-top: 16px; font-size: 1.125rem; line-height: 1.5; color: var(--sub1); max-width: 44rem; text-wrap: pretty; }
 .statement h1.needs { color: var(--peach); }
@@ -676,6 +696,9 @@ body::before { content: ""; display: none; position: fixed; inset: 0; z-index: -
   /* The lead card bleeds 8px past the inbox's edges; the inbox's own padding holds that bleed, so it is inside the inbox and does not scroll it sideways. */
   #inbox { margin-inline: -8px; padding-inline: 8px; max-width: calc(44rem + 16px); }
   .desk-grid { grid-template-columns: minmax(0, 1fr); padding: 32px 16px 56px; }
+  .home { grid-template-columns: minmax(0, 1fr); row-gap: 40px; padding: 32px 16px 48px; }
+  .home-line { font-size: 1.75rem; }
+  .home-line + .home-line { font-size: 1rem; }
   main, aside.side { --pt: 12px; --px: 12px; --pb: 12px; } /* the panel reaches 12px into the grid's 16px side padding and 24px into the 48px between the columns */
   .top-in { padding: 10px 16px; gap: 10px 16px; flex-wrap: wrap; }
   .side { margin-top: 48px; }
@@ -735,7 +758,7 @@ body::before { content: ""; display: none; position: fixed; inset: 0; z-index: -
 </style>
 </head>
 <body>
-<header class="top"><div class="top-in"><span class="brand">Console</span><span class="top-who" id="top-who" hidden></span><a class="nav" id="spend-link" href="/spend" hidden>Spend</a><span class="spend-note" id="spend-note" hidden></span><button type="button" class="cap btn-quiet btn-bare" id="capacity" aria-haspopup="dialog" aria-controls="accounts" aria-expanded="false" aria-keyshortcuts="a" title="Accounts (a)" hidden></button><button type="button" class="share-open btn-quiet" id="sharing-open" aria-haspopup="dialog" aria-controls="sharing" aria-expanded="false" hidden>Sharing</button><button type="button" class="alerts-open btn-quiet" id="host-alerts-open" aria-haspopup="dialog" aria-controls="host-alerts" aria-expanded="false" hidden>Alerts</button><span class="conn" id="conn" role="status">Connecting…</span></div><section class="acct-panel" id="accounts" role="dialog" aria-label="Accounts" tabindex="-1" hidden><div class="acct-body" id="accounts-body"></div><div class="account-add" id="account-add" role="group" aria-label="Add account"></div></section><section class="acct-panel share-panel" id="sharing" role="dialog" aria-label="Sharing" tabindex="-1" hidden><div class="share-body" id="sharing-body"></div></section><section class="acct-panel alerts-panel" id="host-alerts" role="dialog" aria-label="Host alerts" tabindex="-1" hidden><div class="alerts-body" id="host-alerts-body"></div></section></header>
+<header class="top"><div class="top-in"><span class="brand">Console</span><span class="top-who" id="top-who" hidden></span><a class="nav" id="spend-link" href="/spend" hidden>Spend</a><span class="spend-note" id="spend-note" hidden></span><button type="button" class="cap btn-quiet btn-bare" id="capacity" aria-haspopup="dialog" aria-controls="accounts" aria-expanded="false" aria-keyshortcuts="a" title="Accounts (a)" hidden></button><button type="button" class="share-open btn-quiet" id="sharing-open" aria-haspopup="dialog" aria-controls="sharing" aria-expanded="false" hidden>Sharing</button><button type="button" class="alerts-open btn-quiet" id="host-alerts-open" aria-haspopup="dialog" aria-controls="host-alerts" aria-expanded="false" hidden>Alerts</button><span class="conn" id="conn" role="status">Connecting…</span><div class="home-bar" id="home-bar" hidden><button type="button" class="btn-quiet" id="home-ask" aria-controls="chat" aria-expanded="false">Ask</button><button type="button" class="btn-quiet" id="home-goal" aria-controls="goal" aria-expanded="false">New goal</button><div class="home-menu"><button type="button" class="btn-quiet" id="home-menu-open" aria-haspopup="true" aria-controls="home-menu-list" aria-expanded="false">Menu</button><ul class="home-menu-list" id="home-menu-list" hidden></ul></div></div></div><section class="acct-panel" id="accounts" role="dialog" aria-label="Accounts" tabindex="-1" hidden><div class="acct-body" id="accounts-body"></div><div class="account-add" id="account-add" role="group" aria-label="Add account"></div></section><section class="acct-panel share-panel" id="sharing" role="dialog" aria-label="Sharing" tabindex="-1" hidden><div class="share-body" id="sharing-body"></div></section><section class="acct-panel alerts-panel" id="host-alerts" role="dialog" aria-label="Host alerts" tabindex="-1" hidden><div class="alerts-body" id="host-alerts-body"></div></section></header>
 <div class="chat-dock"><button type="button" class="chat-ask btn-primary" id="chat-ask" aria-controls="chat" aria-expanded="false">Ask</button><section class="chat" id="chat" aria-label="Chat"></section></div>
 <div class="desk-grid">
 <main>
@@ -755,6 +778,7 @@ body::before { content: ""; display: none; position: fixed; inset: 0; z-index: -
 <section class="register" id="register" aria-label="Register project"></section>
 </aside>
 </div>
+<div class="home" id="home" hidden><div class="home-left" id="home-left"></div><div class="home-right"><ul class="home-rows" id="home-rows" aria-label="Projects"></ul></div></div>
 <div class="viewer" id="viewer" role="dialog" aria-modal="true" aria-label="Picture" tabindex="-1" hidden></div>
 <template id="quiet-icon"><svg class="ic" viewBox="0 0 16 16" aria-hidden="true"><path d="M12.5 9.5A5 5 0 0 1 6.5 3.5a5 5 0 1 0 6 6z"/></svg></template>
 <template id="decision-icon"><svg class="ic" viewBox="0 0 16 16" aria-hidden="true"><path d="M8 13.5V9.5M8 9.5c0-3-3.6-2.6-3.6-6M8 9.5c0-3 3.6-2.6 3.6-6"/></svg></template>
@@ -2806,7 +2830,7 @@ function redrawNotices() {
   holdPictures(() => {
     const wasOpen = new Set();
     for (const fold of document.querySelectorAll("details[open]")) wasOpen.add(fold.dataset.key);
-    renderProjects(lastView);
+    if (!homeLayout) renderProjects(lastView);
     renderChat(lastView);
     for (const fold of document.querySelectorAll("details")) {
       if (wasOpen.has(fold.dataset.key)) fold.open = true;
@@ -3224,6 +3248,10 @@ async function postChatFollowUp(projectId, thread) {
 }
 // The box is closed behind the Ask bar and opens over the page; below 480 px it opens as a full-page overlay, and the page's scroll position before opening is kept here while it is open and handed back on close.
 let chatScroll = null;
+// The control that opens the box: the dock's Ask, or the header's in home layout, where the dock is not drawn.
+function askId() {
+  return homeLayout ? "home-ask" : "chat-ask";
+}
 function chatOverlaid() {
   return typeof window.matchMedia === "function" && window.matchMedia("(max-width: 479.98px)").matches;
 }
@@ -3232,7 +3260,7 @@ function openChatOverlay() {
   if (section === null || section.dataset.open !== undefined) return;
   chatScroll = chatOverlaid() ? window.scrollY : null;
   section.dataset.open = "true";
-  const ask = document.getElementById("chat-ask");
+  const ask = document.getElementById(askId());
   if (ask !== null) ask.setAttribute("aria-expanded", "true");
 }
 function closeChatOverlay() {
@@ -3241,7 +3269,7 @@ function closeChatOverlay() {
   const top = chatScroll;
   chatScroll = null;
   delete section.dataset.open;
-  const ask = document.getElementById("chat-ask");
+  const ask = document.getElementById(askId());
   if (ask !== null) {
     ask.setAttribute("aria-expanded", "false");
     ask.focus({ preventScroll: true });
@@ -4312,7 +4340,7 @@ const TOP_PANELS = {
     button: "capacity", panel: "accounts", back: null, blurLost: true,
     isOpen: () => accountsOpen, set: (on) => { accountsOpen = on; },
     draw: (view) => {
-      if (anySigninLive()) renderInbox(view);
+      if (anySigninLive() && !homeLayout) renderInbox(view);
       renderAccounts(view);
     },
   },
@@ -5292,7 +5320,7 @@ function picksComplete(item, state) {
 function redraw() {
   if (guestDoor && lastView !== null) renderGuest(lastView);
   else if (lastView !== null) {
-    renderInbox(lastView);
+    if (!homeLayout) renderInbox(lastView);
     renderAccounts(lastView);
   }
 }
@@ -7896,6 +7924,11 @@ function goalFromAnswer(projectId, question) {
 function renderGoal() {
   const bar = document.getElementById("goal");
   bar.className = draft.open ? "goal-bar open" : "goal-bar";
+  // Home keeps the box closed until New goal is chosen.
+  if (homeLayout) {
+    bar.hidden = !draft.open;
+    document.getElementById("home-goal").setAttribute("aria-expanded", draft.open ? "true" : "false");
+  }
   growGoal();
   if (draft.open) {
     if (goalPanel === null) bar.appendChild(buildGoalBox());
@@ -7925,21 +7958,26 @@ function render(view) {
     for (const fold of document.querySelectorAll("details[open]")) {
       if (fold.dataset.key !== draftMoreKey) wasOpen.add(fold.dataset.key);
     }
-    renderStatement(view);
+    // Home draws none of the desk's sections; the panels, the chat box, the goal box and the register stay, each opened on demand.
+    if (homeLayout) lastView = view;
+    else renderStatement(view);
     recentProjects = view.recent_projects || [];
     renderGoal();
     renderCapacity(view);
-    renderPromoted(view);
+    if (!homeLayout) renderPromoted(view);
     renderAccountAdd(view);
-    renderInbox(view);
+    if (!homeLayout) renderInbox(view);
     renderAccounts(view);
     renderSharing(view);
     renderHostAlerts(view);
-    renderDigest(view);
-    renderProjects(view);
+    if (!homeLayout) {
+      renderDigest(view);
+      renderProjects(view);
+    }
     renderChat(view);
-    renderUnmanaged(view);
+    if (!homeLayout) renderUnmanaged(view);
     renderRegister(view);
+    if (homeLayout) renderHome(view);
     for (const fold of document.querySelectorAll("details")) {
       if (wasOpen.has(fold.dataset.key)) fold.open = true;
     }
@@ -7952,7 +7990,7 @@ function tick() {
   if (lapsed !== lapsedDrawn) {
     lapsedDrawn = lapsed;
     if (guestDoor) renderGuest(lastView);
-    else {
+    else if (!homeLayout) {
       renderStatement(lastView);
       renderPromoted(lastView);
       redrawAccounts();
@@ -7984,6 +8022,106 @@ if (guestDoor) {
   goalText.removeAttribute("aria-keyshortcuts");
 } else {
   for (const id of ["spend-link", "goal", "capacity", "sharing-open"]) document.getElementById(id).hidden = false;
+}
+// Home (issue 2801, ADR-console-141): this file with its layout meta set to home, on the owner's door only. The goal box, the offline line and the register leave the desk's grid, which is not drawn.
+const homeLayout = !guestDoor && document.getElementById("console-layout").content === "home";
+const homeMenu = document.getElementById("home-menu-list");
+function closeHomeMenu() {
+  homeMenu.hidden = true;
+  document.getElementById("home-menu-open").setAttribute("aria-expanded", "false");
+}
+function homeMenuItem(label, choose) {
+  const item = el("li");
+  if (typeof choose === "string") {
+    const link = el("a", "nav", label);
+    link.href = choose;
+    item.appendChild(link);
+  } else {
+    const button = el("button", "btn-quiet btn-bare", label);
+    button.type = "button";
+    button.addEventListener("click", () => {
+      closeHomeMenu();
+      choose();
+    });
+    item.appendChild(button);
+  }
+  return item;
+}
+function showHomeRegister() {
+  const place = document.getElementById("home-register");
+  place.hidden = !place.hidden;
+}
+if (homeLayout) {
+  document.body.classList.add("layout-home");
+  const home = document.getElementById("home");
+  const place = el("div", "home-register");
+  place.id = "home-register";
+  place.hidden = true;
+  place.appendChild(document.getElementById("register"));
+  home.prepend(document.getElementById("goal"), document.getElementById("offline"));
+  home.appendChild(place);
+  home.hidden = false;
+  document.getElementById("goal").hidden = true;
+  document.getElementById("home-bar").hidden = false;
+  homeMenu.append(
+    homeMenuItem("Spend", "/spend"),
+    homeMenuItem("Accounts", () => openTop("accounts")),
+    homeMenuItem("Sharing", () => openTop("sharing")),
+    homeMenuItem("Registration", showHomeRegister),
+    homeMenuItem("Host information", () => openTop("alerts")),
+    homeMenuItem("Today's page", "/work"));
+  document.getElementById("home-menu-open").addEventListener("click", () => {
+    homeMenu.hidden = !homeMenu.hidden;
+    document.getElementById("home-menu-open").setAttribute("aria-expanded", homeMenu.hidden ? "false" : "true");
+  });
+  document.addEventListener("keydown", (event) => {
+    if (event.key !== "Escape" || homeMenu.hidden) return;
+    closeHomeMenu();
+    document.getElementById("home-menu-open").focus();
+  });
+  document.getElementById("home-ask").addEventListener("click", () => {
+    const section = document.getElementById("chat");
+    if (section.dataset.open !== undefined) {
+      closeChatOverlay();
+      return;
+    }
+    openChatOverlay();
+    if (chatUi !== null) chatUi.field.focus();
+  });
+  document.getElementById("home-goal").addEventListener("click", () => {
+    if (draft.open) closeGoal();
+    else openGoal();
+  });
+}
+// Home's two lines and its project rows, from the view's `home` member. Without it nothing is drawn: health is never drawn from missing data.
+function renderHome(view) {
+  const left = document.getElementById("home-left");
+  const rows = document.getElementById("home-rows");
+  const home = view.home;
+  if (home === undefined || home === null) {
+    left.replaceChildren();
+    rows.replaceChildren();
+    return;
+  }
+  const active = home.projects.active;
+  const total = active.length + home.projects.quiet;
+  const caughtUp = home.decisions.count === 0 && active.every((project) => project.state === "on_track");
+  const lines = [];
+  if (caughtUp) {
+    lines.push(el("p", "home-line", "You're caught up."));
+    if (total > 0) lines.push(el("p", "home-line", total === 1 ? "The project is on track." : "All " + total + " projects are on track."));
+  }
+  left.replaceChildren(...lines);
+  const row = (name, state) => {
+    const link = el("a", "home-row");
+    link.href = "/work";
+    link.append(el("span", "home-row-name", name), " ", el("span", "home-row-state", state));
+    const item = el("li");
+    item.appendChild(link);
+    return item;
+  };
+  rows.replaceChildren(...active.map((project) => row(project.name, project.text)),
+    ...(home.projects.quiet > 0 ? [row("All", home.projects.quiet + " without work")] : []));
 }
 function ownerSays(text) {
   return guestDoor ? text.replace(/^You$/, "The owner").replace(/^for you$/, "for the owner") : text;
@@ -8499,6 +8637,7 @@ document.addEventListener("keydown", (event) => {
     event.preventDefault();
     return;
   }
+  if (homeLayout) return; // Home draws no card yet, so the answer keys below have none to act on
   // The reading panel's heading takes focus when a thread opens: its keys are not the inbox's answer keys, so Enter there never approves an unrelated brief.
   if (inReadingPanel(event.target)) return;
   const current = currentEntry(lastView.inbox.open);
