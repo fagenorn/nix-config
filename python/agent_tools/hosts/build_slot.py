@@ -260,25 +260,37 @@ def _read_claim(descriptor: int) -> Claim:
     return Claim(kind if isinstance(kind, str) else None, stamp, arrived, key if isinstance(key, str) else None)
 
 
-def _held_files(directory: Path, count: int) -> Iterator[int | None]:
-    """The open descriptor of each of the first `count` slot files that is locked now, None for one that cannot be opened (it counts
-    as held); a file that does not exist is free. The descriptor is closed when the caller asks for the next."""
+def _walk(directory: Path, count: int) -> Iterator[tuple[int, bool, int | None]]:
+    """`(index, held, descriptor)` of each of the first `count` slot files, in index order: a file that does not exist or that nobody
+    locks is free (`held` False, no descriptor, whatever it says); one locked now is held, with its open descriptor; one that cannot be
+    opened is held with no descriptor (it counts as held). The descriptor is closed when the caller asks for the next."""
     for index in range(count):
         path = directory / slot_ancestry.SLOT_FILE.format(index=index)
         try:
             descriptor = verify_history.regular_descriptor(os.open(path, os.O_RDWR | os.O_NOFOLLOW | os.O_NONBLOCK), path)
         except FileNotFoundError:
+            yield index, False, None
             continue
         except OSError:
-            yield None
+            yield index, True, None
             continue
         try:
             try:
                 fcntl.flock(descriptor, fcntl.LOCK_SH | fcntl.LOCK_NB)
             except BlockingIOError:
-                yield descriptor
+                yield index, True, descriptor
+            else:
+                yield index, False, None
         finally:
             os.close(descriptor)
+
+
+def _held_files(directory: Path, count: int) -> Iterator[int | None]:
+    """The open descriptor of each of the first `count` slot files that is locked now, None for one that cannot be opened (it counts
+    as held); a file that does not exist is free. The descriptor is closed when the caller asks for the next."""
+    for _index, held, descriptor in _walk(directory, count):
+        if held:
+            yield descriptor
 
 
 def held_count(directory: Path, count: int) -> int:
@@ -290,6 +302,38 @@ def held_claims(directory: Path, count: int) -> list[Claim]:
     """The claim of each of the first `count` slot files that is locked now (a report's reading); a file nobody locks holds no claim,
     whatever it says. A file that cannot be opened counts as held."""
     return [Claim(None, None) if descriptor is None else _read_claim(descriptor) for descriptor in _held_files(directory, count)]
+
+
+@dataclass(frozen=True)
+class SlotState:
+    """One slot file as `slots` reads it: its `index`, whether it is `held` (locked now), and for a held one the `key`, `kind` and
+    `admitted_at` its claim names (None for a field the claim does not hold, all None for a free slot)."""
+
+    index: int
+    held: bool
+    key: str | None = None
+    kind: str | None = None
+    admitted_at: float | None = None
+
+
+def slots(count: int) -> list[SlotState]:
+    """The first `count` slot files in index order, each free or held, a held one with its holder's claim (`key`, `kind` and
+    `admitted_at`). Held means what it means to `held_count` and `held_claims`: a file that does not exist or that nobody locks is
+    free, whatever it says; a locked file is held, with its claim; a file that cannot be opened is held with no claim.
+
+    A read-only reader for `engine status`: it resolves the directory as `line()` does (`DIR_ENV` or `DEFAULT_SLOT_DIR`), takes no
+    `queue.lock`, creates no directory or file and removes nothing; its only side effect is a shared `flock` probe held for an
+    instant. Empty when the slot directory cannot be read."""
+    directory = Path(os.environ.get(DIR_ENV) or DEFAULT_SLOT_DIR)
+    try:
+        os.listdir(directory)
+    except OSError:
+        return []
+    states = []
+    for index, held, descriptor in _walk(directory, count):
+        claim = Claim(None, None) if descriptor is None else _read_claim(descriptor)
+        states.append(SlotState(index, held, claim.key, claim.kind, claim.admitted_at) if held else SlotState(index, False))
+    return states
 
 
 def _take(directory: Path, count: int, claim: Claim | None = None) -> tuple[Path, int] | None:

@@ -1159,6 +1159,30 @@ class FloorAdmissionTest(unittest.TestCase):
                     claim = json.loads(slot.path.read_text(encoding="utf-8"))
                 self.assertEqual(claim["key"], expected)
 
+    def test_the_slot_reader_lists_each_slot_by_index_free_or_held_with_its_holders_key_kind_and_admitted_time(self) -> None:
+        before = time.time()
+        taken = []
+        for arrived, (key, kind) in enumerate((("run-a/build", "build"), ("filler", "filler"), ("run-b/verify", "verify")), start=1):
+            self.read_floor(9)
+            self.last_start(11)
+            waiting = build_slot.join(self.directory, key, False, arrived, None, kind)
+            self.addCleanup(build_slot.leave, waiting)
+            taken.append(build_slot.try_admit(self.directory, build_slot.POOL_SLOTS, waiting, self.pool))
+            self.assertIsNotNone(taken[-1])
+            if kind != "filler":
+                self.addCleanup(os.close, taken[-1][1])
+        after = time.time()
+        os.close(taken[1][1])  # the filler's descriptor closes: its file still holds its claim, but nobody locks it
+        states = build_slot.slots(build_slot.POOL_SLOTS)
+        self.assertEqual([state.index for state in states], list(range(build_slot.POOL_SLOTS)))
+        self.assertEqual([(state.held, state.key, state.kind) for state in states[:3]],
+                         [(True, "run-a/build", "build"), (False, None, None), (True, "run-b/verify", "verify")])
+        self.assertIsNone(states[1].admitted_at)
+        for state in (states[0], states[2]):
+            self.assertTrue(before <= state.admitted_at <= after)
+        self.assertEqual([state.held for state in states[3:]], [False] * (build_slot.POOL_SLOTS - 3))
+        self.assertEqual(len(build_slot.slots(2)), 2)
+
     def test_a_start_waits_for_a_floor_reading_later_than_the_last_start(self) -> None:
         """One frozen reading must not admit a start every 10 s (a floor daemon whose read hangs): the reading's stamp must be later than the last start."""
         self.read_floor(9, seconds_ago=30)
