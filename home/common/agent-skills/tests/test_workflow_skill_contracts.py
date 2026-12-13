@@ -760,14 +760,28 @@ class WorkflowSkillContractsTest(unittest.TestCase):
         for section in re.split(r"^(?=diff --git )", patch, flags=re.M)[1:]:
             header = section.splitlines()[0]
             sections[header.split(" b/", 1)[1]] = section
-        for path in ("plugins/codex/agents/codex-reviewer.md", "tests/commands.test.mjs",
-                     "tests/reviewer-detach.test.mjs"):
-            with self.subTest(path=path):
-                added = [line for line in sections[path].splitlines() if line.startswith("+")]
-                self.assertTrue(any(re.search(r"gpt-6\\?\.3-astra", line) for line in added))
-        for path, section in sections.items():
+        added = {
+            path: [line[1:] for line in section.splitlines() if line.startswith("+") and not line.startswith("+++")]
+            for path, section in sections.items()
+        }
+        # The reviewer agent is a new file, so its added lines are its whole text:
+        # the enqueue command itself must carry the model, not a comment about it.
+        commands = [line for line in added["plugins/codex/agents/codex-reviewer.md"]
+                    if "codex-companion task" in line]
+        self.assertEqual(len(commands), 1)
+        self.assertRegex(commands[0], r"--reviewer <operation> --model gpt-6\.3-astra --background")
+        # The two tests pin that command, each by its own assertion.
+        self.assertTrue(any(
+            re.search(r"assert\.match\(agent, /.*--model gpt-6\\\.3-astra --background", line)
+            for line in added["tests/commands.test.mjs"]))
+        detach = added["tests/reviewer-detach.test.mjs"]
+        self.assertTrue(any(re.search(r'"--model", "gpt-6\.3-astra"', line) for line in detach))
+        self.assertTrue(any(
+            re.search(r'deepEqual\(payload\.runtime, \{ model: "gpt-6\.3-astra"', line) for line in detach))
+        # Only what the patch adds is checked: a removed upstream 6.2 pin is welcome.
+        for path, lines in added.items():
             with self.subTest(stale=path):
-                self.assertNotRegex(section, r"gpt-6\\?\.2-astra")
+                self.assertNotRegex("\n".join(lines), r"gpt-6\\?\.2-astra")
 
     def test_codex_collaboration_documents_carry_their_machine_text(self):
         for path, items in CODEX_COLLABORATION_MACHINE_TEXT.items():
