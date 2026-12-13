@@ -4196,6 +4196,9 @@ class ScreenshotStyleTest(unittest.TestCase):
                              ("--green", "--peach", "--red", "--yellow",
                               "--glass-fill", "--glass-fill-bar", "--glass-edge", "--glass-edge-top",
                               "--field-peach", "--field-violet", "--field-teal", "--field-blue", "--field-green",
+                              "--glass-control", "--glass-control-hover", "--glass-well", "--glass-track-edge",
+                              "--glass-peach-top", "--glass-peach-bottom", "--glass-peach-top-hover",
+                              "--glass-peach-bottom-hover", "--glass-peach-lit", "--glass-peach-glow",
                               "--glass-blur", "--glass-shadow", "--glass-radius", "--glass-radius-sm", "--row-shadow"))))
 
     def test_distinct_names_two_marks_that_differ_only_in_colour(self) -> None:

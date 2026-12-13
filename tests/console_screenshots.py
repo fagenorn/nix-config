@@ -811,7 +811,7 @@ _GLASS_COLOURS = {
     "--glass-peach-top": "rgb(251, 201, 172)", "--glass-peach-bottom": "rgb(242, 160, 116)",
     "--glass-peach-top-hover": "rgb(253, 216, 196)", "--glass-peach-bottom-hover": "rgb(248, 187, 152)",
     "--glass-peach-lit": "rgba(255, 244, 236, 0.6)", "--glass-peach-glow": "rgba(245, 169, 127, 0.35)",
-    "--glass-well": "rgba(24, 25, 38, 0.7)",
+    "--glass-well": "rgba(24, 25, 38, 0.88)",
     "--glass-track-edge": "rgb(128, 135, 162)",
     "--field-violet": "rgba(198, 160, 246, 0.16)", "--field-teal": "rgba(139, 213, 202, 0.14)",
     "--field-blue": "rgba(138, 173, 244, 0.16)", "--field-green": "rgba(166, 218, 149, 0.08)",
