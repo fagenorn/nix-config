@@ -392,5 +392,115 @@ class HomeReviewedWorkloadTest(HomeCase):
         self.plain(self.opened_view(every, 1440, 900), every, False)
 
 
+# --- the focal card's contrast and the Home controls' focus rings (issue 2801) ---------------------------------------
+
+MIN_RATIO = 4.5
+# For every drawn text of the focal card (and every drawn field): its colour, its opacity and the background layers from it up to and
+# including the card's own fill. A disabled control is left out (it is exempt from contrast).
+CARD_READING = """() => {
+  const card = document.querySelector("#home-left .home-focal");
+  const rgba = (css) => { const m = css.match(/[\\d.]+/g).map(Number); return [m[0], m[1], m[2], m.length > 3 ? m[3] : 1]; };
+  const probe = document.createElement("i");
+  probe.style.color = getComputedStyle(document.documentElement).getPropertyValue("--base").trim();
+  document.body.appendChild(probe);
+  const base = rgba(getComputedStyle(probe).color);
+  probe.remove();
+  const shown = (n) => n.checkVisibility({checkOpacity: true, checkVisibilityCSS: true});
+  const inert = (n) => n.closest(":disabled, [aria-disabled='true']") !== null;
+  const stack = (el) => {
+    const layers = [];
+    let opacity = 1;
+    for (let n = el; n !== null; n = n === card ? null : n.parentElement) {
+      const s = getComputedStyle(n);
+      opacity *= parseFloat(s.opacity);
+      const bg = rgba(s.backgroundColor);
+      if (bg[3] > 0) layers.push(bg);
+    }
+    return {layers, opacity};
+  };
+  const found = [];
+  const walker = document.createTreeWalker(card, NodeFilter.SHOW_TEXT);
+  for (let node = walker.nextNode(); node !== null; node = walker.nextNode()) {
+    const el = node.parentElement;
+    if (node.textContent.trim() === "" || !shown(el) || inert(el) || el.closest("img, figure") !== null) continue;
+    found.push({what: node.textContent.trim().slice(0, 40), colour: rgba(getComputedStyle(el).color), ...stack(el)});
+  }
+  for (const field of card.querySelectorAll("textarea, input")) {
+    if (shown(field) && !inert(field)) found.push({what: "field " + field.className, colour: rgba(getComputedStyle(field).color), ...stack(field)});
+  }
+  return {base, found};
+}"""
+# The Home controls by name, and what a tab stop's ring is.
+HOME_CONTROLS = {
+    "header Ask": "#home-ask", "header New goal": "#home-goal", "menu": "#home-menu-open",
+    "menu item": ".home-menu-list a, .home-menu-list button", "option": "#home-left .home-focal .opt",
+    "Details": "#home-left .home-details > summary", "Something else": "#home-left .home-else",
+    "Up next title": "#home-next .home-next-title", "project row": "#home-rows .home-row",
+}
+TAB_STOP = """(controls) => {
+  const el = document.activeElement;
+  const style = getComputedStyle(el);
+  const kinds = Object.entries(controls).filter(([, selector]) => el.matches(selector)).map(([kind]) => kind);
+  return {kinds, id: el.id || el.className || el.tagName, home: el.closest("header.top, #home") !== null,
+          outline: style.outlineStyle, width: style.outlineWidth, shadow: style.boxShadow, body: el === document.body};
+}"""
+
+
+def over(top: tuple, below: tuple) -> tuple:
+    alpha = top[3] + below[3] * (1 - top[3])
+    return (*((top[i] * top[3] + below[i] * below[3] * (1 - top[3])) / alpha for i in range(3)), alpha)
+
+
+def ratio(a: tuple, b: tuple) -> float:
+    def luminance(colour: tuple) -> float:
+        lin = [(c / 255 / 12.92) if c / 255 <= 0.04045 else ((c / 255 + 0.055) / 1.055) ** 2.4 for c in colour[:3]]
+        return 0.2126 * lin[0] + 0.7152 * lin[1] + 0.0722 * lin[2]
+    hi, lo = sorted((luminance(a), luminance(b)), reverse=True)
+    return (hi + 0.05) / (lo + 0.05)
+
+
+class HomeFocalCardTest(HomeCase):
+    def read_card(self, page) -> dict:
+        page.get_by_text("Details", exact=True).click()  # the card's other parts are read too
+        page.get_by_role("button", name="Something else").click()  # and its writing space
+        return page.evaluate(CARD_READING)
+
+    def contrast_failures(self, read: dict) -> list[str]:
+        base = tuple(read["base"])
+        failures = []
+        for found in read["found"]:
+            fill = base
+            for layer in reversed(found["layers"]):
+                fill = over(tuple(layer), fill)
+            red, green, blue, alpha = found["colour"]
+            got = ratio(over((red, green, blue, alpha * found["opacity"]), fill), fill)
+            if got < MIN_RATIO:
+                failures.append(f"{found['what']!r} reads {got:.2f}:1")
+        return failures
+
+    def test_the_focal_card_reads_at_4_5_and_every_control_shows_focus(self):
+        page = self.opened("home-reviewed", 1440, 900)
+        card = self.read_card(page)
+        self.assertGreater(len(card["found"]), 5, "the card's words and controls were not read")
+        self.assertEqual(self.contrast_failures(card), [], f"under {MIN_RATIO}:1")
+
+        # Tabbing from the top of the page reaches every kind of Home control with a ring (an outline or a shadow), the menu opened by the keyboard.
+        page = self.opened("home-reviewed", 1440, 900)
+        reached: dict[str, list[str]] = {}
+        for _ in range(60):
+            page.keyboard.press("Tab")
+            stop = page.evaluate(TAB_STOP, HOME_CONTROLS)
+            if stop["body"]:
+                break
+            ring = stop["outline"] != "none" and stop["width"] != "0px" or stop["shadow"] != "none"
+            if stop["home"]:
+                self.assertTrue(ring, f"{stop['id']} takes focus with no ring")
+            for kind in stop["kinds"]:
+                reached.setdefault(kind, []).append(stop["id"])
+            if "menu" in stop["kinds"]:
+                page.keyboard.press("Enter")  # open the menu: its items follow in the tab order
+        self.assertEqual(sorted(reached), sorted(HOME_CONTROLS), f"tabbing reached {sorted(reached)}")
+
+
 if __name__ == "__main__":
     unittest.main()

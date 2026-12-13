@@ -1181,17 +1181,17 @@ class AllowedSkipsTest(RunnerCase):
                 suite_runner.main(["--jobs", "1", member])
             self.assertEqual(refused.exception.code, 2)
 
-    def test_the_committed_list_allows_the_128_browser_skips_of_a_run_without_playwright(self):
+    def test_the_committed_list_allows_the_123_browser_skips_of_a_run_without_playwright(self):
         # The list's JSON is strict (reason, where, count, host), so the allowance is exactly this count: one more is refused.
-        # Main allows 115; the glass page adds five skips without Playwright: the two columns of the glass-layer contrast test, the two colour fields of the real-page contrast test and the page-background contrast test (#2627).
+        # Main allows 113; the chat box adds two Chromium tests that skip without Playwright (the 390 px Ask button and the wide Ask bar).
         # The look recipe's picture module adds one more: its two-run Chromium test (#2708).
-        # The home page adds seven (#2801): the six browser classes of tests/test_console_home_page.py (HomeCaughtUpTest, HomeDecisionsTest, HomeDraftTest, HomeExceptionTest, HomePhoneTest, HomeReviewedWorkloadTest) and HomeGlassTest of tests/test_console_page_glass.py.
+        # The home page adds seven (#2801): the seven browser classes of tests/test_console_home_page.py (HomeCaughtUpTest, HomeDecisionsTest, HomeDraftTest, HomeExceptionTest, HomePhoneTest, HomeReviewedWorkloadTest, HomeFocalCardTest).
         committed = allowed_skips.load()
         for place in allowed_skips.PLACES:
             with self.subTest(place=place):
-                self.assertEqual([], allowed_skips.judge([{"reason": "playwright is not installed", "count": 128}],
+                self.assertEqual([], allowed_skips.judge([{"reason": "playwright is not installed", "count": 123}],
                                                          committed, place, "eleven-m5"))
-                self.assertNotEqual([], allowed_skips.judge([{"reason": "playwright is not installed", "count": 129}],
+                self.assertNotEqual([], allowed_skips.judge([{"reason": "playwright is not installed", "count": 124}],
                                                             committed, place, "eleven-m5"))
 
     def test_the_committed_list_loads_and_a_malformed_list_is_refused(self):

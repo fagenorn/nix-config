@@ -772,7 +772,7 @@ class StyleCheck:
     (disabled, busy, pressed, picked, hovered, active or focused) with a bare scratch element of
     its kind on those properties, only the borders for a bare control, and wants each to be at
     least 32px tall; `contrast` wants the WCAG ratio of the colour (of `pseudo`) against the first
-    opaque background behind it (the translucent fills between, and the glass layer of the column it sits in, composited over it, or over white and over black when none is opaque) to be at least `value` (a colour the page cannot read as RGB is a
+    opaque background behind it to be at least `value` (a colour the page cannot read as RGB is a
     named miss, `unreadable <colour>`); `declared` wants the value the CSSOM cascade gives `prop`
     of the `pseudo` rules matching the subject (for a pseudo-element no engine resolves) to be
     `value`. A width in `BETWEEN_WIDTHS` is read in the 1440 shot's page, resized to it.
@@ -814,17 +814,9 @@ _HAIR = "rgba(202, 211, 245, 0.09)"
 _HOVER = "rgba(202, 211, 245, 0.05)"
 _CLEAR = "rgba(0, 0, 0, 0)"
 _NO_STATE_COLOURS = ("--peach", "--green", "--yellow", "--red")
-# The glass tokens (#2627): colours the tokens row compares, and the rest (a blur, a shadow, radii).
-_GLASS_COLOURS = {
-    "--glass-fill": "rgba(30, 32, 48, 0.82)", "--glass-fill-bar": "rgba(30, 32, 48, 0.94)", "--glass-edge": "rgba(202, 211, 245, 0.14)",
-    "--glass-edge-top": "rgba(202, 211, 245, 0.22)", "--field-peach": "rgba(245, 169, 127, 0.22)",
-    "--field-violet": "rgba(198, 160, 246, 0.16)", "--field-teal": "rgba(139, 213, 202, 0.14)",
-    "--field-blue": "rgba(138, 173, 244, 0.16)", "--field-green": "rgba(166, 218, 149, 0.08)",
-}
-_GLASS_TOKENS = (*_GLASS_COLOURS, "--glass-blur", "--glass-shadow", "--glass-radius", "--glass-radius-sm", "--row-shadow")
 _DESK_TOKENS = ("--base", "--crust", "--display", "--green", "--hair", "--hover", "--lav", "--mantle",
                 "--ov2", "--peach", "--red", "--s0", "--s1", "--s2", "--sub0", "--sub1", "--text",
-                "--ui", "--yellow", *_GLASS_TOKENS)
+                "--ui", "--yellow")
 _SPEND_PALETTE = {k: v for k, v in PALETTE.items() if k not in _NO_STATE_COLOURS}
 # The lists the whole-page want kinds compare with, named by a row's `value`. The desk literals
 # are the only colour literals of the desk page's style block besides its tokens.
@@ -834,15 +826,15 @@ STYLE_LISTS = {
     "palette": {
         "desk": [*PALETTE.values(), "rgb(248, 187, 152)", "rgba(183, 189, 248, 0.1)", _HOVER, _HAIR,
                  "rgba(24, 25, 38, 0.22)", "rgba(24, 25, 38, 0.28)", "rgba(8, 9, 16, 0.45)",
-                 "rgba(8, 9, 16, 0.9)", _CLEAR, *(v for k, v in _GLASS_COLOURS.items() if not k.startswith("--field-"))],
+                 "rgba(8, 9, 16, 0.9)", _CLEAR],
         "spend": [*_SPEND_PALETTE.values(), _HOVER, _HAIR, _CLEAR],
         "notices": [PALETTE[k] for k in ("--text", "--sub1", "--sub0", "--ov2", "--s0", "--s1",
                                          "--s2", "--base", "--mantle")] + [_HAIR, _HOVER, _CLEAR],
     },
     "tokens": {
         "desk": {"names": list(_DESK_TOKENS),
-                 "colours": {**PALETTE, "--hair": _HAIR, "--hover": _HOVER, **_GLASS_COLOURS}},
-        "spend": {"names": [n for n in _DESK_TOKENS if n not in _NO_STATE_COLOURS and n not in _GLASS_TOKENS],
+                 "colours": {**PALETTE, "--hair": _HAIR, "--hover": _HOVER}},
+        "spend": {"names": [n for n in _DESK_TOKENS if n not in _NO_STATE_COLOURS],
                   "colours": {**_SPEND_PALETTE, "--hair": _HAIR, "--hover": _HOVER}},
     },
 }
@@ -1660,47 +1652,8 @@ def _placeholder_rows():
     rows.append(_row("placeholder-goal-contrast", "goal-open", ".goal-bar.open .goal-in .goal-text",
                      "color", "contrast", "4.5", "rgb(36, 39, 58)", pseudo="::placeholder"))
     rows += [_row(f"placeholder-goal-{prop}", "goal-open", ".goal-bar.open .goal-in", prop, "equals",
-                  value, bad) for prop, value, bad in (("background-color", _GLASS_COLOURS["--glass-fill"], _RGB),
+                  value, bad) for prop, value, bad in (("background-color", PALETTE["--base"], _RGB),
                                                        ("background-image", "none", _GRADIENT))]
-    return rows
-
-
-def _glass_rows():
-    """The rest of the glass look (#2627): rows and the lead card are drawn by the light edge and soft shadow alone,
-    an opened sprint's report sits on a solid mantle panel, and the goal box, the top-bar panels and the open chat
-    box take the thick glass fill with no blur of their own (the blurred ancestor is their backdrop root; the phone chat
-    overlay is solid mantle)."""
-    fill, edge = _GLASS_COLOURS["--glass-fill"], _GLASS_COLOURS["--glass-edge"]
-    rows = []
-    for name, state, selector in (("sprint", "live-several", ".sprint"), ("lead", "inbox-card", ".card.lead")):
-        rows += [
-            _row(f"glass-{name}-fill-clear", state, selector, "background-color", "equals", _CLEAR, "rgb(54, 58, 79)"),
-            _row(f"glass-{name}-fill-image", state, selector, "background-image", "equals", "none", _GRADIENT),
-            _row(f"glass-{name}-edge", state, selector, "border-top-color", "equals", edge, _RGB),
-            _row(f"glass-{name}-shadow", state, selector, "box-shadow", "not", "none", "none"),
-            _row(f"glass-{name}-no-blur", state, selector, "backdrop-filter", "equals", "none", "blur(4px)")]
-    rows.append(_row("glass-top-fill", "live-several", ".top", "background-color", "equals",
-                     _GLASS_COLOURS["--glass-fill-bar"], _RGB))
-    rows += [
-        _row("glass-report-panel-fill", "sprint-fold-open", ".sprint-detail[open]", "background-color", "equals",
-             PALETTE["--mantle"], _CLEAR),
-        _row("glass-report-panel-edge", "sprint-fold-open", ".sprint-detail[open]", "border-top-color", "equals",
-             _HAIR, _RGB),
-        _row("glass-report-panel-radius", "sprint-fold-open", ".sprint-detail[open]", "border-top-left-radius",
-             "equals", "12px", "0px"),
-        _row("glass-report-panel-no-blur", "sprint-fold-open", ".sprint-detail[open]", "backdrop-filter", "equals",
-             "none", "blur(4px)")]
-    for name, state, selector in (("accounts", "accounts-panel", "#accounts"), ("sharing", "sharing-panel", "#sharing"),
-                                  ("alerts", alert_shot.STATE, "#host-alerts"), ("goal-box", "goal-open", ".goal-box"),
-                                  ("goal-field", "goal-open", ".goal-bar.open .goal-in"),
-                                  ("goal-field-closed", _NOTHING, ".goal-in"),
-                                  ("chat", "ask-box", ".chat[data-open]")):
-        widths = (1440,) if name == "chat" else _BOTH
-        panel_fill = fill if name.startswith("goal-field") else _GLASS_COLOURS["--glass-fill-bar"]  # the floating panels take the thick fill
-        rows += [
-            _row(f"glass-{name}-fill", state, selector, "background-color", "equals", panel_fill, _RGB, widths=widths),
-            _row(f"glass-{name}-no-blur", state, selector, "backdrop-filter", "equals", "none", "blur(4px)",
-                 widths=widths)]
     return rows
 
 
@@ -1742,7 +1695,6 @@ STYLE_CHECKS += (
       for prop, token in (("background-color", "--peach"), ("border-color", "--peach"),
                           ("color", "--crust"))),
     *_placeholder_rows(),
-    *_glass_rows(),
     *_motion_rows(),
     _row("spend-fit-top-wrap", _SPEND, ".top-in", "flex-wrap", "equals", "wrap", "nowrap",
          widths=(480,)),
@@ -2060,40 +2012,12 @@ STYLE_READING = r"""((rows) => {
     const found = parse(text);
     return found === null ? null : found.split(',').map(Number);
   };
-  // The surfaces under a node: its ancestors' translucent fills, and the glass layer (the ::before) of the column it sits in, composited over
-  // the first opaque fill; with no opaque fill and a glass layer, over white and black, the lightest and the darkest point a screenshot can be.
-  // Over the page's own opaque body, the darkest point is that fill alone and the lightest has every colour field of body::before at its peak (#2627).
-  const fieldsOver = (body, base) => {
-    const fields = getComputedStyle(body, '::before');
-    if (fields.content === 'none' || fields.display === 'none') return null;
-    const stops = (fields.backgroundImage.match(/rgba?\([^)]*\)/g) || []).map(rgbOf).filter((stop) => stop && stop[3] > 0);
-    if (!stops.length) return null;
-    let below = base;
-    for (const top of stops.reverse()) below = [0, 1, 2].map((i) => top[i] * top[3] + below[i] * (1 - top[3])).concat([1]);
-    return below;
-  };
-  const backdrops = (node) => {
-    const layers = [];
-    let opaque = null;
-    let opaqueAt = null;
+  const backdrop = (node) => {
     for (let at = node; at; at = at.parentElement) {
-      const own = rgbOf(getComputedStyle(at).backgroundColor);
-      if (own && own[3] === 1) { opaque = own; opaqueAt = at; break; }
-      if (own && own[3] > 0) layers.push(own);
-      if (at.matches('main, aside.side')) {
-        const glass = getComputedStyle(at, '::before');
-        const fill = glass.content === 'none' ? null : rgbOf(glass.backgroundColor);
-        if (fill && fill[3] > 0) layers.push({glass: true, ...fill});
-      }
+      const colour = rgbOf(getComputedStyle(at).backgroundColor);
+      if (colour && colour[3] === 1) return colour;
     }
-    const glassy = layers.some((layer) => layer.glass);
-    const lit = opaque && opaqueAt === document.body ? fieldsOver(opaqueAt, opaque) : null;
-    const bases = opaque ? (lit ? [opaque, lit] : [opaque]) : glassy ? [[255, 255, 255, 1], [0, 0, 0, 1]] : [[255, 255, 255, 1]];
-    return bases.map((base) => {
-      let below = base;
-      for (const top of [...layers].reverse()) below = [0, 1, 2].map((i) => top[i] * top[3] + below[i] * (1 - top[3])).concat([1]);
-      return below;
-    });
+    return [255, 255, 255, 1];
   };
   const misses = [];
   for (const row of rows) {
@@ -2189,10 +2113,8 @@ STYLE_READING = r"""((rows) => {
         if (colour === null) {
           got = 'unreadable ' + text;
         } else {
-          const ratio = Math.min(...backdrops(node).map((behind) => {
-            const lights = [luminance(colour), luminance(behind)];
-            return (Math.max(...lights) + 0.05) / (Math.min(...lights) + 0.05);
-          }));
+          const lights = [luminance(colour), luminance(backdrop(node))];
+          const ratio = (Math.max(...lights) + 0.05) / (Math.min(...lights) + 0.05);
           got = ratio.toFixed(2);
           ok = ratio >= parseFloat(row.value);
         }
