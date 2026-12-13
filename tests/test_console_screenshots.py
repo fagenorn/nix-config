@@ -1823,7 +1823,7 @@ class ScreenshotFixtureTest(unittest.TestCase):
 
     def test_the_recipe_help_counts_the_files_a_full_run_writes(self) -> None:
         justfile = (Path(__file__).resolve().parent.parent / "justfile").read_text()
-        count = len(shots.STATES) * len(shots.WIDTHS)
+        count = len(shots.STATES) * len(shots.WIDTHS) + len(shots.HOME_STATES) * len(shots.HOME_WIDTHS)
         self.assertIn(f"sprint states against a fixture console, {count} PNGs into out", justfile)
 
     def test_a_shot_with_jargon_or_a_clamped_sentence_fails_the_command(self) -> None:
@@ -4494,7 +4494,7 @@ class ScreenshotCaptureTest(unittest.TestCase):
             self.assertEqual(shots.main(["--out", str(out)]), 0)
             names = sorted(p.name for p in out.iterdir())
             self.assertEqual(
-                names, sorted(f"{s}-{w}.png" for s in shots.STATES for w in shots.state_widths(s)))
+                names, sorted(f"{s}-{w}.png" for s in (*shots.STATES, *shots.HOME_STATES) for w in shots.state_widths(s)))
             for path in out.iterdir():
                 self.assertEqual(path.read_bytes()[:8], b"\x89PNG\r\n\x1a\n")
 
