@@ -58,7 +58,7 @@ rule under `queue.lock` (`_admit_by_floor`): only the first waiter in service or
 - `verify_slot.memory_wait(MemoryRule(floor_record, START_ROOM_GIB), now)` answers None: a floor record at most 60 s old shows `START_ROOM_GIB`
   free above the floor (`verify_memory.floor_record` of the declaration), and its stamp is later than the `last-start` stamp (a start waits for
   the next sample rather than ride a reading already used; a `last-start` stamp ahead of now bars no reading).
-The taker writes the JSON `kind`, `admitted_at` and ticket `arrived` stamp of its claim into the slot file it took (a count-only taker leaves it
+The taker writes the JSON `kind`, `admitted_at`, ticket `arrived` stamp and ticket `key` (the caller's `key`, by default its pid) of its claim into the slot file it took (a count-only taker leaves it
 empty) and rewrites the `last-start` stamp, the epoch second of this start, in the same pass; `kind` is a report label that admission never reads.
 `last-start` is a file of the slot directory opened as the other pool files are (`verify_queue.open_shared`); it is never removed. A stamp that cannot be written
 frees the slot just taken and raises its `OSError`: no start is admitted without its stamp.
@@ -225,16 +225,18 @@ def fds() -> tuple[int, ...]:
 @dataclass(frozen=True)
 class Claim:
     """What a slot file says of its holder, a label for reports: its `kind` (admission never reads it), the epoch second it was
-    admitted and the arrival stamp of its ticket (`arrival_stamp`, None when it had none)."""
+    admitted, the arrival stamp of its ticket (`arrival_stamp`, None when it had none) and the `key` of its ticket (the caller's
+    identity, by default its pid; None for a claim written before the key existed)."""
 
     kind: str | None
     admitted_at: float | None
     arrived: int | None = None
+    key: str | None = None
 
 
 def _claim_bytes(claim: Claim) -> bytes:
-    return json.dumps({"admitted_at": claim.admitted_at, "arrived": claim.arrived, "kind": claim.kind},
-                      sort_keys=True).encode("utf-8")
+    return json.dumps({"admitted_at": claim.admitted_at, "arrived": claim.arrived, "key": claim.key,
+                       "kind": claim.kind}, sort_keys=True).encode("utf-8")
 
 
 def _write(descriptor: int, data: bytes) -> None:
@@ -243,18 +245,18 @@ def _write(descriptor: int, data: bytes) -> None:
 
 
 def _read_claim(descriptor: int) -> Claim:
-    """The claim a slot file holds: its `kind`, `admitted_at` and `arrived`, and nothing for a field it does not hold or cannot use.
-    A record an older process wrote with more fields is read for these three; the others are ignored."""
+    """The claim a slot file holds: its `kind`, `admitted_at`, `arrived` and `key`, and nothing for a field it does not hold or cannot use
+    (a claim written before `key` existed reads with no key). A record an older process wrote with more fields is read for these four; the others are ignored."""
     try:
         record = json.loads(os.pread(descriptor, 4096, 0))
-        stamp, kind, arrived = record.get("admitted_at"), record.get("kind"), record.get("arrived")
+        stamp, kind, arrived, key = record.get("admitted_at"), record.get("kind"), record.get("arrived"), record.get("key")
     except (OSError, ValueError, AttributeError):
         return Claim(None, None)
     if isinstance(stamp, bool) or not isinstance(stamp, (int, float)):
         stamp = None
     if isinstance(arrived, bool) or not isinstance(arrived, int):
         arrived = None
-    return Claim(kind if isinstance(kind, str) else None, stamp, arrived)
+    return Claim(kind if isinstance(kind, str) else None, stamp, arrived, key if isinstance(key, str) else None)
 
 
 def _held_files(directory: Path, count: int, first: int = 0) -> Iterator[int | None]:
@@ -663,7 +665,7 @@ def _admit_by_floor(directory: Path, count: int, waiting: Waiting, queue: Sequen
     waiting.blocked = blocked
     if blocked:
         return None
-    taken = _take(directory, min(count, FALLBACK_COUNT) if fallback else count, Claim(waiting.kind, now, ticket.arrived))
+    taken = _take(directory, min(count, FALLBACK_COUNT) if fallback else count, Claim(waiting.kind, now, ticket.arrived, ticket.key))
     if taken is not None:
         try:
             _stamp_start(directory, now)
@@ -748,12 +750,13 @@ def place(key: str) -> int | None:
 @dataclass(frozen=True)
 class SlotState:
     """One declared build slot as `read_slots` found it: `held` when another description holds its lock now, and then the
-    claim its file records (`kind`, `admitted_at`; both None when it records none)."""
+    claim its file records (`kind`, `admitted_at` and the holder's `key`; each None when it records none)."""
 
     index: int
     held: bool
     kind: str | None = None
     admitted_at: float | None = None
+    key: str | None = None
 
 
 @dataclass(frozen=True)
@@ -781,7 +784,7 @@ def _slot_state(directory: Path, index: int) -> SlotState:
         if descriptor is None:
             return SlotState(index, True)
         claim = _read_claim(descriptor)
-        return SlotState(index, True, claim.kind, claim.admitted_at)
+        return SlotState(index, True, claim.kind, claim.admitted_at, claim.key)
     return SlotState(index, False)
 
 
