@@ -162,6 +162,7 @@ body.layout-home .top-in > :not(.brand):not(.home-bar) { display: none; }
 .home-next-title { display: block; width: 100%; min-height: 44px; padding: 10px 0; border: 0; border-top: 1px solid var(--hair); background: none; text-align: left; font: inherit; color: var(--sub1); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; cursor: pointer; }
 .home-next-title:hover { color: var(--text); }
 .home-view-all { margin-top: 8px; }
+.home-queue-line { display: none; }
 
 .statement h1 { font: 650 3.5rem/1.04 var(--display); letter-spacing: -.028em; text-wrap: balance; }
 .statement .sub { margin-top: 16px; font-size: 1.125rem; line-height: 1.5; color: var(--sub1); max-width: 44rem; text-wrap: pretty; }
@@ -767,6 +768,23 @@ body::before { content: ""; display: none; position: fixed; inset: 0; z-index: -
   html:has(.chat[data-open]) { overflow: hidden; }
   .chat-ask { position: fixed; right: 16px; bottom: 16px; z-index: 35; display: inline-flex; justify-content: center; min-width: 44px; min-height: 44px; }
   .chat-close { min-width: 44px; min-height: 44px; }
+  /* Home on a phone (issue 2801): a compact header, the decision, the rest of the queue as one line that opens its titles in place, then the rows. Nothing floats: Ask opens the box in the page's flow, below the header, and New goal's box is in the flow already. */
+  body.layout-home .top-in { padding: 6px 16px; gap: 6px 12px; min-height: 0; }
+  body.layout-home .home-bar { gap: 4px; }
+  body.layout-home .home-bar > button, body.layout-home .home-menu > button { min-height: 44px; }
+  body.layout-home .home-menu-list .btn-quiet, body.layout-home .home-menu-list .nav { min-height: 44px; }
+  body.layout-home .chat-dock { height: auto; margin: 0; }
+  body.layout-home .chat[data-open] { position: static; inset: auto; z-index: auto; width: auto; margin: 12px 0 0; padding: 12px; border: 1px solid var(--glass-edge); border-radius: var(--glass-radius-sm); box-shadow: var(--glass-shadow); background: var(--glass-fill-bar); }
+  html:has(body.layout-home .chat[data-open]) { overflow: visible; }
+  body.layout-home .goal-box { position: static; width: 100%; max-height: none; margin-top: 8px; overflow: visible; }
+  .home { padding: 16px 16px 32px; row-gap: 24px; }
+  .home-left #inbox { margin-top: 16px; }
+  .home-left #inbox .home-focal { padding: 20px 16px 16px; }
+  .home-focal .q { font-size: 1.5rem; }
+  .home-next { margin-top: 8px; }
+  .home-queue-line { display: flex; width: 100%; min-height: 44px; justify-content: flex-start; }
+  .home-next:not([data-open]) .home-next-body { display: none; }
+  .home-view-all { min-height: 44px; }
 }
 @media (prefers-reduced-motion: reduce) {
   *, *::before, *::after { animation-duration: .001ms !important; animation-delay: 0s !important; transition-duration: .001ms !important; }
@@ -8137,6 +8155,7 @@ function homeAnswered(item) {
   return state !== undefined && (state.phase === "sent" || state.phase === "approved");
 }
 let homeViewAll = false;
+let homeQueueOpen = false; // a phone's "N more decisions" line is open
 const homeWords = new Set(); // the questions whose writing space the owner opened with Something else
 const homeDetailsOpen = new Set();
 const HOME_KEPT = ".head, .q, .pics, .abox, .act, .keys, .guest-wait, .held-members";
@@ -8202,7 +8221,19 @@ function renderHome(view) {
   next.replaceChildren();
   next.hidden = queue.length === 0;
   if (queue.length > 0) {
-    next.appendChild(el("h2", "home-next-head", "Up next"));
+    // On a phone the queue is one line, "N more decisions", that opens the titles in place; a wider page draws the titles at once and no line.
+    const line = actionButton("home-queue-line btn-quiet", queue.length === 1 ? "1 more decision" : queue.length + " more decisions", () => {
+      homeQueueOpen = !homeQueueOpen;
+      renderHome(lastView);
+      document.querySelector("#home-next .home-queue-line").focus();
+    });
+    line.setAttribute("aria-expanded", homeQueueOpen ? "true" : "false");
+    next.appendChild(line);
+    if (homeQueueOpen) next.dataset.open = "true";
+    else delete next.dataset.open;
+    const body = el("div", "home-next-body");
+    next.appendChild(body);
+    body.appendChild(el("h2", "home-next-head", "Up next"));
     const list = el("ul", "home-next-list");
     for (const item of homeViewAll ? queue : queue.slice(0, 3)) {
       const row = el("li");
@@ -8212,8 +8243,8 @@ function renderHome(view) {
       }));
       list.appendChild(row);
     }
-    next.appendChild(list);
-    next.appendChild(actionButton("home-view-all btn-quiet", homeViewAll ? "Show fewer" : "View all", () => {
+    body.appendChild(list);
+    body.appendChild(actionButton("home-view-all btn-quiet", homeViewAll ? "Show fewer" : "View all", () => {
       homeViewAll = !homeViewAll;
       renderHome(lastView);
     }));

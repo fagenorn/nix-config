@@ -11,7 +11,7 @@ from agent_tools.console.view import encode_view
 from .accounts_sandbox import setUpModule, tearDownModule  # noqa: F401 -- module fixtures
 from .console_browser import LAUNCH_ARGS, chromium_or_skip
 from .console_home_fixtures import (
-    FIXTURES, HOME_PAGE_TEXT, NOW, home_stuck, purchase_question, repeated_look, reviewed_workload, with_cards)
+    FIXTURES, HOME_PAGE_TEXT, NOW, held_checks, home_stuck, purchase_question, repeated_look, reviewed_workload, with_cards)
 from .test_console_controls import CONSOLE_URL, PAGE_STUBS, SETTLE
 from .test_console_page import question
 
@@ -156,6 +156,10 @@ class HomeDecisionsTest(HomeCase):
                     page.get_by_role("button", name="Something else").click()  # a question's writing space opens from it
                     self.assertEqual(page.evaluate(DECISIONS)["writing"], 1)
                     continue
+                if width == 390:  # a phone draws the queue as one line, whose opening draws the titles (HomePhoneTest)
+                    self.assertEqual((drawn["heading"], drawn["titles"]), ([], []))
+                    page.click("#home-next .home-queue-line")
+                    drawn = page.evaluate(DECISIONS)
                 self.assertEqual(drawn["heading"], ["Up next"])
                 self.assertEqual(drawn["titles"], [headline_of(view, key) for key in queued[:3]])
                 self.assertEqual((drawn["viewAll"], drawn["viewAfterTitles"]), (["View all"], True))
@@ -241,6 +245,64 @@ class HomeExceptionTest(HomeCase):
         page = self.opened_view(with_cards(home_stuck(), [purchase_question()]), 1440, 900)
         self.assertEqual(page.evaluate(ABOVE), {"line": STUCK, "above": True})
         self.assertEqual(page.evaluate(DRAWN)["lines"], [STUCK])
+
+
+# The phone's pieces by where they sit, and every drawn control that is fixed or absolute.
+PHONE = """() => {
+  const shown = (node) => node.checkVisibility({checkOpacity: true, checkVisibilityCSS: true});
+  const first = (selector) => Array.from(document.querySelectorAll(selector)).find(shown);
+  const box = (node) => node === undefined ? null : {top: node.getBoundingClientRect().top, bottom: node.getBoundingClientRect().bottom};
+  const control = "button, a, input, select, textarea, summary, [role=button]";
+  const positioned = Array.from(document.body.querySelectorAll("*")).filter((node) => shown(node)
+    && ["fixed", "absolute"].includes(getComputedStyle(node).position)
+    && (node.matches(control) || node.querySelector(control) !== null)).map((node) => node.id || node.className || node.tagName);
+  const doc = document.documentElement;
+  return {
+    header: box(first("header.top")), exception: box(first("#home-lines .home-line")), card: box(first("#home-left .home-focal")),
+    queue: Array.from(document.querySelectorAll("#home-next .home-queue-line")).filter(shown).map((node) => ({
+      text: node.textContent.trim(), ...box(node)})),
+    titles: Array.from(document.querySelectorAll("#home-next .home-next-title")).filter(shown).map(box),
+    row: box(first("#home-rows .home-row")), positioned, wide: doc.scrollWidth > doc.clientWidth, body: document.body.scrollWidth > doc.clientWidth,
+  };
+}"""
+
+
+class HomePhoneTest(HomeCase):
+    def test_the_phone_draws_header_exception_decision_one_queue_line_and_rows_with_no_overlay_or_sideways_scroll(self):
+        stuck_four = with_cards(home_stuck(), [*held_checks(), repeated_look(), purchase_question()])
+        for label, view, exception in (("reviewed", FIXTURES["home-reviewed"](), False), ("stuck", stuck_four, True)):
+            with self.subTest(label):
+                page = self.opened_view(view, 390, 844)
+                drawn = page.evaluate(PHONE)
+                order = [drawn["header"], drawn["exception"] if exception else None, drawn["card"],
+                         drawn["queue"][0] if drawn["queue"] else None, drawn["row"]]
+                self.assertEqual([p is None for p in order], [False, not exception, False, False, False])
+                placed = [p for p in order if p is not None]
+                for above, below in zip(placed, placed[1:]):
+                    self.assertLessEqual(above["bottom"], below["top"])
+                if not exception:
+                    self.assertIsNone(drawn["exception"])
+                # The rest of the queue is one line, and its titles are not drawn until it is opened.
+                self.assertEqual([line["text"] for line in drawn["queue"]], ["3 more decisions"])
+                self.assertEqual(drawn["titles"], [])
+                self.assertEqual((drawn["positioned"], drawn["wide"], drawn["body"]), ([], False, False))
+                page.click("#home-next .home-queue-line")
+                opened = page.evaluate(PHONE)
+                self.assertEqual(len(opened["titles"]), 3)
+                self.assertEqual(len(opened["queue"]), 1)
+                self.assertLessEqual(opened["queue"][0]["bottom"], opened["titles"][0]["top"])  # opened in place, below the line
+                self.assertLessEqual(opened["titles"][-1]["bottom"], opened["row"]["top"])
+                page.click("#home-next .home-queue-line")
+                self.assertEqual(page.evaluate(PHONE)["titles"], [])
+                # Ask opens in the page's flow, with nothing fixed or absolute, whatever the card did before.
+                page.click("#home-ask")
+                asked = page.evaluate(PHONE)
+                self.assertTrue(page.evaluate("() => document.getElementById('chat').hasAttribute('data-open')"))
+                self.assertEqual((asked["positioned"], asked["wide"], asked["body"]), ([], False, False))
+                self.assertEqual(page.evaluate("() => getComputedStyle(document.getElementById('chat')).position"), "static")
+                page.click("#home-goal")
+                goal = page.evaluate(PHONE)
+                self.assertEqual((goal["positioned"], goal["wide"], goal["body"]), ([], False, False))
 
 
 if __name__ == "__main__":
