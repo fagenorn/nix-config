@@ -7,6 +7,7 @@ import contextlib
 import io
 import json
 import os
+import shutil
 import tempfile
 import unittest
 from datetime import datetime
@@ -120,6 +121,20 @@ class StopMessageServiceTest(unittest.TestCase):
         if members.pop("tracker", True):
             record(run_dir, tracker="github:owner/p00")
         return run_dir
+
+    def test_a_merged_change_stopped_on_the_hold_posts_no_message_and_one_stopped_on_a_dirty_close_out_does(self):
+        # The hold is a merged change waiting for a dated reading (`engine_runs.lapsed`): no run to tell its manager about.
+        for stop, posts in (("hold", 0), ("close-out", 1)):
+            with self.subTest(stop):
+                svc = self.serve(States({41: False}))
+                self.ledger_run(line(at="2026-11-21T16:00:00Z", event="step_entered", stage="closing out", step="close", visit=1),
+                                line(at="2026-11-21T16:00:01Z", event="stop_reached", need="owner-decision", step="close",
+                                     stop=stop), tracker=False)  # no readable tracker: a stop posts at its first engine read
+                self.poll(svc)
+                self.assertEqual(len(self.posted()), posts)
+                self.assertEqual(len(self.queued.jobs), posts)
+                self.queued.jobs.clear()
+                shutil.rmtree(self.runs)  # the next case reads its own run
 
     def test_a_run_first_read_stopped_posts_one_manager_message_naming_issue_step_and_need_and_wakes_the_manager(self):
         cases = (("stopped.jsonl", ["#41", "claim", "owner-decision"]),

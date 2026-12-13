@@ -82,7 +82,7 @@ needs a reading of the process table that a console poll does not take. The rule
 - P17. The service posts one `sprint.messaged` row with `engine_stop` (`stop_key`, which a housekeeping event such as a
   stray sweep's `process_stopped` does not move, and which carries the ledger position of the last decisive event) and `stop_message`'s text per stop of a
   shown stopped run whose stop waits on someone (need not `nothing`, and not `engine-updated`, which the engine continues
-  itself by reload), to its newest open sprint, once the issue is read open or cannot be read.
+  itself by reload, and not a run `lapsed` names, P18), to its newest open sprint, once the issue is read open or cannot be read.
 
 - P18. Work reads as stopped only when it was being built or checked and no longer is (issue 2770). Two stops of a shown run are
   no stop of work and show on no run line, count in no sprint's `stopped` and move nothing (`lapsed`; the run's sessions stay the
