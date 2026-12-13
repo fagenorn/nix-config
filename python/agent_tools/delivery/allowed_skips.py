@@ -2,9 +2,10 @@
 
 `allowed_skips.json` is a strict JSON list of `{"reason", "where", "count"}` objects, each `local` or `both` one with a
 `host` too, and nothing else; an entry may leave `count` out, and then no number of skips for it is refused (issue 2831:
-the browser tests that skip for want of playwright, whose number changes with every browser test a branch adds). `reason` is the text of a skipped test's reason, with a final `*` standing for any
-trailing text (so one entry covers a reason that ends in an error or a recipe); `where` is `online` (CI), `local` or
-`both`; `count`, when given, is how many tests may skip for it in one whole-suite run at that place, a whole number above 0; `host`
+the browser tests that skip for want of playwright, whose number changes with every browser test a branch adds).
+`reason` is the text of a skipped test's reason, with a final `*` standing for any trailing text (so one entry covers a
+reason that ends in an error or a recipe); `where` is `online` (CI), `local` or `both`; `count`, when given, is how many
+tests may skip for it in one whole-suite run at that place, a whole number above 0; `host`
 is the short host name (`host_name()`) the local count was measured on, required on a `local` or `both` entry and
 refused on an `online` one, so every host keeps its own local counts (issue 2602). Two entries never share a reason and
 place (online, or local on one host), and no entry names `NO_REASON`: a skip with no reason is never allowed. `parse`
@@ -28,7 +29,7 @@ A reason is judged by the first entry for this place (and, locally, this host) t
 run on a host no entry names is unmeasured: `judge` returns only the no-reason breaches for it, and `to_commit(skips,
 allowed, host)` lists the entries to commit for that host, one `{reason, where: local, host, count}` for each reason,
 reusing the pattern of an existing local or both entry that matches a reason (the counts of the reasons it covers
-summed) and otherwise the exact reason. `host_name()` is `socket.gethostname()` cut at its first dot, the justfile's
+summed, and no `count` at all when that entry holds none) and otherwise the exact reason. `host_name()` is `socket.gethostname()` cut at its first dot, the justfile's
 `hostname`.
 
 `unemitted(allowed, root)` is the check that the list holds only reasons a test emits (issue 2598): it returns
@@ -193,7 +194,7 @@ def judge(skips: Iterable[Mapping], allowed: Iterable[Allowance], place: str, ho
 
 
 def to_commit(skips: Iterable[Mapping], allowed: Iterable[Allowance], host: str) -> list[dict]:
-    """The entries to commit for `host` from the rows of a skip table: one `{reason, where, host, count}` for each reason.
+    """The entries to commit for `host` from the rows of a skip table: one `{reason, where, host, count}` for each reason (no `count` for one an uncapped entry covers).
 
     A reason an existing local or both entry matches is committed under that entry's pattern, with the counts of every
     reason the pattern covers summed; any other reason is committed as it is, or, when `parse` would refuse its text (a
