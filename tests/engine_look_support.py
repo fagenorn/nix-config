@@ -94,6 +94,12 @@ def step_argv(document: dict, step: str, values: dict) -> list[str]:
     return read_argv(invocation, spec["command"])
 
 
+def command_argv(action: engine_core.RunCommand) -> list[str]:
+    """The arguments the platform command of a replay's `action` runs with, built from the inputs the replay resolved."""
+    table = CommandTable(PLATFORM_MODULES, {}, "unused")
+    return read_argv(table.invocation(action.command, action.subcommand, list(action.args)), action.command)
+
+
 def edges_of(replay: engine_core.Replay) -> list[tuple[str, str]]:
     return [(taken.step, taken.outcome) for taken in replay.transitions]
 
@@ -134,11 +140,12 @@ class Replayed(unittest.TestCase):
     def in_order(self, walk: list, *edges: tuple[str, str]) -> None:
         assert_in_order(self, walk, *edges)
 
-    def walk(self, procedure: str, *steps: tuple, events: list[dict] | None = None) -> engine_core.Replay:
+    def walk(self, procedure: str, *steps: tuple, events: list[dict] | None = None,
+             holder: dict | None = None) -> engine_core.Replay:
         """The shipped `procedure` replayed over `(step, outcome[, result])` triples, each an entered and an outcome
         event, or over the `events` given: the action the core takes next and the transitions it took. A decide step
-        is no triple, the core grades it itself."""
-        result = engine_core.replay(self.document(procedure), HOLDER, events_of(steps) if events is None else events)
+        is no triple, the core grades it itself. `holder` is the run's binding, `HOLDER` by default."""
+        result = engine_core.replay(self.document(procedure), holder or HOLDER, events_of(steps) if events is None else events)
         if procedure == "look":
             reached = {step for step, _ in edges_of(result)}
             self.addCleanup(lambda: self.steps.record({("look", step) for step in reached}))

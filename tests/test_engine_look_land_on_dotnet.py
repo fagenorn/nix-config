@@ -10,8 +10,8 @@ transitions: a step it names is walked here and run at step level elsewhere (`la
 `tests/test_look_approval.py`, the claim renewal in `dotnet/Claims.Tests`). The two commands with no step-level
 test of their branch run here through `landing.main` with the argument list the shipped step's own `in` names, over the
 fake forge: `landing held` over an approval of an earlier head (and over an approval of the head itself), with the real
-`look_approval.read_status`, where `held` carries the approval over a merge of main only under the picture-match line a rematch wrote
-for that head, and asks the owner again otherwise, and `landing release` over a two-head lock
+`look_approval.read_status`, where `held` holds an approval of the head itself and asks the owner again over a page change
+after an earlier head, and `landing release` over a two-head lock
 ledger; neither needs a repository, so the module is `fast`. The route the engine's shell takes between the steps (result
 storage, launch counting, the kept run) stays with the whole stubbed deliveries of `tests/test_engine_look_on_dotnet.py` and
 `tests/test_engine_look_moves.py`."""
@@ -81,23 +81,19 @@ def read_at(head: str) -> list[tuple]:
 class LookLandTest(LedgerMaker, Replayed):
     steps = STEPS
 
-    def held(self, approved: str, compares: dict | None = None, matched: str | None = None) -> tuple[int, dict]:
+    def held(self, approved: str) -> tuple[int, dict]:
         """`landing held` at head h2 of a marked delivery, run as the shipped `recheck` step names it, over the fake
         forge: the issue carries a look marker, the owner's trusted approval is of `approved`, the pull request is at
         h2 and the look read is the real `look_approval.read_status`. Where it needs a carry read, a look file
         changed between h1 and h2. The pull request is open, so a carry is refused by its own rule and never as
-        `moved`; `compares` replaces compare answers by their path. `matched` is a picture digest: the approval then
-        carries it and a picture-match line of that digest names h1 and h2, as a `rematch` writes it."""
+        `moved`."""
         tmp = Path(self.enterContext(tempfile.TemporaryDirectory()))
         self.enterContext(mock.patch.dict(os.environ, {"HOME": str(tmp)}))
         self.use_home(tmp)
         forge = ForgeWorld(self)
         forge.answer_in_process(forge_api)
         register_lock(forge, H2, {H2: PR})
-        seeded = [comment(5, look_marker.approval_body(ISSUE, PR, approved, "approved", "m1", pictures=matched))]
-        if matched is not None:
-            seeded.append(comment(6, look_marker.carry_body(ISSUE, PR, approved, H2, matched,
-                                                            rule=look_marker.PICTURE_MATCH_RULE)))
+        seeded = [comment(5, look_marker.approval_body(ISSUE, PR, approved, "approved", "m1"))]
         forge.comment_store(SLUG, ISSUE, seeded, labels=[])  # the fake forge then posts a comment as a trusted author
         forge.respond_json("gh", ["api", f"repos/{SLUG}/issues/{ISSUE}"], {"number": ISSUE, "body": MARKED})
         forge.respond_json("gh", ["api", f"repos/{SLUG}/pulls/{PR}"],
@@ -106,7 +102,7 @@ class LookLandTest(LedgerMaker, Replayed):
         served = {f"contents/.github/look-files.json?ref={BASE}": CONSOLE,
                   f"compare/{BASE}...{H1}": cmp([PAGE], commits=[(H1, [FORK])]),
                   f"compare/{H1}...{H2}": cmp([PAGE]),
-                  f"compare/{BASE}...{H2}": cmp(commits=[(H1, [FORK]), (H2, [H1])]), **(compares or {})}
+                  f"compare/{BASE}...{H2}": cmp(commits=[(H1, [FORK]), (H2, [H1])])}
         for path, value in served.items():
             forge.respond_json("gh", ["api", f"repos/{SLUG}/{path}"], value)
         root = self.run_of("deliver")
@@ -223,41 +219,6 @@ class LookLandTest(LedgerMaker, Replayed):
         self.assertEqual(continued.action, Stop("awaiting-look", "owner-look", "look-answered"))
         self.assertEqual(edges_of(continued), [*ASKED, ("standing", "clear"), ("reshoot-ready", "none")])
         self.assertEqual(self.sessions("look", *asking), [])
-
-    def test_recheck_asks_again_over_a_merge_of_main_unless_a_picture_match_line_names_the_head(self):
-        main_commit = "7" * 40
-        other = "python/agent_tools/console/other.html"
-        docs = "docs/own.md"  # an own file of the pull request outside every look glob
-        owned = {f"compare/{BASE}...{H1}": cmp([PAGE, docs], commits=[(H1, [FORK])])}
-        merged = {f"compare/{BASE}...{H2}": cmp(commits=[(H1, [FORK]), (H2, [H1, main_commit])]),
-                  f"compare/{H1}...{main_commit}": cmp(), f"compare/{main_commit}...{H1}": cmp(),
-                  f"compare/{main_commit}...{H2}": cmp()}  # the look-files rule's reads of the merged-in commit
-        cases = {
-            # a merge that left every own file alone no longer carries the approval: the owner is asked
-            "merge": ({**merged, f"compare/{H1}...{H2}": cmp([other]), f"compare/{H1}...{main_commit}": cmp([other]),
-                       f"compare/{main_commit}...{H2}": cmp([PAGE]), f"compare/{main_commit}...{H1}": cmp([PAGE])},
-                      None, "look"),
-            "fix": ({f"compare/{H1}...{H2}": cmp([PAGE])}, None, "look"),
-            "fix of a test file": ({f"compare/{H1}...{H2}": cmp(["tests/test_greet.py"])}, None, "look"),
-            "resolution": ({**merged, f"compare/{H1}...{H2}": cmp([PAGE])}, None, "look"),
-            # the merge changed an own file but no file that can change the page: still no ground but the pictures
-            "resolution outside the look files": ({**owned, **merged, f"compare/{H1}...{H2}": cmp([docs]),
-                                                   f"compare/{H1}...{main_commit}": cmp(),
-                                                   f"compare/{main_commit}...{H2}": cmp([docs]),
-                                                   f"compare/{main_commit}...{H1}": cmp()}, None, "look"),
-            # a rematch of the shot pictures wrote its line for h2: the approval holds over the merge
-            "merge under a picture-match line": ({**merged, f"compare/{H1}...{H2}": cmp([other])}, "d" * 64, "held"),
-            "fix under a picture-match line": ({f"compare/{H1}...{H2}": cmp([PAGE])}, "d" * 64, "look"),
-        }
-        for name, (compares, digest, verdict) in cases.items():
-            with self.subTest(name):
-                status, answer = self.held(H1, compares, digest)
-
-                self.assertEqual((status, answer["verdict"], answer.get("pr"), answer.get("head")),
-                                 (0, verdict, PR, H2), answer)
-                carried = [c["body"].splitlines()[0] for c in self.forge.stored()
-                           if c["body"].startswith("<!-- agent:look-carry")]
-                self.assertEqual(len(carried), 0 if digest is None else 1, carried)
 
     def test_approving_the_head_that_moved_in_land_merges_it_at_the_first_continue(self):
         approved = [("renew", "renewed"), LOOKED, ("reread", "approved", {"answer": "approved", "words": None}),

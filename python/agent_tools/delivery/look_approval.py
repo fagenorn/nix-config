@@ -488,17 +488,6 @@ def carry(args: argparse.Namespace) -> int:
     return 1 if out["verdict"] in ("moved", "untrusted") else 0
 
 
-def digest_carried(repo: str, issue: int, pr: int, head: str, approved_head: str) -> bool:
-    """Whether a trusted digest carry line names `approved_head`, `head` and the digest of that head's approval.
-
-    The line is a picture-match line (`rematch`) or the issue 1566 digest line (`carry` with pictures given); the
-    look-files and own-files lines carry no digest and count for nothing. A forge failure is a `forge_api.ForgeError`.
-    """
-    candidate = lm.carry_candidate(forge_markers.list_comments(repo, issue), issue, pr, head)
-    return candidate is not None and candidate.head == approved_head and candidate.pictures is not None \
-        and candidate.line is not None
-
-
 def carry_result(repo: str, issue: int, pr: int, head: str, from_head: str | None,
                  paths: list[tuple[str | None, str]], digest: str | None = None) -> dict[str, Any]:
     """Record the carry line of `from_head`'s approval at `head` once only merges came in (issues 1566, 1597).
