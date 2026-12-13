@@ -191,8 +191,8 @@ from, and a lane that merged main shows no main change. When that merge-tree con
 of the lane's own non-merge commits.
 
 `outline-together --holder <h> --issue <n> [--repo-root <path>]` is the read of the one session the `one-builder` switch
-gives the build: `{verdict: "built"}` when every approved slice is in `outline_record.built` under the approved digest
-(with an entry for each criterion assigned to it, as for `outline-slice`) and its commit is in the issue branch, else `{verdict: "read", digest,
+gives the build: `{verdict: "built"}` when every approved slice is in `outline_record.built_by` under the approved digest
+and its commit is in the issue branch (an entry short of a criterion counts when the session now walking recorded it), else `{verdict: "read", digest,
 worktree_path, branch, integration_branch, slices, outline, merged_refs, routed, route_detail, reads, diff, commits,
 fail_proof}`: `slices` the unbuilt approved slices in outline order, the rest as `outline-slice`'s single-lane read of the
 issue worktree.
@@ -1209,15 +1209,14 @@ def _issue_view(args: argparse.Namespace, path: str, integration: str) -> tuple[
 def outline_together(args: argparse.Namespace) -> dict:
     """The approved slices not yet on the issue branch, in outline order, for the one session of the one-builder switch.
 
-    A slice built on a lane branch by a run that recorded no switch counts only once its commit is in the issue branch
-    (`outline-built` takes it in): the session builds it again rather than the run skipping the merge."""
+    A slice counts only once its commit is in the issue branch. An entry the session now walking recorded counts
+    whichever criteria it names (`outline-built` owes the acceptance); any other entry short of one is built again."""
     run = outline_record.root_run(args.holder, args.issue)
     record = outline_record.approved(run)
     path, integration = record["worktree_path"], record["integration_branch"]
     _on_approved_branch(record)  # a commit counts as built only on the approved branch, not on another one checked out
-    built = {n: result for n, result in outline_record.built(run, record["digest"]).items()
-             if _contains(path, result["commit"])}
-    unbuilt = outline_builds.unbuilt(record, built)
+    every, walking = outline_record.built_by(run, record["digest"])
+    unbuilt = outline_builds.unbuilt_together(record, every, walking, lambda commit: _contains(path, commit))
     if not unbuilt:
         return {"verdict": "built"}
     diff, commits = _issue_view(args, path, integration)
