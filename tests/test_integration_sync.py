@@ -6,6 +6,8 @@ from __future__ import annotations
 import unittest
 from pathlib import Path
 
+from agent_tools.delivery import engine_ledger
+from tests.land_ledger_support import AT
 from tests.guard_policy_world import install_platform_manifest_in_environ
 from tests.integration_sync_world import SyncWorld
 
@@ -153,6 +155,47 @@ class IntegrationSyncTest(unittest.TestCase):
 
         self.assertEqual((code, answer["verdict"], answer["error"]), (1, "error", "no_run"), answer)
         self.assertEqual(w.head(), before)
+
+    def test_a_run_whose_metadata_cannot_be_read_is_an_error_and_nothing_is_fetched(self):
+        w = self.w
+        holder = w.unstacked
+        w.advance_main("main.txt", "main")
+        before, tracking = w.head(), w.worktree_git("rev-parse", "refs/remotes/origin/main").stdout.strip()
+        (w.runs.root / holder.partition("/")[2] / "run.json").write_text("{not json", encoding="utf-8")
+
+        code, answer = w.sync(holder)
+
+        self.assertEqual((code, answer["verdict"], answer["error"]), (1, "error", "ledger_unreadable"), answer)
+        self.assertEqual((w.head(), w.worktree_git("rev-parse", "refs/remotes/origin/main").stdout.strip()), (before, tracking))
+
+    def test_an_owner_answer_standing_unread_at_a_refused_merge_stop_makes_the_sync_answer_answered(self):
+        w = self.w
+        merge = w.merged_main()
+        holder = w.refused(merge)
+        tip = w.advance_main("later.txt", "later")
+        root = w.runs.root / holder.partition("/")[2]
+        engine_ledger.append_event(root, {"event": "stop_reached", "at": AT, "step": "landing", "stop": "sync-review",
+                                          "need": "owner-decision"})
+        engine_ledger.append_event(root, {"event": "run_continued", "at": AT, "step": "continue-sync", "answer": "keep both\n"})
+
+        code, answer = w.sync(holder)
+
+        self.assertEqual((code, answer["verdict"], answer["synced"], answer["answered"]), (0, "answered", "merged", "sync-review"))
+        self.assertEqual(w.worktree_git("merge-base", "--is-ancestor", tip, "HEAD", check=False).returncode, 0)
+        self.assertEqual(w.sync(holder)[1]["synced"], "current")  # the sync is idempotent: a re-run takes nothing in
+
+    def test_an_answer_to_another_stop_or_none_leaves_the_sync_answer_as_it_was(self):
+        w = self.w
+        w.advance_main("main.txt", "main")
+        self.assertEqual(w.sync(w.unstacked)[1]["verdict"], "merged")  # no answer stands
+        root = w.runs.root / w.unstacked.partition("/")[2]
+        engine_ledger.append_event(root, {"event": "stop_reached", "at": AT, "step": "verification", "stop": "verify",
+                                          "need": "owner-decision"})
+        engine_ledger.append_event(root, {"event": "run_continued", "at": AT, "step": "continue-sync", "answer": "retry\n"})
+
+        code, answer = w.sync(w.unstacked)
+
+        self.assertEqual((code, answer["verdict"]), (0, "current"), answer)
 
     def test_a_failed_fetch_is_an_error(self):
         w = self.w

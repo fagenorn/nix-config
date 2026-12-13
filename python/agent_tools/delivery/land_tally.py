@@ -77,6 +77,7 @@ Rules, each with the program line it ports:
   `landing prepare` and `landing head` refuse a head that holds one.
 - `answer_read(holder)`: whether the owner answer standing on the delivery's root run was read by a step (true when
   none stands), as `engine_rounds.unread_standing` reads it.
+- `answer_stop(holder)`: the stop the standing owner answer answered while no step has read it, else None; `issue-setup integration-sync` answers `answered` for one at a refused merge review's stop.
 - `answer_apply_pending(holder)`: whether a build's `answer-apply` step was entered and no transition left it since (a
   session cut before it finished); `landing answer-place` then places the answer as unread, over the edits it left.
 - `recorded(holder, steps)`: the stored result of the latest graded visit among `steps` in the last counting run
@@ -247,6 +248,17 @@ def answer_read(holder: str, root: Path | None = None) -> bool:
     `answered` since it, false while it stands unread (`engine_rounds.unread_standing`)."""
     from agent_tools.delivery import engine_rounds  # local: no import cycle can form
     return engine_rounds.unread_standing(delivery_runs(holder, root)[0]) is None
+
+
+def answer_stop(holder: str, root: Path | None = None) -> str | None:
+    """The stop the delivery's standing owner answer answered while no step has read it, else None
+    (`engine_rounds.unread_standing`)."""
+    from agent_tools.delivery import engine_rounds  # local: no import cycle can form
+    try:
+        standing = engine_rounds.unread_standing(delivery_runs(holder, root)[0])
+    except engine_ledger.LedgerError as error:
+        raise TallyError("ledger_unreadable", str(error)) from None
+    return None if standing is None else standing["stop"]
 
 
 def transitions(run_dir: Path) -> list[tuple[str, str]]:

@@ -1,6 +1,8 @@
 """Step tests of the continue of a run stopped at a verification stop (`verify`, `verify-unrelated`, `verify-fix`,
-`verify-fix-review`) or at a refused merge review's stop (`sync-review`, `sync-fix`, issues 2389 and 2759): the stop re-enters `continue-sync`, which runs `issue-setup integration-sync` over the worktree before
-the checks run again. A branch behind the integration branch takes it in (`merged`) and goes to `verification`; a branch that
+`verify-fix-review`) or at a refused merge review's stop (`sync-review`, `sync-fix`, issues 2389 and 2759): the stop re-enters
+`continue-sync`, which runs `issue-setup integration-sync` over the worktree before the checks run again; an owner answer
+standing at the merge review's stop makes the sync answer `answered`, which goes to the `answer-round` and then to the verification,
+whatever the look marker. A branch behind the integration branch takes it in (`merged`) and goes to `verification`; a branch that
 holds it (`current`) goes to `verification` with no commit; a stacked run goes to `stack-sync-verify`, its blocker's sync; a
 merge that conflicts, or a sync that errors or is refused, stops `out-of-date`, which re-enters `continue-sync` and whose
 card names the gap.
@@ -11,19 +13,15 @@ origin (`SyncWorld`). The sync command's own answers are `tests/test_issue_setup
 
 from __future__ import annotations
 
-import contextlib
-import io
 import json
-import os
 import sys
 import tempfile
 import unittest
 from pathlib import Path
-from unittest import mock
 
-from agent_tools.delivery import engine_core, engine_ledger, engine_rounds, landing
+from agent_tools.delivery import engine_core, engine_ledger, engine_rounds, land_tally
 from agent_tools.delivery.engine_core import RunCall, RunCommand, Stop
-from tests.engine_look_support import HOLDER, LOOK, edges_of, ended, events_of, step_argv
+from tests.engine_look_support import edges_of, ended, events_of, step_argv
 from tests.engine_procedure_copies import PROCEDURES
 from tests.engine_step_coverage import StepCoverage
 from tests.land_ledger_support import AT, LedgerMaker
@@ -41,8 +39,8 @@ STEP = {"id": "continue-sync", "stage": "verifying", "kind": "command", "command
         "subcommand": "integration-sync", "holds": "run", "max_visits": 4,
         "mutates": True, "check": {"command": "issue-setup", "subcommand": "integration-sync"},
         "in": ["run.holder", "run.issue", "start.branch", "start.worktree_path"],
-        "on": {"stacked": "stack-sync-verify", "current": "verification", "merged": "verification", "behind": "out-of-date",
-               "error": "out-of-date", "refused": "out-of-date",
+        "on": {"stacked": "stack-sync-verify", "current": "verification", "merged": "verification", "answered": "answer-round",
+               "behind": "out-of-date", "error": "out-of-date", "refused": "out-of-date",
                "exhausted": "out-of-date"}}
 VERIFY_STOPS = ("verify", "verify-unrelated", "verify-fix", "verify-fix-review")
 MERGE_STOPS = ("sync-review", "sync-fix")
@@ -82,11 +80,23 @@ def stopped(name: str, worktree) -> list[dict]:
                       ("verification", "verify", ended("verify"))])
 
 
-def looked_stop(name: str, worktree, stop: str) -> list[dict]:
-    """A delivery of `name` on a look-marked issue whose look round (`looking`) stopped `stop` after its verification."""
+def landing_stop(name: str, worktree, stop: str, marked: bool) -> list[dict]:
+    """A delivery of `name` whose landing (after its look round, when `marked`) stopped `stop` after its verification."""
     synced = [("stack-sync-plan", "free", {"verdict": "free"})] if name == "default" else []
+    looked = [("looking", "done", ended("done"))] if marked else []
+    return events_of([*opened(name, str(worktree), marked=marked), *synced, ("plan-preflight", "clear", PREFLIGHT),
+                      *PLANNED[name], ("verification", "done", ended("done")), *looked,
+                      ("land-gate", "free", {"verdict": "free"}), ("landing", stop, ended(stop))])
+
+
+def spent_look_stop(name: str, worktree, stop: str) -> list[dict]:
+    """A delivery of `name` on a look-marked issue whose landing merged main in twice, so its verification and look gate ran
+    three times, the third look round (`looking`) stopping `stop`: every ordinary look visit is spent."""
+    synced = [("stack-sync-plan", "free", {"verdict": "free"})] if name == "default" else []
+    again = [("land-gate", "merged", {"verdict": "merged"}), ("verification", "done", ended("done"))]
     return events_of([*opened(name, str(worktree), marked=True), *synced, ("plan-preflight", "clear", PREFLIGHT),
-                      *PLANNED[name], ("verification", "done", ended("done")), ("looking", stop, ended(stop))])
+                      *PLANNED[name], ("verification", "done", ended("done")), ("looking", "done", ended("done")),
+                      *again, ("looking", "done", ended("done")), *again, ("looking", stop, ended(stop))])
 
 
 def relooked_stop(name: str, worktree, stop: str) -> list[dict]:
@@ -160,61 +170,82 @@ class ContinueSyncTest(LedgerMaker, unittest.TestCase):
             self.assertCalls(replay, "verification")
             self.assertEqual(edges_of(replay)[-1], ("continue-sync", "merged"))
 
-    def answer_stands(self, world: SyncWorld, holder: str, stop: str) -> tuple[dict, dict]:
-        """The run's ledger records an answer to its stop `stop`, then a `look` child run starts: that child's inputs as the
-        engine derives them from the ledger, and the placement `landing answer-place` reports over the world's worktree."""
+    def answer_given(self, world: SyncWorld, holder: str, stop: str) -> Path:
+        """The run's ledger records the owner's answer to its stop `stop` (the stop, then the continue that carries the
+        answer), as `engine deliver --answer` writes them before the continue walks; the root run's directory."""
         root = world.runs.root / holder.partition("/")[2]
-        engine_ledger.append_event(root, {"event": "stop_reached", "at": AT, "step": "looking", "stop": stop,
+        engine_ledger.append_event(root, {"event": "stop_reached", "at": AT, "step": "landing", "stop": stop,
                                           "need": "owner-decision"})
         engine_ledger.append_event(root, {"event": "run_continued", "at": AT, "step": "continue-sync", "answer": ANSWER})
-        look = world.maker.run_of("look", parent=root)
-        world.maker.call(root, look, 2)
-        bound = {"holder": holder, "issue": "7", "repo": "o/r", "repo_root": str(world.root)}
-        placing = ["answer-place", "--repo-root", str(world.root), "--issue", "7", "--holder", holder,
-                   "--worktree-path", str(world.worktree), "--branch", world.BRANCH, "--integration-branch", "main"]
-        out = io.StringIO()
-        with mock.patch.dict(os.environ, world.env, clear=True), contextlib.redirect_stdout(out):
-            inputs = engine_rounds.run_inputs(look, LOOK, bound)
-            self.assertEqual(landing.main(placing), 0)
-        return inputs, json.loads(out.getvalue())
+        return root
 
-    def test_an_answer_at_the_look_rounds_refused_merge_stop_is_applied_after_the_sync_and_a_mended_head_goes_on(self):
+    def settle(self, name: str, procedure: dict, inputs: dict, events: list[dict], *outcomes: tuple) -> engine_core.Replay:
+        events += events_of(list(outcomes))
+        replay = engine_core.replay(procedure, inputs, events)
+        self.addCleanup(lambda: STEPS.record({(name, step) for step, _ in edges_of(replay)}))
+        return replay
+
+    def test_an_answer_at_a_refused_merge_stop_is_applied_after_the_sync_by_the_answer_round_marked_or_not(self):
         world = SyncWorld(self)
         merge = world.merged_main()
         holder = world.refused(merge)
         mending = world.commit("mend.txt", "mended\n", "mend the merge")
         tip = world.advance_main("later.txt", "later")  # main moves on, so the sync merges it over the mending commit
-        result = look = None
+        root = self.answer_given(world, holder, "sync-review")
+        result = None
+        for name in NAMES:
+            for marked in (True, False):
+                with self.subTest(procedure=name, marked=marked):
+                    procedure, inputs = procedure_of(name), inputs_of(holder)
+                    events = landing_stop(name, world.worktree, "sync-review", marked)
+                    self.assertEqual(engine_core.replay(procedure, inputs, events).action,
+                                     Stop("sync-review", "owner-decision", "continue-sync"))
+                    point, action = continue_at(procedure, inputs, events)
+                    self.assertEqual((point.step, point.visit, point.stale), ("continue-sync", None, ()))
+                    if result is None:
+                        result = self.run_sync(world, procedure, action, holder)
+                    code, answer = result
+                    replay = self.answered(name, procedure, inputs, events, answer)
+
+                    self.assertEqual((code, answer["verdict"], answer["synced"], answer["behind"], answer["answered"]),
+                                     (0, "answered", "merged", 1, "sync-review"))
+                    for kept in (merge, mending, tip):
+                        self.assertEqual(world.worktree_git("merge-base", "--is-ancestor", kept, "HEAD", check=False).returncode, 0)
+                    self.assertEqual(edges_of(replay)[-1], ("continue-sync", "answered"))
+                    self.assertCalls(replay, "answer-round")
+                    # the round ends in the verification of what it changed, and the look gate then goes on as before
+                    verified = self.settle(name, procedure, inputs, events, ("answer-round", "done", ended("done")))
+                    self.assertCalls(verified, "verification")
+                    onward = self.settle(name, procedure, inputs, events, ("verification", "done", ended("done")))
+                    if marked:
+                        self.assertCalls(onward, "looking")
+                    else:
+                        self.assertEqual(onward.action.step, "land-gate")
+        # the answer round's session is launched with the owner's words: the brief the engine builds for a session of a
+        # child run of the delivery carries them, as long as the answer stands
+        (world.maker.procedures / "land-answer.json").write_text("{}", encoding="utf-8")
+        child = world.maker.run_of("land-answer", parent=root)
+        world.maker.call(root, child, 1)
+        brief, standing = engine_rounds.with_standing(child, "fix {{run.issue}}", "fix 7")
+        self.assertTrue(standing)
+        self.assertIn(ANSWER.rstrip(), brief)
+        self.assertEqual(land_tally.answer_stop(holder), "sync-review")
+
+    def test_an_answer_at_a_refused_merge_stop_still_reaches_the_answer_round_when_every_look_visit_is_spent(self):
         for name in NAMES:
             with self.subTest(procedure=name):
-                procedure, inputs = procedure_of(name), inputs_of(holder)
-                events = looked_stop(name, world.worktree, "sync-review")
+                procedure, inputs = procedure_of(name), inputs_of("host-a/7-unstacked")
+                events = spent_look_stop(name, "/w", "sync-review")
                 self.assertEqual(engine_core.replay(procedure, inputs, events).action,
                                  Stop("sync-review", "owner-decision", "continue-sync"))
-                point, action = continue_at(procedure, inputs, events)
-                self.assertEqual((point.step, point.visit, point.stale), ("continue-sync", None, ()))
-                if result is None:
-                    result = self.run_sync(world, procedure, action, holder)
-                    look = self.answer_stands(world, holder, "sync-review")  # the answer was given at the stop, before the continue
-                code, answer = result
-                replay = self.answered(name, procedure, inputs, events, answer)
+                continue_at(procedure, inputs, events)
+                answered = {**MERGED, "verdict": "answered", "synced": "merged", "answered": "sync-review"}
+                replay = self.settle(name, procedure, inputs, events, ("continue-sync", "answered", answered))
 
-                self.assertEqual((code, answer["verdict"], answer["behind"]), (0, "merged", 1))
-                for kept in (merge, mending, tip):
-                    self.assertEqual(world.worktree_git("merge-base", "--is-ancestor", kept, "HEAD", check=False).returncode, 0)
-                self.assertCalls(replay, "verification")
-                events += events_of([("verification", "done", ended("done"))])
-                gated = engine_core.replay(procedure, inputs, events)
-                self.addCleanup(lambda gated=gated, name=name: STEPS.record({(name, step) for step, _ in edges_of(gated)}))
-                self.assertIn(("look-gate", "marked"), edges_of(gated))
-                self.assertCalls(gated, "looking")
-                looking, placed = look
-                self.assertEqual((looking["answered"], placed["verdict"], placed["read"], placed["head"]),
-                                 ("sync-review", "placed", False, world.head()))
-                answering = engine_core.replay(LOOK, looking, [])
-                self.assertEqual((answering.action.step, edges_of(answering)), ("answer-placed", [("look-answered", "answer")]))
-                after = engine_core.replay(LOOK, looking, events_of([("answer-placed", "placed", placed)]))
-                self.assertEqual(after.action.step, "answer-fix")
+                self.assertEqual(edges_of(replay)[-1], ("continue-sync", "answered"))
+                self.assertCalls(replay, "answer-round")
+                verified = self.settle(name, procedure, inputs, events, ("answer-round", "done", ended("done")))
+                self.assertCalls(verified, "verification")
 
     def test_a_refused_merge_stop_of_the_second_look_round_still_reaches_the_look_round_after_the_sync(self):
         for name in NAMES:

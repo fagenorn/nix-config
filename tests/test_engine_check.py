@@ -1590,12 +1590,14 @@ SHIPPED_MEMBERS = {
 CONTINUE_ENTERED = (*((step, outcome) for step in ("reverified", "look-reverified")
                       for outcome in ("current", "moved", "none", "error", "refused", "out-of-bounds", "exhausted")),
                     *(("continue-sync", outcome)
-                      for outcome in ("stacked", "current", "merged", "behind", "error", "refused",
+                      for outcome in ("stacked", "current", "merged", "answered", "behind", "error", "refused",
                                     "exhausted")))
-# `answer-round` is entered only by a granted continue (`grant`, issue 2573) from a landing stop, which no walk from the start
-# is; `tests/test_engine_land_answer.py` replays it from a granted continue to each of its outcomes.
+# `answer-round` is entered only by a granted continue (`grant`, issue 2573) from a landing stop, or by the re-entry sync's
+# `answered` (issue 2759), neither of which is a walk from the start; `tests/test_engine_land_answer.py` replays it from a
+# granted continue to each of its outcomes but `exhausted`: its one visit is spent only by a second arrival that no continue
+# makes, since each continue rewinds the visit counts.
 GRANT_ENTERED = tuple(("answer-round", outcome) for outcome in (
-    "done", "claim-lost", "pull-stopped", "unreleased-lock", "fix-stopped", "review-stopped"))
+    "done", "claim-lost", "pull-stopped", "unreleased-lock", "fix-stopped", "review-stopped", "exhausted"))
 # The fail proof's answer route (issue 2139) is entered only by a run continued from the stop `test-passes` or
 # `prove-unresolved` (`run.stopped`), which no walk from the start is; `tests/test_engine_fail_proof_stop_on_dotnet.py` replays it
 # in both `direct` and `outline-build`. `prove` and `prove-gate` never outlast their bound of 2 before `prove-answer` does.
