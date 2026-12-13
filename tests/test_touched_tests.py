@@ -781,7 +781,7 @@ class ListingReadersCostTest(unittest.TestCase):
         texts = {"tests/helper_listing.py": helper}
         members = [f"tests/test_listing_{n}.py" for n in range(5)]
         texts.update({m: member for m in members})
-        changed = [f"python/pkg/procedures/p{n}.json" for n in range(3)]
+        changed = [*(f"python/pkg/procedures/p{n}.txt" for n in range(3)), "python/pkg/procedures/p.json"]
         parsed = []
         real = member_reads.ast.parse
 
@@ -794,9 +794,20 @@ class ListingReadersCostTest(unittest.TestCase):
         self.assertEqual((parsed.count(helper), parsed.count(member)), (1, 1))
 
 
+class ListingReadersExactPathTest(unittest.TestCase):
+    def test_a_non_ascii_changed_file_is_listed_by_its_exact_name_though_git_quotes_it(self):
+        member = "tests/test_listing.py"
+        texts = {member: "PROCEDURES = 'python/pkg/procedures'\nPROCEDURES.glob('*.json')\n"}
+        quoted, exact = '"python/pkg/procedures/caf\\303\\251.json"', "python/pkg/procedures/caf\u00e9.json"
+        chosen = selection([quoted], [member], reader(texts), exact=[exact])
+        self.assertEqual((chosen["selected"], chosen["near"]), ([member], [member]))
+        self.assertEqual(select([quoted], [member], reader(texts), exact=[exact]), [member])
+
+
 class RepositoryReadersTest(unittest.TestCase):
     DELIVERED = f"{DELIVERY}/procedures/deliver.json"
-    LISTING_READERS = ("tests/test_procedure_answer_readers.py", "tests/test_engine_answer_stops_on_dotnet.py")
+    # spelled in two parts: a text that names a member whole is selected by a change to that member
+    LISTING_READERS = ("tests/test_procedure_" + "answer_readers.py", "tests/test_engine_" + "answer_stops_on_dotnet.py")
 
     def test_a_change_to_the_shipped_deliver_procedure_runs_the_procedure_listing_tests(self):
         recipe = RecipeTest("test_the_recipe_runs_the_dotnet_tests_a_change_touches")
@@ -815,7 +826,7 @@ class RepositoryReadersTest(unittest.TestCase):
         self.assertIn(self.LISTING_READERS[1], [name for name, _ in left_out])
 
     def test_a_change_to_the_deliver_arguments_runs_the_deliver_contract_test(self):
-        engine_path, reader = f"{DELIVERY}/engine.py", "tests/test_engine_deliver_on_dotnet.py"
+        engine_path, reader = f"{DELIVERY}/engine.py", "tests/test_engine_" + "deliver_on_dotnet.py"
         head = (REPO_ROOT / engine_path).read_text(encoding="utf-8")
         argument = '    deliver_parser.add_argument("--answer", type=Path)\n'
         self.assertEqual(head.count(argument), 1)
@@ -988,6 +999,22 @@ class TouchedTestsTest(FixtureRepoCase):
             self.assertEqual(raised.exception.code, 2)
             self.assertIn("--online-only-file", err.getvalue())
             self.assertIn(name, err.getvalue())
+
+    def test_a_changed_source_that_declares_a_latin_1_encoding_is_read_and_its_changed_name_marks_the_reader_near(self):
+        self.write("justfile", "agent-workflow-tests *args:\n  runner {{args}} \\\n"
+                               "    tests/test_alpha.py \\\n    tests/test_gamma.py\n")
+        self.write("tests/test_gamma.py", "from pkg import alpha\nalpha.edited()\n")
+        source = "# -*- coding: latin-1 -*-\ndef edited():\n    return '\u00e9%d'\n"
+        (self.root / "python/pkg/alpha.py").write_bytes((source % 1).encode("latin-1"))
+        self.commit("a latin-1 source")
+        (self.root / "python/pkg/alpha.py").write_bytes((source % 2).encode("latin-1"))
+        self.commit("edit it")
+        out = self.root / "selection.json"
+        with mock.patch.dict(os.environ, {SELECTION_ENV: str(out)}):
+            code, _, _ = self.run_main("--base", "HEAD~1", "--source-root", "python")
+        written = json.loads(out.read_text(encoding="utf-8"))
+        self.assertEqual((code, written["selected"], written["near"]),
+                         (0, ["tests/test_alpha.py", "tests/test_gamma.py"], ["tests/test_gamma.py"]))
 
     def test_main_writes_the_selection_to_the_file_the_variable_names(self):
         out = self.root / "selection.json"
@@ -2105,6 +2132,27 @@ class CompareTest(unittest.TestCase):
         result = compare(self.root, "main", self.RULES)
         self.assertEqual(result["branch"]["selected"], ["tests/test_alpha.py"])
         self.assertIn("tests/test_alpha.py", result["overlap"])
+
+
+    def test_a_listing_member_whose_helper_main_dropped_still_overlaps_through_the_branch_tip(self):
+        self.git("checkout", "-q", "main")
+        self.write("justfile", "agent-workflow-tests *args:\n  runner {{args}} \\\n"
+                               "    tests/test_alpha.py \\\n    tests/test_beta.py \\\n    tests/test_listing.py\n")
+        self.write("tests/helper_listing.py", "PROCEDURES = 'python/pkg/procedures'\n")
+        listing = "from tests.helper_listing import PROCEDURES\nPROCEDURES.glob('*.json')\n"
+        self.write("tests/test_listing.py", listing)
+        self.write("python/pkg/procedures/p.json", "{}\n")
+        self.commit("a listing member and its helper")
+        self.git("checkout", "-q", "-B", "branch")
+        self.write("python/pkg/procedures/p.json", '{"a": 1}\n')
+        self.commit("branch edits the listed file")
+        self.git("checkout", "-q", "main")
+        self.write("tests/test_listing.py", "import json\n")
+        self.commit("main drops the helper import")
+        self.git("checkout", "-q", "branch")
+        result = compare(self.root, "main", self.RULES)
+        self.assertEqual(result["branch"]["selected"], ["tests/test_listing.py"])
+        self.assertEqual(result["overlap"], ["tests/test_listing.py"])
 
 
 class CompareDotnetTest(unittest.TestCase):

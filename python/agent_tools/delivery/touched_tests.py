@@ -204,6 +204,7 @@ members out, one `test-touched: left out <n> online-only over the 600 s budget:`
 import argparse
 import ast
 import fnmatch
+import io
 import json
 import os
 import posixpath
@@ -212,6 +213,7 @@ import shlex
 import subprocess
 import sys
 import tempfile
+import tokenize
 from collections.abc import Callable, Collection, Iterable, Mapping, Sequence
 from pathlib import Path
 from typing import NamedTuple
@@ -220,7 +222,7 @@ from agent_tools.delivery.dotnet_format_lint import (
     Refusal, child_env, listed_projects, solution, sources, tools_directory)
 from agent_tools.delivery.dotnet_solution import SOLUTION_ROOT
 from agent_tools.delivery.local_suite import load_online_only
-from agent_tools.delivery.member_reads import changed_names, listing_readers, name_readers
+from agent_tools.delivery.member_reads import HELPER_ROOT, changed_names, listing_readers, name_readers
 from agent_tools.delivery.new_test_judges import added_files, judges, nightly_files
 from agent_tools.delivery.new_test_judges import parse as parse_judges
 from agent_tools.delivery.recipe_changes import TableChange, recipe_change, row_change, table_members
@@ -338,10 +340,16 @@ def exact_changed_paths(root: Path, base: str, *, moved: bool = False) -> list[s
 
 
 def committed(root: Path, ref: str, path: str) -> str | None:
-    """`path` as committed at `ref`; None when it is absent there."""
-    shown = subprocess.run(["git", "-C", str(root), "show", f"{ref}:{path}"],
-                           capture_output=True, text=True)
-    return shown.stdout if shown.returncode == 0 else None
+    """`path` as committed at `ref`; None when it is absent there, an empty string when its bytes are not text."""
+    shown = subprocess.run(["git", "-C", str(root), "show", f"{ref}:{path}"], capture_output=True)
+    if shown.returncode != 0:
+        return None
+    try:
+        if path.endswith(".py"):  # a source may declare its own encoding (PEP 263)
+            return shown.stdout.decode(tokenize.detect_encoding(io.BytesIO(shown.stdout).readline)[0])
+        return shown.stdout.decode("utf-8")
+    except (SyntaxError, UnicodeDecodeError, LookupError):
+        return ""  # present but not text: it reads as empty, like `tree_texts`
 
 
 def merge_base(root: Path, base: str) -> str:
@@ -449,7 +457,7 @@ def select(changed: Sequence[str], members: Sequence[str], read: Callable[[str],
     stems = [Path(p).stem for p in changed
              if p.endswith(".py") and not Path(p).name.startswith("test_")]
     table_globs = _table_globs(exact or changed, cover_table)  # git quotes a non-ASCII name in `changed`
-    listed = set(listing_readers(changed, members, read))
+    listed = set(listing_readers(exact or changed, members, read))  # exact names: git quotes a non-ASCII one in `changed`
     selected: list[str] = []
     for member in members:
         name = Path(member).name
@@ -486,6 +494,7 @@ def selection(changed: Sequence[str], members: Sequence[str], read: Callable[[st
     scoped = [t for t in tables if t.narrow]
     scoped_paths = {t.path for t in scoped}
     rest = [p for p in changed if p not in scoped_paths]
+    exact_rest = [p for p in exact if p not in scoped_paths] if exact else rest  # exact: git quotes a non-ASCII name
     full_because = [p for p in rest if any(fnmatch.fnmatchcase(p, g) for g in build_globs)]
     whole_because = [reason for t in tables for reason in t.whole]
     if full_because or whole_because:
@@ -496,14 +505,14 @@ def selection(changed: Sequence[str], members: Sequence[str], read: Callable[[st
     else:
         found = select(rest, members, read, source_roots=source_roots,
                        pairs=pairs, covers=covers, cover_table=cover_table,
-                       exact=[p for p in exact if p not in scoped_paths], judges=judges)
+                       exact=exact_rest, judges=judges)
         extra = set().union(*(table_members(t, members, read) for t in scoped))
         selected = [m for m in members if m in extra or m in found]
         selected += [m for m in found if m not in members]
     named = {module: names for path, names in changed_names.items() if path in rest
              for module in module_names(path, source_roots)}
     near = [] if full_because or whole_because else [
-        m for m in dict.fromkeys([*listing_readers(rest, members, read), *name_readers(named, members, read)])
+        m for m in dict.fromkeys([*listing_readers(exact_rest, members, read), *name_readers(named, members, read)])
         if m in selected]
     result = {"changed": list(changed), "full": bool(full_because or whole_because),
               "full_because": full_because, "near": near, "selected": selected}
@@ -732,12 +741,13 @@ def compare(root: Path, base: str, rules: Mapping) -> dict:
     texts.update(tree_texts(root, tree, [*members, *module_paths]))
     tips = {}
     for name, ref in (("branch", "HEAD"), ("moved", base)):
+        own_paths = tree_paths(root, ref)
         try:
-            own_members = suite_members(tree_texts(root, ref, [rules["suite_file"]])[rules["suite_file"]],
-                                        tree_paths(root, ref))
+            own_members = suite_members(tree_texts(root, ref, [rules["suite_file"]])[rules["suite_file"]], own_paths)
         except ValueError:  # a tip that has no suite registers no member
             own_members = []
-        tips[name] =(own_members, tree_texts(root, ref, own_members))
+        helpers = [p for p in own_paths if p.startswith(f"{HELPER_ROOT}/") and p.endswith(".py")]
+        tips[name] = (own_members, tree_texts(root, ref, [*own_members, *helpers]))  # a member reads helpers too
     references: dict[str, set[str]] = {}
     if rules["dotnet_tests"]:
         projects = [p for p in tree_files if p.endswith(".csproj")]

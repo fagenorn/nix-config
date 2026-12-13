@@ -33,6 +33,9 @@ import functools
 import posixpath
 from collections.abc import Callable, Collection, Iterable, Mapping, Sequence
 
+from agent_tools.delivery.added_names import bound_units
+from agent_tools.delivery.local_suite import dotted
+
 HELPER_ROOT = "tests"
 _ANY_FILE = "*"
 
@@ -136,35 +139,16 @@ def listing_readers(changed: Sequence[str], members: Sequence[str], read: Callab
     return [m for m in members if any(lists_changed_file(p, read(m), read) for p in changed)]
 
 
-def _binding_names(target: ast.AST) -> Iterable[str]:
-    if isinstance(target, ast.Name):
-        yield target.id
-    elif isinstance(target, (ast.Tuple, ast.List)):
-        for element in target.elts:
-            yield from _binding_names(element)
-    elif isinstance(target, ast.Starred):
-        yield from _binding_names(target.value)
-
-
 def _bindings(text: str) -> dict[str, tuple[str, ...]] | None:
-    """Each module-level name to the dumps of the statements binding it; None when the text does not parse."""
+    """Each module-level name to the texts of the statements binding it; None when the text does not parse."""
     tree = _parse(text)
     if tree is None:
         return None
     found: dict[str, list[str]] = {}
     for node in tree.body:
-        if isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef, ast.ClassDef)):
-            found.setdefault(node.name, []).append(ast.dump(node))
-        elif isinstance(node, (ast.Assign, ast.AnnAssign, ast.AugAssign)):
-            targets = node.targets if isinstance(node, ast.Assign) else [node.target]
-            for name in {n for target in targets for n in _binding_names(target)}:
-                found.setdefault(name, []).append(ast.dump(node))
-        elif isinstance(node, (ast.Import, ast.ImportFrom)):
-            for alias in node.names:
-                bound = alias.asname or alias.name.split(".")[0]
-                source = f"{getattr(node, 'level', 0)}:{getattr(node, 'module', None)}:"
-                found.setdefault(bound, []).append(source + ast.dump(alias))
-    return {name: tuple(dumps) for name, dumps in found.items()}
+        for name, unit in bound_units(node):
+            found.setdefault(name, []).append(unit)
+    return {name: tuple(units) for name, units in found.items()}
 
 
 def changed_names(base_text: str, head_text: str) -> set[str]:
@@ -173,15 +157,6 @@ def changed_names(base_text: str, head_text: str) -> set[str]:
     if before is None or after is None:
         return set()
     return {name for name in before.keys() | after.keys() if before.get(name) != after.get(name)}
-
-
-def _dotted(node: ast.AST) -> str | None:
-    if isinstance(node, ast.Name):
-        return node.id
-    if isinstance(node, ast.Attribute):
-        head = _dotted(node.value)
-        return f"{head}.{node.attr}" if head else None
-    return None
 
 
 def reads_name(text: str, module: str, names: Collection[str]) -> bool:
@@ -202,7 +177,7 @@ def reads_name(text: str, module: str, names: Collection[str]) -> bool:
             if parent and node.module == parent:
                 prefixes.update(alias.asname or alias.name for alias in node.names if alias.name == leaf)
     return any(isinstance(node, ast.Attribute) and isinstance(node.ctx, ast.Load) and node.attr in names
-               and _dotted(node.value) in prefixes for node in ast.walk(tree))
+               and dotted(node.value) in prefixes for node in ast.walk(tree))
 
 
 def name_readers(changed: Mapping[str, Collection[str]], members: Sequence[str], read: Callable[[str], str]) -> list[str]:
