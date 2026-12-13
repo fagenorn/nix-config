@@ -265,6 +265,9 @@ class FailProofCasesTests(unittest.TestCase):
         patched = mock.patch.dict(os.environ, {build_slot.DIR_ENV: str(Path(tmp.name).resolve() / "build-slots")})
         patched.start()
         self.addCleanup(patched.stop)
+        counted = mock.patch.object(build_slot, "pool", return_value=None)  # a count host, whatever this host declares: no start spacing between proofs
+        counted.start()
+        self.addCleanup(counted.stop)
         os.environ.pop(build_slot.ENV, None)
         git(self.root, "init", "-q", "-b", "main")
 

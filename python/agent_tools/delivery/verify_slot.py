@@ -34,11 +34,10 @@ a CI runner job, takes no build slot, so a run that holds one while it waits for
 its CI cannot deadlock against that job. The engine's verify step holds a slot as a heavy step, around its own process only, and a nested
 `--build` run inherits that step's slot, not a whole-walk one. A hand-started trial is wrapped as `verify-slot run --build -- <argv>`.
 
-The memory budget (issue 2638, ADR-delivery-051). On a host whose declaration states `memory_budget_gib`, a long-lane run of any account but a
-`_github-runner-*` one is admitted by the pool of `build_slot`, whether or not `--build` was given: it takes its kind's
-charge through `build_slot.hold` once, then one of its repository's locks as below, and takes no verify slot and no
-`verify_memory` wait, so it is counted in no verify slot count. The run's sampler (`verify_tree.TreePeak`) publishes each tree reading as the `used` of the claim of the
-pool slot the run took (`build_slot.publish_use`), never of an inherited slot, and a run with no pool slot publishes nothing. A `_github-runner-*` run keeps the `verify_slots` count and
+The pool (issue 2787, ADR-delivery-051). On a host whose declaration states `memory_budget_gib`, a long-lane run of any account but a
+`_github-runner-*` one is admitted by the pool of `build_slot`, whether or not `--build` was given: it starts by the
+floor rule through `build_slot.hold` once, then one of its repository's locks as below, and takes no verify slot and no
+`verify_memory` wait, so it is counted in no verify slot count. The run's sampler (`verify_tree.TreePeak`) records the tree peak in the history only; the claim of the pool slot holds the run's label alone. A `_github-runner-*` run keeps the `verify_slots` count and
 the `verify_memory` gate (that count then holds only CI runs, so CI never queues behind a session) and takes no build slot,
 `--build` or not, so a CI job never waits on the sessions that wait for it. The repository lock is shared by both paths, so a
 repository's limit holds across them. The short lane and a host without the member are unchanged.
@@ -286,7 +285,7 @@ from agent_tools.project_contract.derived_values import normalize_remote_url
 from agent_tools.verification import verified_tree
 
 CREDENTIALS = re.compile(r"^([A-Za-z][A-Za-z0-9+.-]*://)[^/@]*@")
-NO_ROOM_LINE = "verify-slot: no room in the memory budget of this host came free within {limit}s; nothing ran"
+NO_ROOM_LINE = "verify-slot: no room above the memory floor of this host came free within {limit}s; nothing ran"
 NO_SLOT_LINE ="verify-slot: no verify slot came free within {limit}s; nothing ran"
 BUILD_WAITING_LINE = "verify-slot: all {count} build slots of this host are taken; waiting"
 WAITING_LINE = "verify-slot: all {count} verify slots of this host are taken; waiting"
@@ -623,9 +622,11 @@ class MemoryRule:
     wait: tuple | None = field(default=None, compare=False)
 
 
-def memory_wait(rule: MemoryRule, now: float, holders: Sequence[verify_queue.Holder] = ()) -> tuple | None:
+def memory_wait(rule: MemoryRule, now: float, holders: Sequence[verify_queue.Holder] = (),
+                after: float | None = None) -> tuple | None:
     """None when the floor record shows room for one run, else `("short", available_gib, floor_gib)`
     or `("unread", why)`, `why` being missing, unreadable, malformed, future or stale (by `available_at`).
+    With `after`, a reading stamped at or before it answers `("old", sampled)` once it is otherwise usable.
     The run bounds of the `holders` admitted at or after `available_at` come off `available_gib`.
     """
     try:
@@ -656,6 +657,8 @@ def memory_wait(rule: MemoryRule, now: float, holders: Sequence[verify_queue.Hol
         return ("unread", "future")
     if now - sampled > MEMORY_STALE_SECONDS:
         return ("unread", "stale")
+    if after is not None and sampled <= after:
+        return ("old", sampled)
     available -= sum(holder.run_gib * GIB for holder in holders
                      if holder.run_gib is not None and holder.at is not None and holder.at >= sampled)
     if available >= floor + rule.run_gib * GIB:
@@ -1014,8 +1017,7 @@ def _run_child(argv: list[str], run: _Run, bound: int | None = None, directory: 
     if run.received is not None:
         run.handle(run.received, None)
     first, interval = verify_tree.schedule()
-    publish = None if slot is None or slot.inherited else (lambda used: build_slot.publish_use(slot, used))  # the claim of the slot this run took
-    sampler = None if outer else verify_tree.TreePeak(child.pid, verify_tree.footprint_path(), first, interval, on_reading=publish)
+    sampler = None if outer else verify_tree.TreePeak(child.pid, verify_tree.footprint_path(), first, interval)
     if sampler is not None:
         sampler.start()
     try:

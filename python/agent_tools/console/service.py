@@ -46,7 +46,7 @@ plans under `_ingest`, releases it, derives and encodes from the unpickled key, 
 to the writes it covers; no derive runs inside `_ingest` (ADR-console-126): a key that cannot be pickled is replaced by a
 `copy.deepcopy` of the derive arguments taken under the lock, and a derive runs under the lock only when both fail. The key is pickled
 without `fast`, whose C pickler fails with a `KeyError` at the live sprints' frozensets (ADR-console-126). A pass is skipped when the
-arguments of its `derive_view` calls (the owner's and the guests'), read at the last rebuild's clock, equal the last rebuild's; the
+arguments of its `derive_view` calls (the owner's and the guests'), read at the real clock before `_due_ms` (no clock-held input has flipped, so one plan serves, #2794) and at the last rebuild's after it, equal the last rebuild's; the
 service keeps only the 32-byte SHA-256 digest of the last key and its clock between passes (`_last_rebuild`), and the skip compares
 digests; it derives, encodes, bumps and counts nothing. Before anything is planned the pass compares a cheap signature (ADR-console-130):
 `guests`, whether a guest server stands and each attribute of `VIEW_INPUTS` (what `_plan` and `_view_inputs` read; the clock is not one),
@@ -117,7 +117,9 @@ A third line follows at the same moment (#2778), `console: plan_cpu <hour> gathe
 seconds from entry to just before `_input_key` as `gather` and the `_input_key` call as `pack`; `_planning` commits it with the plan figure through
 `_add_cpu` into an hourly tally that `poll_pass_counts` takes and clears under `_pass_counts_lock`. `_run_pass` also notes each pass's ending in it:
 `signature`, `first_key`, or `drew` once the pass has published (counted straight into the hour, so a failed pass is none and a draw spanning
-the hour is in the hour it ends in). In memory only, lost on restart.
+the hour is in the hour it ends in). A pass before `_due_ms` makes one plan, at the real clock (#2794), so `first=` reads 0.00/0 and `first_key=` 0: a pass that ends
+at that plan's key being the last drawing's is charged to `second=` and counted under no ending (it is `skipped` in the first line); only a pass the poll round has not
+yet marked due plans first, at the last drawing's clock. In memory only, lost on restart.
 One more line is written once per start, at two minutes or at close: `agent_tools.console.start_cost` (#2728).
 The counts live in memory, so a restart starts a new count and the first line after a start covers a partial hour. A due pass, like any, runs only while a pass is
 claimed, that is while a reader is connected or a call asked for one. Every wait for the drawn page is bounded and says when its bound passes
@@ -460,7 +462,13 @@ exception is `console: look_retry_failed <Type>: <message>` and 500 `look retry 
 
 Approving a look card (#1260, ADR-console-074). An answer that chooses the `look.approve` option of a question
 that carries a `look` and no `text` is recorded by the console on the issue itself, in this order (with `text` it is
-`sprints.Refused(answer.LOOK_WORDS_REFUSED)` with nothing read or appended). The project's repository
+`sprints.Refused(answer.LOOK_WORDS_REFUSED)` with nothing read or appended; the card's `look.fix` without it is
+`sprints.Refused(answer.LOOK_FIX_WORDS)` with nothing read, reserved or appended). An answer that chooses the card's
+`look.fix` option (#2754) with `text` takes the same path: the `question.answered` row keeps the option and its
+`words`, the fold holds it, and `look_recorder` is called with `"fix"` and the words as two more positional
+arguments (an approval gets the same six as ever), so the `fix` marker carries the owner's words; an answer that
+chooses the card's `look.changes` option takes the same path with or without `text` and posts the `changes` marker
+(`None` for words when it has none); `retry_look` posts the answer and words the held row keeps. The project's repository
 is `slug_of(root)`; none is `sprints.Refused(LOOK_NO_REPOSITORY)` with nothing read or appended. The slot
 `(sprint, round, index)` is reserved (a second approval or retry meanwhile is `LOOK_SENDING`), and the pull
 request is read through `look_reader` with `answer.with_retries`, outside the ingest lock and before anything
@@ -1104,7 +1112,8 @@ which `sprint ask` has already judged whole); with `uploading`, even empty, the 
 `(round_id, index)` is one of its questions, `ANSWERED_ALREADY` when it is answered, with a choice
 `NOT_AN_OPTION` unless it indexes an option, with text whatever `sprints.checked_message` refuses,
 and with a choice whose option is in the question's `needs_words` and no text `WORDS_NEEDED`, and with the
-question's `look.approve` and a text `answer.LOOK_WORDS_REFUSED`;
+question's `look.approve` and a text `answer.LOOK_WORDS_REFUSED`, with its `look.fix` and no text
+`answer.LOOK_FIX_WORDS` (#2754, before the `needs_words` check; its `look.changes` is never held to `needs_words`), with its fix or changes and text holding a null character `answer.LOOK_WORDS_UNPOSTABLE` (nothing appended: `gh` cannot carry it);
 the answer is the option or the text exactly (the option when both are given), `chosen` the option
 or None, `differs` is `chosen` not being the recommendation. It appends exactly one
 `question.answered` row `{"sprint_id", "goal", "round", "index", "question", "answer", "chosen",
@@ -5334,6 +5343,7 @@ class _RebuildPlan:
     key: bytes | None
     due_ms: int | None = None  # the earliest instant a clock comparison of the plan, and once derived of the views, flips (#2590)
     due_term: str = "floor"  # what `due_ms` is: `clock`, `retry` or `floor` (#2667)
+    digest: bytes | None = None  # the SHA-256 of `key` when a compare has taken it, so publishing does not hash the key again (#2794)
 
 
 def _earliest(*instants: int | None) -> int | None:
@@ -5416,7 +5426,7 @@ class ConsoleService(ActionPermit):
                  started: float | None = None,
                  memory_reader: Callable[[], int | None] | None = start_cost.memory_reader_for(sys.platform),
                  look_reader: Callable[[str, int], tuple[str, str | None]] = answer.look_head,
-                 look_recorder: Callable[[str, int, int, str, str, Sequence[tuple[str | None, str]]], int] = answer.record_look,
+                 look_recorder: Callable[..., int] = answer.record_look,
                  look_ender: Callable[[str, int, int], None] = answer.end_look,
                  launcher: Callable[[manager.Launch], str | None] | None = None,
                  dispatch: Callable[[Callable[[], None]], None] | None = None,
@@ -6400,8 +6410,9 @@ class ConsoleService(ActionPermit):
         """One pass: plan under `_ingest`, derive and encode outside it, publish under `_published`.
 
         The plan clears the stale mark and records the writes it covers. A pass that is not forced is skipped
-        (no derive, no encode, no version bump, no count) when the arguments of its `derive_view` calls, read at
-        the last rebuild's clock, equal the last rebuild's. A pass counts under the cause that first marked it
+        (no derive, no encode, no version bump, no count) when the arguments of its `derive_view` calls equal the last rebuild's.
+        Before `_due_ms` its one plan is made at the real clock and its key compared with the last rebuild's, which ends the pass with no draw and no run (#2794);
+        from `_due_ms` a flip may have changed the key at the real clock alone, so the key at the last rebuild's clock is compared first. A pass counts under the cause that first marked it
         (`due` when forced), and one over `request_timing.SLOW_REBUILD_SECONDS` writes
         `console: slow_rebuild <cause> <seconds>`. The derive runs outside `_ingest` from the key's unpickled bytes, or
         from a deep copy of the plan's derive arguments when the key cannot be pickled (ADR-console-126).
@@ -6438,24 +6449,31 @@ class ConsoleService(ActionPermit):
                             self._published.notify_all()
                         self._resolve_writes(covered)
                         return
+                real = self._real_clock()
+                compares = not forced and last is not None
+                once = compares and last[1] <= real and self._due_ms is not None and int(real * 1000) < self._due_ms  # no clock-held input has flipped since the last drawing
+                if compares and not once:  # a flip may have changed the key at the real clock alone: the key at the last drawing's clock decides, as before (#2794)
                     with self._planned("plan"):
                         key = self._plan(guests, last[1], key="first").key
                     with self._planned("compare"):
                         same = key is not None and hashlib.sha256(key).digest() == last[0]
                     if same:
-                        with self._planned("copy"):
-                            self._last_signature = self._pin_signature(signature)
-                        self._count_skipped()
-                        self._pass_tally.end("first_key")  # ended at the same key (#2778)
-                        with self._published:
-                            self._drawn = covered
-                            self._published.notify_all()
-                        self._resolve_writes(covered)
+                        self._end_skipped(signature, covered, "first_key")  # ended at the same key (#2778)
                         return
+                    real = self._real_clock()  # the first plan and its hash took time: the draw's plan reads the clock after them
                 reason = self._pass_reason(signature)
                 started = time.monotonic()
                 with self._planned("plan"):
-                    plan = self._plan(guests, self._real_clock(), key="second")
+                    plan = self._plan(guests, real, key="second")
+                if once:
+                    with self._planned("compare"):
+                        digest = hashlib.sha256(plan.key).digest() if plan.key is not None else None
+                    plan = dataclasses.replace(plan, digest=digest)
+                    if digest == last[0]:  # the one plan's key is the last drawing's: nothing to draw, and the pass is not a run or timed (#2794)
+                        started = reason = None
+                        self._last_rebuild = (digest, real)  # the pinned signature's key is the last drawing's at this clock, not the last drawing's own
+                        self._end_skipped(signature, covered)
+                        return
                 self._keep_numbers(plan)
                 with self._planned("signature"):
                     current = self._input_signature(guests)  # after the numbers the plan kept, which are inputs too
@@ -6629,8 +6647,8 @@ class ConsoleService(ActionPermit):
         A third line follows (#2778), `console: plan_cpu <hour> gather=<s> pack=<s> first=<s>/<n> second=<s>/<n> drew=<n> first_key=<n> signature=<n> meter <s> timings <n>`
         (`request_timing.plan_cpu_line`): the hour's `PlanTally`, taken and cleared in the same block. `gather` and `pack` are the processor
         seconds of `_plan`'s two halves, read directly beside `cpu_meter` so the second line is unchanged.
-        `drew`, `first_key` and `signature` count the passes by ending: one that reached the second key (a forced pass and one with no
-        last rebuild go straight there), one that ended at the same first key, and one that ended at the unchanged signature.
+        `drew`, `first_key` and `signature` count the passes by ending: one that went on to draw, one that ended at the same key at the last drawing's clock (only a pass
+        past `_due_ms`, so 0 in a clean hour), and one that ended at the unchanged signature. A pass before `_due_ms` whose one plan, at the real clock, has the last drawing's key ends without drawing and is counted under no ending (#2794).
         """
         hour = int(self._real_clock() // 3600)
         with self._pass_counts_lock:
@@ -6709,6 +6727,18 @@ class ConsoleService(ActionPermit):
         for at in QUIET_AT:
             moved[at] = _pinned("_" + SIGNATURE_NAMES[at], signature[at])
         return tuple(moved)
+
+    def _end_skipped(self, signature: tuple, covered: int, ending: str | None = None) -> None:
+        """End a pass whose key is the last drawing's: pin `signature`, count it skipped (and under `ending` when given), and let the writes it covers be drawn."""
+        with self._planned("copy"):
+            self._last_signature = self._pin_signature(signature)
+        self._count_skipped()
+        if ending is not None:
+            self._pass_tally.end(ending)
+        with self._published:
+            self._drawn = covered
+            self._published.notify_all()
+        self._resolve_writes(covered)
 
     def _check_signature(self, guests: bool, last: tuple[bytes, float]) -> None:
         """`verify_signature`: a signature that says nothing changed must agree with the full key at the last rebuild's clock."""
@@ -6873,7 +6903,7 @@ class ConsoleService(ActionPermit):
         if self._version != before_version:
             self._start.mark("view")  # the first bump of the version, outside `_published` (#2728)
         self._resolve_writes(covered)
-        self._last_rebuild = (hashlib.sha256(plan.key).digest(), plan.at) if plan.key is not None else None
+        self._last_rebuild = (plan.digest or hashlib.sha256(plan.key).digest(), plan.at) if plan.key is not None else None
         self._last_signature = signature if plan.key is not None else None
         drawn = plan.key is not None and signature is not None
         self._drawn_capacity = signature[CAPACITY_AT] if drawn else None
@@ -6936,9 +6966,8 @@ class ConsoleService(ActionPermit):
 
         A `key` (`first` or `second`) names the plan's place in the pass; with a pass's tally open (`_planning`), the plan then reads
         the thread clock four times and records the processor seconds from entry to just before `_input_key` as `gather`, the
-        `_input_key` call as `pack` and the reads' own cost as `meter` (#2778), and charges the two to the `key`: `first` is the plan at the last
-        redraw's clock that a pass makes to compare (`_run_pass`'s, and `_check_signature`'s, so with `verify_signature` on the first count can exceed the
-        passes that reached it), `second` the plan at the real clock. Without a `key` nothing is read or recorded."""
+        `_input_key` call as `pack` and the reads' own cost as `meter` (#2778), and charges the two to the `key`: `second` is the plan at the real clock,
+        the one plan of a pass before `_due_ms` (#2794), `first` the plan at the last redraw's clock that a pass from `_due_ms` makes to compare and `_check_signature` makes under `verify_signature` (off in production). Without a `key` nothing is read or recorded."""
         tally = self._pass_tally if key is not None else None
         clock = self.thread_cpu_clock
         entered = clock() if tally is not None else 0.0
@@ -12728,14 +12757,21 @@ class ConsoleService(ActionPermit):
                 chosen = said = asked.options[choice]
                 if text is not None:
                     words = sprints.checked_message(text)
-                elif chosen in asked.needs_words:
+                elif asked.look is not None and asked.look.fix is not None and chosen == asked.look.fix:
+                    raise sprints.Refused(answer.LOOK_FIX_WORDS)
+                elif chosen in asked.needs_words and not (asked.look is not None and chosen == asked.look.changes):
                     raise sprints.Refused(sprints.WORDS_NEEDED)
             else:
                 chosen, said = None, sprints.checked_message(text)
             look, extra = asked.look, ({} if words is None else {"words": words})
             if look is not None and chosen == look.approve and words is not None:
                 raise sprints.Refused(answer.LOOK_WORDS_REFUSED)
-            plain = look is None or chosen != look.approve
+            if (look is not None and words is not None and "\0" in words and chosen is not None
+                    and chosen in (look.fix, look.changes)):
+                raise sprints.Refused(answer.LOOK_WORDS_UNPOSTABLE)
+            plain = look is None or not (chosen == look.approve
+                                         or (chosen is not None and chosen == look.fix and words is not None)
+                                         or (chosen is not None and chosen == look.changes))
             if plain:
                 appended = self.log.append([self._answered_row(
                     project_id, sprint, asked, chosen, said, **extra, **_by(by))])
@@ -12753,16 +12789,19 @@ class ConsoleService(ActionPermit):
                 self._dispatch_nudge(sprint_id)
             return appended[-1].seq
         try:
-            return self._approve_look(project_id, sprint_id, round_id, index, slug, look, said, extra,
-                                      by)
+            return self._approve_look(project_id, sprint_id, round_id, index, slug, look, chosen, said,
+                                      extra, by)
         finally:
             with self._ingest:
                 self._look_sending.discard(slot)
 
     def _approve_look(self, project_id: str, sprint_id: str, round_id: int, index: int, slug: str,
-                      look: sprints.QuestionLook, said: str, extra: dict,
+                      look: sprints.QuestionLook, chosen: str, said: str, extra: dict,
                       by: "guest.GuestActor | None" = None) -> int:
-        """Read the pull request head, record the answer when it is the head shown, then post it."""
+        """Read the pull request head, record the answer when it is the head shown, then post it.
+
+        `chosen` is the card's approve option, its fix option with the owner's words in `extra`, or its changes
+        option with or without them (#2754)."""
         key = f"{sprint_id} {round_id} {index}"
         try:
             state, head = answer.with_retries(
@@ -12785,10 +12824,13 @@ class ConsoleService(ActionPermit):
                 reserved = self._reserve_nudge(sprint_id)
             else:
                 appended = self.log.append([self._answered_row(
-                    project_id, sprint, asked, look.approve, said,
+                    project_id, sprint, asked, chosen, said,
                     look={"issue": look.issue, "pr": look.pr, "head": look.head, "repo": slug},
                     **extra, **_by(by))])
                 self._apply(appended)
+                # The question as answered: the post reads the chosen option and the words from it.
+                asked = next(question for question in self._sprints[sprint_id].questions
+                             if (question.round_id, question.index) == (round_id, index))
         if moved:
             # The manager is told the card is stale (an idle one would never ask), outside the lock.
             if reserved:
@@ -12816,6 +12858,8 @@ class ConsoleService(ActionPermit):
         takes the answer back and opens the question again; `answer.LookMoved` is raised after it."""
         key = f"{sprint_id} {round_id} {index}"
         ids = tuple((picture.pair, picture.picture) for picture in asked.pictures)
+        named = ("fix" if look.fix is not None and asked.chosen == look.fix
+                 else "changes" if look.changes is not None and asked.chosen == look.changes else None)
 
         def on_retry(attempt: int, error: ForgeError) -> None:
             print(f"console: look_post_retry {key} {attempt} {error.code}: "
@@ -12828,6 +12872,9 @@ class ConsoleService(ActionPermit):
                 current = self._sprints.get(sprint_id)
                 if current is None or not sprints.takes_questions(current):
                     raise answer.Refused(sprints.ENDED)
+            if named is not None:
+                return self._look_recorder(slug, look.issue, look.pr, look.head, str(seq), ids, named,
+                                           asked.words)
             return self._look_recorder(slug, look.issue, look.pr, look.head, str(seq), ids)
 
         try:

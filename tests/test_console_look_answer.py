@@ -166,6 +166,67 @@ class LookAnswerTest(QuestionRoutes):
         self.assertEqual(message["id"], seq)
         self.assertTrue(all(call["token_visible"] is False for call in self.world.calls()))
 
+    def test_a_fix_answer_posts_the_fix_marker_with_the_owners_words(self):
+        svc = self.open()
+        sid = self.approved(svc)
+        self.confirmed(svc, sid, json.loads(self.inbox(svc, sid)[2])["messages"])
+        card = with_pictures(svc, sid, self.secret(sid), dict(
+            LOOK_Q, look={**LOOK_Q["look"], "fix": "Approve with one fix"}))
+        status, _, body = self.ask(svc, sid, self.secret(sid), {"questions": [card]})
+        self.assertEqual(status, 200, body)
+        round_id = json.loads(body)["round"]
+        self.store_comments()
+        self.pull()
+        words = "  make the heading bold  "
+        status = self.reply(svc, self.answer_body(sid, round_id, 0, choice=1, text=words))[0]
+        self.assertEqual(status, 204)
+        (answered,) = self.rows("question.answered")
+        seq = answered["seq"]
+        self.assertEqual((answered["chosen"], answered["words"]), ("Approve with one fix", words))
+        self.assertEqual(answered["look"], {"issue": ISSUE, "pr": PR, "head": HEAD, "repo": SLUG})
+        (comment,) = self.world.stored()
+        self.assertEqual(comment["body"], look_marker.approval_body(
+            ISSUE, PR, HEAD, "fix", str(seq), words))
+        (recorded,) = self.rows("look.recorded")
+        self.assertEqual((recorded["outcome"], recorded["message"], recorded["comment_id"]),
+                         ("posted", seq, comment["id"]))
+        (message,) = [m for m in self.answers(svc, sid) if m["kind"] == "answer"]
+        self.assertEqual((message["id"], message["words"]), (seq, words))
+        self.assertEqual([i for i in view_of(svc)["inbox"]["open"] if i["reason"] == "question"], [])
+
+    def test_a_changes_answer_posts_the_changes_marker_with_the_words_when_given(self):
+        svc = self.open()
+        sid = self.approved(svc)
+        self.confirmed(svc, sid, json.loads(self.inbox(svc, sid)[2])["messages"])
+        self.store_comments()
+        self.pull()
+        words = "  redo the header  "
+        for member, said in (({"choice": 2, "text": words}, words), ({"choice": 2}, None)):
+            with self.subTest(words=said):
+                # The card as the manager contract has it sent: the fix option alone needs words.
+                card = with_pictures(svc, sid, self.secret(sid), dict(
+                    LOOK_Q, look={**LOOK_Q["look"], "fix": "Approve with one fix", "changes": "Ask for changes"},
+                    needs_words=["Approve with one fix"]))
+                status, _, body = self.ask(svc, sid, self.secret(sid), {"questions": [card]})
+                self.assertEqual(status, 200, body)
+                round_id = json.loads(body)["round"]
+                self.assertEqual(self.entry(svc, sid)["questions"][0]["needs_words_index"], [1])
+                before = len(self.world.stored())
+                self.assertEqual(self.reply(svc, self.answer_body(sid, round_id, 0, **member))[0], 204)
+                answered = self.rows("question.answered")[-1]
+                seq = answered["seq"]
+                self.assertEqual(answered["chosen"], "Ask for changes")
+                self.assertEqual(answered["look"], {"issue": ISSUE, "pr": PR, "head": HEAD, "repo": SLUG})
+                stored = self.world.stored()
+                self.assertEqual(len(stored), before + 1)
+                self.assertEqual(stored[-1]["body"], look_marker.approval_body(
+                    ISSUE, PR, HEAD, "changes", str(seq), said))
+                recorded = self.rows("look.recorded")[-1]
+                self.assertEqual((recorded["outcome"], recorded["message"], recorded["comment_id"]),
+                                 ("posted", seq, stored[-1]["id"]))
+                (message,) = [m for m in self.answers(svc, sid) if m["kind"] == "answer"]
+                self.assertEqual(message["id"], seq)
+
     def test_an_approval_names_the_digest_of_the_cards_pictures(self):
         svc = self.open()
         sid, round_id = self.asked(svc)
@@ -342,6 +403,89 @@ class LookAnswerTest(QuestionRoutes):
         self.assertEqual((status, body), (409, answer.LOOK_NOT_PENDING.encode() + b"\n"))
         self.assertEqual(len(self.world.stored()), 1)
 
+    def test_a_failed_fix_post_keeps_the_card_open_says_why_and_retry_posts_it_once(self):
+        seen, nows = [], []
+
+        def recorder(*args):
+            seen.append(self.entry(svc, sid)["look"])
+            svc.refresh()
+            nows.append(next(s for e in view_of(svc)["entries"] for s in e["sprints"]
+                             if s["sprint_id"] == sid)["now_text"])
+            return answer.record_look(*args)
+
+        svc = self.open(look_recorder=recorder)
+        sid = self.approved(svc)
+        self.confirmed(svc, sid, json.loads(self.inbox(svc, sid)[2])["messages"])
+        card = with_pictures(svc, sid, self.secret(sid), dict(
+            LOOK_Q, look={**LOOK_Q["look"], "fix": "Approve with one fix"}))
+        status, _, body = self.ask(svc, sid, self.secret(sid), {"questions": [card]})
+        self.assertEqual(status, 200, body)
+        round_id = json.loads(body)["round"]
+        svc.send_report(sid, self.secret(sid), {**CHECKED, "phase": "done"})
+        self.store_comments(fail_once=("post",) * (len(answer.RETRY_DELAYS) + 1))
+        self.pull()
+        words = "make the heading bold"
+        buf = io.StringIO()
+        with contextlib.redirect_stderr(buf):
+            status = self.reply(svc, self.answer_body(sid, round_id, 0, choice=1, text=words))[0]
+        self.assertEqual(status, 204)
+        self.assertEqual(
+            answer.LOOK_RECORDING_FIX, "Recording your approval of {head} with one fix.")
+        self.assertEqual(
+            answer.LOOK_RECORDING_CHANGES, "Recording your request for changes to {head}.")
+        self.assertEqual([(look["state"], look["line"]) for look in seen],
+                         [("posting", answer.LOOK_RECORDING_FIX.format(head=HEAD[:7]))] * len(seen))
+        self.assertEqual(nows, [sprints.NOW_LOOK_RECORDING_FIX_TEXT] * len(seen))
+        self.assertEqual(sprints.NOW_LOOK_RECORDING_FIX_TEXT, "recording your approval with one fix")
+        self.assertEqual(self.world.stored(), [])
+        (answered,) = self.rows("question.answered")
+        seq = answered["seq"]
+        (failed,) = self.rows("look.recorded")
+        self.assertEqual((failed["outcome"], failed["reason"]), ("failed", answer.FORGE_DOWN))
+        entry = self.entry(svc, sid)
+        self.assertIs(entry["answered"], True)
+        self.assertEqual((entry["look"]["state"], entry["look"]["line"]),
+                         ("failed", answer.FORGE_DOWN))
+        self.assertEqual(entry["look"]["fix_index"], 1)
+        self.assertNotIn("changes_index", entry["look"])
+        self.assertEqual(self.answers(svc, sid), [])
+        svc.refresh()
+        self.assertEqual(self.now_text(svc, sid), sprints.NOW_LOOK_RETRY_FIX_TEXT)
+        self.assertEqual(sprints.NOW_LOOK_RETRY_FIX_TEXT, "waiting for you to press Retry on your approval with one fix")
+        self.store_comments()
+        self.assertEqual(self.retry(svc, sid, round_id)[0], 204)
+        (comment,) = self.world.stored()
+        self.assertEqual(comment["body"], look_marker.approval_body(
+            ISSUE, PR, HEAD, "fix", str(seq), words))
+        self.assertEqual([r["outcome"] for r in self.rows("look.recorded")], ["failed", "posted"])
+        self.assertEqual([i for i in view_of(svc)["inbox"]["open"] if i["reason"] == "question"], [])
+        (message,) = [m for m in self.answers(svc, sid) if m["kind"] == "answer"]
+        self.assertEqual((message["id"], message["words"]), (seq, words))
+        self.assertEqual(len(self.world.stored()), 1)
+
+    def test_a_failed_changes_post_is_not_called_an_approval(self):
+        svc = self.open()
+        sid = self.approved(svc)
+        self.confirmed(svc, sid, json.loads(self.inbox(svc, sid)[2])["messages"])
+        card = with_pictures(svc, sid, self.secret(sid), dict(
+            LOOK_Q, look={**LOOK_Q["look"], "changes": "Ask for changes"}))
+        status, _, body = self.ask(svc, sid, self.secret(sid), {"questions": [card]})
+        self.assertEqual(status, 200, body)
+        round_id = json.loads(body)["round"]
+        svc.send_report(sid, self.secret(sid), {**CHECKED, "phase": "done"})
+        self.store_comments(fail_once=("post",) * (len(answer.RETRY_DELAYS) + 1))
+        self.pull()
+        with contextlib.redirect_stderr(io.StringIO()):
+            self.assertEqual(self.reply(svc, self.answer_body(sid, round_id, 0, choice=2))[0], 204)
+        svc.refresh()
+        self.assertEqual(self.entry(svc, sid)["look"]["state"], "failed")
+        self.assertEqual(self.now_text(svc, sid), sprints.NOW_LOOK_RETRY_CHANGES_TEXT)
+        self.assertEqual(sprints.NOW_LOOK_RETRY_CHANGES_TEXT,
+                         "waiting for you to press Retry on your request for changes")
+
+    def now_text(self, svc, sid):
+        return next(s for e in view_of(svc)["entries"] for s in e["sprints"] if s["sprint_id"] == sid)["now_text"]
+
     def test_a_retry_after_a_lost_reply_posts_no_second_marker(self):
         svc = self.open()
         sid, round_id, seq = self.failed_post(svc)
@@ -376,6 +520,36 @@ class LookAnswerTest(QuestionRoutes):
         answer.record_look(SLUG, ISSUE, PR, HEAD, "41")
         (comment,) = world.stored()
         self.assertEqual(comment["body"], look_marker.approval_body(ISSUE, PR, HEAD, "approved", "41"))
+
+    def test_record_look_posts_a_fix_or_changes_marker_once_with_the_owners_words(self):
+        stamp = {"author_association": "OWNER", "created_at": "2026-11-06T10:00:00Z",
+                 "updated_at": "2026-11-06T10:00:00Z"}
+        table = (("fix", "  Make the title bigger.  "), ("changes", "Redo the header"), ("changes", None))
+        for answer_name, words in table:
+            with self.subTest(answer=answer_name, words=words):
+                world = ForgeWorld(self)
+                world.respond_json("gh", PULL, {"number": PR, "state": "open", "merged": False,
+                                                "head": {"sha": HEAD}})
+                world.comment_store(SLUG, ISSUE, [], labels=[])
+                first = answer.record_look(SLUG, ISSUE, PR, HEAD, "41", answer=answer_name, words=words)
+                (comment,) = world.stored()
+                self.assertEqual(comment["body"], look_marker.approval_body(
+                    ISSUE, PR, HEAD, answer_name, "41", words))
+                self.assertEqual(answer.record_look(SLUG, ISSUE, PR, HEAD, "41", answer=answer_name,
+                                                    words=words), first)
+                self.assertEqual(len(world.stored()), 1)
+                hand = ForgeWorld(self)
+                hand.comment_store(SLUG, ISSUE, [{"id": 900, "body": look_marker.approval_body(
+                    ISSUE, PR, HEAD, answer_name, "41", words), **stamp}], labels=[])
+                self.assertEqual(answer.record_look(SLUG, ISSUE, PR, HEAD, "41", answer=answer_name,
+                                                    words=words), 900)
+                self.assertEqual(len(hand.stored()), 1)
+        ended = ForgeWorld(self)
+        ended.comment_store(SLUG, ISSUE, [
+            {"id": 900, "body": look_marker.approval_body(ISSUE, PR, HEAD, "fix", "41", "Fix it"), **stamp},
+            {"id": 901, "body": forge_markers.end_body(900, "withdrawn"), **stamp}], labels=[])
+        self.assertEqual(answer.record_look(SLUG, ISSUE, PR, HEAD, "41", answer="fix", words="Fix it"), 900)
+        self.assertEqual(len(ended.stored()), 2)
 
     def test_a_retry_finds_the_answers_marker_whatever_its_digest(self):
         ids = ["c" * 64, "d" * 64]
@@ -582,6 +756,23 @@ class LookAnswerTest(QuestionRoutes):
              "line": 'Choosing "Ask for changes" records your approval of version aaaaaaa, '
                      'proposed change #12, on task #7.'})
 
+    def test_an_open_look_card_names_what_its_fix_and_changes_options_record_whatever_their_labels(self):
+        svc = self.open()
+        sid = self.approved(svc)
+        # Misleading labels: the fix option reads "Ask for changes", the changes option "Approve with one fix".
+        question = {**with_pictures(svc, sid, self.secret(sid)),
+                    "look": {**LOOK_Q["look"], "fix": "Ask for changes", "changes": "Approve with one fix"}}
+        status, _, body = self.ask(svc, sid, self.secret(sid), {"questions": [question]})
+        self.assertEqual(status, 200, body)
+        look = self.entry(svc, sid)["look"]
+        self.assertEqual(
+            look["line"],
+            'Choosing "Approve this version" records your approval of version aaaaaaa, proposed change #12, '
+            'on task #7. Choosing "Ask for changes" records your approval of version aaaaaaa with one fix, '
+            'the fix being your words. Choosing "Approve with one fix" records your request for changes to '
+            'version aaaaaaa.')
+        self.assertEqual((look["fix_index"], look["changes_index"]), (2, 1))
+
     def test_an_open_look_card_is_consequential_without_the_mark(self):
         svc = self.open()
         sid = self.approved(svc)
@@ -660,6 +851,52 @@ class LookAnswerTest(QuestionRoutes):
         (answered,) = self.rows("question.answered")
         (comment,) = self.world.stored()
         self.assertEqual(comment["body"], self.marker_for(answered["seq"]))
+
+    def test_a_fix_without_words_is_refused_and_records_nothing(self):
+        svc = self.open()
+        sid = self.approved(svc)
+        self.confirmed(svc, sid, json.loads(self.inbox(svc, sid)[2])["messages"])
+        card = with_pictures(svc, sid, self.secret(sid), dict(
+            LOOK_Q, look={**LOOK_Q["look"], "fix": "Approve with one fix"},
+            needs_words=["Approve with one fix"]))
+        status, _, body = self.ask(svc, sid, self.secret(sid), {"questions": [card]})
+        self.assertEqual(status, 200, body)
+        round_id = json.loads(body)["round"]
+        self.store_comments()
+        self.pull()
+        self.assertEqual(
+            answer.LOOK_FIX_WORDS,
+            "Nothing was sent: approving with one fix needs your words. Say what to fix, then send.")
+        buf = io.StringIO()
+        with contextlib.redirect_stderr(buf):
+            status, _, body = self.reply(svc, self.answer_body(sid, round_id, 0, choice=1))
+        self.assertEqual((status, body), (409, answer.LOOK_FIX_WORDS.encode() + b"\n"))
+        self.assertEqual(gh_argvs(self.world), [])
+        self.assertEqual(self.world.stored(), [])
+        self.assertEqual(self.rows("question.answered"), [])
+        self.assertEqual(self.rows("look.recorded"), [])
+        self.assertEqual(self.entry(svc, sid)["look"]["state"], "open")
+        self.assertIn("round_answer_refused", buf.getvalue())
+
+    def test_words_gh_cannot_carry_are_refused_before_anything_is_recorded(self):
+        svc = self.open()
+        sid = self.approved(svc)
+        self.confirmed(svc, sid, json.loads(self.inbox(svc, sid)[2])["messages"])
+        card = with_pictures(svc, sid, self.secret(sid), dict(
+            LOOK_Q, look={**LOOK_Q["look"], "fix": "Approve with one fix", "changes": "Ask for changes"}))
+        status, _, body = self.ask(svc, sid, self.secret(sid), {"questions": [card]})
+        self.assertEqual(status, 200, body)
+        round_id = json.loads(body)["round"]
+        self.store_comments()
+        self.pull()
+        for choice in (1, 2):
+            with self.subTest(choice=choice), contextlib.redirect_stderr(io.StringIO()):
+                status, _, body = self.reply(svc, self.answer_body(
+                    sid, round_id, 0, choice=choice, text="make the heading\x00bold"))
+                self.assertEqual((status, body), (409, answer.LOOK_WORDS_UNPOSTABLE.encode() + b"\n"))
+                self.assertEqual(gh_argvs(self.world), [])
+                self.assertEqual(self.rows("question.answered"), [])
+                self.assertEqual(self.entry(svc, sid)["look"]["state"], "open")
 
     def test_the_fix_option_with_the_owners_words_is_an_ordinary_answer(self):
         svc = self.open()

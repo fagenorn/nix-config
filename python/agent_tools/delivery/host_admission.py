@@ -20,8 +20,8 @@ differs; `agent_tools.delivery.verify_slot` reads it through `verify_memory`. `s
 number of members a suite run starts at once when neither `--jobs` nor `SUITE_RUNNER_JOBS` is given;
 `agent_tools.delivery.suite_runner` reads it. The `engine` route has no role sets: it counts one slot per live engine
 session, so a supported engine route is valid with one slot or more. `memory_budget_gib`, a positive number, is the
-host memory budget of issue 2638: when stated, `agent_tools.hosts.build_budget` admits heavy starts by the memory they are
-charged instead of by the `build_slots` and `verify_slots` counts; `memory_budget_gib` reads it."""
+pool switch: when stated, `agent_tools.hosts.build_slot` admits heavy starts by the floor rule instead of by the `build_slots` and
+`verify_slots` counts; nothing reads its figure, and `memory_budget_gib` reads it."""
 from __future__ import annotations
 
 import copy
@@ -189,7 +189,7 @@ def validate_declaration(value: object) -> dict:
     """Return `value` when it is a valid declaration; raise `DeclarationError`.
 
     Exact members at every level (D2): the top is `{schema_version, routes}` plus the optional `verify_slots`,
-    `verify_budget_seconds`, `suite_jobs` and `build_slots`, each a plain int >= 1, `memory_budget_gib`, a finite number > 0, `build_slot_wrapped_repositories`, a list of unique lowercase `owner/repo` strings, `verify_repository_slots`, an object whose keys
+    `verify_budget_seconds`, `suite_jobs` and `build_slots`, each a plain int >= 1, `memory_budget_gib`, a finite number > 0 (the pool switch: only its presence matters, nothing reads its figure), `build_slot_wrapped_repositories`, a list of unique lowercase `owner/repo` strings, `verify_repository_slots`, an object whose keys
     are lowercase `owner/repo` and whose values are plain ints >= 1, and `verify_memory`, exactly
     `{floor_record, default_run_gib, repository_run_gib}`: an absolute path, a plain int >= 1, and an object whose keys
     are lowercase `owner/repo` and whose values are plain ints >= 1, and `verify_short_lane`,
@@ -306,7 +306,7 @@ def suite_jobs(declaration: dict) -> int | None:
 
 
 def memory_budget_gib(declaration: dict) -> float | None:
-    """The declared host memory budget in GiB, or `None` when the host states none (both counts then stay as declared).
+    """The pool switch's declared figure in GiB, or `None` when the host states none (both counts then stay as declared); nothing reads the figure.
 
     `declaration` is one `validate_declaration` already accepted."""
     return declaration.get("memory_budget_gib")
