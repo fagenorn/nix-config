@@ -459,7 +459,12 @@ def settle_writes(svc, bound=30):
     wait_drawn(svc, bound)  # a write made before the helper was installed is waited for too
 
 
-WORK_PAGE_PATH = console_service.WORK_PAGE_PATH
+def work_page_path(loaded):
+    """The address `loaded` serves today's page at: `/work` for the current service, `/` for the older one a before-image shoots."""
+    return getattr(loaded, "WORK_PAGE_PATH", "/")
+
+
+WORK_PAGE_PATH = work_page_path(console_service)
 TODAYS_PAGE_READING = """() => {
   const layout = document.querySelector('meta[name="console-layout"]');
   const projects = document.getElementById('projects');

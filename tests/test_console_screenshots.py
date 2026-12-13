@@ -1162,6 +1162,14 @@ class ScreenshotsTest(unittest.TestCase):
                     self.assertIn(CHOSEN_ROW_KEY, shot.style[0])
 
 
+class DeskAddressTest(unittest.TestCase):
+    def test_the_desk_address_is_read_from_the_service_that_is_loaded_so_a_before_image_of_the_older_service_shoots(self):
+        # The before-image workflow puts the base checkout first on the path: its service has no second address and serves the desk at `/`.
+        self.assertEqual(support.work_page_path(SimpleNamespace()), "/")
+        self.assertEqual(support.work_page_path(SimpleNamespace(WORK_PAGE_PATH="/work")), "/work")
+        self.assertEqual(support.WORK_PAGE_PATH, support.work_page_path(service))
+
+
 class ScreenshotFixtureTest(unittest.TestCase):
     def test_the_set_is_eighty_states_at_two_widths(self) -> None:
         self.assertEqual(len(shots.STATES), 89)
