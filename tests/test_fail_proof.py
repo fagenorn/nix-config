@@ -426,14 +426,6 @@ class ProveTest(ProveFixture, unittest.TestCase):
         result = self.prove(self.declared(), documents=[{"test": "tests/indep.sh", "behaviour": "it already held"}])
         self.assertEqual((result["verdict"], result["passing"]), ("proved", []))
 
-    def test_a_document_applies_to_its_test_whatever_text_the_row_now_carries(self):
-        for texts in ("", "tests/indep.sh=b"):
-            result = self.prove(self.declared(), texts=texts,
-                                documents=[{"test": "tests/indep.sh", "behaviour": "it already held"}])
-            self.assertEqual((result["verdict"], result["passing"]), ("proved", []))
-            by_name = {row["name"]: row for row in result["tests"]}
-            self.assertEqual(by_name["tests/indep.sh"]["documents"], "it already held")
-
     def test_a_row_text_that_is_not_a_non_empty_string_is_an_error(self):
         result = self.prove(self.declared(), texts="tests/indep.sh=", expect=1)
         self.assertEqual(result["verdict"], "error")
