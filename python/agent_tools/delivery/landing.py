@@ -246,8 +246,8 @@ cut before it finished (`land_tally.answer_apply_pending`) is placed again as un
 `dirty_worktree`: the session that applies the answer again finishes them; an unreviewed commit it may have
 left holds a plain `looked` as a committed one does. With `--worktree-path`, a
 reply that names `head` as its commit (`unchanged`, `silent`) while the worktree's `HEAD` is another commit is `not-done`.
-With the optional `--base B` of `fixed --holder`, an `unchanged` reply with `B` not `H` while an answer commit no review
-passed is pending (`land_tally.answer_unreviewed`, which an answer fix entered again after a cut one raises) is
+With the optional `--base B` of `fixed --holder`, an `unchanged` reply with `B` not `H` while a commit the answer review
+can settle is pending (`land_tally.answer_owed`: an answer, owner, check or merge fix commit, never a verify fix) is
 `committed`: the commit is `H`, the range `B..H` still owes its review.
 
 `fixed --holder X --worktree-path W --head H` reads the latest `ci-fix` or `answer-fix` result of the run's ledger instead of the
@@ -1419,8 +1419,8 @@ def _holder_fixed(args: argparse.Namespace) -> dict:
     verdict = _fix_verdict(_text(reply.get("status")), start_head, commit, reply.get("tests"), notes, args.head,
                            args.worktree_path, args.integration_branch)
     if (verdict == "unchanged" and args.base and args.base != args.head
-            and _tally(land_tally.answer_unreviewed, args.holder)):
-        verdict = "committed"  # the answer changed nothing, and an earlier answer commit in base..head awaits its review
+            and _tally(land_tally.answer_owed, args.holder)):
+        verdict = "committed"  # the answer changed nothing, and a commit in base..head awaits the answer review
     return {"verdict": verdict, "start_head": start_head, "commit": commit, "notes": notes}
 
 
