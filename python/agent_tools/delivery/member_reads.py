@@ -49,6 +49,18 @@ def _parse(text: str) -> ast.Module | None:
         return None
 
 
+@functools.lru_cache(maxsize=4096)
+def _imports(tree: ast.Module) -> tuple[ast.Import | ast.ImportFrom, ...]:
+    """The import statements of the module, kept per tree: each path a selection asks about reads them again."""
+    return tuple(node for node in ast.walk(tree) if isinstance(node, (ast.Import, ast.ImportFrom)))
+
+
+@functools.lru_cache(maxsize=4096)
+def _method_calls(tree: ast.Module) -> tuple[ast.Call, ...]:
+    """The calls of the module made on an attribute (`x.glob(...)`), kept per tree like its imports."""
+    return tuple(node for node in ast.walk(tree) if isinstance(node, ast.Call) and isinstance(node.func, ast.Attribute))
+
+
 def _holds_directory(value: ast.AST, directory: str) -> bool:
     return any(isinstance(node, ast.Constant) and isinstance(node.value, str)
                and node.value.rstrip("/") == directory for node in ast.walk(value))
@@ -77,7 +89,7 @@ def _references(tree: ast.Module, directory: str, read: Callable[[str], str]
     """The names a module can use for the directory: bound in it or imported from a helper, and `(module alias, name)` pairs."""
     names = set(_bound_names(tree, directory))
     qualified: set[tuple[str, str]] = set()
-    for node in ast.walk(tree):
+    for node in _imports(tree):
         if isinstance(node, ast.ImportFrom) and node.level == 0 and node.module:
             for alias in node.names:
                 helper = _helper_path(f"{node.module}.{alias.name}") if node.module == HELPER_ROOT else None
@@ -107,9 +119,7 @@ def _is_directory(node: ast.AST, names: set[str], qualified: set[tuple[str, str]
 
 def _listed_patterns(tree: ast.Module, names: set[str], qualified: set[tuple[str, str]]) -> Iterable[str]:
     """The patterns the module lists the directory with; `*` for a listing that names none."""
-    for node in ast.walk(tree):
-        if not isinstance(node, ast.Call) or not isinstance(node.func, ast.Attribute):
-            continue
+    for node in _method_calls(tree):
         method, owner = node.func.attr, node.func.value
         if method in ("glob", "rglob") and _is_directory(owner, names, qualified):
             if node.args and isinstance(node.args[0], ast.Constant) and isinstance(node.args[0].value, str):

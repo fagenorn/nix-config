@@ -792,6 +792,11 @@ class ListingReadersCostTest(unittest.TestCase):
         with mock.patch.object(member_reads.ast, "parse", counting):
             self.assertEqual(listing_readers(changed, members, reader(texts)), members)
         self.assertEqual((parsed.count(helper), parsed.count(member)), (1, 1))
+        walked = []
+        real_walk = member_reads.ast.walk
+        with mock.patch.object(member_reads.ast, "walk", lambda node: walked.append(node) or real_walk(node)):
+            self.assertEqual(listing_readers([*changed, "python/pkg/procedures/q.json"], members, reader(texts)), members)
+        self.assertEqual(walked, [])  # a later selection over the same texts walks no tree again
 
 
 class ListingReadersExactPathTest(unittest.TestCase):
