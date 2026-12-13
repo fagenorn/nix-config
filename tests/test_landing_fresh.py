@@ -57,9 +57,14 @@ class FreshTest(LedgerMaker, unittest.TestCase):
         land.forge.respond_json("gh", self.VIEW, {"mergeStateStatus": "BEHIND"})
         self.assertEqual(self.fresh(land, worktree, holder)[1]["rule"], "required_status_checks.strict")
 
-    def test_main_moving_a_file_the_change_touches_without_a_conflict_is_disjoint_and_forced_under_behind(self):
+    def test_main_and_the_change_editing_one_file_apart_are_disjoint_and_forced_under_behind(self):
         land, worktree, holder = self.world()
-        publish(land, "checks/check_greet.py", "import unittest\n")
+        lines = [f"line {number}\n" for number in range(1, 11)]
+        publish(land, "shared.txt", "".join(lines))
+        land.world.git(worktree, "fetch", "--quiet", "origin")
+        land.world.git(worktree, "merge", "--quiet", "origin/main")
+        commit_text(land, worktree, "shared.txt", "".join(["first, edited by the change\n", *lines[1:]]))
+        publish(land, "shared.txt", "".join([*lines[:-1], "last, edited by main\n"]))  # the same file, ten lines away
         for state, want in (("CLEAN", "disjoint"), ("BEHIND", "forced")):
             with self.subTest(state):
                 land.forge.respond_json("gh", self.VIEW, {"mergeStateStatus": state})
