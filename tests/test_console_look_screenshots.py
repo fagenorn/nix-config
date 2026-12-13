@@ -15,6 +15,7 @@ from pathlib import Path
 from unittest import mock
 
 from . import console_screenshots as shots
+from .accounts_sandbox import setUpModule, tearDownModule  # noqa: F401 -- module fixtures (#1027)
 from .console_browser import chromium_or_skip
 
 TIER = "integration"  # a real Chromium shoots a fixture console in a child process
