@@ -161,6 +161,7 @@ body.layout-home .top-in > :not(.brand):not(.home-bar) { display: none; }
 .home-next-list { list-style: none; margin-top: 4px; }
 .home-next-title { display: block; width: 100%; min-height: 44px; padding: 10px 0; border: 0; border-top: 1px solid var(--hair); background: none; text-align: left; font: inherit; color: var(--sub1); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; cursor: pointer; }
 .home-next-title:hover { color: var(--text); }
+.home-next-title.btn-quiet.btn-bare:hover:not(:disabled):not([aria-disabled="true"]) { border-top-color: var(--hair); }
 .home-view-all { margin-top: 8px; }
 .home-queue-line { display: none; }
 
@@ -793,7 +794,7 @@ body::before { content: ""; display: none; position: fixed; inset: 0; z-index: -
 </style>
 </head>
 <body>
-<header class="top"><div class="top-in"><span class="brand">Console</span><span class="top-who" id="top-who" hidden></span><a class="nav" id="spend-link" href="/spend" hidden>Spend</a><span class="spend-note" id="spend-note" hidden></span><button type="button" class="cap btn-quiet btn-bare" id="capacity" aria-haspopup="dialog" aria-controls="accounts" aria-expanded="false" aria-keyshortcuts="a" title="Accounts (a)" hidden></button><button type="button" class="share-open btn-quiet" id="sharing-open" aria-haspopup="dialog" aria-controls="sharing" aria-expanded="false" hidden>Sharing</button><button type="button" class="alerts-open btn-quiet" id="host-alerts-open" aria-haspopup="dialog" aria-controls="host-alerts" aria-expanded="false" hidden>Alerts</button><span class="conn" id="conn" role="status">Connecting…</span><div class="home-bar" id="home-bar" hidden><button type="button" class="btn-quiet" id="home-ask" aria-controls="chat" aria-expanded="false">Ask</button><button type="button" class="btn-quiet" id="home-goal" aria-controls="goal" aria-expanded="false">New goal</button><div class="home-menu"><button type="button" class="btn-quiet" id="home-menu-open" aria-haspopup="true" aria-controls="home-menu-list" aria-expanded="false">Menu</button><ul class="home-menu-list" id="home-menu-list" hidden></ul></div></div></div><section class="acct-panel" id="accounts" role="dialog" aria-label="Accounts" tabindex="-1" hidden><div class="acct-body" id="accounts-body"></div><div class="account-add" id="account-add" role="group" aria-label="Add account"></div></section><section class="acct-panel share-panel" id="sharing" role="dialog" aria-label="Sharing" tabindex="-1" hidden><div class="share-body" id="sharing-body"></div></section><section class="acct-panel alerts-panel" id="host-alerts" role="dialog" aria-label="Host alerts" tabindex="-1" hidden><div class="alerts-body" id="host-alerts-body"></div></section></header>
+<header class="top"><div class="top-in"><span class="brand">Console</span><span class="top-who" id="top-who" hidden></span><a class="nav" id="spend-link" href="/spend" hidden>Spend</a><span class="spend-note" id="spend-note" hidden></span><button type="button" class="cap btn-quiet btn-bare" id="capacity" aria-haspopup="dialog" aria-controls="accounts" aria-expanded="false" aria-keyshortcuts="a" title="Accounts (a)" hidden></button><button type="button" class="share-open btn-quiet" id="sharing-open" aria-haspopup="dialog" aria-controls="sharing" aria-expanded="false" hidden>Sharing</button><button type="button" class="alerts-open btn-quiet" id="host-alerts-open" aria-haspopup="dialog" aria-controls="host-alerts" aria-expanded="false" hidden>Alerts</button><span class="conn" id="conn" role="status">Connecting…</span><div class="home-bar" id="home-bar" hidden><div class="home-menu"><ul class="home-menu-list" id="home-menu-list" hidden></ul></div></div></div><section class="acct-panel" id="accounts" role="dialog" aria-label="Accounts" tabindex="-1" hidden><div class="acct-body" id="accounts-body"></div><div class="account-add" id="account-add" role="group" aria-label="Add account"></div></section><section class="acct-panel share-panel" id="sharing" role="dialog" aria-label="Sharing" tabindex="-1" hidden><div class="share-body" id="sharing-body"></div></section><section class="acct-panel alerts-panel" id="host-alerts" role="dialog" aria-label="Host alerts" tabindex="-1" hidden><div class="alerts-body" id="host-alerts-body"></div></section></header>
 <div class="chat-dock"><button type="button" class="chat-ask btn-primary" id="chat-ask" aria-controls="chat" aria-expanded="false">Ask</button><section class="chat" id="chat" aria-label="Chat"></section></div>
 <div class="desk-grid">
 <main>
@@ -4866,10 +4867,14 @@ function heldLine(item) {
   }
   return line;
 }
+// The one drawing of a fold's opener: the desk's "Where to answer" and Home's "Details" both take it.
+function detailSummary(words) {
+  return el("summary", "detail-open btn-quiet", words);
+}
 function detailFold(item) {
   const fold = el("details", "item-detail");
   fold.dataset.key = "detail:" + itemId(item);
-  fold.appendChild(el("summary", "detail-open btn-quiet", "Where to answer"));
+  fold.appendChild(detailSummary("Where to answer"));
   fold.appendChild(answerLink(item));
   return fold;
 }
@@ -8093,7 +8098,7 @@ function homeMenuItem(label, choose) {
     link.href = choose;
     item.appendChild(link);
   } else {
-    const button = el("button", "btn-quiet btn-bare", label);
+    const button = el("button", "draft-pick btn-quiet btn-bare", label);
     button.type = "button";
     button.addEventListener("click", () => {
       closeHomeMenu();
@@ -8126,6 +8131,19 @@ if (homeLayout) {
   home.appendChild(place);
   home.hidden = false;
   document.getElementById("goal").hidden = true;
+  // The header's three controls take the listed roles of the desk's control system, so their kind, size and focus ring are the shared ones; Home draws them only here.
+  const ask = el("button", "ask-open btn-quiet", "Ask");
+  const goal = el("button", "give-goal btn-quiet", "New goal");
+  const menuOpen = el("button", "more-open btn-quiet", "Menu");
+  for (const [button, id, controls] of [[ask, "home-ask", "chat"], [goal, "home-goal", "goal"], [menuOpen, "home-menu-open", "home-menu-list"]]) {
+    button.type = "button";
+    button.id = id;
+    button.setAttribute("aria-controls", controls);
+    button.setAttribute("aria-expanded", "false");
+  }
+  menuOpen.setAttribute("aria-haspopup", "true");
+  homeMenu.parentNode.insertBefore(menuOpen, homeMenu);
+  document.getElementById("home-bar").prepend(ask, goal);
   document.getElementById("home-bar").hidden = false;
   homeMenu.append(
     homeMenuItem("Spend", "/spend"),
@@ -8200,7 +8218,7 @@ function dressHomeCard(card, item) {
     fold.dataset.key = "home-details:" + id;
     fold.open = homeDetailsOpen.has(id);
     fold.addEventListener("toggle", () => { if (fold.open) homeDetailsOpen.add(id); else homeDetailsOpen.delete(id); });
-    fold.appendChild(el("summary", "btn-quiet", "Details"));
+    fold.appendChild(detailSummary("Details"));
     fold.append(...rest);
     const first = Array.from(card.children).find((node) => node.matches(".abox, .act, .held-members"));
     card.insertBefore(fold, first === undefined ? null : first);
@@ -8211,7 +8229,7 @@ function dressHomeCard(card, item) {
       || (state !== undefined && item.questions.some((q, qi) => needsWords(q, state.picks[qi])));
     if (wanted) continue;
     area.hidden = true;
-    const more = actionButton("home-else btn-quiet", "Something else", () => {
+    const more = actionButton("follow-open btn-quiet home-else", "Something else", () => {
       homeWords.add(id);
       area.hidden = false;
       more.remove();
@@ -8247,7 +8265,7 @@ function renderHome(view) {
   next.hidden = queue.length === 0;
   if (queue.length > 0) {
     // On a phone the queue is one line, "N more decisions", that opens the titles in place; a wider page draws the titles at once and no line.
-    const line = actionButton("home-queue-line btn-quiet", queue.length === 1 ? "1 more decision" : queue.length + " more decisions", () => {
+    const line = actionButton("more-open btn-quiet home-queue-line", queue.length === 1 ? "1 more decision" : queue.length + " more decisions", () => {
       homeQueueOpen = !homeQueueOpen;
       renderHome(lastView);
       document.querySelector("#home-next .home-queue-line").focus();
@@ -8262,14 +8280,14 @@ function renderHome(view) {
     const list = el("ul", "home-next-list");
     for (const item of homeViewAll ? queue : queue.slice(0, 3)) {
       const row = el("li");
-      row.appendChild(actionButton("home-next-title", plainText(item.headline || item.title), () => {
+      row.appendChild(actionButton("draft-pick btn-quiet btn-bare home-next-title", plainText(item.headline || item.title), () => {
         homeSelected = item.key;
         renderHome(lastView);
       }));
       list.appendChild(row);
     }
     body.appendChild(list);
-    body.appendChild(actionButton("home-view-all btn-quiet", homeViewAll ? "Show fewer" : "View all", () => {
+    body.appendChild(actionButton("more-open btn-quiet home-view-all", homeViewAll ? "Show fewer" : "View all", () => {
       homeViewAll = !homeViewAll;
       renderHome(lastView);
     }));
