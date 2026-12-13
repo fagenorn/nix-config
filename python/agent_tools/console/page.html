@@ -8165,10 +8165,23 @@ function homeDecisions(view, order) {
   // A sign-in the page makes has no age: it goes in after every item that has one.
   return [...items, ...pageSignins(view, view.inbox.open.filter(isSignin))];
 }
+// Home's text stays plain (issue 2801): a commit the console names in a sentence ("Approve release v1.2.0 at 3f9c2ab") is left out of it; the card keeps no other copy on its face.
+const HOME_COMMIT = /\s+(?:at|in|from|of)\s+[0-9a-f]{7,40}\b/g;
+function plainText(text) {
+  return text.replace(HOME_COMMIT, "");
+}
+function plainCardText(card) {
+  const walker = document.createTreeWalker(card, NodeFilter.SHOW_TEXT);
+  for (let node = walker.nextNode(); node !== null; node = walker.nextNode()) {
+    const plain = plainText(node.textContent);
+    if (plain !== node.textContent) node.textContent = plain;
+  }
+}
 // Everything of the card but its question, its pictures, its answer and its action sits behind one Details; the writing space opens from Something else or from a choice that needs words.
 function dressHomeCard(card, item) {
   card.classList.add("home-focal");
   card.dataset.key = item.key;
+  plainCardText(card);
   const id = itemId(item);
   const rest = Array.from(card.children).filter((node) => !node.matches(HOME_KEPT) && node.querySelector("button, input, textarea, a, summary") === null);
   if (rest.length > 0) {
@@ -8237,7 +8250,7 @@ function renderHome(view) {
     const list = el("ul", "home-next-list");
     for (const item of homeViewAll ? queue : queue.slice(0, 3)) {
       const row = el("li");
-      row.appendChild(actionButton("home-next-title", item.headline || item.title, () => {
+      row.appendChild(actionButton("home-next-title", plainText(item.headline || item.title), () => {
         homeSelected = item.key;
         renderHome(lastView);
       }));

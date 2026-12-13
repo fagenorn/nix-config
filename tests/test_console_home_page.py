@@ -4,6 +4,7 @@
 Run: just test-files tests/test_console_home_page.py
 """
 import json
+import re
 import unittest
 
 from agent_tools.console.view import encode_view
@@ -128,7 +129,7 @@ class HomeCaughtUpTest(HomeCase):
 
 def headline_of(view: dict, key: str) -> str:
     (found,) = [item.get("headline") or item["title"] for item in view["inbox"]["open"] if item["key"] == key]  # a brief has a title only
-    return found
+    return re.sub(r"\s+at\s+[0-9a-f]{7,40}\b", "", found)  # Home leaves the commit a sentence names out
 
 
 class HomeDecisionsTest(HomeCase):
@@ -303,6 +304,75 @@ class HomePhoneTest(HomeCase):
                 page.click("#home-goal")
                 goal = page.evaluate(PHONE)
                 self.assertEqual((goal["positioned"], goal["wide"], goal["body"]), ([], False, False))
+
+
+# The words drawn inside the first viewport (a figure and a picture left out), the drawn elements of what Home does not draw, and
+# every drawn control that is fixed or absolute.
+FIRST_SCREEN = """() => {
+  const shown = (node) => node.checkVisibility({checkOpacity: true, checkVisibilityCSS: true});
+  const words = [];
+  const walker = document.createTreeWalker(document.body, NodeFilter.SHOW_TEXT);
+  for (let node = walker.nextNode(); node !== null; node = walker.nextNode()) {
+    const parent = node.parentElement;
+    if (node.textContent.trim() === "" || parent.closest("script, style, template, img, figure") !== null || !shown(parent)) continue;
+    const range = document.createRange();
+    range.selectNodeContents(node);
+    const rects = Array.from(range.getClientRects()).filter((r) => r.width > 0 && r.height > 0);
+    if (rects.some((r) => r.top < window.innerHeight && r.bottom > 0)) words.push(...node.textContent.trim().split(/\\s+/));
+  }
+  const removed = [".timeline", ".digest", "#digest", ".notice", ".notice-post", ".new-replies", "#statement", "#promoted", "#projects",
+                   "#reading", "#unmanaged", "#pool", "#chat-ask", ".chat-ask"].filter((selector) =>
+    Array.from(document.querySelectorAll(selector)).some(shown));
+  const control = "button, a, input, select, textarea, summary, [role=button]";
+  const floating = Array.from(document.body.querySelectorAll("*")).filter((node) => shown(node)
+    && ["fixed", "absolute"].includes(getComputedStyle(node).position)
+    && (node.matches(control) || node.querySelector(control) !== null)).map((node) => node.id || node.className || node.tagName);
+  return {words, removed, floating};
+}"""
+# What names the work's insides: an issue or pull request number, a hash, a run id or a session id.
+INTERNAL = (re.compile(r"#\d+"), re.compile(r"\b(?:PR|pull request|issue)\s*#?\d+", re.I), re.compile(r"\b[0-9a-f]{7,40}\b"),
+            re.compile(r"\b\d+-\d{8}T\d{6}Z-[0-9a-f]{4}\b"), re.compile(r"\bs(?:ession)?[-_ ]?[0-9a-f]{6,}\b", re.I))
+
+
+PICK = """(title) => {
+  for (const button of document.querySelectorAll("#home-next .home-next-title")) {
+    if (button.textContent.trim() === title) { button.click(); return true; }
+  }
+  return false;
+}"""
+
+
+class HomeReviewedWorkloadTest(HomeCase):
+    def plain(self, page, view: dict, count: bool) -> list:
+        """The first screen of each card of `view` in the focal place in turn: no identifier, no element Home does not draw."""
+        # A title Home draws is the console's sentence without the commit it names.
+        titles = {item["key"]: re.sub(r"\s+at\s+[0-9a-f]{7,40}\b", "", item.get("headline") or item["title"])
+                  for item in view["inbox"]["open"]}
+        counts = []
+        for key in view["home"]["decisions"]["order"]:
+            with self.subTest(focal=key):
+                if page.evaluate(FOCAL) != [key] and not page.evaluate(PICK, titles[key]):
+                    page.click("#home-next .home-view-all")
+                    self.assertTrue(page.evaluate(PICK, titles[key]), titles[key])
+                self.assertEqual(page.evaluate(FOCAL), [key])
+                drawn = page.evaluate(FIRST_SCREEN)
+                text = " ".join(drawn["words"])
+                found = [(pattern.pattern, match.group(0)) for pattern in INTERNAL for match in pattern.finditer(text)]
+                self.assertEqual(found, [], text)
+                self.assertEqual((drawn["removed"], drawn["floating"]), ([], []))
+                counts.append(len(drawn["words"]))
+                if count:
+                    print(f"home-reviewed first screen at 1440x900, {key} featured: {len(drawn['words'])} words drawn, pictures excluded")
+                    self.assertLess(len(drawn["words"]), 120, text)
+        return counts
+
+    def test_the_reviewed_workload_draws_no_identifier_or_removed_element_and_under_120_words_on_the_first_screen(self):
+        # Each of the four decisions in the focal place in turn: whichever the owner is reading, its first screen is plain and short.
+        reviewed = FIXTURES["home-reviewed"]()
+        self.assertEqual(len(self.plain(self.opened_view(reviewed, 1440, 900), reviewed, True)), 4)
+        # And a card of every kind the console has, whose headline or parts may name a commit.
+        every = FIXTURES["home-every-kind"]()
+        self.plain(self.opened_view(every, 1440, 900), every, False)
 
 
 if __name__ == "__main__":
