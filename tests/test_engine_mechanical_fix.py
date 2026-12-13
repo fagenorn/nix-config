@@ -200,6 +200,11 @@ RED_FIX = [("probe", "clean"), RED, red_read("fix"), ("unrelated", "related"), (
 CI_FIXED = {"verdict": "committed", "start_head": H1, "commit": H3, "notes": "n"}
 
 
+H4 = "4" * 40  # the commit of a merge fix made on the merge a sync review found findings in
+MERGE_FIX = land_fix_reply(H2, H4)
+MERGE_FIXING = [*published(), *CONFLICTED, *RESOLVED, *FIXING, ("merge-fix", "done", MERGE_FIX)]
+
+
 class LandWalk(Switched, LandReplay):
     steps = STEPS
 
@@ -221,6 +226,12 @@ class LandWalk(Switched, LandReplay):
         return self.command("land-attempt", "ci-fixed", holder,
                             **{"prepare.worktree_path": str(worktree), "expect.head": head})
 
+    def merge_fixed(self, reply: dict = MERGE_FIX) -> dict:
+        """What the shipped `merge-fixed` step's `landing fixed --holder` answers over a `merge-fix` reply."""
+        values = {f"merge-fix.{name}": value for name, value in reply.items()}
+        return self.command("land-attempt", "merge-fixed", self.ledger([*MERGE_FIXING[:-1], ("merge-fix", "done", reply)]),
+                            **{**values, "merge-of.head": H2})
+
 
 class LandingRouteTest(LandWalk):
     def test_with_the_switch_on_a_red_required_check_fix_goes_to_the_lint_and_expect_with_no_ci_review(self):
@@ -241,6 +252,27 @@ class LandingRouteTest(LandWalk):
         self.assertFalse(land_tally.unreviewed(passed))
         self.assertEqual(land_tally.synced_head(passed), H3)
 
+    def test_with_the_switch_on_a_committed_merge_fix_goes_to_the_lint_and_expect_with_no_rereview(self):
+        answer = self.merge_fixed()
+        steps = [*MERGE_FIXING, ("merge-fixed", answer["verdict"], answer), ("merge-mechanical", "held", HELD),
+                 *republished(H4)]
+
+        result = self.attempt(*steps)
+
+        self.assertEqual(answer, {"verdict": "mechanical"})
+        self.assertEqual(self.merge_fixed(land_fix_reply(H2, H2))["verdict"], "unchanged")  # no commit: re-reviewed as ever
+        self.assert_in_order(edges_of(result), ("merge-fixed", "mechanical"), ("merge-mechanical", "held"),
+                             ("expect", "clean"), ("push", "ok"))
+        self.assertNotIn("merge-rereview", {step for step, _ in edges_of(result)})
+        self.assertEqual(self.sessions(*steps), [("resolve", 1), ("merge-review", 1), ("merge-fix", 1)])
+        fixed = [*RESOLVED, *FIXING, ("merge-fix", "done", MERGE_FIX), ("merge-fixed", "mechanical", answer)]
+        self.assertTrue(land_tally.unreviewed(self.ledger(fixed)))
+        self.assertEqual(land_tally.unpassed_merges(self.ledger(fixed)), [H3])
+        passed = self.ledger([*fixed, ("merge-mechanical", "held", HELD), ("expect", "clean", {"head": H4})])
+        self.assertFalse(land_tally.unreviewed(passed))
+        self.assertEqual(land_tally.unpassed_merges(passed), [])
+        self.assertEqual(land_tally.synced_head(passed), H4)
+
 
 class LandingRouteOffTest(LandWalk):
     trials = OFF
@@ -256,41 +288,7 @@ class LandingRouteOffTest(LandWalk):
         self.assertEqual(self.sessions(*steps), [("ci-fix", 1), ("ci-review", 1)])
 
 
-H4 = "4" * 40  # the commit of a merge fix made on the merge a sync review found findings in
-MERGE_FIX = land_fix_reply(H2, H4)
-MERGE_FIXING = [*published(), *CONFLICTED, *RESOLVED, *FIXING, ("merge-fix", "done", MERGE_FIX)]
-
-
-class MergeWalk(LandWalk):
-    def merge_fixed(self) -> dict:
-        """What the shipped `merge-fixed` step's `landing fixed` answers over a committed `merge-fix` reply."""
-        values = {f"merge-fix.{name}": value for name, value in MERGE_FIX.items()}
-        return self.command("land-attempt", "merge-fixed", self.ledger(MERGE_FIXING), **{**values, "merge-of.head": H2})
-
-
-class MergeRouteTest(MergeWalk):
-    def test_with_the_switch_on_a_merge_fix_goes_to_the_lint_and_expect_with_no_re_review(self):
-        answer = self.merge_fixed()
-        steps = [*MERGE_FIXING, ("merge-fixed", answer["verdict"], answer), ("merge-mechanical", "held", HELD),
-                 *republished(H4)]
-
-        result = self.attempt(*steps)
-
-        self.assertEqual(answer, {"verdict": "mechanical"})
-        self.assert_in_order(edges_of(result), ("merge-fixed", "mechanical"), ("merge-mechanical", "held"),
-                             ("expect", "clean"), ("push", "ok"))
-        self.assertNotIn("merge-rereview", {step for step, _ in edges_of(result)})
-        self.assertEqual(self.sessions(*steps), [("resolve", 1), ("merge-review", 1), ("merge-fix", 1)])
-        fixed = [*RESOLVED, *FIXING, ("merge-fix", "done", MERGE_FIX), ("merge-fixed", "mechanical", answer)]
-        self.assertTrue(land_tally.unreviewed(self.ledger(fixed)))
-        self.assertEqual(land_tally.unpassed_merges(self.ledger(fixed)), [H3])
-        passed = self.ledger([*fixed, ("merge-mechanical", "held", HELD), ("expect", "clean", {"head": H4})])
-        self.assertFalse(land_tally.unreviewed(passed))
-        self.assertEqual(land_tally.unpassed_merges(passed), [])
-        self.assertEqual(land_tally.synced_head(passed), H4)
-
-
-class MergeRouteOffTest(MergeWalk):
+class MergeRouteOffTest(LandWalk):
     trials = OFF
 
     def test_with_the_switch_off_the_same_merge_fix_is_committed_and_re_reviewed(self):
