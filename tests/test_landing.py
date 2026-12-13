@@ -635,145 +635,6 @@ class ChecksTest(unittest.TestCase):
         self.assertEqual(len(reads), 2)
 
 
-class RequiredTest(unittest.TestCase):
-    """`required`: the green read by the forge-required checks and their apps (`pr_green_state`)."""
-
-    PULL = f"repos/{SLUG}/pulls/12"
-
-    def world(self, runs: list[dict], *, required: list[tuple[str, int | None]] = (), remote: str = SHA,
-              state: str = "open") -> LandingWorld:
-        """A forge whose pull request (number 12) is `state`, headed at `remote`, into `main`, with the check
-        runs `runs` at SHA; the rulesets of `main` require `required` (context, integration_id) and its classic
-        protection answers an empty required list."""
-        land = LandingWorld(self, fixtures=FIXTURES)
-        respond = land.forge.respond_json
-        respond("gh", ["api", self.PULL], {"state": state, "head": {"sha": remote}, "base": {"ref": "main"}})
-        respond("gh", ["api", f"repos/{SLUG}/branches/main/protection/required_status_checks"],
-                {"checks": [], "contexts": []})
-        entries = [{"context": context, **({"integration_id": app} if app is not None else {})}
-                   for context, app in required]
-        respond("gh", ["api", "--paginate", "--slurp", f"repos/{SLUG}/rules/branches/main?per_page=100"],
-                [[{"type": "required_status_checks", "parameters": {"required_status_checks": entries}}]])
-        respond("gh", ["api", "--paginate", "--slurp", f"repos/{SLUG}/commits/{SHA}/check-runs?per_page=100"],
-                [{"total_count": len(runs), "check_runs": runs}])
-        respond("gh", ["api", "--paginate", "--slurp", f"repos/{SLUG}/commits/{SHA}/statuses?per_page=100"],
-                [[]])
-        return land
-
-    def run_of(self, name: str, conclusion: str = "success", app: int = 15368) -> dict:
-        return {"name": name, "status": "completed", "conclusion": conclusion,
-                "completed_at": "2026-11-06T10:00:00Z", "app": {"id": app}}
-
-    def required(self, land: LandingWorld, head: str = SHA, bound: int = 0) -> tuple[int, dict]:
-        """`required` with a poll bound of `bound` seconds and no real sleep."""
-        with mock.patch.object(landing, "CHECK_BOUND_SECONDS", bound), \
-                mock.patch.object(landing, "sleep", side_effect=AssertionError("slept")):
-            return land.call("required", "--repo", SLUG, "--pr", "12", "--head", head)
-
-    def test_required_polls_a_pending_read_until_it_turns_green(self):
-        """A required check that has not reported yet is waited for on the poll the contract's checks use, so
-        a few quick reads never spend the look's pending waits before the forge has posted its first result."""
-        land = self.world([self.run_of("Fixture Checks")], required=[("Fixture Checks", None), ("Nix Eval", None)])
-        reported = [self.run_of("Fixture Checks"), self.run_of("Nix Eval")]
-        slept, now = [], [0.0]
-
-        def sleep(seconds: float) -> None:
-            slept.append(seconds)
-            now[0] += seconds
-            land.forge.respond_json("gh", ["api", "--paginate", "--slurp",
-                                           f"repos/{SLUG}/commits/{SHA}/check-runs?per_page=100"],
-                                    [{"total_count": 2, "check_runs": reported}])
-
-        with mock.patch.object(landing, "sleep", sleep), mock.patch.object(landing, "monotonic", lambda: now[0]):
-            answer = land.call("required", "--repo", SLUG, "--pr", "12", "--head", SHA)
-        self.assertEqual(answer, (0, {"verdict": "green"}))
-        self.assertEqual(slept, [landing.CHECK_POLL_SECONDS])
-
-    def test_required_answers_pending_when_the_poll_bound_is_spent(self):
-        land = self.world([self.run_of("Fixture Checks")], required=[("Fixture Checks", None), ("Nix Eval", None)])
-        clock = FakeClock()
-        reads = tick_on_forge_reads(self, land.forge, clock, READ_SECONDS)
-        with mock.patch.object(landing, "sleep", clock.sleep), mock.patch.object(landing, "monotonic", clock.monotonic):
-            status, answer = land.call("required", "--repo", SLUG, "--pr", "12", "--head", SHA)
-        self.assertEqual((status, answer["verdict"], answer["pending"]), (0, "pending", ["Nix Eval"]))
-        self.assertGreaterEqual(clock.now - clock.start, landing.CHECK_BOUND_SECONDS)
-        check_runs = [argv for argv in reads if any("check-runs" in part for part in argv)]
-        self.assertTrue(check_runs)
-        self.assertLessEqual(len(check_runs), landing.CHECK_BOUND_SECONDS // landing.CHECK_POLL_SECONDS + 1)
-
-    def test_required_answers_closed_for_a_pull_request_that_is_no_longer_open(self):
-        for state in ("closed", "merged"):
-            with self.subTest(state):
-                land = self.world([self.run_of("Nix Eval")], required=[("Nix Eval", None)], state=state)
-                self.assertEqual(self.required(land), (0, {"verdict": "closed", "state": state}))
-                self.assertEqual([argv for argv in land.forge.argvs("gh")
-                                  if any("check-runs" in part for part in argv)], [])
-
-    def test_required_answers_closed_before_moved_for_a_closed_pull_request_at_another_head(self):
-        land = self.world([], required=[("Nix Eval", None)], remote=OTHER, state="closed")
-        self.assertEqual(self.required(land), (0, {"verdict": "closed", "state": "closed"}))
-
-    def test_required_reports_a_pull_request_with_no_state_as_an_error(self):
-        land = self.world([], required=[("Nix Eval", None)])
-        land.forge.respond_json("gh", ["api", self.PULL], {"head": {"sha": SHA}, "base": {"ref": "main"}})
-        status, answer = self.required(land)
-        self.assertEqual((status, answer["verdict"], answer["error"]), (1, "error", "payload_invalid"), answer)
-
-    def test_required_is_pending_while_a_forge_required_check_has_not_reported(self):
-        """The detail names the check that has not reported, so `pending` lists it."""
-        land = self.world([self.run_of("Fixture Checks")], required=[("Fixture Checks", None), ("Nix Eval", None)])
-        self.assertEqual(self.required(land), (0, {"verdict": "pending", "pending": ["Nix Eval"]}))
-
-    def test_required_is_pending_when_only_another_apps_run_passed(self):
-        land = self.world([self.run_of("Nix Eval", app=999)], required=[("Nix Eval", 15368)])
-        self.assertEqual(self.required(land), (0, {"verdict": "pending", "pending": ["Nix Eval"]}))
-
-    def test_required_is_red_and_names_the_failed_check(self):
-        land = self.world([self.run_of("Fixture Checks"), self.run_of("Nix Eval", "failure")],
-                          required=[("Fixture Checks", None), ("Nix Eval", None)])
-        self.assertEqual(self.required(land), (0, {"verdict": "red", "failing": ["Nix Eval"]}))
-
-    def test_required_answers_moved_for_another_head(self):
-        land = self.world([], required=[("Nix Eval", None)], remote=OTHER)
-        self.assertEqual(self.required(land), (0, {"verdict": "moved", "remote": OTHER}))
-        self.assertEqual([argv for argv in land.forge.argvs("gh") if any("check-runs" in part for part in argv)], [])
-
-    def test_required_answers_moved_when_the_pull_request_moves_between_its_two_reads(self):
-        """`required` reads the head, then `pr_green_state` reads the pull request again: a head that moved
-        in between is `moved`, never a verdict on the checks of a head `--head` does not name."""
-        land = self.world([], required=[("Fixture Checks", None), ("Nix Eval", None)])
-        land.forge.respond_json("gh", ["api", "--paginate", "--slurp",
-                                       f"repos/{SLUG}/commits/{OTHER}/check-runs?per_page=100"],
-                                [{"total_count": 2, "check_runs": [self.run_of("Fixture Checks"),
-                                                                   self.run_of("Nix Eval")]}])
-        land.forge.respond_json("gh", ["api", "--paginate", "--slurp",
-                                       f"repos/{SLUG}/commits/{OTHER}/statuses?per_page=100"], [[]])
-        real, reads = forge_api.api_get, []
-
-        def moving(path: str, *rest, **keywords):
-            if path != self.PULL:
-                return real(path, *rest, **keywords)
-            reads.append(path)
-            return {"state": "open", "head": {"sha": SHA if len(reads) == 1 else OTHER}, "base": {"ref": "main"}}
-
-        with mock.patch.object(forge_api, "api_get", moving):
-            answer = self.required(land)
-        self.assertEqual(answer, (0, {"verdict": "moved", "remote": OTHER}))
-        self.assertEqual(len(reads), 2)
-
-    def test_required_is_green_when_every_required_check_passed(self):
-        land = self.world([self.run_of("Fixture Checks"), self.run_of("Nix Eval")],
-                          required=[("Fixture Checks", None), ("Nix Eval", 15368)])
-        self.assertEqual(self.required(land), (0, {"verdict": "green"}))
-
-    def test_required_reports_a_forge_failure_as_an_error(self):
-        land = self.world([])
-        land.forge.not_found("gh", ["api", "--paginate", "--slurp",
-                                    f"repos/{SLUG}/rules/branches/main?per_page=100"])
-        status, answer = self.required(land)
-        self.assertEqual((status, answer["verdict"]), (1, "error"), answer)
-
-
 class PrepareTest(SharedLandingWorld, unittest.TestCase):
     ISSUE_READ = ["api", f"repos/{SLUG}/issues/{ISSUE}"]
     ISSUE = {"number": ISSUE, "title": "Add a greeting", "state": "open", "labels": [], "body": BODY}
@@ -1219,18 +1080,23 @@ class TallyCommandTest(SharedLandingWorld, LedgerMaker, unittest.TestCase):
         self.call(parent, child, visit)
         return child
 
-    def test_pending_in_a_look_run_counts_clean_stalls_without_reset(self):
+    def test_landing_has_no_required_subcommand_and_pending_reads_every_run_alike(self):
         land = self.shared
-        reads = [("gate", "pending"), ("stalled", "clean"), ("gate", "pending"), ("stalled", "clean"),
-                 ("gate", "red"), ("red", "fix"), ("gate", "pending"), ("stalled", "clean")]
-        for procedure, want in (("look", "spent"), ("land-attempt", "wait")):
+        out = StringIO()
+        with mock.patch.dict(os.environ, land.env), redirect_stdout(out), self.assertRaises(SystemExit) as refused:
+            landing.main(["required", "--repo", SLUG, "--pr", "12", "--head", SHA])
+        self.assertEqual(refused.exception.code, 2)
+        self.assertEqual(json.loads(out.getvalue())["error"], "usage")
+        self.assertIn("invalid choice", json.loads(out.getvalue())["detail"])
+        # three pending gate reads with a red one between them: a look run's are graded as an attempt's (reset by the red)
+        reads = [("gate", "pending"), ("gate", "pending"), ("gate", "red"), ("gate", "pending")]
+        for procedure in ("look", "land-attempt"):
             with self.subTest(procedure):
                 root = self.run_of("deliver")
                 run = self.called(root, procedure, 1)
                 for visit, (step, outcome) in enumerate(reads, 1):
                     self.visit(run, step, visit, outcome, {"verdict": outcome})
-                self.assertEqual(land.call("pending", "--holder", f"host-a/{root.name}"),
-                                 (0, {"verdict": want}))
+                self.assertEqual(land.call("pending", "--holder", f"host-a/{root.name}"), (0, {"verdict": "wait"}))
 
     def test_red_answers_checks_after_a_red_check_fix_in_the_look_run(self):
         land, worktree = self.shared, self.shared_worktree

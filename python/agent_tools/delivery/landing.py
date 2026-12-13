@@ -71,8 +71,7 @@ the push is published by the look run's first path; else `open` (`pr`, `head`, a
 (`land_tally.LOOK_READS` verdict `approved` or `needed`) names that pull request and head and the worktree and the
 pull request are both still at that head, and `first` otherwise: no look read of that head, a reviewed commit past
 it (the owner was asked about the old head, not this one), or a read of verdict `look` (a land attempt's hand-back
-of a head it moved, never verified or read for its required checks). The look run then verifies the head and reads
-its checks before the owner is asked about it, and `land` hands such a head to that run, not to an owner stop.
+of a head it moved, never verified). The look run then verifies the head before the owner is asked about it, and `land` hands such a head to that run, not to an owner stop.
 With no publication yet it answers `moved` (`pr`, `head` and `remote` None, `worktree`, `dirty`, `detail`) instead of
 `first` when an answer fix's commit no review passed is pending (`land_tally.answer_unreviewed`: a verify, check or
 merge fix is not) and the worktree's `HEAD` is not the `base` of the answer fix's placement (`land_tally.PLACED`), or when the commit the answer's review covered is not the
@@ -125,19 +124,9 @@ read began), else `clear`, after re-reading an `UNKNOWN` mergeability every `CHE
 `NO_RUN_GRACE_SECONDS` (never past `CHECK_BOUND_SECONDS`, so a zero `LANDING_BOUND_SECONDS` answers after one read);
 a forge failure is `error`.
 
-`required --repo <owner/name> --pr <n> --head <sha>` is the look's second green read, judged by the forge's required
-checks and their apps as `verify_checks.pr_green_state` judges them (classic protection and the active rulesets, an
-app-bound check met only by that app's run); land's procedure does not use it. It reads the pull request's REST state
-and head: `closed` (`state`, a pull request that is not `open`, whatever its head; no check is read), `moved` (another
-head, `remote`; no check is read), else `red` (`failing`, the names), `pending` (`pending`, the names of the runs not
-completed and of the required checks not met) or `green`; a forge failure or an invalid payload is `error`. A
-`pending` read is repeated as `checks` repeats its own, every `CHECK_POLL_SECONDS` for at most `CHECK_BOUND_SECONDS`,
-so a required check that has not reported yet is waited for and not counted against the look's pending waits.
-
-`pending --holder <h>` reads the current look or attempt run of the delivery's ledger (`land_tally`): `wait` or
+`pending --holder <h>` reads the current attempt run of the delivery's ledger (`land_tally`): `wait` or
 `spent` (in an attempt, the last check read that was pending used up `PENDING_WAITS`: reads before the lock reset on
-any other answer, reads under it never; in a look run, its pending check reads, counted whether the branch was
-behind or not, used up `PENDING_WAITS`, with no reset).
+any other answer, reads under it never).
 `red --holder <h> --worktree-path <w> --integration-branch <i>` answers what a red check read does next: `stale`
 (the first poll after a rerun of the failed jobs), else `sync` (the worktree is behind `origin/<i>`, after a fetch,
 and the lock is held) or `presync` (behind, no lock), else `checks` (a red-check fix was already entered in any look or
@@ -295,7 +284,7 @@ from agent_tools.delivery.lock_child import Failure
 from agent_tools.delivery.rereview_brief import abbreviates
 from agent_tools.project_contract import resolve_project, size_findings
 from agent_tools.system import forge_api
-from agent_tools.verification import suite_record, verified_tree, verify_checks
+from agent_tools.verification import suite_record, verified_tree
 
 GIT_TIMEOUT = 120
 CUT_FIX_NOTES = "the session was cut by its wall bound after committing, so it returned no notes"
@@ -790,9 +779,7 @@ def _is_behind(worktree: str, integration_branch: str) -> bool:
 def pending(args: argparse.Namespace) -> dict:
     attempt = _tally(land_tally.current, args.holder)
     trans = _tally(land_tally.transitions, attempt)
-    look = _tally(land_tally._procedure, attempt) == land_tally.LOOK
-    spent = land_tally.look_pending_spent(trans) if look else land_tally.pending_spent(trans)
-    return {"verdict": "spent" if spent else "wait"}
+    return {"verdict": "spent" if land_tally.pending_spent(trans) else "wait"}
 
 
 def red(args: argparse.Namespace) -> dict:
@@ -1164,44 +1151,6 @@ def move_budget(args: argparse.Namespace) -> dict:
     return {"verdict": "spent", "moves": moves,
             "report": f"The integration branch moved {moves} times during this landing, each after the branch had merged it, "
                       f"so the landing stopped syncing."}
-
-
-def required(args: argparse.Namespace) -> dict:
-    """`_required_reading`, repeated every `CHECK_POLL_SECONDS` while pending, for at most `CHECK_BOUND_SECONDS`."""
-    started = monotonic()
-    while True:
-        reading = _required_reading(args)
-        if reading["verdict"] != "pending" or monotonic() - started >= CHECK_BOUND_SECONDS:
-            return reading
-        sleep(CHECK_POLL_SECONDS)
-
-
-def _required_reading(args: argparse.Namespace) -> dict:
-    try:
-        pull_request = forge_api.api_get(f"repos/{args.repo}/pulls/{args.pr}")
-        state = pull_request.get("state") if isinstance(pull_request, dict) else None
-        if not isinstance(state, str):
-            raise Failure("payload_invalid", "the pull request has no state")
-        if state != "open":
-            return {"verdict": "closed", "state": state}
-        head_ref = pull_request.get("head") if isinstance(pull_request, dict) else None
-        remote = head_ref.get("sha") if isinstance(head_ref, dict) else None
-        if not isinstance(remote, str) or not remote:
-            raise Failure("payload_invalid", "the pull request has no head sha")
-        if remote != args.head:
-            return {"verdict": "moved", "remote": remote}
-        state, detail = verify_checks.pr_green_state(args.repo, args.pr)
-    except forge_api.ForgeError as error:
-        raise Failure(error.code, error.detail, error.transient) from None
-    if detail["head"] != args.head:
-        # `pr_green_state` reads the pull request afresh: judge no head but the one asked about.
-        return {"verdict": "moved", "remote": detail["head"]}
-    if state == "failed":
-        return {"verdict": "red", "failing": sorted(detail.get("failing") or [])}
-    if state == "pending":
-        return {"verdict": "pending",
-                "pending": sorted({*(detail.get("pending") or []), *(detail.get("missing") or [])})}
-    return {"verdict": "green"}
 
 
 def head(args: argparse.Namespace) -> dict:
@@ -1596,15 +1545,11 @@ def build_parser() -> argparse.ArgumentParser:
     sub.add_argument("--repo", required=True)
     sub.add_argument("--pr", required=True, type=number)
     sub.add_argument("--head", required=True)
-    sub = commands.add_parser("required")
-    sub.add_argument("--repo", required=True)
-    sub.add_argument("--pr", required=True, type=number)
-    sub.add_argument("--head", required=True)
     return parser
 
 
 COMMANDS = {"prepare": prepare, "pushed": pushed, "pull": pull, "looked": looked, "answer-place": answer_place, "merged": merged, "lock": lock,
-            "checks": checks, "mergeable": mergeable, "required": required, "held": held, "pending": pending, "red": red,
+            "checks": checks, "mergeable": mergeable, "held": held, "pending": pending, "red": red,
             "lock-budget": lock_budget, "sync-fixes": sync_fixes, "unrelated": unrelated, "free": free, "unlock": free, "release": release,
             "main": main_red, "main-wait": main_wait, "move-budget": move_budget,
             "head": head, "probe": probe, "fresh": fresh, "forced-wait": forced_wait,

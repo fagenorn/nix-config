@@ -70,25 +70,6 @@ class PendingTest(unittest.TestCase):
         self.assertIs(land_tally.pending_spent(trans), False)
 
 
-class LookPendingTest(unittest.TestCase):
-    def test_a_look_runs_pending_count_survives_a_red_read(self):
-        trans = [("gate", "pending"), ("stalled", "clean"), ("gate", "pending"), ("stalled", "clean"),
-                 ("gate", "red"), ("red", "fix"), ("gate", "pending"), ("stalled", "clean")]
-        self.assertIs(land_tally.look_pending_spent(trans), True)
-        self.assertIs(land_tally.pending_spent(trans), False)
-
-    def test_a_pending_read_that_found_the_branch_behind_is_a_counted_pending_wait(self):
-        trans = [("gate", "pending"), ("stalled", "behind"), ("presync", "done"), ("gate", "pending"),
-                 ("stalled", "clean"), ("gate", "pending")]
-        self.assertIs(land_tally.look_pending_spent(trans), True)
-        self.assertIs(land_tally.look_pending_spent(trans[:-1]), False)
-
-    def test_a_required_read_that_is_pending_counts_like_a_gate_read(self):
-        trans = [("gate", "green"), ("required", "pending"), ("gate", "green"), ("required", "pending"),
-                 ("gate", "green"), ("required", "pending")]
-        self.assertIs(land_tally.look_pending_spent(trans), True)
-
-
 class StaleTest(unittest.TestCase):
     def test_only_the_first_red_after_a_rerun_is_stale_eligible(self):
         rerun = [("ci-fixed", "unchanged"), ("gate", "pending"), ("gate", "red")]

@@ -20,9 +20,6 @@ Rules, each with the program line it ports:
   wait while the lock is held (never reset) and as a read before it otherwise (reset by any other outcome of a
   `CHECK_STEPS` step before the lock). Spent when the counter the last such pending incremented is
   `PENDING_WAITS` or more; none at all is not spent.
-- `look_pending_spent(trans)`: a look run counts every pending read of a `CHECK_STEPS` step, whether the branch
-  was up to date or behind (a read that found it behind is counted before it syncs), and never resets: a red read,
-  a fix or a sync between them resets nothing. Spent at `PENDING_WAITS` or more.
 - `stale_eligible(trans)` (`deliver-standard.js:3612-3619`): only the poll after a rerun of the failed jobs may
   answer stale: the last `RERUN_FROM` rerun answered `unchanged` or `silent`, no `STALE` follows it, every
   `CHECK_STEPS` poll after it but the last is pending and the last is red. The `(UNRELATED, "rerun-done")` transition (the
@@ -108,7 +105,7 @@ LOOK = "look"
 ROUND = "land-answer"
 COUNTING = (ATTEMPT, LOOK, ROUND)
 GATE = "gate"
-REQUIRED = "required"
+REQUIRED = "required"  # no step of a procedure is named so now (issue 2828); kept so the ledger of a look run from before still tallies
 CHECK_STEPS = (GATE, "retake", "policy", REQUIRED)
 LOCK_WAIT_STEPS = ("lock", "relock")
 CI_FIX = "ci-fix"
@@ -298,11 +295,6 @@ def pending_spent(trans: Sequence[tuple[str, str]]) -> bool:
         elif outcome in FREES:
             holding = False
     return spent
-
-
-def look_pending_spent(trans: Sequence[tuple[str, str]]) -> bool:
-    """Whether a look run read its checks pending `PENDING_WAITS` times; no outcome resets the count."""
-    return sum(1 for step, outcome in trans if step in CHECK_STEPS and outcome == "pending") >= PENDING_WAITS
 
 
 def stale_eligible(trans: Sequence[tuple[str, str]]) -> bool:
