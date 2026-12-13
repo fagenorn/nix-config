@@ -2182,15 +2182,6 @@ class Shot:
     faults: tuple[str, ...] = ()
 
 
-def sandbox_environ(root: Path) -> dict[str, str]:
-    root = Path(root)
-    return {"HOME": str(root / "home"),
-            "CLAUDE_ACCOUNTS_DIR": str(root / "accounts"),
-            "CLAUDE_CONFIG_DIR": str(root / "config"),
-            "XDG_STATE_HOME": str(root / "state"),
-            "XDG_CONFIG_HOME": str(root / "xdg-config")}
-
-
 def _iso(seconds: float) -> str:
     return datetime.fromtimestamp(seconds, timezone.utc).isoformat(timespec="microseconds")
 
@@ -2940,7 +2931,7 @@ def _write_step_manager(fixture: Fixture, now_s: float, sprint_id: str) -> None:
 def build_fixture(root: Path, state: str, now_s: float, *,
                   read: tuple[str, str] = (READ_QUESTION, READ_ANSWER)) -> Fixture:
     root = Path(root)
-    environ = sandbox_environ(root)
+    environ = shot_clock.sandbox_environ(root)
     home, accounts, config, state_dir = (
         Path(environ[name]) for name in ("HOME", "CLAUDE_ACCOUNTS_DIR", "CLAUDE_CONFIG_DIR",
                                          "XDG_STATE_HOME"))
@@ -3335,13 +3326,13 @@ def capture(out: Path, states: Sequence[str] = STATES, widths: Sequence[int] = W
     except ImportError as error:
         raise Unavailable("playwright is not installed") from error
     out = Path(out)
-    out.mkdir(parents=True, exist_ok=True)
     taken: list[Shot] = []
     with sync_playwright() as pw:
         try:
             browser = pw.chromium.launch(args=shot_clock.LAUNCH_ARGS)
         except Error as error:
             raise Unavailable(f"no Chromium to launch: {' '.join(str(error).split())[:120]}") from error
+        out.mkdir(parents=True, exist_ok=True)
         try:
             for state in states:
                 # A state that clicks changes its console for good, so each width gets its own.
@@ -3900,24 +3891,16 @@ def main(argv: list[str] | None = None) -> int:
     real = args.question is not None
     if real:
         text = Path(args.answer_file).read_text(encoding="utf-8")
-    saved = {name: os.environ.get(name) for name in sandbox_environ(Path("."))}
-    with tempfile.TemporaryDirectory(prefix="console-shots-env-") as tmp:
-        os.environ.update(sandbox_environ(Path(tmp).resolve()))
-        try:
+    try:
+        with shot_clock.sandboxed_environ():
             taken = (capture(Path(args.out), states=("question-read",), widths=widths,
                              read=(args.question, text), sheets=args.sheets, composite=args.composite,
                              now=now)
                      if real else capture(Path(args.out), states=states, widths=widths, sheets=args.sheets,
                                           composite=args.composite, now=now))
-        except Unavailable as error:
-            print(f"console-screenshots: {error}", file=sys.stderr)
-            return 2
-        finally:
-            for name, value in saved.items():
-                if value is None:
-                    os.environ.pop(name, None)
-                else:
-                    os.environ[name] = value
+    except Unavailable as error:
+        print(f"console-screenshots: {error}", file=sys.stderr)
+        return 2
     for shot in taken:
         print(shot.path)
     if args.sheets:

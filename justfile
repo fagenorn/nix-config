@@ -267,6 +267,15 @@ console-browser-tests report="":
   fi
   {{build_slot}} env PLAYWRIGHT_BROWSERS_PATH="$browsers" PYTHONPATH="{{agent_tools_path}}" "$py/bin/python3" -m agent_tools.delivery.browser_tier run "${args[@]}"
 
+# Shoot the states LOOK_STATES names at 1440 and 390 px into out, `<state>-<width>.png`, an unknown name adding none (#2708).
+look-screenshots out=".look-screenshots":
+  #!/usr/bin/env bash
+  set -euo pipefail
+  pkgs='(builtins.getFlake (toString ./.)).inputs.nixpkgs.legacyPackages.${builtins.currentSystem}'
+  py=$({{build_slot}} nix build --no-link --print-out-paths --impure --expr "($pkgs).python3.withPackages (ps: [ ps.playwright ])")
+  browsers=$({{build_slot}} nix build --no-link --print-out-paths --impure --expr "($pkgs).playwright-driver.browsers")
+  PLAYWRIGHT_BROWSERS_PATH="$browsers" PYTHONPATH="{{agent_tools_path}}" "$py/bin/python3" -m tests.console_look_screenshots --out {{quote(out)}}
+
 # Cut the stubbed delivery after each event and result file of its ledger and continue it (nightly, daily in CI).
 engine-cut-sweep:
   tools="$(nix build --no-link --print-out-paths '{{justfile_directory()}}#agent-platform.tools')" && test -n "$tools" && AGENT_PLATFORM_TOOLS="$tools/bin" PYTHONPATH="{{agent_tools_path}}" python3 -m unittest -v tests/test_engine_cut_sweep_daily.py

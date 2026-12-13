@@ -301,10 +301,14 @@ class ScreenshotOutputCheckTest(ReportAssertions, unittest.TestCase):
     CHECK_ID = "verification.screenshot.output_untracked"
     REPAIR_ID = "contract.workflow.screenshot_output"
 
-    def with_screenshot(self, root: Path, screenshot: dict | None) -> Path:
+    def with_screenshot(self, root: Path, screenshot: dict | None, *, declared: bool = True) -> Path:
+        """Set the screenshot binding, or with `declared=False` drop the member the repository's own contract carries."""
         contract = root / ".agents/project.json"
         authored = json.loads(contract.read_text(encoding="utf-8"))
-        authored["bindings"]["workflow"]["screenshot"] = screenshot
+        if declared:
+            authored["bindings"]["workflow"]["screenshot"] = screenshot
+        else:
+            authored["bindings"]["workflow"].pop("screenshot", None)
         contract.write_text(json.dumps(authored, indent=2), encoding="utf-8")
         return root
 
@@ -352,8 +356,7 @@ class ScreenshotOutputCheckTest(ReportAssertions, unittest.TestCase):
         for label, binding in (("absent", "absent"), ("null", None)):
             with self.subTest(binding=label), fixture() as tmp:
                 root = make_root(tmp)
-                if binding != "absent":
-                    self.with_screenshot(root, binding)
+                self.with_screenshot(root, binding, declared=binding != "absent")
                 (root / "shots").mkdir()
                 (root / "shots/old.png").write_bytes(b"png")
                 git(root, "add", "-f", "shots/old.png")

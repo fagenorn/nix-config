@@ -14,13 +14,20 @@ origin). The verdict is the first gate that refuses, in this order: `closed` (th
 not open), `parked` (it carries the label `needs-verification` or `parked`), `duplicate` (a
 merged pull request whose closing references list the issue; one that only mentions it does
 not count), `open-pr` (an open pull request found by searching the issue number whose head
-is not the branch); else `clear`. `pr` is the number for `duplicate` and `open-pr`. `merged_refs` is
+is not the branch and is not closable, see below); else `clear`. `pr` is the number for `duplicate` and `open-pr`. `merged_refs` is
 `[{number, closes}]`, one per merged pull request the search found, in order, `closes` true only when
 its closing references list the issue. `published` is the number of the open pull request headed at the issue
 branch into the integration branch, or null when there is none (one into another base does not count): it is read
 with `gh pr list --repo <slug> --head <branch> --state open --json number,baseRefName`, as `landing pull` reads
 it, and does not change the verdict. A forge failure of that read is the forge error of the other reads. Preflight
 holds `read`, so every walk runs it again and the number is never carried stale into a later one.
+An open pull request on a retired branch (`retiredbranch.<b>.run` in the clone's git config, `issue_branch.retired_branches`:
+no live run holds it) that is headed in this repository (`isCrossRepository` false; a fork's same-named branch is not) and
+whose branch is one of this issue's own under `vcs.branch_pattern` (another issue's retired pull request that only
+mentions this one is not) is closable and does not refuse: when the gates before `open-pr` pass, preflight closes each with one
+`gh pr close <n> --repo <slug> --comment <text>` (the text says the run that retired the branch has ended and names the
+run's branch and its `published` pull request), reports the numbers as `closed_pulls` and goes on, so the next walk no
+longer lists it as open. A failed close is the forge error of the other reads.
 
 `plan-preflight --repo-root <path> --issue <n> --branch <b> --worktree-path <p> [--holder <h>]` takes a holder only to find
 the run's `stack.json`: it runs
@@ -250,7 +257,7 @@ import re
 import stat
 import subprocess
 import sys
-from collections.abc import Mapping, Sequence
+from collections.abc import Collection, Mapping, Sequence
 from pathlib import Path
 
 from agent_tools.claims import issue_body
@@ -274,7 +281,7 @@ APPROVED_LIMIT = 4096
 PLAN_MARKER = "<!-- engine-plan:"
 # Between the digest and the closing of the first line, the run that approved the plan: its holder.
 PLAN_RUN = " run:"
-PR_FIELDS = "number,state,headRefName,closingIssuesReferences"
+PR_FIELDS = "number,state,headRefName,closingIssuesReferences,isCrossRepository"
 HEAD_FIELDS = "number,baseRefName"
 # The variables that select another repository than the one `-C` names (a copy of the engine's list).
 REPOSITORY_ENV = ("GIT_DIR", "GIT_WORK_TREE", "GIT_COMMON_DIR", "GIT_INDEX_FILE",
@@ -310,8 +317,10 @@ def issue_text(issue: Mapping, comments: Sequence[Mapping]) -> str:
     return "\n\n".join(parts)
 
 
-def judge(issue: Mapping, pulls: Sequence[Mapping], branch: str, number: int) -> tuple[str, int | None]:
-    """The first refusing gate for the issue, with the pull request number when one decides it."""
+def judge(issue: Mapping, pulls: Sequence[Mapping], branch: str, number: int,
+          closable: Collection[int]) -> tuple[str, int | None]:
+    """The first refusing gate for the issue, with the pull request number when one decides it. An open pull
+    request whose number is in `closable` does not refuse."""
     if str(issue.get("state", "")).lower() != "open":
         return "closed", None
     if any(label.get("name") in PARKED_LABELS for label in issue.get("labels") or ()):
@@ -321,7 +330,7 @@ def judge(issue: Mapping, pulls: Sequence[Mapping], branch: str, number: int) ->
         if pull.get("state") == "MERGED" and number in referenced:
             return "duplicate", pull.get("number")
     for pull in pulls:
-        if pull.get("state") == "OPEN" and pull.get("headRefName") != branch:
+        if pull.get("state") == "OPEN" and pull.get("headRefName") != branch and pull.get("number") not in closable:
             return "open-pr", pull.get("number")
     return "clear", None
 
@@ -401,7 +410,26 @@ def _judged(args: argparse.Namespace, snapshot: Mapping, derived: Mapping) -> di
         raise _forge_failure(error) from None
     integration = snapshot["bindings"]["vcs"]["integration_branch"]
     published = next((entry.get("number") for entry in headed if entry.get("baseRefName") == integration), None)
-    verdict, pr = judge(issue, pulls, branch, args.issue)
+    try:
+        retired = issue_branch.retired_branches(snapshot["project"]["root"])
+    except issue_branch.BranchRefusal as refusal:
+        raise _refusal(refusal) from None
+    own = issue_branch.matcher(snapshot["bindings"]["vcs"]["branch_pattern"], args.issue)
+    closable = [pull for pull in pulls if own and pull.get("state") == "OPEN" and pull.get("isCrossRepository") is False
+                and pull.get("headRefName") in retired and pull.get("headRefName") != branch
+                and own.fullmatch(str(pull.get("headRefName")))]
+    verdict, pr = judge(issue, pulls, branch, args.issue, {pull.get("number") for pull in closable})
+    closed_pulls = []
+    if verdict in ("clear", "open-pr"):
+        for pull in closable:
+            text = (f"The run that retired branch {pull.get('headRefName')} has ended, so this pull request is closed. "
+                    f"The issue's run now works on branch {branch}"
+                    + (f" (pull request #{published})." if published is not None else "."))
+            try:
+                forge_api.run_gh(["pr", "close", str(pull.get("number")), "--repo", slug, "--comment", text])
+            except forge_api.ForgeError as error:
+                raise _forge_failure(error) from None
+            closed_pulls.append(pull.get("number"))
     plan = approved_plan(derived["worktree_path"], args.issue, args.holder, comments) if args.holder else ""
     detail = {"clear": "the issue may be delivered", "closed": "the issue is not open",
               "parked": "the issue is parked or awaits verification",
@@ -410,7 +438,8 @@ def _judged(args: argparse.Namespace, snapshot: Mapping, derived: Mapping) -> di
     return {"verdict": verdict, "branch": branch, "worktree_path": derived["worktree_path"],
             "integration_branch": integration,
             "issue_text": issue_text(issue, comments), "plan": plan, "pr": pr, "published": published,
-            "detail": detail, "merged_refs": merged_refs(pulls, args.issue), "fail_proof": fail_proof(snapshot)}
+            "detail": detail, "merged_refs": merged_refs(pulls, args.issue), "fail_proof": fail_proof(snapshot),
+            "closed_pulls": closed_pulls}
 
 
 def run_stack(holder: str | None) -> stacked_branch.Stack | None:

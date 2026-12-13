@@ -172,6 +172,9 @@ def editing(name: str, change: Callable[[dict], None]) -> Callable[[Path], None]
     return mutate
 
 
+GROUNDED = {"member": "summary", "worktree": "run.issue", "branch": "run.issue"}
+
+
 @dataclass(frozen=True)
 class Case:
     name: str
@@ -609,6 +612,18 @@ CASES = [
         ("empty_path_list", {"stuck": []}, "invalid_field"),
         ("repeated_path", {"stuck": ["run.issue", "run.issue"]}, "invalid_field"),
         ("not_an_object", ["run.issue"], "invalid_field"))),
+    *(Case(f"grounded_{name}", editing("toy", _set(lambda toy: step(toy, "draft"), "grounded", rule)),
+           [("toy", "draft", defect)]) for name, rule, defect in (
+        ("outcome_outside_the_enum", {"nope": GROUNDED}, "invalid_reply"),
+        ("member_not_a_required_string", {"drafted": {**GROUNDED, "member": "items"}}, "invalid_reply"),
+        ("member_not_in_the_schema", {"drafted": {**GROUNDED, "member": "absent"}}, "invalid_reply"),
+        ("worktree_not_in_the_steps_in", {"drafted": {**GROUNDED, "worktree": "run.range"}}, "invalid_reply"),
+        ("branch_not_in_the_steps_in", {"drafted": {**GROUNDED, "branch": "run.range"}}, "invalid_reply"),
+        ("empty_object", {}, "invalid_field"),
+        ("a_part_missing", {"drafted": {"member": "summary", "worktree": "run.issue"}}, "invalid_field"),
+        ("an_extra_part", {"drafted": {**GROUNDED, "path": "run.issue"}}, "invalid_field"),
+        ("outcome_not_an_object", {"drafted": ["summary"]}, "invalid_field"),
+        ("not_an_object", ["summary"], "invalid_field"))),
     Case("unknown_grader",
          editing("toy", _set(lambda toy: step(toy, "tally"), "grader", "nope")),
          [("toy", "tally", "unknown_grader")]),
@@ -1590,6 +1605,13 @@ PROVE_ANSWER_ROUTE = (("prove", "exhausted"), ("prove-gate", "answer"), ("prove-
 PROVE_FIX_ROUTE = (("prove-failed", "answer"), ("prove-failed", "resolve"), ("prove-failed", "exhausted"),
                    *(("prove-fix", outcome) for outcome in ("done", "accepted", "blocked", "no-reply", "out-of-bounds", "exhausted")),
                    ("prove-accepted", "accepted"), ("prove-accepted", "refused"))
+# A re-prove that still passes reaches its route's gate (issue 2745), which `prove-answer` and `prove` lead back to `implemented`
+# and the review: the steps on that cycle carry an `exhausted` edge no walk reaches, and each gate answers only a continued run
+# (`run.stopped` holds no stop in `SHIPPED_INPUTS`) and reads no `prove.verdict`.
+REPROVE_CYCLE = (("implemented", "exhausted"), ("prove-accepted", "exhausted"),
+                 *((f"{route}-{kind}", "exhausted") for route in ("lite", "escalated", "full") for kind in ("mark", "fix", "fixed")),
+                 *((f"{route}-reprove-gate", outcome) for route in ("lite", "escalated", "full")
+                   for outcome in ("answer", "resolve", "exhausted")))
 UNREACHABLE_EXHAUSTED = {
     "deliver": (("verification", "exhausted"), *CONTINUE_ENTERED, *GRANT_ENTERED, ("stack-sync-verify", "exhausted"),
                 ("stack-sync-build", "exhausted"), ("resync-verify", "exhausted")),  # on the cycle `continue-sync` closes
@@ -1597,7 +1619,7 @@ UNREACHABLE_EXHAUSTED = {
     "direct": PROVE_ANSWER_ROUTE + PROVE_FIX_ROUTE + (("prove-gate", "resolve"), ("answer-apply", "exhausted")) + tuple((f"{route}-{kind}", "exhausted") for kind, routes in (
         ("publish", ("lite", "full")), ("tally", ("lite", "escalated", "full")),
         ("repush", ("lite", "escalated", "full")), ("reprove", ("lite", "escalated", "full")),
-        ("settled", ("lite", "escalated", "full"))) for route in routes),
+        ("settled", ("lite", "escalated", "full"))) for route in routes) + REPROVE_CYCLE,
     "verify": tuple((name, "exhausted") for name in (
         "early", "narrowed", "checks", "round", "fix", "fixed", "ws-check", "fix-review", "narrowing", "fix-review-again",
         "narrowing-again", "rerun", "retested")) + (("spent-gate", "answer"), ("spent-gate", "exhausted")),  # `SHIPPED_INPUTS` holds no answer
@@ -1776,7 +1798,7 @@ class ShippedProcedureTest(unittest.TestCase):
             procedure = load(PROCEDURES, name)
             self.assertEqual(step(procedure, first)["on"]["no-longer-applies"], "gone-note", name)
             self.assertEqual(step(procedure, "gone-note")["on"],
-                             {"posted": "setup", "error": "setup", "refused": "setup"}, name)
+                             {"posted": "gone", "error": "setup", "refused": "setup"}, name)
         acquire = step(setup, "acquire")["on"]
         self.assertEqual((acquire["held_by"], acquire["lost_to"], acquire["error"]),
                          ("claimed", "claimed", "claim"))

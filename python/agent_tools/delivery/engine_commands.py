@@ -87,6 +87,7 @@ PLATFORM_MODULES: Mapping[str, str] = MappingProxyType({
     "diff-scope": "delivery.diff_scope",
     "fail-proof": "delivery.fail_proof",
     "forge-claim": "dotnet",
+    "grounded-facts": "delivery.grounded_facts",
     "independent-review": "delivery.independent_review",
     "issue-setup": "delivery.issue_setup",
     "landing": "delivery.landing",
@@ -110,12 +111,13 @@ LIFECYCLE_ARGV: Mapping[str, tuple[str, ...]] = MappingProxyType({
 LIFECYCLE_WALL_SECONDS = 600
 SLOT_RE = re.compile(r"^\{(\d+)\}$")
 POSITIONAL: frozenset[str] = frozenset({"diff-scope"})
-STDIN_ARGS: frozenset[str] = frozenset({"closing", "fail-proof", "independent-review", "issue-setup", "landing"})
+STDIN_ARGS: frozenset[str] = frozenset({"closing", "fail-proof", "grounded-facts", "independent-review", "issue-setup", "landing"})
 PLATFORM_WALL_SECONDS: Mapping[str, float] = MappingProxyType({
     "closing": 1200,
     "diff-scope": 300,
     "fail-proof": 3600,  # two test runs of fail_proof.RUN_SECONDS each, plus the checkout and its results command
     "forge-claim": 1200,
+    "grounded-facts": 300,
     "independent-review": 3600,
     "issue-setup": 1200,
     "landing": 3600,
