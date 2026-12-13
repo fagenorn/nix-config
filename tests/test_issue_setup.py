@@ -1254,6 +1254,9 @@ class OutlineCommandsTest(unittest.TestCase):
         return git(elsewhere, "rev-parse", "HEAD").strip()
 
     def test_outline_built_of_a_one_builder_run_refuses_a_slice_whose_commit_is_not_on_the_issue_branch(self):
+        # A guard, not a regression test: it passes without this change, because `outline-built` already checked that
+        # a slice's commit is on the issue branch and the change does not touch that check. It stays to hold that the
+        # check keeps refusing a foreign commit once a live session's short entries count.
         head = self.world.git(self.worktree, "rev-parse", "HEAD").strip()
         foreign = self.foreign_commit()
 
@@ -1314,6 +1317,9 @@ class OutlineCommandsTest(unittest.TestCase):
         self.assertEqual((code, report["verdict"], [s["n"] for s in report["slices"]]), (0, "read", [2]), report)
 
     def test_outline_together_does_not_count_an_earlier_stopped_session_s_short_entry_for_the_session_that_took_over(self):
+        # A guard, not a regression test: it passes on main, which never counted a short entry (the fix round that
+        # exempted every session's entries failed it, this change does not). It stays to hold that only the latest
+        # live session's entries are exempt from the acceptance check, not an earlier stopped session's.
         head = self.world.git(self.worktree, "rev-parse", "HEAD").strip()
         short = [{**self.together_entry(1, head), "acceptance": []}, self.together_entry(2, head)]
         holder = self.together_build([], live=True, stopped=[short])
