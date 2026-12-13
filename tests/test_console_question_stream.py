@@ -89,6 +89,38 @@ class ShownLinesTest(unittest.TestCase):
         for line in ("ask x@example.com", f"why {token}"):
             self.assertEqual(project_question.shown_text(f"{line}\nafter"), f"after\n{NOTE}")
 
+    def test_a_credential_split_after_a_prefix_that_is_already_one_is_shown_on_neither_half(self):
+        slack, github = FAKE_CREDENTIALS["slack"], FAKE_CREDENTIALS["github"]
+        cases = {
+            "slack token split after its ten digits": (slack[:15], slack[15:]),
+            "github token whole, its tail on the next line": (github, "x9Zq"),
+        }
+        for name, (first, second) in cases.items():
+            with self.subTest(split=name):
+                text = f"before\n{first}\n{second}\nafter"
+                expected = f"before\nafter\n{NOTE}"
+                self.assertEqual(project_question.shown_text(text), expected)
+                self.assertEqual(project_question.shown_text(project_question.stored_text(text)), expected)
+                for half in (first, second):
+                    self.assertNotIn(half, project_question.stored_text(text))
+                self.assertEqual(project_question.released_text(text.split("\n") + ["tail"]), expected)
+                self.assertNotIn(second, project_question.released_text(text.split("\n")))
+
+    def test_an_address_split_over_a_line_withheld_for_its_own_address_is_drawn_as_the_stream_showed_it(self):
+        lines = ["before", "name@", " contact@example.org ", "example.com", "after"]
+        text = "\n".join(lines)
+        expected = f"before\nafter\n{NOTE}"
+        self.assertEqual(project_question.shown_text(text), expected)
+        stored = project_question.stored_text(text)
+        self.assertEqual(project_question.shown_text(stored), expected)  # the store may keep both halves; the drawing shows neither
+        self.assertNotIn("contact@example.org", stored)
+        # a line the stream released is never taken back by the lines after it
+        released = [project_question.released_text(lines[:count]) for count in range(1, len(lines) + 1)]
+        for half in ("name@", "example.com", "contact@example.org"):
+            for one in released:
+                self.assertNotIn(half, one)
+        self.assertEqual(project_question.released_text(lines, final=True), expected)
+
     def test_an_address_split_by_a_carriage_return_is_shown_on_neither_half(self):
         text = "before\r\nsomeone@\r\nexample.org\r\nafter"
         self.assertEqual(project_question.shown_text(text), f"before\nafter\n{NOTE}")

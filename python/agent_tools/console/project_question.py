@@ -602,23 +602,29 @@ def _shape_spans(text: str) -> Iterator[tuple[str, int, int]]:
         at = text.find("@", at + 1)
 
 
+_PLAIN_WORD = re.compile(r"[A-Za-z][a-z]*", re.ASCII)
+
+
 def _split_pair(first: str, second: str) -> bool:
-    """Whether two neighbouring lines, joined by nothing or by a space, hold a shape that runs across the join.
+    """Whether two lines, joined by nothing or by a space, hold a shape that runs across the join.
 
     A shape that starts in `first` where `first` alone holds the same shape is that line's own, only read on into the next, so
     it does not count: a line withheld on its own does not take its neighbour with it. Whatever else crosses the join does, even
-    when `second` holds a shape of the same kind beside it.
+    when `second` holds a shape of the same kind beside it. The exception is a shape read on into `second` by more than a plain
+    word (a word or a capitalised word: the next sentence): its extra digits, capitals or separators are the rest of the
+    secret, as when a token is split after a prefix that already holds the shape.
     """
     if not first.strip() or not second.strip():
         return False
     own = None
     for gap in ("", " "):
         seam = len(first) + len(gap)
-        for name, start, end in _shape_spans(first + gap + second):
+        joined = first + gap + second
+        for name, start, end in _shape_spans(joined):
             if start < len(first) and end > seam:
                 if own is None:
                     own = {(found, begin) for found, begin, _ in _shape_spans(first)}
-                if (name, start) not in own:
+                if (name, start) not in own or _PLAIN_WORD.fullmatch(joined[seam:end]) is None:
                     return True
     return False
 
@@ -628,20 +634,27 @@ def _shown_lines(text: str) -> tuple[list[str], bool, bool]:
 
     The line endings are made `\\n` first, so a `\\r` between two halves never hides their join. A line is dropped when it holds a
     shape alone (`withhold`'s rule) or is half of a neighbouring raw pair with a shape running across the join (`_split_pair`), even
-    when the other half also goes for a shape of its own, of any kind. A `WITHHELD_TEXT` line ending the text is the note `withhold` wrote,
-    not a line of the answer, so it never pairs and is written again once, at the end.
+    when the other half also goes for a shape of its own, of any kind. The lines left after the ones that hold a shape alone are
+    also paired with each other, so a line `withhold` drops never decides what the stored text draws (ADR-console-142). A
+    `WITHHELD_TEXT` line ending the text is the note `withhold` wrote, not a line of the answer, so it never pairs and is written
+    again once, at the end.
     """
     lines = text.replace("\r\n", "\n").replace("\r", "\n").split("\n")
     noted = lines[-1] == WITHHELD_TEXT
     if noted:
         lines.pop()
     kinds = [_shape_kinds(line) for line in lines]
-    dropped = [bool(one) for one in kinds]
+    alone = [bool(one) for one in kinds]
+    dropped = list(alone)
     for index in range(len(lines) - 1):
         if not (dropped[index] and dropped[index + 1]) and _split_pair(lines[index], lines[index + 1]):
             dropped[index] = dropped[index + 1] = True
+    left = [index for index, gone in enumerate(alone) if not gone]
+    for before, after in zip(left, left[1:]):
+        if after > before + 1 and not (dropped[before] and dropped[after]) and _split_pair(lines[before], lines[after]):
+            dropped[before] = dropped[after] = True
     shown = [line for line, gone in zip(lines, dropped) if not gone]
-    waiting = bool(lines) and not dropped[-1]
+    waiting = bool(left) and not dropped[left[-1]]
     return shown, waiting, noted or any(dropped)
 
 
@@ -674,10 +687,11 @@ def stored_text(text: str) -> str:
 
 
 def released_text(lines: Sequence[str], final: bool = False) -> str:
-    """`shown_text` of the complete `lines`, up to the last line but one unless the answer is `final`.
+    """`shown_text` of the complete `lines`, up to the last kept line but one unless the answer is `final`.
 
-    The last line waits for the next line, which may be its other half, so each line released here has already been judged
-    together with the line after it and a later line never takes it back. A final answer has no next line.
+    The last kept line waits for the next line, which may be its other half (a line that holds a shape alone between them
+    is not its next), so each line released here has already been judged together with the line after it and a later line
+    never takes it back. A final answer has no next line.
     """
     if not lines:
         return ""

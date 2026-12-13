@@ -3604,6 +3604,23 @@ class QuestionStreamServiceTest(QuestionCase):
         self.assertEqual(drawn, self.noted[-1]["shown_answer"])
         self.assertEqual(drawn, project_question.answer_parts(project_question.shown_text(text)).answer)
 
+    def test_a_failed_sessions_reason_with_a_split_secret_beside_an_address_is_logged_stored_and_shown_without_either_half(self):
+        now, errors = [1000.0], io.StringIO()
+        self.svc = svc = self.start(**_clocks(now))
+        token = FAKE_CREDENTIALS["github"]
+        halves = (token[:20], token[20:])
+        reason = f"it said: write to a@b.example {halves[0]}\n{halves[1]}\nbye"
+        svc._project_asker = self.session([], project_question.Outcome("failed", reason=reason))
+        with contextlib.redirect_stderr(errors):
+            question_id = svc.ask_project_question(WHY, "dies with a secret?")
+        stored = [payload for kind, _, payload in self.question_rows()
+                  if kind == ANSWERED_KIND and payload["question_id"] == question_id][-1]["reason"]
+        served = self.question(question_id)["state_text"]
+        for half in halves:
+            for where in (stored, served, errors.getvalue(), svc.view_bytes.decode()):
+                self.assertNotIn(half, where)
+        self.assertIn("bye", stored)
+
     def test_a_drawing_that_fails_at_accept_answers_the_question_as_failed_and_releases_its_open_count(self):
         now = [1000.0]
         self.svc = svc = self.start(**_clocks(now))

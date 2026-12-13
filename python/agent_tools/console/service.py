@@ -8062,8 +8062,8 @@ class ConsoleService(ActionPermit):
                 payload["answer"] = project_question.stored_text(outcome.answer)
             else:
                 # A failure's reason can carry the client's own error text or stderr: it is withheld like an answer
-                # before it is logged, stored or shown.
-                payload["reason"] = project_question.withhold(outcome.reason)[0]
+                # (a secret split over two lines too) before it is logged, stored or shown.
+                payload["reason"] = project_question.stored_text(outcome.reason)
                 print(f"console: project_question_unanswered {question_id} {payload['reason']}",
                       file=sys.stderr)
             try:
