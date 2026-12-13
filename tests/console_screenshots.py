@@ -286,6 +286,7 @@ from __future__ import annotations
 
 import argparse
 import base64
+import contextlib
 import http.client
 import inspect
 import json
@@ -2269,6 +2270,22 @@ def sandbox_environ(root: Path) -> dict[str, str]:
             "XDG_CONFIG_HOME": str(root / "xdg-config")}
 
 
+@contextlib.contextmanager
+def sandboxed_environ():
+    """Run the block with the home, accounts and config variables pointed into a fresh folder; restore them after."""
+    saved = {name: os.environ.get(name) for name in sandbox_environ(Path("."))}
+    with tempfile.TemporaryDirectory(prefix="console-shots-env-") as tmp:
+        os.environ.update(sandbox_environ(Path(tmp).resolve()))
+        try:
+            yield
+        finally:
+            for name, value in saved.items():
+                if value is None:
+                    os.environ.pop(name, None)
+                else:
+                    os.environ[name] = value
+
+
 def _iso(seconds: float) -> str:
     return datetime.fromtimestamp(seconds, timezone.utc).isoformat(timespec="microseconds")
 
@@ -3978,24 +3995,16 @@ def main(argv: list[str] | None = None) -> int:
     real = args.question is not None
     if real:
         text = Path(args.answer_file).read_text(encoding="utf-8")
-    saved = {name: os.environ.get(name) for name in sandbox_environ(Path("."))}
-    with tempfile.TemporaryDirectory(prefix="console-shots-env-") as tmp:
-        os.environ.update(sandbox_environ(Path(tmp).resolve()))
-        try:
+    try:
+        with sandboxed_environ():
             taken = (capture(Path(args.out), states=("question-read",), widths=widths,
                              read=(args.question, text), sheets=args.sheets, composite=args.composite,
                              now=now)
                      if real else capture(Path(args.out), states=states, widths=widths, sheets=args.sheets,
                                           composite=args.composite, now=now))
-        except Unavailable as error:
-            print(f"console-screenshots: {error}", file=sys.stderr)
-            return 2
-        finally:
-            for name, value in saved.items():
-                if value is None:
-                    os.environ.pop(name, None)
-                else:
-                    os.environ[name] = value
+    except Unavailable as error:
+        print(f"console-screenshots: {error}", file=sys.stderr)
+        return 2
     for shot in taken:
         print(shot.path)
     if args.sheets:

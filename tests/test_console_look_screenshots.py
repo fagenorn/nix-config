@@ -1,0 +1,54 @@
+"""The look recipe's picture module: the named states at 1440 and 390 px, one folder per run (#2708).
+
+Run: just console-browser-tests
+"""
+import hashlib
+import os
+import subprocess
+import sys
+import tempfile
+import unittest
+from pathlib import Path
+
+from .console_browser import chromium_or_skip
+
+TIER = "integration"  # a real Chromium shoots a fixture console in a child process
+
+REPO_ROOT = Path(__file__).resolve().parent.parent
+
+
+def run_module(out: Path, states: str | None) -> subprocess.CompletedProcess:
+    env = {name: value for name, value in os.environ.items() if name != "LOOK_STATES"}
+    env["PYTHONPATH"] = os.pathsep.join([str(REPO_ROOT / "python"), env.get("PYTHONPATH", "")]).rstrip(os.pathsep)
+    if states is not None:
+        env["LOOK_STATES"] = states
+    return subprocess.run([sys.executable, "-m", "tests.console_look_screenshots", "--out", str(out)],
+                          cwd=REPO_ROOT, env=env, capture_output=True, text=True, timeout=600)
+
+
+class LookScreenshotsTest(unittest.TestCase):
+    def test_two_known_states_and_an_unknown_one_leave_the_same_four_pictures_on_each_of_two_runs(self) -> None:
+        chromium_or_skip(self)
+        names = ["desk-rows-1440.png", "desk-rows-390.png", "stopped-runs-1440.png", "stopped-runs-390.png"]
+        digests = []
+        with tempfile.TemporaryDirectory() as tmp:
+            for run in ("first", "second"):
+                out = Path(tmp) / run
+                done = run_module(out, "desk-rows,stopped-runs,no-such-state")
+                self.assertEqual(done.returncode, 0, done.stderr)
+                self.assertEqual(sorted(path.name for path in out.iterdir()), names)
+                digests.append({name: hashlib.sha256((out / name).read_bytes()).hexdigest() for name in names})
+        self.assertEqual(digests[0], digests[1])
+
+    def test_an_unset_or_empty_list_exits_non_zero_and_writes_nothing(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            for states in (None, ""):
+                out = Path(tmp) / f"out-{states!r}"
+                done = run_module(out, states)
+                self.assertEqual(done.returncode, 2, done.stderr)
+                self.assertEqual(len(done.stderr.strip().splitlines()), 1)
+                self.assertFalse(out.exists())
+
+
+if __name__ == "__main__":
+    unittest.main()
