@@ -34,7 +34,7 @@ The spec and plan live outside the diff, so no artifact path is passed. Read exa
 
 Never wire `product.changed_lines` or `excluded` into this decision; they belong to the degradation gate.
 
-The budget is 20 product files, compared strictly: `changed_files > 20` gives each slice its own scoped dispatch, so every product file is reviewed once; `changed_files == 20` does not, and zero dispatches whole.
+The budget is 20 product files, compared strictly: `changed_files > 20` gives each slice its own scoped dispatch; `changed_files == 20` does not, and zero dispatches whole.
 
 **No measurement**: an absent helper, a non-zero exit, unparseable output, or a selected path containing a newline (it has no unambiguous one-per-line form in item 6) yields no measurement, never a failure. Dispatch as an under-budget range and report `unmeasured`. Never drop such a path from a slice instead.
 
@@ -67,7 +67,7 @@ An under-budget or unmeasured packet is exactly the five items above. A scoped o
 
 ## Reviewer output contract
 
-Exactly three sections `Critical` / `Important` / `Minor` (must-fix-before-merge / should-fix / nice-to-have), at most 400 words, each finding with a stable ID, live `path:line` evidence, confidence (`high` / `medium` / `low`) and unknowns (`none` when empty), `None.` under an empty section, and unreadable artifacts reported. A scoped review starts with `scoped to <N> of <M> product files`; state that in the packet as a requirement.
+Exactly three sections `Critical` / `Important` / `Minor` (must-fix-before-merge / should-fix / nice-to-have), at most 400 words, each finding with a stable ID, live `path:line` evidence, confidence (`high` / `medium` / `low`) and unknowns (`none` when empty), each finding ending with its class (`class: fault` for a fault in the code, `class: rule <rule id or name>` for a test or process rule, `class: style` for style or docs), `None.` under an empty section, and unreadable artifacts reported. A scoped review starts with `scoped to <N> of <M> product files`; state that in the packet as a requirement.
 
 ## Disposition
 
