@@ -32,9 +32,9 @@ from agent_tools.delivery.touched_tests import (
     budgeted_selection, online_only_budget, parse_assignments, compare, select, selection, unmatched_globs)
 from agent_tools.delivery.dotnet_format_lint import Refusal, child_env
 from agent_tools.delivery.dotnet_solution import SOLUTION_ROOT
+from agent_tools.delivery.recipe_changes import parse_recipes, recipe_change, row_change
 from agent_tools.delivery.touched_tests import (
-    DotnetSelection, dotnet_relevant, dotnet_selection, exact_changed_paths, recipe_change,
-    parse_recipes, row_change, tree_files)
+    DotnetSelection, dotnet_relevant, dotnet_selection, exact_changed_paths, tree_files)
 
 TIER = "integration"  # TouchedTestsTest builds a git repository
 
