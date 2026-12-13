@@ -77,6 +77,7 @@ Wire format, one object:
      "profile_sessions": {"<profile>": <int>, ...},
      "unstopped": [{"project_id", "sprint_id", "title", "text", "failed_at"}, ...],
      "console_faults": [{"kind": "listing_unreadable" | "copy_standing", "text"}, ...],
+     "home": {"projects": {"active": [<project health>, ...], "quiet": <int>}},
      "activation": <activation line> | null,
      "spend": <spend view> | null,
      "spend_state": "reading" | "read" | "unreadable" | null,
@@ -87,6 +88,10 @@ Wire format, one object:
                  "state": "off" | "unreadable" | "unchecked" | "not_proxying" | "serving",
                  "last_request": <guest-door reading> | null, "socket": <guest socket path> | null,
                  "other_device_seen": <bool>}}
+
+`home` (issue 2801, ADR-console-142) is on the owner's view only (`owner_view`): `home.projects` is `home.projects` over the entries and
+`console_faults`, each active project's Home state (`home.project_health`, a regrouping of the turn readings, its table in `home.py`) and
+the number of quiet projects, which Home counts for All.
 
 `host_alerts` is null without a panel, is never on a guest's view (`guest.scrub`) and never holds the bot token.
 `sharing` is the owner's access list for the guest door and its Serve state (#1237,
@@ -1097,7 +1102,7 @@ from types import MappingProxyType
 
 from agent_tools.console import (
     card_entries, card_parts, clock_due, contract_draft, cpu_parts, engine_runs as engine_runs_module, held_checks,
-    helper_wait, inbox,
+    helper_wait, home, inbox,
     project_question, question_records, spend as spend_module)
 from agent_tools.console import deliveries as work_words
 from agent_tools.console.activation import Activation
@@ -4031,6 +4036,7 @@ def derive_view(
                  if p.reason is not None and p.project_id in registered),
                 key=lambda p: (p.failed_at, p.sprint_id))],
         "console_faults": _console_fault_entries(console_faults, sprints or {}),
+        **({"home": {"projects": home.projects(entries, console_faults)}} if owner_view else {}),
         "activation": _activation_line(activation, activation_run, now_ms),
         "spend": dict(spend) if spend is not None else None, "spend_state": spend_state,
         "host_alerts": dict(host_alerts) if host_alerts is not None else None,

@@ -1,0 +1,145 @@
+"""A project's state on Home is derived from its sprints' turn readings, its runs, its tracker read and the console's faults,
+never from a manager's sentence (issue 2801, ADR-console-142)."""
+
+import copy
+import dataclasses
+import unittest
+
+from agent_tools.console import engine_runs, home, turns
+from agent_tools.console.view import ProjectState, ReadState, derive_view
+
+from .accounts_sandbox import setUpModule, tearDownModule  # noqa: F401 -- module fixtures
+from .test_console_engine_runs import LAST_AT, LAST_MS, bare_state
+from .test_console_view import (
+    A, MIN, R, U, idle_session, open_item, out, reported, started, state, with_manager)
+from .test_console_view_turns import BASE, LOGIN, NOW, REFUSED, DAY, asked_at
+
+TIER = "fast"
+
+READ = ReadState(True, "2026-11-12T10:19:00.000000+00:00")
+EARLY = R + 10 * MIN  # under ADR-console-042's fifteen minutes
+OPEN_QUESTION = {("p00", "k1"): open_item("p00", "k1", 4)}
+
+
+def home_of(sprint_state, now=NOW, tracker=READ, faults=(), **extra):
+    """The one active project's Home entry over `sprint_state`, its manager's session idle."""
+    shown = derive_view([state("p00", 1)], sprints={A: sprint_state}, now_ms=now, sessions=[idle_session],
+                        health={} if tracker is None else {"p00": tracker}, console_faults=faults, **extra)
+    (project,) = shown["home"]["projects"]["active"]
+    return project
+
+
+def sprint_row(turn, text, to=None):
+    return {"turn": turn, "turn_text": text, "turn_to": to, "manager_profile": "work"}
+
+
+def project_row(sprints, runs=(), read=None, root="/srv/app"):
+    return {"project_id": "acme/app", "root": root, "quiet": False, "sprints": list(sprints), "engine_runs": list(runs),
+            "tracker_read": {"ok": True, "read_at": "t", "began_at": None} if read is None else read}
+
+
+class ProjectHealthTest(unittest.TestCase):
+    def test_each_state_and_the_mixed_distribution_come_from_the_work_and_never_from_a_manager_sentence(self):
+        listing = {"kind": "listing_unreadable", "account": "work", "root": "/srv/p00"}
+        cases = (
+            ("a sprint that moved under fifteen minutes ago", home_of(BASE, EARLY), "on_track", "On track"),
+            ("a sprint quiet past fifteen minutes", home_of(BASE), "may_be_stuck", "1 may be stuck"),
+            ("a quota wait", home_of(BASE, capacity=out()), "paused", "1 paused"),
+            ("a quota move", home_of(BASE, capacity=out(), room={A}), "on_track", "On track"),
+            ("a wait on its owner", home_of(BASE, records=OPEN_QUESTION), "waiting_for_you", "1 waiting for you"),
+            ("a wait addressed to a colleague", home_of(asked_at(BASE, NOW - DAY)), "waiting_for_someone_else",
+             "1 waiting for someone else"),
+            ("a merge refusal", home_of(REFUSED), "waiting_for_someone_else", "1 waiting for someone else"),
+            ("a failed tracker read", home_of(BASE, EARLY, tracker=ReadState(False, "r1")), "unable_to_confirm",
+             "Unable to confirm"),
+            ("no tracker read", home_of(BASE, EARLY, tracker=None), "unable_to_confirm", "Unable to confirm"),
+            ("an unreadable listing on its manager's account", home_of(BASE, EARLY, faults=[listing]),
+             "unable_to_confirm", "Unable to confirm"),
+            ("an unreadable listing on a colleague's account of its manager's profile",
+             home_of(BASE, EARLY, faults=[{**listing, "account": f"work ({LOGIN})"}]), "unable_to_confirm",
+             "Unable to confirm"),
+            ("an unreadable listing on another account", home_of(BASE, EARLY, faults=[{**listing, "account": "other"}]),
+             "on_track", "On track"),
+        )
+        for label, got, expected, text in cases:
+            with self.subTest(label):
+                self.assertEqual((got["state"], got["text"]), (expected, text))
+        self.assertIn("p00", home_of(BASE)["sentence"])
+        self.assertEqual([home_of(BASE, EARLY)["sentence"], home_of(BASE, capacity=out())["sentence"]], [None, None])
+        self.assertEqual(home_of(BASE, EARLY, tracker=None)["counts"], {})
+
+        moving, owner, paused = (sprint_row("moving", "moving on its own"), sprint_row("owner", "waits on you"),
+                                 sprint_row("paused", "paused"))
+        ended = sprint_row(None, None)
+        mixed = home.project_health(project_row([*[moving] * 4, owner, paused, ended]))
+        self.assertEqual((mixed["state"], mixed["text"], mixed["counts"]), (
+            "waiting_for_you", "4 on track · 1 waiting for you · 1 paused",
+            {"on_track": 4, "waiting_for_you": 1, "paused": 1}))
+        self.assertEqual(home.project_health(project_row([*[moving] * 3, ended]))["text"], "On track")
+        everything = home.project_health(project_row([
+            moving, sprint_row("moving", "moving to another account"), owner, sprint_row("owner", "waits on " + LOGIN, LOGIN),
+            sprint_row("lead", "waits on the lead"), sprint_row("paused", "2 cards open"),
+            sprint_row("paused", "paused until"), sprint_row("paused", "paused"), sprint_row("moving", "may be stuck")]))
+        self.assertEqual(everything["text"], "2 on track · 1 waiting for you · 3 waiting for someone else · 2 paused · 1 may be stuck")
+        self.assertEqual((everything["state"], everything["sentence"] is not None), ("may_be_stuck", True))
+
+    def test_a_run_stopped_with_its_manager_past_a_day_reads_may_be_stuck_and_a_younger_one_does_not(self):
+        run = bare_state(project="acme/app", issue=41, stage="landing", last_event=LAST_AT,
+                         stop={"name": "claim-lost", "need": "owner-decision"})
+        projects = [ProjectState("acme/app", "/srv/app", 1, "2026-11-21T10:00:00Z", 0)]
+        for label, age, expected, text in (
+                ("past a day", engine_runs.STOPPED_SINCE_MS + 1, "may_be_stuck", "1 may be stuck"),
+                ("under a day", engine_runs.STOPPED_SINCE_MS - 1, "on_track", "On track")):
+            with self.subTest(label):
+                shown = derive_view(projects, now_ms=LAST_MS + age, engine_runs=[run],
+                                    health={"acme/app": READ})
+                (got,) = shown["home"]["projects"]["active"]
+                self.assertEqual((got["state"], got["text"]), (expected, text))
+
+    def test_every_reading_of_the_turns_table_has_a_home_state_and_every_turn_the_console_gives_reads_it(self):
+        self.assertEqual(set(home.READING_STATE), set(turns.READINGS))
+        self.assertLessEqual(set(home.READING_STATE.values()), set(home.STATES))
+        quota_until = "2026-11-13T09:30:00+00:00"
+        rules = (
+            (turns.sprint_turn(turns.RULE_MOVED, "owner"), "moved"),
+            (turns.sprint_turn(turns.RULE_CARD_WAIT, "owner", cards=2), "cards"),
+            (turns.sprint_turn(turns.RULE_OWNER, "owner"), "owner"),
+            (turns.sprint_turn(turns.RULE_OWNER, "owner", to=LOGIN), "colleague"),
+            (turns.sprint_turn(turns.RULE_QUOTA, "owner", quota_until), "paused_until"),
+            (turns.sprint_turn(turns.RULE_QUOTA, "owner"), "paused"),
+            (turns.sprint_turn(turns.RULE_PAUSED, "owner"), "paused"),
+            (turns.sprint_turn(turns.RULE_REFUSED, "owner"), "lead"),
+            (turns.sprint_turn(turns.RULE_OTHER, "nobody"), "stuck"),
+            (turns.sprint_turn(turns.RULE_OTHER, "owner"), "moving"),
+        )
+        for got, expected in rules:
+            with self.subTest(expected):
+                row = {"turn": got.turn, "turn_text": got.text, "turn_to": got.to}
+                self.assertEqual(home.reading_of(row), expected)
+                self.assertEqual(got.text, turns.READINGS[expected].text.format(login=got.to, cards=2, plural="s"))
+        self.assertIsNone(home.reading_of({"turn": None, "turn_text": None}))
+
+    def test_changing_every_manager_sentence_changes_no_state(self):
+        shown = derive_view([state("p00", 1)], sprints={A: BASE}, now_ms=NOW, sessions=[idle_session], health={"p00": READ})
+        (project,) = [e for e in shown["entries"] if e["type"] == "project"]
+        before = home.project_health(project)
+        changed = copy.deepcopy(project)
+        for sprint in changed["sprints"]:
+            sprint.update(status="Everything is on fire.", now_text="Blocked on the lead.", work_text="Nothing is moving.")
+        self.assertEqual(home.project_health(changed), before)
+        spoken = dataclasses.replace(BASE, report=dataclasses.replace(BASE.report, status="Done, nothing is left."))
+        self.assertEqual(home_of(spoken)["state"], home_of(BASE)["state"])
+
+
+class HomeProjectsTest(unittest.TestCase):
+    def test_the_owners_view_publishes_active_projects_and_counts_the_quiet_ones_and_a_colleagues_view_has_none(self):
+        projects = [state("p00", 1, work=1), state("p01", 2), state("p02", 3)]
+        shown = derive_view(projects, sprints={A: BASE}, now_ms=EARLY, sessions=[idle_session], health={"p00": READ})
+        self.assertEqual([p["project_id"] for p in shown["home"]["projects"]["active"]], ["p00"])
+        self.assertEqual(shown["home"]["projects"]["quiet"], 2)
+        guest = derive_view(projects, sprints={A: BASE}, now_ms=EARLY, sessions=[idle_session], owner_view=False)
+        self.assertNotIn("home", guest)
+
+
+if __name__ == "__main__":
+    unittest.main()
