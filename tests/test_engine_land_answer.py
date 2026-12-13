@@ -108,6 +108,8 @@ class LandAnswerReplayTest(Replaying, Walk):
         prompt = engine_session.render_prompt((PROCEDURES / action.prompt).read_text("utf-8"), action.args)
         self.assertIn(f"diff {MERGE}^1 {MERGE}", prompt)
         self.assertIn(f"diff {MERGE}^2 {MERGE}", prompt)
+        self.assertIn(f"rev-list --first-parent --merges {MERGE}..{H2}", prompt)  # a later merge may hold the refusal
+        self.assertIn(f"still missing at {H2}", prompt)  # a drop the fix restored is no finding
 
     def test_the_answer_fix_check_is_told_the_integration_branch_to_grade_a_clean_sync_with_main(self):
         fixed = next(step for step in ROUND["steps"] if step["id"] == "answer-fixed")

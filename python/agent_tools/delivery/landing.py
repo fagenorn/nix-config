@@ -700,7 +700,7 @@ def answer_place(args: argparse.Namespace) -> dict:
     read = (_tally(land_tally.answer_read, args.holder) and not cut_apply
             and not _tally(land_tally.answer_fix_pending, args.holder))
     return {"verdict": "placed", **{key: place[key] for key in ("worktree_path", "branch", "integration_branch")},
-            "head": head, "base": base, "read": read, "merge": _refused_merge(args.holder, path)}
+            "head": head, "base": base, "read": read, "merge": _refused_merge(args.holder, path, head)}
 
 
 def merged(args: argparse.Namespace) -> dict:

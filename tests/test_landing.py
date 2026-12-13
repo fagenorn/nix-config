@@ -1134,17 +1134,24 @@ class TallyCommandTest(SharedLandingWorld, LedgerMaker, unittest.TestCase):
         self.visit(attempt, "merge-rereview", 1, "pass", {"verdict": "pass", "findings": []})
         self.assertEqual(land.call(*args, "--holder", holder), (0, {"verdict": "clean", "head": head}))
 
-    def test_answer_place_names_the_refused_merge_the_head_holds(self):
+    def test_answer_place_names_the_refused_merge_the_head_holds_and_reads_it_at_the_head_it_places(self):
         land, worktree = self.shared, self.shared_worktree
         head = land.world.git(worktree, "rev-parse", "HEAD").strip()
+        parent = land.world.git(worktree, "rev-parse", "HEAD^").strip()
+        other = land.world.git(worktree, "-c", "user.name=t", "-c", "user.email=t@example.invalid",
+                               "commit-tree", "HEAD^{tree}", "-m", "elsewhere").strip()  # no ref reaches it
+        args = ("answer-place", "--repo-root", str(land.fixture.root), "--issue", str(ISSUE))
         holder, attempt = self.holder()
-        args = ("answer-place", "--repo-root", str(land.fixture.root), "--issue", str(ISSUE), "--holder", holder)
-        self.assertEqual(land.call(*args)[1]["merge"], None)  # no refusal: the placement names no merge
-        self.refuse(attempt, head)
+        self.assertEqual(land.call(*args, "--holder", holder)[1]["merge"], None)  # no refusal: names no merge
+        self.refuse(attempt, other)
+        self.assertEqual(land.call(*args, "--holder", holder)[1]["merge"], None)  # a refusal the head does not hold
+        self.refuse(attempt, parent, 2)
 
-        code, answer = land.call(*args)
+        with mock.patch.object(landing, "_refused_merge", wraps=landing._refused_merge) as named:
+            code, answer = land.call(*args, "--holder", holder)
 
-        self.assertEqual((code, answer["verdict"], answer["merge"]), (0, "placed", head), answer)
+        self.assertEqual((code, answer["verdict"], answer["merge"]), (0, "placed", parent), answer)  # the one it holds
+        self.assertEqual(named.call_args.args[2], head)  # the head it reports, not a HEAD that moved since
 
     def test_a_later_refusal_never_hides_an_earlier_one_in_head(self):
         land, worktree = self.shared, self.shared_worktree
