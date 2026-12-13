@@ -58,7 +58,7 @@ rule under `queue.lock` (`_admit_by_floor`): only the first waiter in service or
 - `verify_slot.memory_wait(MemoryRule(floor_record, START_ROOM_GIB), now)` answers None: a floor record at most 60 s old shows `START_ROOM_GIB`
   free above the floor (`verify_memory.floor_record` of the declaration), and its stamp is later than the `last-start` stamp (a start waits for
   the next sample rather than ride a reading already used; a `last-start` stamp ahead of now bars no reading).
-The taker writes the JSON `kind`, `admitted_at` and ticket `arrived` stamp of its claim into the slot file it took (a count-only taker leaves it
+The taker writes the JSON `kind`, `admitted_at`, ticket `arrived` stamp and ticket `key` (the caller's `key`, by default its pid as text) of its claim into the slot file it took (a count-only taker leaves it
 empty) and rewrites the `last-start` stamp, the epoch second of this start, in the same pass; `kind` is a report label that admission never reads.
 `last-start` is a file of the slot directory opened as the other pool files are (`verify_queue.open_shared`); it is never removed. A stamp that cannot be written
 frees the slot just taken and raises its `OSError`: no start is admitted without its stamp.
@@ -225,15 +225,17 @@ def fds() -> tuple[int, ...]:
 @dataclass(frozen=True)
 class Claim:
     """What a slot file says of its holder, a label for reports: its `kind` (admission never reads it), the epoch second it was
-    admitted and the arrival stamp of its ticket (`arrival_stamp`, None when it had none)."""
+    admitted and the arrival stamp of its ticket (`arrival_stamp`, None when it had none), and the `key` its ticket carried (the
+    caller's identity, by default its pid as text; None when the claim names none)."""
 
     kind: str | None
     admitted_at: float | None
     arrived: int | None = None
+    key: str | None = None
 
 
 def _claim_bytes(claim: Claim) -> bytes:
-    return json.dumps({"admitted_at": claim.admitted_at, "arrived": claim.arrived, "kind": claim.kind},
+    return json.dumps({"admitted_at": claim.admitted_at, "arrived": claim.arrived, "key": claim.key, "kind": claim.kind},
                       sort_keys=True).encode("utf-8")
 
 
@@ -661,7 +663,7 @@ def _admit_by_floor(directory: Path, count: int, waiting: Waiting, queue: Sequen
     waiting.blocked = blocked
     if blocked:
         return None
-    taken = _take(directory, min(count, FALLBACK_COUNT) if fallback else count, Claim(waiting.kind, now, ticket.arrived))
+    taken = _take(directory, min(count, FALLBACK_COUNT) if fallback else count, Claim(waiting.kind, now, ticket.arrived, ticket.key))
     if taken is not None:
         try:
             _stamp_start(directory, now)

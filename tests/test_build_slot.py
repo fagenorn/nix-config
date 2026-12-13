@@ -1130,8 +1130,9 @@ class FloorAdmissionTest(unittest.TestCase):
         taken = self.admit(waiting)
         self.assertIsNotNone(taken)
         claim = json.loads(taken[0].read_text(encoding="utf-8"))  # the claim is a label: kind, admission time and arrival
-        self.assertEqual(sorted(claim), ["admitted_at", "arrived", "kind"])
+        self.assertEqual(sorted(claim), ["admitted_at", "arrived", "key", "kind"])
         self.assertEqual(claim["kind"], "lone")
+        self.assertEqual(claim["key"], "lone")
         self.assertGreaterEqual(claim["admitted_at"], before)
         self.assertGreaterEqual(float((self.directory / build_slot.LAST_START).read_text(encoding="utf-8")), before)  # the taker stamped the start
 
@@ -1143,6 +1144,16 @@ class FloorAdmissionTest(unittest.TestCase):
         self.assertIsNone(self.admit(later))
         self.assertIn("7.0 GiB", later.blocked)  # the room free above the floor ...
         self.assertIn("8 GiB", later.blocked)  # ... against the 8 GiB a start needs
+
+    def test_a_slot_taken_with_a_key_records_that_key_in_its_claim_and_one_taken_without_a_key_records_its_pid(self) -> None:
+        for key, expected in (("run-a/build", "run-a/build"), (None, str(os.getpid()))):
+            with self.subTest(key=key):
+                self.read_floor(9)
+                self.last_start(11)
+                with build_slot.take(build_slot.POOL_SLOTS, on_wait=lambda: None, on_waited=lambda: None, key=key, kind="build") as slot:
+                    self.assertIsNotNone(slot)
+                    claim = json.loads(slot.path.read_text(encoding="utf-8"))
+                self.assertEqual(claim["key"], expected)
 
     def test_a_start_waits_for_a_floor_reading_later_than_the_last_start(self) -> None:
         """One frozen reading must not admit a start every 10 s (a floor daemon whose read hangs): the reading's stamp must be later than the last start."""
