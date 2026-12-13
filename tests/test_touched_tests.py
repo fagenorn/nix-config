@@ -511,26 +511,32 @@ class TableScopeTest(unittest.TestCase):
         result = self.chosen(["justfile", "tests/test_zeta.py"], change)
         self.assertEqual(result["selected"], ["tests/test_alpha.py", "tests/test_zeta.py"])
 
+    OWN_LINE = "target:\n  echo one\n\ncaller:\n  cd dir && just\n  target\n"
+    HEADER_DEFAULT = "target:\n  echo one\n\ncaller what=\"target\":\n  just {{what}}\n"
+    SHELL_VARIABLE = ("target:\n  echo one\n\nlint:\n  echo lint\n\ncaller:\n  #!/usr/bin/env bash\n"
+                      "  r=target\n  echo $(just lint) $(just $r)\n")
+
     UNFOLLOWED = {
         "a call through a recipe alias": (
             "alias t := target\n\ntarget:\n  echo one\n\ncaller:\n  just t\n", ("alias", "t", "target")),
         "a variable whose value is only just_executable()": (
             "runner := quote(just_executable())\n\ntarget:\n  echo one\n\n"
-            "caller:\n  {{runner}} target\n", ("caller", "runner", "only runs just")),
+            "caller:\n  {{runner}} target\n", ("caller", "calls through runner, a variable whose value only runs just")),
         "a recipe name on a different line from the just that runs it": (
-            "target:\n  echo one\n\ncaller:\n  cd dir && just\n  target\n", ("caller", "another line")),
+            OWN_LINE, ("caller", "another line")),
         "a parameter default that names a variable that runs just": (
             "runner := quote(just_executable()) + ' target'\n\ntarget:\n  echo one\n\n"
-            "caller arg=runner:\n  {{arg}}\n", ("caller", "parameter default", "runner")),
+            "caller arg=runner:\n  {{arg}}\n",
+            ("caller", "has a parameter default that names runner, a variable that runs just")),
         "a variable that adds a runner variable to a recipe name held in another variable": (
             "runner := quote(just_executable())\nwhich := 'target'\ncall := runner + ' ' + which\n\n"
-            "target:\n  echo one\n\ncaller:\n  {{call}}\n", ("caller", "call", "cannot be resolved")),
+            "target:\n  echo one\n\ncaller:\n  {{call}}\n", ("caller", "calls through call, a variable that runs just whose recipe name cannot be resolved")),
         "a variable that adds a runner variable to a value read at run time": (
             "runner := quote(just_executable())\ncall := runner + ' ' + env_var('RECIPE')\n\n"
-            "target:\n  echo one\n\ncaller:\n  {{call}}\n", ("caller", "call", "cannot be resolved")),
+            "target:\n  echo one\n\ncaller:\n  {{call}}\n", ("caller", "calls through call, a variable that runs just whose recipe name cannot be resolved")),
         "a parameter default naming a variable that adds a runner variable to an unresolved value": (
             "runner := quote(just_executable())\ncall := runner + ' ' + env_var('RECIPE')\n\n"
-            "target:\n  echo one\n\ncaller arg=call:\n  {{arg}}\n", ("caller", "parameter default", "call")),
+            "target:\n  echo one\n\ncaller arg=call:\n  {{arg}}\n", ("caller", "has a parameter default that names call, a variable that runs just")),
         "a later just on a line whose first just names a recipe": (
             "target:\n  echo one\n\nlint:\n  echo lint\n\ncaller:\n  #!/usr/bin/env bash\n"
             "  r=target\n  just lint && just \"$r\"\n", ("caller", "another line")),
@@ -538,10 +544,9 @@ class TableScopeTest(unittest.TestCase):
             "target:\n  echo one\n\nlint:\n  echo lint\n\ncaller:\n  #!/usr/bin/env bash\n"
             "  r=target\n  just lint & just \"$r\"\n", ("caller", "another line")),
         "a later just in a command substitution beside one that names a recipe": (
-            "target:\n  echo one\n\nlint:\n  echo lint\n\ncaller:\n  #!/usr/bin/env bash\n"
-            "  r=target\n  echo $(just lint) $(just $r)\n", ("caller", "another line")),
+            SHELL_VARIABLE, ("caller", "another line")),
         "a parameter default that names the recipe a just runs": (
-            "target:\n  echo one\n\ncaller what=\"target\":\n  just {{what}}\n", ("caller", "parameter default")),
+            HEADER_DEFAULT, ("caller", "parameter default")),
     }
 
     def test_a_change_reaching_a_call_the_selector_cannot_follow_selects_the_whole_tier_and_says_why(self):
@@ -561,30 +566,41 @@ class TableScopeTest(unittest.TestCase):
 
     REASONS = {
         "a recipe named on a line of its own": (
-            "target:\n  echo one\n\ncaller:\n  cd dir && just\n  target\n",
-            "a recipe named on another line is not followed"),
+            OWN_LINE, "a recipe named on another line is not followed"),
         "a recipe named in a header parameter default": (
-            "target:\n  echo one\n\ncaller what=\"target\":\n  just {{what}}\n",
-            "a recipe named in a parameter default is not followed"),
+            HEADER_DEFAULT, "a recipe named in a parameter default is not followed"),
         "a recipe named in a header parameter default and a command substitution": (
             "target:\n  echo one\n\nlint:\n  echo lint\n\ncaller what=\"target\":\n"
             "  echo $(just lint) $(just {{what}})\n",
             "a recipe named in a parameter default is not followed"),
         "a recipe held by a shell variable on another line and run by $(just $r)": (
-            "target:\n  echo one\n\nlint:\n  echo lint\n\ncaller:\n  #!/usr/bin/env bash\n"
-            "  r=target\n  echo $(just lint) $(just $r)\n",
-            "a recipe named on another line is not followed"),
-        "a recipe named in a header parameter default and on another line": (
+            SHELL_VARIABLE, "a recipe named on another line is not followed"),
+        "a reached recipe named in a default, beside an unchanged one named on another line": (
             "target:\n  echo one\n\nother:\n  echo two\n\ncaller what=\"target\":\n  just {{what}}\n  other\n",
-            "a recipe named in a parameter default and on another line is not followed"),
+            "a recipe named in a parameter default is not followed"),
+        "a required parameter named like the reached recipe, and the recipe held by a variable on another line": (
+            "target:\n  echo one\n\nlint:\n  echo lint\n\ncaller target other=\"x\":\n"
+            "  #!/usr/bin/env bash\n  r=target\n  just lint && just \"$r\"\n",
+            "a recipe named on another line is not followed"),
     }
 
     def test_the_reason_for_a_just_with_no_recipe_after_it_says_where_the_recipe_it_misses_is_named(self):
         for name, (justfile, said) in self.REASONS.items():
             with self.subTest(pattern=name):
                 change = recipe_change("justfile", justfile, edited(justfile, "echo one", "echo two"))
+                self.assertEqual(change.names, ("target",))
                 self.assertEqual(len(change.whole), 1)
                 self.assertIn(f"caller runs just where no recipe name follows it, and {said}", change.whole[0])
+
+    def test_the_reason_names_both_places_when_the_recipes_a_change_reaches_are_named_in_both(self):
+        justfile = ("target:\n  echo one\n\nother:\n  echo one\n\n"
+                    "caller what=\"target\":\n  just {{what}}\n  other\n")
+        head = justfile.replace("echo one", "echo two")
+        change = recipe_change("justfile", justfile, head)
+        self.assertEqual(sorted(change.names), ["other", "target"])
+        self.assertEqual(len(change.whole), 1)
+        self.assertIn("caller runs just where no recipe name follows it, and a recipe named "
+                      "in a parameter default and on another line is not followed", change.whole[0])
 
     def test_a_runner_variable_that_reads_a_recipe_name_at_run_time_selects_the_whole_tier_and_one_that_only_copies_a_runner_stays_narrow(self):
         resolved = {
@@ -604,7 +620,7 @@ class TableScopeTest(unittest.TestCase):
             with self.subTest(pattern=name):
                 change = recipe_change("justfile", justfile, edited(justfile, "echo one", "echo two"))
                 self.assertEqual(len(change.whole), 1)
-                for word in ("caller", "call", "cannot be resolved"):
+                for word in ("caller", "calls through call, a variable that runs just whose recipe name cannot be resolved"):
                     self.assertIn(word, change.whole[0])
         for name, justfile in narrow.items():
             with self.subTest(pattern=name):
@@ -689,7 +705,7 @@ lint:
         # and agent-workflow-tests-on-dotnet (through dotnet_env), as in the repository's justfile. Every suite member
         # runs under agent-workflow-tests with the variable that recipe prints, and no member's text says whether it
         # reads it, so the selection cannot be narrowed without picking too few: it keeps the members naming one of
-        # those recipes (issue 2519), here the five whose text names one and the one named for test-files.
+        # those recipes, here the five whose text names one and the one named for test-files.
         justfile = self.DOTNET_PATH_JUSTFILE
         head = edited(justfile, "  @echo path\n", "  @true\n")
         change = recipe_change("justfile", justfile, head)

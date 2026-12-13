@@ -197,6 +197,31 @@ class _Unfollowed(NamedTuple):
     caller: str
     candidates: frozenset[str]
     reason: str
+    where: Mapping[str, frozenset[str]] = {}  # per candidate, where the caller names it, when the reason says so
+
+
+_PARAMETER_TOKEN = re.compile(
+    r"(?P<string>\"[^\"]*\"|'[^']*'|`[^`]*`)|(?P<prefix>(?<=\s)[*+$](?=[A-Za-z_]))|(?P<name>[A-Za-z_][\w-]*)|\S")
+
+
+def _parameter_defaults(parameters: str) -> str:
+    """The default expressions of a recipe header's parameters: its text without the parameter names."""
+    kept: list[str] = []
+    default = False
+    complete = False  # the last token ended a value, so a bare name that follows is the next parameter's
+    for found in _PARAMETER_TOKEN.finditer(parameters):
+        token, kind = found.group(), found.lastgroup
+        if kind == "prefix" or (kind == "name" and default and complete):
+            default = complete = False
+        elif token == "=":
+            default, complete = True, False
+        elif default:
+            kept.append(token)
+            complete = kind in ("string", "name") or token == ")"
+    return " ".join(kept)
+
+
+_PLACES = ("in a parameter default", "on another line")
 
 
 def _recipe_calls(name: str, definitions: Sequence[Sequence[str]], recipes: Sequence[str],
@@ -214,7 +239,7 @@ def _recipe_calls(name: str, definitions: Sequence[Sequence[str]], recipes: Sequ
         start = next(i for i, line in enumerate(lines) if not line.startswith(("#", "[")))
         header = _JUST_HEADER.match(lines[start])
         dependencies = lines[start][header.end():] if header else ""
-        parameters = lines[start][header.end(1):header.end()] if header else ""
+        defaults = _parameter_defaults(lines[start][header.end(1):header.end()]) if header else ""
         logical: list[str] = []
         joined = ""
         for line in lines[start + 1:]:
@@ -233,7 +258,7 @@ def _recipe_calls(name: str, definitions: Sequence[Sequence[str]], recipes: Sequ
         for variable, reached in variables.items():
             if _mentions(variable, text):
                 calls |= reached
-        named = frozenset(r for r in recipes if r != name and _mentions(r, f"{parameters}\n{text}"))
+        named = frozenset(r for r in recipes if r != name and _mentions(r, f"{defaults}\n{text}"))
         for variable in runners:
             anything = frozenset(r for r in recipes if r != name) if variable in unresolved else frozenset()
             if variable in unresolved and _mentions(variable, text):
@@ -243,18 +268,17 @@ def _recipe_calls(name: str, definitions: Sequence[Sequence[str]], recipes: Sequ
             elif not variables[variable] and _mentions(variable, text):
                 unfollowed.append(_Unfollowed(
                     name, named, f"{name} calls through {variable}, a variable whose value only runs just"))
-            if _mentions(variable, parameters):
+            if _mentions(variable, defaults):
                 unfollowed.append(_Unfollowed(
                     name, named | anything | frozenset(variables[variable]),
                     f"{name} has a parameter default that names {variable}, a variable that runs just"))
         if any(_runs_just_without_recipe(line, recipes) for line in logical):
-            places = [place for place, found in (
-                ("in a parameter default", any(_mentions(r, parameters) for r in named)),
-                ("on another line", any(_mentions(r, line) for r in named for line in logical
-                                        if not _RUNS_JUST.search(line)))) if found]
+            others = [line for line in logical if not _RUNS_JUST.search(line)]
+            where = {r: frozenset(place for place, found in (
+                ("in a parameter default", _mentions(r, defaults)),
+                ("on another line", any(_mentions(r, line) for line in others))) if found) for r in named}
             unfollowed.append(_Unfollowed(
-                name, named, f"{name} runs just where no recipe name follows it, and a recipe named "
-                             f"{' and '.join(places) or 'on another line'} is not followed"))
+                name, named, f"{name} runs just where no recipe name follows it, and a recipe named", where))
     return calls, unfollowed
 
 
@@ -293,10 +317,13 @@ def _callers(revisions: Sequence[tuple[Mapping[str, Sequence[Sequence[str]]], Se
     for alias, target in aliases.items():
         if target in origin:
             reasons.append(f"alias {alias} names {target}, which a change reaches, and a call through an alias is not followed")
-    for caller, candidates, reason in unfollowed:
+    for caller, candidates, reason, where in unfollowed:
         reached = sorted(candidates & set(origin))
         if caller in origin or not reached:
             continue
+        if where:
+            places = {place for r in reached for place in where[r]}
+            reason = f"{reason} {' and '.join(p for p in _PLACES if p in places)} is not followed"
         said = f"{reason}, and {reached[0]} changed or is reached by a change"
         if said not in reasons:
             reasons.append(said)
