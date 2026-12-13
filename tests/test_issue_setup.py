@@ -1199,7 +1199,7 @@ class OutlineCommandsTest(unittest.TestCase):
                          (0, {"verdict": "built"}))
 
     def test_outline_together_reads_a_slice_again_while_its_recorded_commit_is_not_on_the_issue_branch(self):
-        """A lane build of an earlier run is not in the issue branch until `outline-merge` takes it in."""
+        """A lane build of an earlier run is not in the issue branch until `outline-built` takes it in."""
         git = self.world.git
         self.built_parents = []
         self.store_note()
@@ -1291,20 +1291,6 @@ class OutlineCommandsTest(unittest.TestCase):
                 code, report = self.command(command, *self.holder_issue(holder), *extra)
                 self.assertEqual((code, report["error"]), (1, "branch_mismatch"), report)
 
-    def test_outline_merge_refuses_a_slice_whose_recorded_commit_is_an_option_not_a_commit_id(self):
-        git = self.world.git
-        self.store_note()
-        self.built_parents = []
-        head = git(self.worktree, "rev-parse", "HEAD").strip()
-        self.build_slice(1, {"status": "done", "start_head": head, "commit": head, "holds": head, "acceptance": []})
-        self.build_slice(2, {"status": "done", "start_head": head, "commit": "--abort", "holds": head, "acceptance": []})
-
-        code, report = self.command("outline-merge", *self.holder_issue())
-
-        self.assertEqual((code, report["error"]), (1, "slice_unbuilt"), report)
-        self.assertIn("2", report["detail"])
-        self.assertEqual(git(self.worktree, "rev-parse", "HEAD").strip(), head)
-
     def lane_commit(self, k, files):
         """Lane `k`'s worktree and branch, made from the issue head as `outline-lanes` makes them, with one commit
         writing `files` (a name to its text): that commit's id."""
@@ -1378,6 +1364,18 @@ class OutlineCommandsTest(unittest.TestCase):
         self.assertNotEqual(git(self.worktree, "rev-parse", "HEAD").strip(), before)
         self.assertEqual(self.lane_state(), lanes)
         self.assertEqual(len(lanes[1]), 2)
+
+    def test_outline_built_of_several_lanes_refuses_a_slice_whose_recorded_commit_is_an_option_not_a_commit_id(self):
+        git = self.world.git
+        self.with_git_identity()
+        head = git(self.worktree, "rev-parse", "HEAD").strip()
+        self.build_lanes(head, "--abort")
+
+        code, report = self.command("outline-built", *self.holder_issue())
+
+        self.assertEqual((code, report["error"]), (1, "slice_unbuilt"), report)
+        self.assertIn("2", report["detail"])
+        self.assertEqual(git(self.worktree, "rev-parse", "HEAD").strip(), head)
 
     def push_main_file(self, name, text):
         """One new commit on origin's main that writes `name`, pushed from another clone."""

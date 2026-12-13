@@ -138,11 +138,6 @@
         "together",
         "error"
       ],
-      "outline-merge": [
-        "merged",
-        "conflict",
-        "error"
-      ],
       "outline-note": [
         "posted",
         "error"

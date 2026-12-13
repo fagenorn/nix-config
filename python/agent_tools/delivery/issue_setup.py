@@ -157,24 +157,12 @@ worktree (the owner's, on a conflict) is never started over or aborted: `error` 
 re-enters `lanes`, and what the owner does before continuing depends on the stop's output. A conflict with main (it carries
 `against`): in the issue worktree run `git merge origin/<integration>`, resolve the named files and commit, then
 `engine deliver <issue>`; the re-entered step finds main contained (a no-op) and makes the lanes from that head. A conflict
-between slices (it carries `slice` and `lane`, from `outline-merge` or `outline-built`): merge the named slice's lane branch into the issue
+between slices (it carries `slice` and `lane`, from `outline-built`): merge the named slice's lane branch into the issue
 branch by hand and resolve it, then continue. A failed fetch is `error` `git_failed` (transient true), which ends at the
 `setup` route. An existing lane worktree is reused only when it is on its lane branch, else `error` `lane_mismatch`.
 
 `outline-lane --holder <h> --issue <n> --item <k>` prints `{verdict: "read", slices}`, the numbers of the slices of the
 lane whose first slice is `k`, in order; a `k` that starts no lane is `error` `lane_unknown`.
-
-`outline-merge --holder <h> --issue <n>` merges the built slices into the issue branch in slice order: each slice
-whose built commit is not yet an ancestor of the issue worktree's HEAD gets `git merge --no-ff <commit>`, with the
-message `Merge slice <k> of issue <n>`. Once every slice's commit is in HEAD it removes the lane worktrees and deletes
-the lane branches (`git branch -d`). It prints `{verdict: "merged", merged}`, `merged` the slices it merged now, none on a
-repeat. A slice without a done build is `error` `slice_unbuilt`; a merge that fails without an unmerged path (the signing of
-its commit failed, for one) is aborted too when it left a MERGE_HEAD, and is `error` `merge_failed` with git's stderr, every
-lane kept: the build ends at the `task` stop, which re-enters `lanes`. A merge
-that leaves unmerged paths (`git diff --name-only --diff-filter=U`) is aborted (`git merge --abort`), so the issue worktree
-is clean at its pre-merge head, and prints `{verdict: "conflict", slice, lane, files}`: the slice, its lane's slices and the
-conflicting files. Every lane worktree and branch is kept; a later visit, after the owner's resolution, merges only the
-slices not yet in HEAD and removes them.
 
 `outline-slice --holder <h> --issue <n> --item <k>` prints `{verdict: "built"}` when slice `k` has a done build made
 under the approved outline's digest (a build made under an earlier approved outline never counts), else
@@ -216,9 +204,17 @@ checkbox form and whose `named` (finding `no acceptance criteria`) the stop line
 a refused contract is `refused` or `error`; otherwise `clear`.
 
 `outline-built --holder <h> --issue <n>` first merges the lanes when the one-builder switch is off and the approved slices
-make more than one lane: it merges the built slices and removes the lane worktrees and branches exactly as `outline-merge`
-does (a repeat visit merges nothing and finds the lanes gone), and a merge that conflicts prints that command's
-`{verdict: "conflict", slice, lane, files}` with every lane kept. Then it prints the build result of all slices, `{verdict: "built", status: "done",
+make more than one lane. It merges the built slices into the issue branch in slice order: each slice whose built commit is
+not yet an ancestor of the issue worktree's HEAD gets `git merge --no-ff <commit>`, with the message
+`Merge slice <k> of issue <n>`. Once every slice's commit is in HEAD it removes the lane worktrees and deletes the lane
+branches (`git branch -d`); a repeat visit merges nothing and finds the lanes gone. A slice without a done build, or one
+whose commit is no full commit id, is `error` `slice_unbuilt`; a merge that fails without an unmerged path (the signing of
+its commit failed, for one) is aborted too when it left a MERGE_HEAD, and is `error` `merge_failed` with git's stderr, every
+lane kept: the build ends at the `task` stop, which re-enters `lanes`. A merge that leaves unmerged paths
+(`git diff --name-only --diff-filter=U`) is aborted (`git merge --abort`), so the issue worktree is clean at its pre-merge
+head, and prints `{verdict: "conflict", slice, lane, files}`: the slice, its lane's slices and the conflicting files. Every
+lane worktree and branch is kept; a later visit, after the owner's resolution, merges only the slices not yet in HEAD and
+removes them. Then it prints the build result of all slices, `{verdict: "built", status: "done",
 start_head, commit, acceptance, sensitive, ineligible: false, notes, tests}`: the first slice's start, the head of the
 issue branch (the merged head when the slices built in lanes), `notes` each slice's notes followed by `Holds: <the commit its build reported in `holds`>` and, for each approved criterion in order, its acceptance entry from the build of the slice the outline
 assigns it to (none at all for an outline with no criterion); a slice without a done build is `error`
@@ -1191,7 +1187,7 @@ def outline_together(args: argparse.Namespace) -> dict:
     """The approved slices not yet on the issue branch, in outline order, for the one session of the one-builder switch.
 
     A slice built on a lane branch by a run that recorded no switch counts only once its commit is in the issue branch
-    (`outline-merge` takes it in): the session builds it again rather than the run skipping the merge."""
+    (`outline-built` takes it in): the session builds it again rather than the run skipping the merge."""
     run = outline_record.root_run(args.holder, args.issue)
     record = outline_record.approved(run)
     path, integration = record["worktree_path"], record["integration_branch"]
@@ -1248,14 +1244,14 @@ def _merge(path: str, *args: str) -> list[str]:
     raise Failure("merge_failed", (done.stderr or done.stdout).strip())
 
 
-def _merge_slices(record: Mapping, run: Path, issue: int) -> tuple[list[int], dict | None]:
-    """Merge the built slices into the issue worktree in slice order: the slices merged now and a conflict, if any.
+def _merge_slices(record: Mapping, run: Path, issue: int) -> dict | None:
+    """Merge the built slices into the issue worktree in slice order: the conflict, if any.
 
     A slice with no built result or a commit that is no full commit id is `error` `slice_unbuilt`; a commit already in
     HEAD is skipped. The conflict is `{verdict: "conflict", slice, lane, files}`, its merge aborted.
     """
     built = outline_record.built(run, record["digest"])
-    path, merged = record["worktree_path"], []
+    path = record["worktree_path"]
     lanes = outline_lanes.lanes(record["outline"]["slices"])
     for item in sorted(s["n"] for s in record["outline"]["slices"]):
         if item not in built:
@@ -1268,27 +1264,15 @@ def _merge_slices(record: Mapping, run: Path, issue: int) -> tuple[list[int], di
         conflicting = _merge(path, "-m", f"Merge slice {item} of issue {issue}", commit)
         if conflicting:
             lane = next(found for found in lanes if any(s["n"] == item for s in found))
-            return merged, {"verdict": "conflict", "slice": item, "lane": [s["n"] for s in lane], "files": conflicting}
-        merged.append(item)
-    return merged, None
-
-
-def outline_merge(args: argparse.Namespace) -> dict:
-    """Merge the built slices into the issue branch in slice order, then remove the lanes."""
-    run = outline_record.root_run(args.holder, args.issue)
-    record = outline_record.approved(run)
-    merged, conflict = _merge_slices(record, run, args.issue)
-    if conflict:
-        return conflict
-    _remove_lanes(record, outline_lanes.lanes(record["outline"]["slices"]))
-    return {"verdict": "merged", "merged": merged}
+            return {"verdict": "conflict", "slice": item, "lane": [s["n"] for s in lane], "files": conflicting}
+    return None
 
 
 def outline_built(args: argparse.Namespace) -> dict:
     """The slices' builds as one build result: the first slice's start and the issue branch's head.
 
-    With the one-builder switch off and several lanes it first merges the lanes' builds, as `outline-merge` does, and
-    answers its `conflict` when a merge conflicts. The acceptance is each approved criterion's entry from the build of the slice the outline assigns it to, in the
+    With the one-builder switch off and several lanes it first merges the lanes' builds and answers `conflict` when a
+    merge conflicts. The acceptance is each approved criterion's entry from the build of the slice the outline assigns it to, in the
     outline's order; a criterion whose slice returned none is `error` `acceptance_missing`.
     """
     run = outline_record.root_run(args.holder, args.issue)
@@ -1299,7 +1283,7 @@ def outline_built(args: argparse.Namespace) -> dict:
         _on_approved_branch(record)
         done = {n: result for n, result in done.items() if _contains(record["worktree_path"], result["commit"])}
     elif len(lanes := outline_lanes.lanes(record["outline"]["slices"])) > 1:  # the lanes built apart: take them in first
-        _, conflict = _merge_slices(record, run, args.issue)
+        conflict = _merge_slices(record, run, args.issue)
         if conflict:
             return conflict
         _remove_lanes(record, lanes)
@@ -1548,7 +1532,7 @@ def build_parser() -> argparse.ArgumentParser:
     sub.add_argument("--digest", required=True)
     sub.add_argument("--task-numbers", required=True, type=task_numbers)
     for name in ("outline-read", "outline-note", "outline-note-check", "outline-preflight", "outline-lanes", "outline-lane",
-                 "outline-slice", "outline-together", "outline-merge", "outline-built", "open-findings"):
+                 "outline-slice", "outline-together", "outline-built", "open-findings"):
         sub = commands.add_parser(name)
         sub.add_argument("--holder", required=True)
         sub.add_argument("--issue", required=True, type=number)
@@ -1589,7 +1573,7 @@ COMMANDS = {"preflight": preflight, "plan-preflight": plan_preflight, "stack-syn
             "outline-preflight": outline_preflight, "open-findings": open_findings,
             "outline-lanes": outline_lane_worktrees, "outline-lane": outline_lane, "outline-slice": outline_slice,
             "outline-together": outline_together,
-            "outline-merge": outline_merge, "outline-built": outline_built, "rereview-brief": rereview_brief_check,
+            "outline-built": outline_built, "rereview-brief": rereview_brief_check,
             "branch-head": branch_head}
 
 
