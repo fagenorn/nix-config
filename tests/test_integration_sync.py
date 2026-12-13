@@ -157,6 +157,8 @@ class IntegrationSyncTest(unittest.TestCase):
         self.assertEqual(w.head(), before)
 
     def test_a_run_whose_metadata_cannot_be_read_is_an_error_and_nothing_is_fetched(self):
+        # A limit test of the answered route: it states a refusal main already gives, so it passes without the
+        # change. The tests that fail without it, and so prove the route, are in test_engine_continue_sync.py.
         w = self.w
         holder = w.unstacked
         w.advance_main("main.txt", "main")
@@ -185,6 +187,8 @@ class IntegrationSyncTest(unittest.TestCase):
         self.assertEqual(w.sync(holder)[1]["synced"], "current")  # the sync is idempotent: a re-run takes nothing in
 
     def test_an_answer_to_another_stop_or_none_leaves_the_sync_answer_as_it_was(self):
+        # A limit test of the answered route: it states a refusal main already gives, so it passes without the
+        # change. The tests that fail without it, and so prove the route, are in test_engine_continue_sync.py.
         w = self.w
         w.advance_main("main.txt", "main")
         self.assertEqual(w.sync(w.unstacked)[1]["verdict"], "merged")  # no answer stands
