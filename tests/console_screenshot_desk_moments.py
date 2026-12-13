@@ -58,7 +58,7 @@ MOMENTS = (
         ("waits on you", "waiting for your answer: Which store keeps the checkpoints?"),
         ("waits on " + COLLEAGUE, f"waiting for {COLLEAGUE}'s approval of the brief")]),
     (9, moment_9, HELPER_NOW, "You're done for now", [("moving on its own", "Building 1 issue: “Resume the import”")]),
-    (10, moment_10, HELPER_NOW, "You're done for now", [("moving on its own", "Working on: “Resume the import”")]),
+    (10, moment_10, HELPER_NOW, "You're done for now", [("may be stuck", "nothing is running")]),
 )
 
 # The helper line (#2490) the page draws under the row of a typed wait, by moment; the other moments draw none.

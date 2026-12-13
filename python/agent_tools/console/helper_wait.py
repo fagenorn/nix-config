@@ -14,6 +14,12 @@ the registry poll confirmed gone (`sessions.gone_ids`) reads gone though the fol
 first poll after a restart, so a run it has not seen reads None, and the wait then holds to its `wait_until`. The reading is made fresh on every
 poll and never logged: both sources survive a restart, and a resumed session reads alive again.
 
+`ended_ms` gives the instant a gone helper ended (a delivery run's `last_event`, a session's `state_ms`) and `unnoticed_at`
+(#2753) the instant its wait starts to read as needing the manager: `UNNOTICED_AFTER_MS` (5 minutes) after `max(end, the wait's
+helper_since)`, or the wait's `wait_until` when that is earlier, and None when the manager picked it up after the end (a later
+report, a stored reply, a start of another run of the sprint). `view.sprint_quiet_for` reads from that instant as an idle manager;
+`stated_hold` is unchanged, so the nudge and the revival still release the wait at once.
+
 `waited_text(elapsed_ms)` is the wait's age in plain words as the published `helper` carries it, `waited 12 min`; its text
 changes where `sprints.ago_text`'s does (each minute, hour and day), which `clock_due.ago` names.
 """

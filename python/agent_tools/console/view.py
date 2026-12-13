@@ -824,7 +824,10 @@ A running sprint's movement (#1109, `sprint_quiet_for`) is one reading. With no 
 sprint's listed sessions works, it moves. Else it is the latest of the approved brief's time (`decided_at`, else the sent time),
 the report's time, the fold's `moved_ms` (the latest movement of any run of the sprint, before or after its report) and the
 goal's stated time, plus the wait signals of #1110 (`wait_signals`); it is quiet once `now_ms` minus that reaches
-`QUIET_AFTER_MS`. A `failed` manager with no listed session drops only the stated time (a run, report, approval or wait signal
+`QUIET_AFTER_MS`. A typed wait whose helper ended (`helper_wait.ended_ms`) that nobody picked up reads quiet from
+`helper_wait.unnoticed_at` (#2753): 5 minutes after the end, or the wait's stated time when that is earlier, though the signals
+are under `QUIET_AFTER_MS` old; a later report, a stored reply or a start of another run of the sprint is a pickup, and
+a working manager or a moving engine run still moves it. A `failed` manager with no listed session drops only the stated time (a run, report, approval or wait signal
 still moves the sprint whatever its order against the failure); with nothing else left it reads quiet at once. The wait signals
 are the last time CI ran on a pull request (`ci_ms`), the last time a commit landed on a pull request or a delivery's branch
 (`commit_ms`), the last time a release was in progress (`release_ms`) and the last time a delivery of the sprint held or waited
@@ -858,7 +861,8 @@ and a non-empty now-sentence, and `state` and `state_text` are unchanged. `ball`
 `owner` ("waiting on you") when `waiting` is above 0, the brief waits on the owner (decision none), the sprint is stalled,
 `no_progress_shown` holds for it (`no_progress_at` is set and nothing moved or answered since the last nudge, #2399; not while its manager waits on its account's reset, which reads `paused` until the reset), its manager failed to start with no brief (`sprints.failed_start`), the sprint has an open permission
 card (`prompted`, #1424; a listed session waiting for an answer or a permission is no longer read here), or its manager cannot
-hear the console (below); `manager` ("manager working") while the movement reading moves; else `nobody` ("nothing running, may
+hear the console (below); `manager` ("manager working") while the movement reading moves (an ended helper's wait nobody picked up
+moves only until its `unnoticed_at`, #2753); else `nobody` ("nothing running, may
 be stuck"), except that a stated pause (`paused`, "paused") or a stated wait whose time is ahead (`waiting`, "waiting";
 `sprints.stated_hold`, #1380) holds it, after the owner's rules and before the movement reading, until the stated time has
 passed. `ball_text` is `sprints.ball_words(ball, manager_working, wait)` (#1799): `BALL_TEXT[ball]`, except that the manager's
