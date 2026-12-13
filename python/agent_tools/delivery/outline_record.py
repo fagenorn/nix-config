@@ -21,6 +21,8 @@ function reads the worktree or derives a branch: the store is the only source.
   reply gives once, its status is done and its start_head, commit and holds are non-blank (`engine_graders.slice_done`,
   the test the `slice-built` grader applies) and full commit ids (`full_sha`: a name such as `HEAD` is no fixed commit). The run need not have ended done; a blocked or incomplete entry is left out, so its
   slice stays unbuilt. A call event later than another's wins, as for slice runs.
+- `built_by(run, digest)` is `(built, walking)`: `built` as above, `walking` the numbers whose winning entry the latest
+  together run recorded after its last stop while it has not ended (the session now walking, not one walked on from).
 - `render` writes an outline as the text the design review reads and the forge comment carries. A slice's optional
   `depends` prints a `Needs:` line only when it is non-empty, so an outline approved without it keeps its digest. A slice's optional `decided_in`, `extends` and
   `expensive_reason` print their `Decided in`, `Extends` and `Expensive level` lines only when the slice holds them,
@@ -192,13 +194,14 @@ def _slice_number(value: object) -> int | None:
     return int(value) if isinstance(value, int) or value.is_integer() else None
 
 
-def _together_built(child: Path, digest: str) -> dict[int, dict]:
+def _together_built(child: Path, digest: str) -> dict[int, tuple[int, dict]]:
     """The done entries of every `TOGETHER_BUILD` result of a together run, read under `digest`, by slice; a later one wins.
 
-    Each result is judged against the read (the one that assigned slices) before it: only a slice that read assigned
-    counts, and a number the reply gives twice counts for neither. A read that found nothing to build assigns none."""
+    Each is `(position in the run's ledger of the result that gave it, the entry)`. Each result is judged against the
+    read (the one that assigned slices) before it: only a slice that read assigned counts, and a number the reply gives
+    twice counts for neither. A read that found nothing to build assigns none."""
     reads = results_at(child, lambda step: step.get("id") == TOGETHER_READ, lambda r: r.get("verdict") == "read")
-    slices: dict[int, dict] = {}
+    slices: dict[int, tuple[int, dict]] = {}
     for index, stored in results_at(child, lambda step: step.get("id") == TOGETHER_BUILD):
         read = next((r for i, r in reversed(reads) if i < index), None)
         entries = stored.get("slices")
@@ -207,7 +210,7 @@ def _together_built(child: Path, digest: str) -> dict[int, dict]:
         assigned = {_slice_number(item.get("n")) for item in read.get("slices") or [] if isinstance(item, dict)}
         numbered = [(_slice_number(entry.get("n")), entry) for entry in entries if isinstance(entry, dict)]
         counts = [n for n, _ in numbered]
-        slices.update({n: {**entry, "n": n} for n, entry in numbered
+        slices.update({n: (index, {**entry, "n": n}) for n, entry in numbered
                        if n in assigned and counts.count(n) == 1
                        and engine_graders.slice_done(entry.get("status"), entry.get("start_head"), entry.get("commit"),
                                                      entry.get("holds"))
@@ -215,19 +218,20 @@ def _together_built(child: Path, digest: str) -> dict[int, dict]:
     return slices
 
 
-def built(run_dir: Path, digest: str, *, live_only: bool = False) -> dict[int, dict]:
-    """The built slices by number; with `live_only`, only those the latest together run recorded while it still walks.
+def built_by(run_dir: Path, digest: str) -> tuple[dict[int, dict], set[int]]:
+    """`(built, walking)`: the built slices by number, and the numbers whose entry the session now walking recorded.
 
-    An earlier together run was walked again after an engine stop: its entries are not the session now reading's."""
-    if live_only:
-        together = [child for build_run in _called(Path(run_dir), BUILD_PROCEDURE) for child in _build_children(build_run)
-                    if engine_ledger.read_run(child)["procedure"] == TOGETHER_PROCEDURE]
-        return _together_built(together[-1], digest) if together and engine_resume.ended(together[-1]) is None else {}
+    That session is the latest together run, while it has not ended, and its entries are the ones stored after its
+    last stop: a reply stored before an engine stop (a denied tool call) is of a walk the run is walked on from, as
+    an earlier together run's replies are."""
     slices: dict[int, dict] = {}
+    latest_together: tuple[Path, dict[int, tuple[int, dict]]] | None = None
     for build_run in _called(Path(run_dir), BUILD_PROCEDURE):
         for child in _build_children(build_run):
             if engine_ledger.read_run(child)["procedure"] == TOGETHER_PROCEDURE:
-                slices.update(_together_built(child, digest))
+                entries = _together_built(child, digest)
+                slices.update({n: entry for n, (_, entry) in entries.items()})
+                latest_together = (child, entries)
                 continue
             if engine_resume.ended(child) != engine_resume.DONE:
                 continue
@@ -236,7 +240,16 @@ def built(run_dir: Path, digest: str, *, live_only: bool = False) -> dict[int, d
             item = engine_ledger.read_run(child)["inputs"].get("item")
             if stored is not None and isinstance(item, int) and read is not None and read.get("digest") == digest:
                 slices[item] = stored
-    return slices
+    if latest_together is None or engine_resume.ended(latest_together[0]) is not None:
+        return slices, set()
+    child, entries = latest_together
+    stops = [i for i, e in enumerate(engine_ledger.replay(child / "events.jsonl")) if e["event"] == "stop_reached"]
+    return slices, {n for n, (index, entry) in entries.items() if index > max(stops, default=-1) and slices[n] is entry}
+
+
+def built(run_dir: Path, digest: str) -> dict[int, dict]:
+    """The built slices by number, as `built_by` reads them."""
+    return built_by(run_dir, digest)[0]
 
 
 def render(issue: int, outline: Mapping) -> str:

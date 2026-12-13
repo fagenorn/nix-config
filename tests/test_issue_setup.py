@@ -1221,10 +1221,11 @@ class OutlineCommandsTest(unittest.TestCase):
         self.assertEqual(self.command("outline-together", *self.holder_issue(), "--repo-root", str(self.root)),
                          (0, {"verdict": "built"}))
 
-    def together_build(self, entries, trials=None, live=False, stopped=()):
+    def together_build(self, entries, trials=None, live=False, stopped=(), engine_stop=False):
         """A root run (recording `trials`) holding the approved outline and one `outline-together` child whose read
         assigned both slices and whose `build-all` reply gave `entries`: the run's holder. The child has ended unless `live`.
-        Each of `stopped` is an earlier child, walked again after an engine stop, whose `build-all` reply gave those entries."""
+        Each of `stopped` is an earlier child, walked again after an engine stop, whose `build-all` reply gave those entries.
+        With `engine_stop` the last child stopped at an engine stop (a denied tool call) after that reply, and is walked on in place."""
         holder = self.root_run_recording(trials or {"one-builder": True})
         root = self.tree.root / holder.partition("/")[2]
         build = self.tree.run("outline-build", OUTLINE_STEPS, issue=7, inputs={"issue": 7}, parent=root.name)
@@ -1233,6 +1234,8 @@ class OutlineCommandsTest(unittest.TestCase):
             child = self.tree.run("outline-together", TOGETHER_STEPS, issue=7, parent=build.name, inputs={"issue": 7})
             self.tree.result(child, "read", 1, {"verdict": "read", "digest": "d", "slices": [{"n": 1}, {"n": 2}]})
             self.tree.result(child, "build-all", 1, {"status": "done", "notes": "", "slices": batch})
+            if last and engine_stop:
+                self.tree.stopped(child, "build-all", "tool-denied")
             if last and not live:
                 self.tree.done(child)
             self.tree.call(build, "build-together", visit, child, 0, 1)
@@ -1323,6 +1326,16 @@ class OutlineCommandsTest(unittest.TestCase):
         head = self.world.git(self.worktree, "rev-parse", "HEAD").strip()
         short = [{**self.together_entry(1, head), "acceptance": []}, self.together_entry(2, head)]
         holder = self.together_build([], live=True, stopped=[short])
+
+        code, report = self.command("outline-together", *self.holder_issue(holder), "--repo-root", str(self.root))
+
+        self.assertEqual((code, report["verdict"], [s["n"] for s in report["slices"]]), (0, "read", [1]), report)
+
+    def test_outline_together_does_not_count_a_short_entry_stored_before_an_engine_stop_of_the_session_walked_on_in_place(self):
+        # The same child is walked on after the stop: its earlier reply is not the walk now reading's, so its short entry is read again.
+        head = self.world.git(self.worktree, "rev-parse", "HEAD").strip()
+        holder = self.together_build([{**self.together_entry(1, head), "acceptance": []}, self.together_entry(2, head)],
+                                     live=True, engine_stop=True)
 
         code, report = self.command("outline-together", *self.holder_issue(holder), "--repo-root", str(self.root))
 
