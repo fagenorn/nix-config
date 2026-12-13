@@ -426,25 +426,13 @@ class ProveTest(ProveFixture, unittest.TestCase):
         result = self.prove(self.declared(), documents=[{"test": "tests/indep.sh", "behaviour": "it already held"}])
         self.assertEqual((result["verdict"], result["passing"]), ("proved", []))
 
-    def test_a_document_applies_only_to_the_text_it_names(self):
-        result = self.prove(self.declared(), texts="tests/indep.sh=b",
-                            documents=[{"test": "tests/indep.sh", "behaviour": "it already held", "text": "a"}])
-        self.assertEqual((result["verdict"], result["passing"]), ("passing", ["tests/indep.sh"]))
-        result = self.prove(self.declared(), texts="tests/indep.sh=b",
-                            documents=[{"test": "tests/indep.sh", "behaviour": "it already held", "text": "b"}])
-        self.assertEqual(result["verdict"], "proved")
-        by_name = {row["name"]: row for row in result["tests"]}
-        self.assertEqual(by_name["tests/indep.sh"], {
-            "name": "tests/indep.sh", "passes_with_change": True, "fails_without_change": False,
-            "seconds": 7.5, "text": "b", "documents": "it already held"})
-
-    def test_a_document_and_a_row_of_which_only_one_carries_text_do_not_match(self):
-        result = self.prove(self.declared(), texts="tests/indep.sh=b",
-                            documents=[{"test": "tests/indep.sh", "behaviour": "it already held"}])
-        self.assertEqual((result["verdict"], result["passing"]), ("passing", ["tests/indep.sh"]))
-        result = self.prove(self.declared(),
-                            documents=[{"test": "tests/indep.sh", "behaviour": "it already held", "text": "b"}])
-        self.assertEqual((result["verdict"], result["passing"]), ("passing", ["tests/indep.sh"]))
+    def test_a_document_applies_to_its_test_whatever_text_the_row_now_carries(self):
+        for texts in ("", "tests/indep.sh=b"):
+            result = self.prove(self.declared(), texts=texts,
+                                documents=[{"test": "tests/indep.sh", "behaviour": "it already held"}])
+            self.assertEqual((result["verdict"], result["passing"]), ("proved", []))
+            by_name = {row["name"]: row for row in result["tests"]}
+            self.assertEqual(by_name["tests/indep.sh"]["documents"], "it already held")
 
     def test_a_row_text_that_is_not_a_non_empty_string_is_an_error(self):
         result = self.prove(self.declared(), texts="tests/indep.sh=", expect=1)
