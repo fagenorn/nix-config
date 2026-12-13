@@ -82,17 +82,127 @@ class ShownLinesTest(unittest.TestCase):
         for name, (first, second) in cases.items():
             with self.subTest(split=name):
                 text = f"before\n{first}\n{second}\nafter"
-                expected = f"before\nafter\n{NOTE}"
+                # The token beside a token ends its line, so 'after' goes too (the decision of 13 Dec 2026, issue 2818, below).
+                expected = f"before\n{NOTE}" if name == "token beside a token" else f"before\nafter\n{NOTE}"
                 self.assertEqual(project_question.shown_text(text), expected)
                 self.assertEqual(project_question.released_text(text.split("\n")), f"before\n{NOTE}")
-        # A line that ends in a whole shape does not take the next line with it.
-        for line in ("ask x@example.com", f"why {token}"):
-            self.assertEqual(project_question.shown_text(f"{line}\nafter"), f"after\n{NOTE}")
+        # A line that ends in a whole address does not take the next line with it.
+        self.assertEqual(project_question.shown_text("ask x@example.com\nafter"), f"after\n{NOTE}")
+        # A line that ends in a whole credential takes the first word of the next line with it, because that word cannot be
+        # told from the credential's tail. This rule was changed by the owner's decision of 13 Dec 2026, issue 2818: it
+        # used to show 'after'. The test now withholds more.
+        self.assertEqual(project_question.shown_text(f"why {token}\nafter"), NOTE)
+
+    def test_a_line_that_ends_in_an_address_leaves_the_next_line_whole_when_it_starts_with_an_acronym(self):
+        # The joined domain reads on into 'API' (a run of capitals), which is not a plain word, so the whole line used to go.
+        for first, second in (("write to x@example.org", "API checks passed"), ("x@example.org", "OK done")):
+            with self.subTest(second=second):
+                self.assertEqual(project_question.shown_text(f"{first}\n{second}"), f"{second}\n{NOTE}")
+        # An address cut over two lines is still withheld, whatever the second half starts with.
+        self.assertEqual(project_question.shown_text("write to someone@\nexample.org\nafter"), f"after\n{NOTE}")
+
+    def test_a_line_that_ends_in_an_address_leaves_the_next_line_whole_when_it_starts_with_a_mixed_case_word(self):
+        # The joined domain reads on into 'GitHub' or 'iPhone', letters only, which is the next sentence and not an address's rest.
+        for first, second in (("x@example.org", "GitHub checks passed"), ("write to x@example.org", "iPhone ok")):
+            with self.subTest(second=second):
+                self.assertEqual(project_question.shown_text(f"{first}\n{second}"), f"{second}\n{NOTE}")
+        # The rest of an address with a digit or a dot in it is still the address's.
+        self.assertEqual(project_question.shown_text("x@example.org\nGitHub2.com ok"), NOTE)
+
+    def test_the_first_word_after_a_line_that_ends_in_a_credential_is_withheld_and_the_rest_of_that_line_shown(self):
+        token = FAKE_CREDENTIALS["github"]
+        slack = "xo" + "xb-1234567890-abcdefghij"
+        cases = {
+            "slack": (f"token {slack}", "klmnop here", "here", ("abcdefghij", "klmnop")),
+            "github": (f"token {token}", "x9Zq there", "there", (token, "x9Zq")),
+            "trailing white space": (f"token {slack}  ", "klmnop here", "here", ("abcdefghij", "klmnop")),
+            "indented next line": (f"token {slack}", "   klmnop here", "here", ("abcdefghij", "klmnop")),
+            "only the tail": (f"token {slack}", "klmnop", None, ("abcdefghij", "klmnop")),
+        }
+        for name, (first, second, rest, hidden) in cases.items():
+            with self.subTest(case=name):
+                text = f"before\n{first}\n{second}\nafter"
+                expected = f"before\n{rest}\nafter\n{NOTE}" if rest else f"before\nafter\n{NOTE}"
+                for drawn in (project_question.shown_text(text), project_question.shown_text(project_question.stored_text(text)),
+                              project_question.stored_text(text), project_question.released_text(text.split("\n"), final=True)):
+                    self.assertEqual(drawn, expected)
+                    for word in hidden:
+                        self.assertNotIn(word, drawn)
+
+    def test_a_credential_that_ends_before_the_end_of_its_line_leaves_the_next_line_whole(self):
+        slack = "xo" + "xb-1234567890-abcdefghij"
+        for first in (f"why {slack}.", f"why {slack} ok", f"why {slack}, ok", f"{slack}) fine"):
+            with self.subTest(first=first):
+                text = f"before\n{first}\nafter"
+                self.assertEqual(project_question.shown_text(text), f"before\nafter\n{NOTE}")
+                self.assertEqual(project_question.stored_text(text), f"before\nafter\n{NOTE}")
+                self.assertEqual(project_question.released_text(text.split("\n"), final=True), f"before\nafter\n{NOTE}")
+
+    def test_a_credential_split_across_two_pieces_of_the_partial_stream_follows_the_rule_of_two_lines(self):
+        slack = "xo" + "xb-1234567890-abcdefghij"
+        records = Path("/var/console/project-question-settings/0123456789abcdef.records.json")
+        for pieces, expected in {
+            ("token ", f"{slack}\nklm", "nop here\nafter\n"): f"here\nafter\n{NOTE}",
+            ("token ", f"{slack} ", "ok\nklmnop here\nafter\n"): f"klmnop here\nafter\n{NOTE}",
+        }.items():
+            with self.subTest(pieces=pieces):
+                progress = project_question.Progress()
+                for piece in pieces:
+                    progress = project_question.progress_after(progress, _text(piece), (), records)
+                progress = project_question.progress_after(
+                    progress, json.dumps({"type": "result", "subtype": "success", "result": "".join(pieces)}), (), records)
+                shown = project_question.progress_text(progress)
+                self.assertEqual(shown, expected)
+
+    def test_a_credential_split_after_a_prefix_that_is_already_one_is_shown_on_neither_half(self):
+        slack, github = FAKE_CREDENTIALS["slack"], FAKE_CREDENTIALS["github"]
+        cases = {
+            "slack token split after its ten digits": (slack[:15], slack[15:]),
+            "github token whole, its tail on the next line": (github, "x9Zq"),
+        }
+        for name, (first, second) in cases.items():
+            with self.subTest(split=name):
+                text = f"before\n{first}\n{second}\nafter"
+                expected = f"before\nafter\n{NOTE}"
+                self.assertEqual(project_question.shown_text(text), expected)
+                self.assertEqual(project_question.shown_text(project_question.stored_text(text)), expected)
+                for half in (first, second):
+                    self.assertNotIn(half, project_question.stored_text(text))
+                self.assertEqual(project_question.released_text(text.split("\n") + ["tail"]), expected)
+                self.assertNotIn(second, project_question.released_text(text.split("\n")))
+
+    def test_an_address_split_over_a_line_withheld_for_its_own_address_is_drawn_as_the_stream_showed_it(self):
+        lines = ["before", "name@", " contact@example.org ", "example.com", "after"]
+        text = "\n".join(lines)
+        expected = f"before\nafter\n{NOTE}"
+        self.assertEqual(project_question.shown_text(text), expected)
+        stored = project_question.stored_text(text)
+        self.assertEqual(project_question.shown_text(stored), expected)  # the store may keep both halves; the drawing shows neither
+        self.assertNotIn("contact@example.org", stored)
+        # a line the stream released is never taken back by the lines after it
+        released = [project_question.released_text(lines[:count]) for count in range(1, len(lines) + 1)]
+        for half in ("name@", "example.com", "contact@example.org"):
+            for one in released:
+                self.assertNotIn(half, one)
+        self.assertEqual(project_question.released_text(lines, final=True), expected)
 
     def test_an_address_split_by_a_carriage_return_is_shown_on_neither_half(self):
         text = "before\r\nsomeone@\r\nexample.org\r\nafter"
         self.assertEqual(project_question.shown_text(text), f"before\nafter\n{NOTE}")
         self.assertEqual(project_question.shown_text("a\rsomeone@\rexample.org\rz"), f"a\nz\n{NOTE}")
+
+    def test_a_split_secret_whose_first_half_ends_a_line_with_a_carriage_return_is_not_released_before_its_other_half(self):
+        # A delta that ends in CRLF leaves the line with its '\r'; it must not read as a blank line after the half.
+        token = FAKE_CREDENTIALS["github"]
+        for first in ("someone@", token[:20]):
+            with self.subTest(first=first):
+                crlf, plain = ["before\r", f"{first}\r"], ["before", first]
+                self.assertEqual(project_question.released_text(plain), "before")
+                self.assertEqual(project_question.released_text(crlf), "before")
+                progress = project_question.Progress()
+                for piece in (f"before\r\n{first}\r", "\n"):
+                    progress = project_question.progress_after(progress, _text(piece), (), Path("/var/q.records.json"))
+                self.assertEqual(project_question.progress_text(progress), "before")
 
     def test_a_finished_answer_releases_its_last_line(self):
         lines = ["First line", "Last line"]
