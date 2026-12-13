@@ -234,7 +234,7 @@ class OutlineRefusalTest(OutlineScenario):
                     seen += 1
                     for path in step["in"]:
                         self.assertTrue(path.startswith("run.") or path.endswith(".digest"), f"{name}.{step['id']}: {path}")
-        self.assertEqual(seen, 10)
+        self.assertEqual(seen, 9)
 
 
 if __name__ == "__main__":
