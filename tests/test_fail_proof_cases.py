@@ -406,27 +406,25 @@ class FailProofCasesTests(unittest.TestCase):
         return first, carried
 
     def test_an_entry_names_only_the_test_it_adds_after_an_earlier_entry_documented_two(self):
-        first, documents = self.two_entries(lambda text: text + "\n    def test_three(self):\n"
+        _, documents = self.two_entries(lambda text: text + "\n    def test_three(self):\n"
                                             "        self.assertTrue(feature.old() == 0)\n")
-        texts = {row["name"]: row["text"] for row in first["tests"]}
 
-        self.assertEqual([(d["test"], d["text"]) for d in documents],
-                         [(name, texts[name]) for name in KEPT_NAMES[:2]])
+        self.assertEqual(documents, [{"test": name, "behaviour": f"B{number}"}
+                                     for number, name in enumerate(KEPT_NAMES[:2], 1)])
         result = self.prove(documents=documents)
 
         self.assertEqual(result["verdict"], "passing", result)
         self.assertEqual(result["passing"], [KEPT_NAMES[2]], result)
         self.assertEqual([named["finding"] for named in result["named"]], [KEPT_NAMES[2]], result)
 
-    def test_a_documented_test_edited_in_the_next_entry_is_named_again(self):
+    def test_a_documented_test_a_later_entry_rewrote_is_not_named_again(self):
         _, documents = self.two_entries(lambda text: text.replace("feature.old(), 0)\n\n    def test_two",
                                                                   "feature.old() + 0, 0)\n\n    def test_two"))
         result = self.prove(documents=documents)
 
-        self.assertEqual(result["passing"], [KEPT_NAMES[0]], result)
-        self.assertEqual([named["finding"] for named in result["named"]], [KEPT_NAMES[0]], result)
+        self.assertEqual((result["verdict"], result["passing"], result["named"]), ("proved", [], []), result)
         rows = {row["name"]: row for row in result["tests"]}
-        self.assertEqual(rows[KEPT_NAMES[1]]["documents"], "B2", result)
+        self.assertEqual([rows[name]["documents"] for name in KEPT_NAMES[:2]], ["B1", "B2"], result)
 
     def dotnet_change(self):
         """A change whose edited `_on_dotnet` test and ordinary test both need the change, in a repository holding this
