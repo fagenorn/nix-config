@@ -114,7 +114,7 @@ is a fresh UUID per question, which the service records in the asked row so the 
 the question's transcript (ADR-console-059). No `systemd-run` scope is used. A deeper ask names
 `--model opus`.
 
-Runner. `run_question` runs the session with `manager.run_streaming` (#2783, ADR-console-140): each stdout line is folded by
+Runner. `run_question` runs the session with `manager.run_streaming` (#2783, ADR-console-142): each stdout line is folded by
 `progress_after` and handed to the ask's `report` callback (a field equality and repr ignore, None by default) while
 the session runs. `run_question` never raises for these cases and removes the settings file once written, in
 this order: no launch command (`UNAVAILABLE_TEXT`); a root that is not a directory; a settings
@@ -654,7 +654,7 @@ def shown_text(text: str) -> str:
 
     Two neighbouring lines whose join, with nothing between or a space, holds a shape that neither holds alone are both
     dropped, and `WITHHELD_TEXT` ends the text once. This is the draw-time check only: the store keeps `withhold`'s text, so
-    a split secret is stored as it is today and shown on neither half (ADR-console-140). It reads each line in at most two
+    a split secret is stored as it is today and shown on neither half (ADR-console-142). It reads each line in at most two
     pairs, so it takes time linear in the text.
     """
     shown, _, noted = _shown_lines(text)
@@ -743,7 +743,7 @@ def progress_after(progress: Progress, line: str | bytes, routes: Sequence[Route
 
     A tool call sets the doing-line by its kind from `DOING_TEXTS` and drops the answer text written before it (only the
     final turn is the answer); thinking and a text delta set their own members, and a text delta grows the lines. No tool
-    name, path or command is ever copied into the result (ADR-console-140).
+    name, path or command is ever copied into the result (ADR-console-142).
     """
     try:
         event = json.loads(line)

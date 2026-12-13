@@ -1074,7 +1074,7 @@ last, answered with a non-empty parsed answer, and not deep (and, on the owner's
 over the integer mean tokens and mean dollars of the project's newest `DEEP_ESTIMATE_COUNT` deeper
 questions that are not working and spent above 0 tokens, or `ASK_DEEP_NO_ESTIMATE_TEXT` when none did
 (`DEEP_TIMEOUT_SECONDS // 60` minutes), and null otherwise.
-`question_progress` (#2783, ADR-console-140; a map from question id to `QuestionProgress`, the `project_question.Progress` the console
+`question_progress` (#2783, ADR-console-142; a map from question id to `QuestionProgress`, the `project_question.Progress` the console
 holds in memory for a running question and whether the session stopped, default none) adds three members, each null otherwise:
 `doing_text` is the working question's doing-line, one of `project_question.DOING_TEXTS`; `shown_answer` is the answer part of
 `project_question.progress_text` (null when empty) for a working question, or for a failed or timed-out one that kept shown text;
@@ -3194,7 +3194,7 @@ def _question_threads(questions: Sequence[project_question.AskedQuestion],
     question's log `last_seq`, which orders threads of different projects asked within one millisecond. On a
     colleague's view a failed or timed-out question says only its state: the reason the console stored may name an
     account (`project_question.PROFILE_GONE`), which stays the owner's (ADR-console-086, ADR-console-136). The same holds
-    for `stopped_text`, which is one plain sentence on both views, and for `question_progress` (ADR-console-140).
+    for `stopped_text`, which is one plain sentence on both views, and for `question_progress` (ADR-console-142).
     """
     deep_text = _deep_text(questions, spend)
     groups = project_question.threads(questions)

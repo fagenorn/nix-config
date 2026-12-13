@@ -2237,7 +2237,7 @@ the approval workers and before the server and the log close, until no accepted 
 unanswered and then joins the question workers; the stop flag, set first, also cancels a running
 session. Nothing in this path reads the tracker or the forge.
 
-A running question shows what its session is doing (#2783, ADR-console-140). `_question_progress` (question id to `view.QuestionProgress`, a
+A running question shows what its session is doing (#2783, ADR-console-142). `_question_progress` (question id to `view.QuestionProgress`, a
 `VIEW_INPUTS` member) is in the console's memory only: never written to the log, lost on a restart. An accepted question gets
 `project_question.START_DOING` in the same ingest section as its asked row, so the doing-line is on the page before the job is
 dispatched. The job gives the `Ask` a `report` callback (`_report_question`): it stores the `Progress` each stream line folds to and
@@ -5651,7 +5651,7 @@ class ConsoleService(ActionPermit):
         self._spend_read_at: float | None = None  # the clock when the last complete read behind `_spend_view` began; None for a view set otherwise or before one
         self._spend_partial = False  # the last read published a view lacking what it could not list or read (`spend.SpendReader.some_root_unreadable`)
         self._question_ended_at: float | None = None  # the clock when the latest question session ended, answered or not
-        # What each running question has shown, by question id (#2783, ADR-console-140): in memory only, never logged, replaced and never
+        # What each running question has shown, by question id (#2783, ADR-console-142): in memory only, never logged, replaced and never
         # changed in place (so `VIEW_INPUTS` sees it), set under `_ingest`, dropped when the answer is recorded or the thread is deleted.
         self._question_progress: dict[str, QuestionProgress] = {}
         self._spend_lock = threading.Lock()
