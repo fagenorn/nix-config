@@ -1949,12 +1949,6 @@ def visitor(name):
     """The guest `name` on this tailnet, as the guest door admits them (#2625)."""
     return guest.GuestActor(name + "@example.invalid", TAILNET)
 
-
-def land_spend(svc, view):
-    """The spend read landing on `svc`, held under `_ingest` as the spend poll holds it: a pass that compares its signature and then plans its key reads one view (#2805)."""
-    with svc._ingest:
-        svc._spend_view = view
-
 FAKE_CREDENTIALS = {
     "github": "gh" + "p_" + "a1b2c3" * 6,
     "github_pat": "github" + "_pat_" + "11ab" * 6,
@@ -2914,7 +2908,7 @@ class QuestionCase(Case):
             kwargs.setdefault(name, value)
         svc = super().start(**kwargs)
         if first_read and svc._spend_view is None:
-            land_spend(svc, {"approximate": False, "days": []})
+            svc._spend_view = {"approximate": False, "days": []}
         if share:
             svc.poll_serve()
             svc.set_sharing(True)
@@ -3185,7 +3179,7 @@ class QuestionServiceTest(QuestionCase):
                     project_question.Outcome("failed", reason=f"client error\nsaw {token}\nmail {email}\nend")
                     if kind == "outcome" else RuntimeError(f"stderr {token} {email}")))
                 svc = self.start()
-                land_spend(svc, {"approximate": False, "days": []})  # the second service restarts on the first's log: its first read has landed
+                svc._spend_view = {"approximate": False, "days": []}  # the second service restarts on the first's log: its first read has landed
                 stderr = io.StringIO()
                 with contextlib.redirect_stderr(stderr):
                     svc.ask_project_question(WHY, "why?")
@@ -4304,8 +4298,8 @@ class QuestionLimitServiceTest(QuestionCase):
     def test_a_question_that_ended_after_the_last_spend_read_is_refused_until_a_read_covers_it(self):
         now, held = [T0 + 3600], []
         svc = self.start(**_clocks(now), project_question_dispatch=held.append)
-        land_spend(svc, {"approximate": False, "days": [
-            {"day": "2026-01-01", "session": {}, "project": {}, "project_items": {}}]})
+        svc._spend_view = {"approximate": False, "days": [
+            {"day": "2026-01-01", "session": {}, "project": {}, "project_items": {}}]}
         svc._spend_read_at = now[0]  # a poll's view, as the spend loop leaves it
         with mock.patch.object(svc, "_spend_step") as step:
             svc.ask_project_question(WHY, "one?")
@@ -4335,8 +4329,8 @@ class QuestionLimitServiceTest(QuestionCase):
             restarted.ask_project_question(WHY, "after it?")
         self.assertEqual(str(caught.exception), question_limits.UNREAD_TEXT)
         self.assertEqual(len(self.asked), calls)
-        land_spend(restarted, {"approximate": False, "days": [
-            {"day": "2026-01-01", "session": {}, "project": {}, "project_items": {}}]})
+        restarted._spend_view = {"approximate": False, "days": [
+            {"day": "2026-01-01", "session": {}, "project": {}, "project_items": {}}]}
         restarted.ask_project_question(WHY, "after the read?")
         self.assertEqual(len(self.asked), calls + 1)
 
@@ -4395,7 +4389,7 @@ class QuestionLimitServiceTest(QuestionCase):
                 svc.ask_project_question(WHY, "two?")
             self.assertEqual(str(caught.exception), question_limits.UNREAD_TEXT)
             self.assertEqual((len(self.asked), self.question_rows()), (calls, rows))
-        land_spend(svc, {"approximate": False, "days": []})  # the first read lands
+        svc._spend_view = {"approximate": False, "days": []}  # the first read lands
         svc.ask_project_question(WHY, "two?")
         self.assertEqual(len(self.asked), calls + 1)
 
@@ -4475,8 +4469,8 @@ class QuestionLimitServiceTest(QuestionCase):
         restarted = self.start(**_clocks(now))
         refused(restarted)
         now[0] = T0 + 3600 + 3600 + question_limits.HOUR_QUESTIONS
-        land_spend(restarted, {"approximate": False, "days": [  # the first read has landed: a restart's view is unknown until it does
-            {"day": "2026-01-01", "session": {}, "project": {}, "project_items": {}}]})
+        restarted._spend_view = {"approximate": False, "days": [  # the first read has landed: a restart's view is unknown until it does
+            {"day": "2026-01-01", "session": {}, "project": {}, "project_items": {}}]}
         restarted.ask_project_question(WHY, "an hour on?")
 
     def test_deleting_the_thread_that_spent_the_money_does_not_give_the_day_s_money_back(self):
@@ -4486,13 +4480,13 @@ class QuestionLimitServiceTest(QuestionCase):
         with mock.patch.object(project_question, "new_session_id", side_effect=lambda: next(sessions)):
             first = svc.ask_project_question(WHY, "dear?")
         tokens = spend.Tokens(input=1).wire() | {"dollars": 3.5}
-        land_spend(svc, {"approximate": False, "days": [
-            {"day": "2026-01-01", "session": {"s-spent": tokens}, "project": {}, "project_items": {}}]})
+        svc._spend_view = {"approximate": False, "days": [
+            {"day": "2026-01-01", "session": {"s-spent": tokens}, "project": {}, "project_items": {}}]}
         svc.delete_question_thread(WHY, first)
         view = svc._spend_view
         svc.close()
         restarted = self.start(**_clocks(now), question_zone=timezone.utc)
-        land_spend(restarted, view)
+        restarted._spend_view = view
         with self.assertRaises(project_question.Refused) as caught:
             restarted.ask_project_question(WHY, "again?")
         self.assertEqual(str(caught.exception), question_limits.OVER_PERSON_TEXT.format(
