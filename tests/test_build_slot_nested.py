@@ -57,6 +57,9 @@ class DotnetServerOffTest(unittest.TestCase):
                                                "PROBE_REPORT": str(self.report)})
         patched.start()
         self.addCleanup(patched.stop)
+        counted = mock.patch.object(build_slot, "pool", return_value=None)  # a count host, whatever this host declares: no start spacing between holds
+        counted.start()
+        self.addCleanup(counted.stop)
         os.environ.pop(build_slot.ENV, None)
         for name in build_slot.DOTNET_ENV:
             os.environ.pop(name, None)
@@ -123,6 +126,9 @@ class RecipeRunnerSpawnTest(unittest.TestCase):
             "PROBE_PYTHONPATH": REPO_PYTHON, "PROBE_REPORT": str(self.report)})
         patched.start()
         self.addCleanup(patched.stop)
+        counted = mock.patch.object(build_slot, "pool", return_value=None)  # a count host, whatever this host declares: no start spacing between holds
+        counted.start()
+        self.addCleanup(counted.stop)
         os.environ.pop(build_slot.ENV, None)
         self.probe_argv = [sys.executable, str(self.probe)]
 
