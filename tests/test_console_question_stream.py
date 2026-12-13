@@ -11,10 +11,13 @@ import dataclasses
 import json
 import os
 import sys
+import subprocess
 import tempfile
 import threading
+import time
 import unittest
 from pathlib import Path
+from unittest import mock
 
 from agent_tools.console import manager, project_question
 from .accounts_sandbox import setUpModule, tearDownModule  # noqa: F401 -- module fixtures (#1027)
@@ -259,3 +262,36 @@ class StreamRunTest(unittest.TestCase):
             self.assertFalse(runner.is_alive())
             self.assertEqual(outcomes, [project_question.Outcome(
                 project_question.ANSWERED, answer="Line one\nLine two\nLine three")])
+
+
+class RunStreamingTest(unittest.TestCase):
+    """`manager.run_streaming` keeps every line the child wrote, whatever its line callback or a grandchild does."""
+
+    def test_a_slow_line_callback_does_not_cost_the_caller_the_lines_already_written(self):
+        child = "import sys\nfor n in range(3):\n    print('line', n, flush=True)\n"
+        seen = []
+
+        def slow(line):
+            time.sleep(0.5)
+            seen.append(line)
+
+        with mock.patch.object(manager, "READER_JOIN_SECONDS", 0.2):
+            done = manager.run_streaming([sys.executable, "-c", child], timeout=30, on_line=slow,
+                                         stdout=subprocess.PIPE, start_new_session=True)
+        self.assertEqual(done.returncode, 0)
+        self.assertEqual(done.stdout, b"line 0\nline 1\nline 2\n")
+
+    def test_a_grandchild_holding_the_pipe_open_leaves_no_reader_behind(self):
+        child = ("import subprocess, sys\nprint('answer', flush=True)\n"
+                 "subprocess.Popen(['sleep', '4'], stdout=sys.stdout)\n")
+        before = threading.active_count()
+        started = time.monotonic()
+        with mock.patch.object(manager, "READER_JOIN_SECONDS", 0.3):
+            done = manager.run_streaming([sys.executable, "-c", child], timeout=30,
+                                         stdout=subprocess.PIPE, start_new_session=True)
+        self.assertLess(time.monotonic() - started, 10)
+        self.assertEqual(done.stdout, b"answer\n")
+        deadline = time.monotonic() + 1.5  # well before the grandchild lets go of the pipe
+        while threading.active_count() > before and time.monotonic() < deadline:
+            time.sleep(0.05)
+        self.assertEqual(threading.active_count(), before)
