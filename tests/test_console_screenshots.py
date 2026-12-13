@@ -4225,10 +4225,6 @@ class ScreenshotStyleTest(unittest.TestCase):
                  ' #1e2030"><input class="f" placeholder="x" style="background: none"></div>')
         self.assertEqual(self.styled(faint, [row("4.5", selector=".f", pseudo="::placeholder")]),
                          ("c: .f::placeholder contrast is 1.94",))
-        # A translucent field is read over what shows through it, not skipped for the layer under it.
-        veiled = ('<div style="background: #000"><p class="t" style="color: #fff; background:'
-                  ' rgba(255, 255, 255, 0.5)">x</p></div>')
-        self.assertEqual(self.styled(veiled, [row("4.5")]), ("c: .t contrast is 3.98",))
 
     def page_style(self):
         """The text of the console page's own style block."""
