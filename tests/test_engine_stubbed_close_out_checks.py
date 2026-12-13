@@ -14,15 +14,17 @@ from __future__ import annotations
 
 import argparse
 import json
+import os
 import sys
 import tempfile
 import unittest
+from unittest import mock
 
 from agent_tools.delivery import closing, holding
-from agent_tools.delivery.engine_core import Stop
+from agent_tools.delivery.engine_core import Done, Stop
 from agent_tools.system import forge_api
 from tests.engine_procedure_copies import PROCEDURES
-from tests.engine_route_walk import BRANCH, HEAD, MERGE, CloseOutWalk, edges_of, reported
+from tests.engine_route_walk import BRANCH, GREEN_PUSH_RUN, HEAD, MERGE, READ, CloseOutWalk, edges_of, reported
 from tests.engine_step_coverage import StepCoverage
 from tests.engine_stubbed_world import EVIDENCE_BODY, EVIDENCE_CHECK, NOT_BEFORE, REGRADED, drafted
 from tests.forge_world import ForgeWorld
@@ -39,12 +41,17 @@ def part_finished() -> None:
     STEPS.finish_part(sys.modules[__name__], unittest.TestCase)
 
 
-JUDGED = ("read", "hold-facts", "hold-look", "hold-draft", "hold-gate", "regrade", "graded", "hold-lint")
+JUDGED = ("read", "measures", "measure-read", "measured", "hold-facts", "hold-look", "hold-draft", "hold-gate",
+          "regrade", "graded", "hold-lint", "remove", "forward", "delete", "gone", "release", "close")
 STEPS = StepCoverage(PROCEDURES, ("close-out",), only=JUDGED)
 
 CRITERIA = holding.criteria(EVIDENCE_BODY)
 DECLARED = ["lint", "test", "smoke"]
 POSTED_NOTHING = {"split", "hold-post", "hold-label", "once-run", "remove", "close"}
+PR = 7  # the pull request `READ` reports
+COUNTED_BODY = ("Add a greet() function.\n\n## Acceptance criteria\n\n"
+                "- [ ] [code] greet() returns the greeting\n"
+                "- [ ] [evidence] the greeting is used, measured: post the count of calls on the pull request\n")
 
 
 class CloseOutChecksTest(CloseOutWalk):
@@ -106,6 +113,40 @@ class CloseOutChecksTest(CloseOutWalk):
         self.assertTrue([e for entry in lint["lints"] for e in entry["errors"]
                          if "checks[0].when.not_before" in json.dumps(e)], lint)
         self.assertFalse({step for step, _ in edges} & POSTED_NOTHING)
+
+
+    def test_an_evidence_criterion_measured_as_posted_closes_the_issue_without_a_hold(self):
+        forge = ForgeWorld(self)
+        forge.answer_in_process(forge_api)
+        forge.respond_json("gh", ["api", f"repos/{SLUG}/issues/{ISSUE}"], {"number": ISSUE, "body": COUNTED_BODY})
+        forge.comment_store(SLUG, PR, [{"id": 700, "body": "calls: 12"}], labels=[])
+        url = f"https://github.com/{SLUG}/pull/{PR}#issuecomment-700"
+        tmp = self.enterContext(tempfile.TemporaryDirectory())
+        self.enterContext(mock.patch.dict(os.environ, {"HOME": tmp}))
+
+        asked = closing.measures(argparse.Namespace(repo=SLUG, issue=ISSUE))
+        self.assertEqual(asked, {"verdict": "some", "asked": [
+            {"id": "AC2", "measure": "post the count of calls on the pull request"}]})
+        cited = {"verdict": "cited", "citations": [{"id": "AC2", "url": url}]}
+        posted = closing.measured(argparse.Namespace(repo=SLUG, issue=ISSUE, pr=PR, asked=asked["asked"],
+                                                     citations=cited["citations"]))
+        self.assertEqual(posted, {"verdict": "posted"})
+        facts = closing.hold_facts(argparse.Namespace(repo_root=tmp, repo=SLUG, issue=ISSUE, pr=PR, merge_commit=MERGE,
+                                                      asked=asked["asked"]))
+        self.assertEqual(facts, {"verdict": "closes", "closes": True})
+
+        replay = self.close_out(
+            reported("read", "merged", READ), reported("main-run", "green", GREEN_PUSH_RUN),
+            reported("measures", "some", asked), reported("measure-read", "cited", cited),
+            reported("measured", "posted", posted), reported("hold-facts", "closes", facts),
+            reported("remove", "removed"), reported("forward", "forwarded"), reported("delete", "ok"),
+            reported("gone", "gone"), reported("release", "released"),
+            reported("close", "closed", {"verdict": "closed"}))
+
+        self.assertEqual(replay.action, Done())
+        steps = [step for step, _ in edges_of(replay)]
+        self.assertEqual(steps[-1], "close")
+        self.assertFalse(set(steps) & {"hold-look", "hold-draft", "hold-gate", "hold"})
 
 
 if __name__ == "__main__":

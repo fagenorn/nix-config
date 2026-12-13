@@ -280,7 +280,7 @@ class HoldTest(GitTest):
 class HoldFactsTest(HoldTest):
     def facts(self, merge: str) -> tuple[int, dict]:
         return self.call("hold-facts", "--repo-root", str(self.root), "--repo", SLUG, "--issue", str(ISSUE),
-                         "--pr", "7", "--merge-commit", merge)
+                         "--pr", "7", "--merge-commit", merge, "--asked", "[]")
 
     def test_hold_facts_reads_the_open_criteria_the_posted_fence_and_the_blocked_issues(self):
         forge, merge = self.landing.forge, self.merge()
@@ -350,7 +350,7 @@ class StartCloseOutCriteriaTest(HoldTest):
 
     def facts(self, merge: str) -> tuple[int, dict]:
         return self.call("hold-facts", "--repo-root", str(self.root), "--repo", SLUG, "--issue", str(ISSUE),
-                         "--pr", "7", "--merge-commit", merge)
+                         "--pr", "7", "--merge-commit", merge, "--asked", "[]")
 
     def start(self) -> dict:
         out = StringIO()

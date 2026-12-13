@@ -50,13 +50,19 @@ The four `hold-*` subcommands read what the close-out hold decides from and post
 label, file and close nothing. Every flag is the member name of the procedure input that feeds it; a
 JSON-valued flag is strict JSON (no repeated key, no NaN), and one that does not parse is a usage error.
 
-`hold-facts --repo-root <path> --repo <owner/name> --issue <n> --pr <n> --merge-commit <sha>` reads the
-issue body: `bad-kinds` (`acs`) when a criterion's kind is not code, evidence, human or note; `closes` when
-`landing.criteria_close` holds, after that one read; else it fetches origin and checks the merge commit
-(`absent-merge` when the checkout lacks it) and prints `open` with `criteria`, `open` (evidence and human
-ones), `verification`, `blocks`, `pr_head`, `pr_branch`, `workflows` and `posted` (`holding.posted_fences`).
+`hold-facts --repo-root <path> --repo <owner/name> --issue <n> --pr <n> --merge-commit <sha> --asked <json>` reads
+the issue body: `bad-kinds` (`acs`) when a criterion's kind is not code, evidence, human or note; `closes` when
+`landing.criteria_close` holds, or when every criterion is code, note or an evidence criterion whose id (any case) is
+in `--asked`, after that one read; else it fetches origin and checks the merge commit
+(`absent-merge` when the checkout lacks it) and prints `open` with `criteria` and `open` (evidence and human
+ones), both without the met evidence criteria, `verification`, `blocks`, `pr_head`, `pr_branch`, `workflows` and
+`posted` (`holding.posted_fences`).
 Both verdicts carry `closes` (true for `closes`, false for `open`): the criteria the close step goes by, read
 now, since an issue edited after `read` must not be closed on the earlier answer.
+`--asked` is `measures.asked`, which the step counts as posted because the procedure reaches `hold-facts` by two routes
+only: `measures` answering `none` (nothing asked), and `measured` answering `posted`, which it does only when each asked
+criterion cites a comment that exists now. A new route into `hold-facts` must not let an unchecked `asked` in. Only an
+`evidence` criterion is counted met: a human one asked to post still goes to the hold, a code one is unaffected.
 
 `hold-graded --verdict <v> --code-unmet <json> --acceptance <json> --criteria <json>` re-reads the regrade's whole
 reply against the criteria: `unmet` (`code_unmet`: the ids it names, every graded criterion with `met` false and
@@ -341,13 +347,16 @@ def hold_facts(args: argparse.Namespace) -> dict:
     bad = [item["id"] for item in every if item["kind"] not in holding.KINDS]
     if bad:
         return {"verdict": "bad-kinds", "acs": bad}
-    if landing.criteria_close(body):
+    met = {ask["id"].upper() for ask in args.asked}
+    counted = [item for item in every if not (item["kind"] == "evidence" and item["id"].upper() in met)]
+    settled = len(counted) < len(every) and all(item["kind"] in ("code", "note") for item in counted)
+    if landing.criteria_close(body) or settled:
         return {"verdict": "closes", "closes": True}
     _git(args.repo_root, "fetch", "origin")
     if _run(args.repo_root, "cat-file", "-e", f"{args.merge_commit}^{{commit}}").returncode != 0:
         return {"verdict": "absent-merge"}
-    return {"verdict": "open", "closes": False, "criteria": every,
-            "open": [item for item in every if item["kind"] in holding.OPEN_KINDS],
+    return {"verdict": "open", "closes": False, "criteria": counted,
+            "open": [item for item in counted if item["kind"] in holding.OPEN_KINDS],
             "verification": holding.verification(args.repo_root),
             "blocks": holding.blocking(args.repo, args.issue),
             **holding.pr_facts(args.repo, args.pr),
@@ -547,6 +556,7 @@ def build_parser() -> argparse.ArgumentParser:
     hold.add_argument("--issue", required=True, type=number)
     hold.add_argument("--pr", required=True, type=number)
     hold.add_argument("--merge-commit", required=True)
+    hold.add_argument("--asked", required=True, type=_shaped("list of asked measures", _each(_is_ask)))
     hold = commands.add_parser("hold-graded")
     hold.add_argument("--verdict", required=True)
     hold.add_argument("--code-unmet", required=True, type=texts)
