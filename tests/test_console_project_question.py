@@ -3735,6 +3735,47 @@ class QuestionStreamServiceTest(QuestionCase):
                 self.assertNotIn(half.encode(), body)
         self.assertNotIn(b"question_live", svc.view_bytes)
 
+    def test_a_report_made_while_a_pass_derives_stays_served_when_that_older_pass_publishes(self):
+        now, passes, jobs, seen = [1000.0], [], [], {}
+        self.svc = svc = self.start(state_wait=0.5, rebuild_dispatch=passes.append,
+                                    project_question_dispatch=jobs.append, **_clocks(now))
+        svc.open_reader()  # a reader is connected, so a held pass is due for each write
+        self.addCleanup(svc.close_reader)
+
+        def run_held():
+            while passes:
+                passes.pop()()
+
+        def live(question_id):
+            member = json.loads(svc.view_bytes).get("question_live", {}).get(WHY)
+            found = {} if member is None else {q["id"]: q for t in member["threads"] for q in t["questions"]}
+            return found.get(question_id)
+
+        def asker(ask, cancel):
+            ask.report(project_question.Progress(project_question.RECORDS_DOING))  # the write the held pass covers
+            derive = svc._derive
+
+            def derive_then_report(*args, **kwargs):
+                derived = derive(*args, **kwargs)  # the pass has planned and derived; its write is the older one
+                ask.report(project_question.Progress(project_question.WRITING_DOING, ("First", "Second", "Third")))
+                return derived
+
+            with mock.patch.object(svc, "_derive", derive_then_report):
+                svc._rebuild_pass()  # one pass, so the older pass publishes after the newer report; the held passes run later
+            seen["after"] = live(ask.question_id)
+            return project_question.Outcome("answered", answer="Answer: x")
+
+        run_held()
+        svc._project_asker = asker
+        question_id = svc.ask_project_question(WHY, "newer than the pass?")
+        jobs.pop()()
+        after = seen["after"]
+        self.assertIsNotNone(after, "the older pass's publication dropped the newer report's member")
+        self.assertEqual((after["doing_text"], after["shown_answer"]), (project_question.WRITING_DOING, "First\nSecond"))
+        run_held()  # the passes the later writes marked cover the rest
+        self.assertNotIn(b"question_live", svc.view_bytes)
+        self.assertEqual(self.question(question_id)["state"], "answered")
+
     def test_a_one_line_answer_with_no_newline_is_shown_when_the_result_event_comes(self):
         now = [1000.0]
         self.svc = svc = self.start(**_clocks(now))
