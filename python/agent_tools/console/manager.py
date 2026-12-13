@@ -219,7 +219,8 @@ record of each test manager they stopped. The console's own withdrawal removes n
 `run_in_own_group(argv, *, timeout, check=False, **kwargs)` is the one runner nudges and probes
 share for a command started in its own session: a timeout kills the whole process group, not only
 the immediate child, because the account wrapper waits for its Claude child. Any exception that
-leaves the call (an interrupt included) also ends the group first.
+leaves the call (an interrupt included) also ends the group first. `run_streaming` is the same with a reader
+thread that hands each line of the child's `stdout` to an `on_line` callback while the child runs (#2783).
 """
 
 from __future__ import annotations
@@ -228,7 +229,9 @@ import contextlib
 import dataclasses
 import json
 import os
+import queue
 import re
+import select
 import shlex
 import signal
 import subprocess
@@ -821,6 +824,93 @@ def run_in_own_group(argv: list[str], *, timeout: float, check: bool = False,
                 _kill_group(process)
             raise
         return subprocess.CompletedProcess(argv, process.returncode, out, err)
+
+
+READER_JOIN_SECONDS = 5.0
+READER_POLL_SECONDS = 0.1
+
+
+def run_streaming(argv: list[str], *, timeout: float, check: bool = False,
+                  cancel: threading.Event | None = None,
+                  on_line: Callable[[bytes], object] | None = None,
+                  **kwargs) -> subprocess.CompletedProcess:
+    """`run_in_own_group` that also hands each line of the child's piped `stdout` to `on_line` as it arrives.
+
+    The child starts with `Popen` (the caller passes `start_new_session=True` and `stdout=subprocess.PIPE`). A reader thread
+    keeps every line and queues it, and a second thread calls `on_line(line)` for each, newline included, while the child
+    runs, so a slow `on_line` never delays the reading; an exception of `on_line` ends nothing and the line is still kept.
+    The timeout and the `cancel` event end the whole group exactly as in `run_in_own_group` (`CANCEL_POLL_SECONDS`,
+    `TimeoutExpired` on the timeout). After the child is reaped the reader gets `READER_JOIN_SECONDS` to reach the end of the
+    pipe and is then told to stop (it polls every `READER_POLL_SECONDS`), so a grandchild that keeps the pipe open neither
+    hangs the call nor keeps a thread; the callbacks get the same bound. The result carries the whole `stdout` read, whatever
+    ended the child, and `stderr` None.
+    """
+    assert not check, "the caller reads the exit status"
+    process = subprocess.Popen(argv, **kwargs)
+    chunks: list[bytes] = []
+    queued: queue.SimpleQueue = queue.SimpleQueue()
+    stop = threading.Event()
+
+    def keep(line: bytes) -> None:
+        chunks.append(line)
+        if on_line is not None:
+            queued.put(line)
+
+    def read() -> None:
+        descriptor, pending = process.stdout.fileno(), b""
+        try:
+            while not stop.is_set():
+                if not select.select([descriptor], [], [], READER_POLL_SECONDS)[0]:
+                    continue
+                data = os.read(descriptor, 65536)
+                if not data:
+                    break
+                *whole, pending = (pending + data).split(b"\n")
+                for line in whole:
+                    keep(line + b"\n")
+            if pending:
+                keep(pending)
+        finally:
+            queued.put(None)
+
+    def call() -> None:
+        while (line := queued.get()) is not None:
+            with contextlib.suppress(Exception):
+                on_line(line)
+
+    reader = threading.Thread(target=read, daemon=True) if process.stdout is not None else None
+    caller = threading.Thread(target=call, daemon=True) if reader is not None and on_line is not None else None
+    try:
+        for thread in (reader, caller):
+            if thread is not None:
+                thread.start()
+        deadline = time.monotonic() + timeout
+        while True:
+            if cancel is not None and cancel.is_set():
+                _kill_group(process)
+                break
+            remaining = deadline - time.monotonic()
+            try:
+                process.wait(timeout=remaining if cancel is None else min(remaining, CANCEL_POLL_SECONDS))
+                break
+            except subprocess.TimeoutExpired:
+                if deadline - time.monotonic() <= 0:
+                    _kill_group(process)
+                    raise
+    except BaseException:
+        if process.returncode is None:
+            _kill_group(process)
+        raise
+    finally:
+        if reader is not None:
+            reader.join(READER_JOIN_SECONDS)
+            stop.set()
+            reader.join(READER_POLL_SECONDS * 10)
+            if caller is not None:
+                caller.join(READER_JOIN_SECONDS)
+        if process.stdout is not None and (reader is None or not reader.is_alive()):
+            process.stdout.close()
+    return subprocess.CompletedProcess(argv, process.returncode, b"".join(chunks) if reader else None, None)
 
 
 def _kill_group(process: subprocess.Popen) -> None:
