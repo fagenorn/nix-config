@@ -202,6 +202,43 @@ class UnpassedMergeTest(LedgerMaker, unittest.TestCase):
             land_tally.held_refusal(holder, git(set(), set(), broken=True), "HEAD")
         self.assertEqual(caught.exception.code, "git_failed")
 
+    def answer_round(self, holder: str, *outcomes: str) -> Path:
+        """A `land-answer` round of the delivery (a granted or answered round after a refused merge's stop) whose
+        `answer-graded` visits answered `outcomes` in order."""
+        (self.procedures / "land-answer.json").write_text("{}", encoding="utf-8")
+        root = Path(self.home / ".agents" / "state" / "engine" / "runs" / holder.partition("/")[2])
+        answer = self.run_of("land-answer", parent=root)
+        self.call(root, answer, 2)
+        for visit, outcome in enumerate(outcomes, 1):
+            self.visit(answer, "answer-graded", visit, outcome, {"verdict": outcome})
+        return answer
+
+    def test_an_answer_rounds_clear_settles_the_latest_refused_merge_and_a_finding_or_no_round_settles_none(self):
+        holder, run = self.attempt()
+        self.read(run, self.M1)
+        self.visit(run, "merge-review", 1, "findings", self.FINDINGS)
+        self.answer_round(holder, "findings")
+
+        self.assertEqual(land_tally.unpassed_merges(holder), [self.M1])
+
+        self.answer_round(holder, "clear")
+
+        self.assertEqual(land_tally.unpassed_merges(holder), [])
+
+    def test_an_answer_rounds_clear_settles_only_the_latest_of_two_refused_merges(self):
+        holder, run = self.attempt()
+        self.read(run, self.M1)
+        self.visit(run, "merge-review", 1, "findings", self.FINDINGS)
+        root = Path(self.home / ".agents" / "state" / "engine" / "runs" / holder.partition("/")[2])
+        look = self.run_of("look", parent=root)
+        self.call(root, look, 2)
+        self.read(look, self.M2)
+        self.visit(look, "merge-review", 1, "findings", self.FINDINGS)
+
+        self.answer_round(holder, "clear")
+
+        self.assertEqual(land_tally.unpassed_merges(holder), [self.M1])
+
     def test_a_review_result_without_a_merge_commit_is_unreadable(self):
         holder, run = self.attempt()
         self.visit(run, "merge-of", 1, "review", {"verdict": "review"})
