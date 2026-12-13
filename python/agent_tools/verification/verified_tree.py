@@ -103,11 +103,10 @@ followed by a SIGTERM and then a SIGKILL of `verify-slot` itself (so it ends its
 at most `TERMINATE_GRACE_SECONDS` and a refusal of either as well not an error, never a wait without end);
 a short command `verify-slot` ended at its own bound (its exit 124 with `bound_seconds` in its report, which
 a command's own exit 124 does not carry) is the same `fail` with that bound and the slot's hold as `elapsed_seconds`;
-any other exit is the command's own (0 `pass`, else `fail` whose summary is the last `SUMMARY_LINES`
-non-blank lines of each `suite-runner: begin <member>` block, of any launch, that ends `failed` (a member that failed in two
-launches keeps its last block), and with no such block the last `SUMMARY_LINES` non-blank output lines: a command that
-launches the suite runner more than once, as `test-touched` does, exits non-zero when an earlier launch failed, and its
-last launch may be green). Every id runs even after an earlier one failed.
+any other exit is the command's own (0 `pass`, else `fail` whose summary is `suite_output.failure_summary` of the output: the failed
+members' blocks of every launch, then the output outside any block, each cut to `SUMMARY_LINES` non-blank lines, because a command
+that launches the suite runner more than once, as `test-touched` does, exits non-zero when an earlier launch failed and its last
+launch may be green). Every id runs even after an earlier one failed.
 
 A `fail` that is not `no_slot` also carries `"failed"`, the sorted members the command's suite-runner
 failure lines record as failed (the same three lines as below; a `failed part <label>` line records none), `[]` when its output records none, so a
@@ -334,6 +333,7 @@ from agent_tools.hosts import build_slot
 from agent_tools.canonical import reject_duplicate_keys, reject_nonfinite_literal
 from agent_tools.system.siblings import sibling_argv
 from agent_tools.verification import suite_record
+from agent_tools.verification.suite_output import SUITE_PREFIX, failure_summary, output_summary
 from agent_tools.verification.worktree_inspection import hidden_from_status
 from agent_tools.verification.pass_ledger import (
     MAX_PASSES, PASSES_NAME, PASSES_SCHEMA, TREE_PATTERN, changed_digest as _changed_digest,
@@ -350,7 +350,6 @@ RUN_RECORD_NAME = "verified-tree-run.json"
 LAST_SCHEMA = "verified-tree-last/v1"
 LAST_NAME = "verified-tree-last.json"
 WRAPPER_PREFIX = "test-touched: "
-SUITE_PREFIX = "suite-runner: "
 # The suite runner's lines that record a failed member: its `end` line, its timing row and its `failed` line.
 SUITE_FAILURE = re.compile(
     re.escape(SUITE_PREFIX) + r"(?:end (?P<end>\S+) failed |\s*[\d.]+s wall\s+[\d.]+s cpu failed (?P<row>\S+)"
@@ -372,7 +371,6 @@ REFUSED_EXIT = 3
 SLOT_WAIT_SECONDS = 600
 SLOT_ATTEMPTS = 12
 COMMAND_TIMEOUT_SECONDS = 3600
-SUMMARY_LINES = 20
 NO_SLOT_EXIT = 75
 SLOT_BOUND_EXIT = 124  # `verify-slot`'s exit for a short command it ended at its bound
 TIMINGS_SUBJECT = "Record the suite timings of the checks run"
@@ -743,40 +741,6 @@ def _clean(root: Path) -> bool:
     return not _git(["status", "--porcelain"], root)
 
 
-def _output_summary(output: str) -> str:
-    """The last `SUMMARY_LINES` non-blank lines of `output`."""
-    lines = [line for line in output.splitlines() if line.strip()]
-    return "\n".join(lines[-SUMMARY_LINES:])
-
-
-def _failure_summary(output: str) -> str:
-    """The failing output of every launch in `output`: each failed member's block, else the last `SUMMARY_LINES` lines.
-
-    A command may launch the suite runner more than once (`test-touched` runs one launch for each environment and
-    exits with the first non-zero code), so the last lines of the output can be a green launch. A member's block runs
-    from its `suite-runner: begin <member>` line to its `end <member> failed` line; it is cut to its last
-    `SUMMARY_LINES` non-blank lines, and a member that failed in two launches keeps only its last block."""
-    blocks: dict[str, list[str]] = {}
-    open_block: tuple[str, list[str]] | None = None
-    for line in output.splitlines():
-        if open_block is None:
-            begun = re.match(re.escape(SUITE_PREFIX) + r"begin (\S+)$", line)
-            open_block = (begun[1], []) if begun else None
-        if open_block is None:
-            continue
-        member, lines = open_block
-        if line.strip():
-            lines.append(line)
-        if re.match(re.escape(SUITE_PREFIX) + "end " + re.escape(member) + " (passed|failed) ", line):
-            if " failed " in line:
-                blocks.pop(member, None)
-                blocks[member] = lines[-SUMMARY_LINES:]
-            open_block = None
-    if not blocks:
-        return _output_summary(output)
-    return "\n".join(line for lines in blocks.values() for line in lines)
-
-
 def _signal_group(child: subprocess.Popen, number: int) -> None:
     """Send `number` to the whole process group `child` leads (it was started in its own session).
     A group already gone is not an error, and neither is the refusal macOS answers a group of only zombies."""
@@ -945,13 +909,13 @@ def _run_command(verification_id: str, command: Mapping, changed: Sequence[str] 
         elapsed = round(elapsed if slot_bound is None or held is None else held, 1)
         headline = f"timed out after {elapsed} s (bound {bound} s)"
         result = {"id": verification_id, "status": "fail", "bound_seconds": bound,
-                  "elapsed_seconds": elapsed, "summary": "\n".join(filter(None, [headline, _output_summary(output)]))}
+                  "elapsed_seconds": elapsed, "summary": "\n".join(filter(None, [headline, output_summary(output)]))}
     elif code == NO_SLOT_EXIT:
         result = {"id": verification_id, "status": "fail", "exit": code, "no_slot": True,
                   "summary": f"no verify slot came free in {SLOT_ATTEMPTS} attempts"}
     else:
         status = "pass" if code == 0 else "fail"
-        summary = "passed" if code == 0 else _failure_summary(output) or f"exit {code}"
+        summary = "passed" if code == 0 else failure_summary(output) or f"exit {code}"
         result = {"id": verification_id, "status": status, "exit": code, "summary": summary}
     if result["status"] == "fail" and not result.get("no_slot"):
         named = [] if changed is None else _named(output, changed, root, command["cwd"])

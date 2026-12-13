@@ -155,6 +155,55 @@ class RoundTest(LedgerCase):
         self.assertIn("tests/test_a.py", problem["summary"])
         self.assertIn("AssertionError: 'hello' != 'goodbye'", problem["summary"])
 
+    def failed_summary(self, output: str) -> str:
+        """The summary of the fix round's one problem, for a `test` command that exited 1 with `output`."""
+        command = {"argv": ["unused"], "cwd": str(self.repo), "env": []}
+        with mock.patch.object(verified_tree, "_slotted", return_value=(1, output)), \
+                mock.patch("sys.stderr", io.StringIO()):
+            result = verified_tree._run_command("test", command, [], self.repo)
+        self.verified(document("failed", results=[LINT_PASS, result]))
+        [problem] = self.round()["problems"]
+        return problem["summary"]
+
+    def test_every_failed_member_of_every_launch_reaches_the_fix_round_and_a_repeated_member_keeps_its_last_failure(self):
+        """Two launches each fail a different member and one fails `a` again: both members stay, `a` with its last text."""
+        def block(member: str, text: str, state: str = "failed") -> str:
+            return (f"suite-runner: begin {member}\n{text}\n"
+                    f"suite-runner: end {member} {state} exit=1 1.0s\n")
+        output = (block("tests/test_a.py", "first failure of a") + block("tests/test_b.py", "failure of b")
+                  + block("tests/test_c.py", "OK", "passed")
+                  + block("tests/test_a.py", "second failure of a") + block("tests/test_d.py", "OK", "passed"))
+        summary = self.failed_summary(output)
+        self.assertIn("failure of b", summary)
+        self.assertIn("second failure of a", summary)
+        self.assertNotIn("first failure of a", summary)
+        self.assertNotIn("tests/test_c.py", summary)
+
+    def test_a_failure_outside_the_member_blocks_stays_beside_a_failed_member(self):
+        """`test-touched` runs the .NET tests after the suite, whose failure the suite runner does not frame."""
+        output = ("suite-runner: begin tests/test_a.py\nAssertionError: suite\n"
+                  "suite-runner: end tests/test_a.py failed exit=1 1.0s\n"
+                  "Failed MyApp.Tests.Thing [3 ms]\nError Message: dotnet failure\n")
+        summary = self.failed_summary(output)
+        self.assertIn("AssertionError: suite", summary)
+        self.assertIn("dotnet failure", summary)
+
+    def test_a_failed_member_whose_output_ends_without_a_newline_is_found_and_hides_no_later_block(self):
+        """The serial runner writes a member's end marker straight after its unterminated output."""
+        output = ("suite-runner: begin tests/test_a.py\nAssertionError: unterminated"
+                  "suite-runner: end tests/test_a.py failed exit=1 1.0s\n"
+                  "suite-runner: begin tests/test_b.py\npartial"
+                  "suite-runner: end tests/test_b.py failed exit=1 1.0s\n"
+                  "suite-runner: begin tests/test_c.py\nlost with no end line\n"
+                  "suite-runner: begin tests/test_d.py\nAssertionError: after the unclosed block\n"
+                  "suite-runner: end tests/test_d.py failed exit=1 1.0s\n"
+                  + "".join(f"suite-runner: begin tests/test_{n}.py\nOK\n"
+                            f"suite-runner: end tests/test_{n}.py passed exit=0 1.0s\n" for n in range(12)))
+        summary = self.failed_summary(output)
+        self.assertIn("AssertionError: unterminated", summary)
+        self.assertIn("partial", summary)
+        self.assertIn("AssertionError: after the unclosed block", summary)
+
     def test_a_failure_the_fix_of_an_earlier_verify_run_addressed_is_spent_and_named(self):
         first = self.verify_run()
         self.graded(first, 1, FAILED)
