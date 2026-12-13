@@ -77,9 +77,10 @@ aborted, `conflict` with the unmerged `files`. A blocker that was dropped is `dr
 
 `integration-sync --holder <h> --issue <n> --branch <b> --worktree-path <p>` is the re-entry sync of a continued verification
 (issue 2301): it takes `origin/<integration>` into the branch when the branch is behind it. It is also the re-entry sync of a refused
-merge review (`sync-review`, `sync-fix`): first, before the stacked read and any fetch, a branch that holds the merge
-`land_tally.held_refusal` names is `unreviewed` with `merge_commit` and one `named` entry, merging and fetching nothing
-(issue 2389); a ledger it cannot read, or a holder naming no run, is `error`. A stacked run is `stacked`, with its
+merge review (`sync-review`, `sync-fix`) and refuses no branch for holding that merge (issues 2389, 2759): an owner answer standing
+unread at either stop (`land_tally.answer_stop`) makes a `stacked`, `current` or `merged` verdict `answered`, with `synced` the verdict
+and `answered` the stop; the walk then takes the blocker sync and runs the answer round. `landing prepare` and `landing head` keep the
+refusal. A holder naming no run, or an unreadable ledger, is `error`, before any fetch or merge. A stacked run is `stacked`, with its
 `blocker`, read before any fetch and left to `stack-sync`. A worktree not on `<b>` is `error`, before any fetch. Else the
 integration branch is fetched by an explicit refspec (a failed fetch is `error`, never `current`); HEAD already holding
 `origin/<integration>` is `current`; else `fail_proof.sync_branch` merges it in (`--no-ff --commit`, its result checked):
@@ -552,27 +553,25 @@ def _with_renumber(answer: dict, path: str, base_ref: str) -> dict:
         raise Failure("renumber_refused", refused.detail, named=refused.named) from None
 
 
+def _answering(answer: dict, answered: str | None) -> dict:
+    """`answer` of the re-entry sync, as the verdict `answered` (with `synced` the verdict it reached) when an owner answer
+    stands unread at a refused merge review's stop, which the walk's answer round then applies."""
+    if answered not in ("sync-review", "sync-fix"):
+        return answer
+    return {**answer, "verdict": "answered", "synced": answer["verdict"], "answered": answered}
+
+
 def integration_sync(args: argparse.Namespace) -> dict:
     """Take `origin/<integration>` into the worktree's branch when it is behind (see `integration-sync`)."""
     path = args.worktree_path
-
-    def git(*git_args: str) -> tuple[int, str]:
-        done = _git(path, *git_args, check=False)
-        return done.returncode, done.stderr.strip()
-
     try:
-        merge = land_tally.held_refusal(args.holder, git, f"refs/heads/{args.branch}")
+        answered = land_tally.answer_stop(args.holder)  # no run, or an unreadable ledger: an error before any git
     except land_tally.TallyError as error:
         raise Failure(error.code, error.detail) from None
-    if merge is not None:
-        named = land_tally.refusal_named(merge)
-        return {"verdict": "unreviewed", "merge_commit": merge,
-                "detail": f"{named[0]['finding']}; reset the branch off it or resolve the merge again, then continue",
-                "named": named}
     stack = run_stack(args.holder)
     if stack is not None:
-        return {"verdict": "stacked", "blocker": stack.blocker,
-                "detail": f"the run is stacked on #{stack.blocker}: its blocker sync takes the integration branch in"}
+        return _answering({"verdict": "stacked", "blocker": stack.blocker,
+                           "detail": f"the run is stacked on #{stack.blocker}: its blocker sync takes the integration branch in"}, answered)
     integration = _resolve(path)["bindings"]["vcs"]["integration_branch"]
     if _git(path, "branch", "--show-current").stdout.strip() != args.branch:
         raise Failure("git_failed", f"{path} is not checked out on the branch {args.branch}")
@@ -583,7 +582,8 @@ def integration_sync(args: argparse.Namespace) -> dict:
         raise Failure("git_failed", str(error)) from None
     behind = int(_git(path, "rev-list", "--count", f"HEAD..{target}").stdout.strip())
     if behind == 0:
-        return _with_renumber({"verdict": "current", "behind": 0, "detail": f"HEAD holds {target}"}, path, target)
+        return _answering(_with_renumber({"verdict": "current", "behind": 0, "detail": f"HEAD holds {target}"}, path, target),
+                          answered)
     gap = f"the branch is {behind} {'commit' if behind == 1 else 'commits'} behind {target}"
     files: list[str] = []
     try:
@@ -593,8 +593,8 @@ def integration_sync(args: argparse.Namespace) -> dict:
     except proof.ProofError as error:
         reason = str(error)
     else:
-        return _with_renumber({"verdict": "merged", "head": head, "behind": behind, "detail": f"merged {target}"},
-                              path, target)
+        return _answering(_with_renumber({"verdict": "merged", "head": head, "behind": behind,
+                                         "detail": f"merged {target}"}, path, target), answered)
     return {"verdict": "behind", "behind": behind, "files": files, "detail": f"{gap}; {reason}",
             "named": [{"finding": gap, "restates": reason}]}
 
