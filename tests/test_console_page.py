@@ -2116,6 +2116,52 @@ class PageChatChromiumTest(unittest.TestCase):
             finally:
                 browser.close()
 
+    def test_at_390_px_the_ask_button_covers_no_work_row_text_folded_or_opened_at_the_top_or_the_end(self) -> None:
+        chromium_or_skip(self)
+        from playwright.sync_api import sync_playwright
+        sprints = [running_sprint(mark, turn_text=text) for mark, text in
+                   (("a", "waits on you"), ("b", "waits on the lead"), ("c", "moving on its own"), ("d", "waits on you"))]
+        frame = with_sprints(sprints)
+        # The rectangles of every line of text under the Work list, each as [left, top, right, bottom].
+        text_boxes = """() => {
+          const out = [];
+          const walk = document.createTreeWalker(document.querySelector('#projects'), NodeFilter.SHOW_TEXT);
+          for (let n = walk.nextNode(); n !== null; n = walk.nextNode()) {
+            if (n.textContent.trim() === '' || n.parentElement.closest('[hidden]') !== null) continue;
+            const range = document.createRange();
+            range.selectNodeContents(n);
+            for (const r of range.getClientRects()) {
+              if (r.width > 0 && r.height > 0) out.push({text: n.textContent.trim(), left: r.left, top: r.top, right: r.right, bottom: r.bottom});
+            }
+          }
+          return out;
+        }"""
+        ask_box = "() => document.querySelector('button.chat-ask').getBoundingClientRect().toJSON()"
+        with sync_playwright() as pw:
+            browser = pw.chromium.launch(args=["--no-sandbox", "--disable-dev-shm-usage"])
+            try:
+                page = self.open_page(browser, 390, 844)
+                page.evaluate("(f) => window.__src.l.view({data: JSON.stringify(f)})", frame)
+                self.assertEqual(page.locator("#projects li.sprint").count(), 4)
+                # A row is 123 px apart, so phone heights 20 px apart slide the button across every part of a row.
+                for height in range(640, 920, 20):
+                    page.set_viewport_size({"width": 390, "height": height})
+                    for opened in (False, True):
+                        page.evaluate("(open) => { for (const d of document.querySelectorAll('#projects li.sprint details')) d.open = open; }", opened)
+                        for place in ("top", "end"):
+                            page.evaluate("(place) => window.scrollTo(0, place === 'top' ? 0 : document.documentElement.scrollHeight)", place)
+                            ask = page.evaluate(ask_box)
+                            self.assertGreaterEqual(ask["width"], 44)
+                            self.assertGreaterEqual(ask["height"], 44)
+                            self.assertTrue(page.is_visible("button.chat-ask"))
+                            covered = [t["text"] for t in page.evaluate(text_boxes)
+                                       if t["left"] < ask["right"] and t["right"] > ask["left"]
+                                       and t["top"] < ask["bottom"] and t["bottom"] > ask["top"]]
+                            self.assertEqual(covered, [], (height, opened, place))
+                page.close()
+            finally:
+                browser.close()
+
 
 class PageReadingTest(unittest.TestCase):
     """An opened question thread reads in the main column (#1226, plan D4, D5, D8, D9)."""
