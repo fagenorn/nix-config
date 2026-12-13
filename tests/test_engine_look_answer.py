@@ -182,7 +182,7 @@ class LookAnswerReplayTest(unittest.TestCase):
 
                 self.assertEqual(stopped.action, Stop(stop, "owner-decision", "looking"))
                 self.assertEqual(point.step, "looking")
-        # the `look-checks*` declarations stay, though the look raises none (issue 2828): a run parked at one is continued
+        # the `look-checks*` declarations stay, though the look raises none (ADR-delivery-055): a run parked at one is continued
         for name in ("deliver", "default", "outline"):
             stops = json.loads((PROCEDURES / f"{name}.json").read_text("utf-8"))["stops"]
             for stop in LOOK_STOPS:

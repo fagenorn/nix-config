@@ -187,7 +187,6 @@ import io
 import json
 import os
 import posixpath
-import re
 import shlex
 import subprocess
 import sys
@@ -294,23 +293,19 @@ class GitError(RuntimeError):
     pass
 
 
-def _range(base: str, moved: bool) -> str:
-    return f"HEAD...{base}" if moved else f"{base}...HEAD"
-
-
-def changed_paths(root: Path, base: str, *, moved: bool = False) -> list[str]:
+def changed_paths(root: Path, base: str) -> list[str]:
     result = subprocess.run(
-        ["git", "-C", str(root), "diff", "--no-renames", "--name-only", _range(base, moved)],
+        ["git", "-C", str(root), "diff", "--no-renames", "--name-only", f"{base}...HEAD"],
         capture_output=True, text=True)
     if result.returncode != 0:
         raise GitError(result.stderr.rstrip("\n"))
     return result.stdout.splitlines()
 
 
-def exact_changed_paths(root: Path, base: str, *, moved: bool = False) -> list[str]:
+def exact_changed_paths(root: Path, base: str) -> list[str]:
     """The changed paths, NUL-delimited, so a non-ASCII name arrives unquoted."""
     result = subprocess.run(
-        ["git", "-C", str(root), "diff", "--no-renames", "--name-only", "-z", _range(base, moved)],
+        ["git", "-C", str(root), "diff", "--no-renames", "--name-only", "-z", f"{base}...HEAD"],
         capture_output=True)
     if result.returncode != 0:
         raise GitError(result.stderr.decode("utf-8", errors="replace").rstrip("\n"))
@@ -385,6 +380,19 @@ def imports_module(text: str, module: str) -> bool:
             if any(f"{node.module}.{alias.name}" == module for alias in node.names):
                 return True
     return False
+
+
+def import_base(node: ast.ImportFrom, package: str) -> str | None:
+    """The module a `from` statement names, a relative one resolved against `package`.
+
+    None when it climbs to or past the top of the package: Python raises ImportError there."""
+    if node.level == 0:
+        return node.module
+    parts = package.split(".") if package else []
+    if node.level - 1 >= len(parts):
+        return None
+    parts = parts[:len(parts) - (node.level - 1)] + (node.module.split(".") if node.module else [])
+    return ".".join(parts)
 
 
 def _table_globs(changed: Sequence[str], table: Mapping | None) -> list[str]:

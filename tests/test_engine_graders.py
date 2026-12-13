@@ -280,9 +280,9 @@ class GraderTest(unittest.TestCase):
         answerable = {name for name, stop in look["stops"].items()
                       if stop["need"] == "owner-decision" and stop.get("answerable") is not False}
         looking = next(step for step in default["steps"] if step["id"] == "looking")
-        self.assertEqual(sorted(name for name in look["stops"] if name.startswith("checks")), [])  # issue 2828
+        self.assertEqual(sorted(name for name in look["stops"] if name.startswith("checks")), [])  # ADR-delivery-055
         self.assertEqual([target for target in looking["on"].values() if target.startswith("look-checks")], [])
-        # the checks stops a run parked before issue 2828 holds still take an answer, at the composite and at the child
+        # the checks stops a run parked before ADR-delivery-055 holds still take an answer, at the composite and at the child
         parked = {"look-checks", "look-checks-fix", "look-checks-fix-review", "checks", "checks-fix", "checks-fix-review"}
         self.assertTrue({name for name in parked if name.startswith("look-")} <= set(default["stops"]))
         self.assertEqual(answerable | parked, set(engine_graders.LOOK_ROUTE_STOPS))

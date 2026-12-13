@@ -1,9 +1,9 @@
 """Stubbed engine runs of two deliveries of two fixture issues against one fake forge, one `main` and one land lock
-(`tests/engine_two_runs.py`), with branch protection's up-to-date rule off (issue 1999), except run 1 of the first case, which has it on.
+(`tests/engine_two_runs.py`), with branch protection's up-to-date rule off (issue 1999), except the first case, whose forge has it on for both runs.
 
 The first case: run 1 is refused the lock held by another pull request and stops `land-contended`; the lock is freed and
 a second `deliver` takes it, finds `main` moved, which the up-to-date rule makes it sync for (`fresh` answers `forced`; an
-overlap with no conflict does not, issue 2828), frees the lock with its place kept to sync, and
+overlap with no conflict does not, ADR-delivery-055), frees the lock with its place kept to sync, and
 waits for its second checks unlocked (its second push is held in the bare origin's hook). Run 2 reaches the gate green
 in that time, is refused the free lock, which run 1's return registration holds for it, and stops `land-contended`. Run 1
 then takes the lock first and merges, and run 2 merges after it. The second case: two runs whose files share nothing, both green,
