@@ -17,6 +17,7 @@ Every call prints one JSON object on one stdout line with a `verdict`. Exit 0 fo
 `passing` and `unmeasured`, 1 for `error`, 2 for usage, 75 for an `error` whose cause is that every build slot of
 the host is held (item 3). An `error` result always carries `reason`, `tests`,
 `passing` and `named` (`named` empty unless a sync conflict names its files, and then `files` and `tip`, the commit tried).
+Every other verdict carries `named` too, empty when no test passes without the change, because the gate of `prove` reads it.
 
     fail-proof prove --repo-root <path> --integration-branch <name> (--head <sha> | --branch <name>)
                      --run-dir <path> [--documents <json>] [--accepted <json>]
@@ -560,7 +561,7 @@ def no_test_ran(names: list[str], *runs: dict[str, dict]) -> str:
 
 
 def unmeasured(reason: str) -> dict:
-    return {"verdict": "unmeasured", "measured": False, "reason": reason, "tests": [], "passing": []}
+    return {"verdict": "unmeasured", "measured": False, "reason": reason, "tests": [], "passing": [], "named": []}
 
 
 def proof_path(root: Path, branch: str) -> Path:
@@ -674,7 +675,7 @@ def _prove(snapshot: dict, integration_branch: str, head: str | None, run_dir: s
                if not row["fails_without_change"] and "documents" not in row and "untouched" not in row]
     warnings = [row["name"] for row in tests if not row["fails_without_change"] and "untouched" in row]
     result = {"verdict": "passing" if passing else "proved", "measured": True, "reason": "",
-              "tests": tests, "passing": passing, "warnings": warnings}
+              "tests": tests, "passing": passing, "warnings": warnings, "named": []}
     if passing:
         result["named"] = [{"finding": name, "restates": "a test that passes without the change"} for name in passing]
     if ran_nothing or kept:

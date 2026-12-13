@@ -70,7 +70,7 @@ JUDGED = ("preflight", "implement", "implemented", "lite-group", "lite-review", 
           "escalated-fix", "full-fix", "lite-fixed", "escalated-fixed", "full-fixed", "lite-rereview",
           "escalated-rereview", "full-rereview", "lite-settled", "escalated-settled", "full-settled",
           "escalated-repush", "full-repush", "escalated-reprove", "full-reprove", "lite-brief", "escalated-brief",
-          "full-brief", "lite-mark", "escalated-mark", "full-mark")
+          "full-brief", "lite-mark", "escalated-mark", "full-mark", "escalated-reprove-gate")
 STEPS = StepCoverage(PROCEDURES, ("direct",), only=JUDGED)
 
 
@@ -188,6 +188,19 @@ class ReviewFixesTest(DirectWalk):
         self.assertNotIn("lite-group", {step for step, _ in edges})
         self.assertEqual([step for step, _ in edges].count("full-fix"), 1)
         self.assertEqual(replay.action, engine_core.Done())
+
+    def test_a_reprove_of_the_escalated_fix_that_still_passes_stops_at_its_gate_naming_the_test(self):
+        passing = {"verdict": "passing", "measured": True, "reason": "", "passing": ["checks/check_a.py"], "tests": [],
+                   "named": [{"finding": "checks/check_a.py", "restates": "a test that passes without the change"}]}
+
+        replay = self.direct(self.built(), self.lite_group(dict(LITE_CLEAN, escalate=True)),
+                             reported("escalated", "findings", full_findings()), self.marked("escalated"),
+                             reported("escalated-fix", "done", fixed()),
+                             reported("escalated-repush", "done", Replayed.ended("done")),
+                             reported("escalated-reprove", "passing", passing))
+
+        self.assertEqual(edges_of(replay)[-2:], [("escalated-reprove", "passing"), ("escalated-reprove-gate", "stop")])
+        self.assertEqual(replay.action, Stop("test-passes", "owner-decision", "prove-answer"))
 
     def test_a_re_review_restating_the_fixed_finding_stops_direct_review(self):
         findings = dict(LITE_CLEAN, verdict="findings", findings=[FINDING])

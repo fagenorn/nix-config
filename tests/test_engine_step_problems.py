@@ -126,7 +126,7 @@ class StepProblemsTest(unittest.TestCase):
         argv, options = project.command("check", "--procedures", str(PROCEDURES))
         checked = subprocess.run(argv, capture_output=True, timeout=120, **options)
         self.assertEqual(checked.returncode, 0, checked.stdout + checked.stderr)
-        self.assertEqual(len(SHIPPED_REPLIES), 22)
+        self.assertEqual(len(SHIPPED_REPLIES), 23)
         for path in SHIPPED_REPLIES:
             schema = json.loads(path.read_text(encoding="utf-8"))
             self.assertEqual(schema["properties"].get("problems"), PROBLEMS_MEMBER, path.name)

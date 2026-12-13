@@ -1743,6 +1743,54 @@ class LookedTest(SharedLandingWorld, LedgerMaker, unittest.TestCase):
         self.assertEqual((status, answer), (0, {"verdict": "committed", "start_head": head, "commit": tip,
                                                 "notes": "n"}))
 
+    def test_an_answer_fix_that_only_merges_main_cleanly_is_committed_and_other_merges_stay_not_done(self):
+        """Run 2627-20261212T210516Z-8zsq: an `answer-fix` replied done with the no-conflict `git merge --no-ff
+        origin/main` it made on its start head, named its tests, and the one-commit rule graded it `not-done`. With
+        the owner-answer caller's `--integration-branch` such a merge is `committed`, tests named or not; any other
+        merge, and any call without the flag, keeps today's grade."""
+        def merged(land: LandingWorld, worktree: Path, *, extra: bool = False, local: bool = False) -> tuple[str, str]:
+            """`(H, C)`: C a `--no-ff` merge on H of a commit published to main, or of a local branch, or one that
+            carries a file of its own."""
+            git = land.world.git
+            head = land.commit(worktree, "mine.txt")
+            if local:
+                git(worktree, "branch", "side")
+                git(worktree, "checkout", "--quiet", "side")
+                land.commit(worktree, "side.txt")
+                git(worktree, "checkout", "--quiet", "-")
+                theirs = "side"
+            else:
+                publish(land, "theirs.txt", "theirs\n")
+                git(worktree, "fetch", "--quiet", "origin")
+                theirs = "origin/main"
+            options = ("--no-commit",) if extra else ()
+            git(worktree, "-c", "user.name=t", "-c", "user.email=t@example.invalid", "merge", "--quiet", "--no-ff",
+                *options, "-m", "merge", theirs)
+            if extra:
+                (worktree / "extra.txt").write_text("added in the merge\n", encoding="utf-8")
+                git(worktree, "add", "extra.txt")
+                git(worktree, "-c", "user.name=t", "-c", "user.email=t@example.invalid", "commit", "--quiet",
+                    "-m", "merge")
+            return head, git(worktree, "rev-parse", "HEAD").strip()
+
+        rows = (("clean merge, tests named", {}, ["python3 -m unittest"], True, "committed"),
+                ("clean merge, no tests", {}, [], True, "committed"),
+                ("clean merge, no flag", {}, ["python3 -m unittest"], False, "not-done"),
+                ("a file added in the merge", {"extra": True}, ["python3 -m unittest"], True, "not-done"),
+                ("a local branch not on origin/main", {"local": True}, ["python3 -m unittest"], True, "not-done"))
+        for name, how, tests, flagged, want in rows:
+            with self.subTest(name):
+                land, worktree, _ = self.world()
+                head, merge = merged(land, worktree, **how)
+                reply = {"status": "done", "start_head": head, "commit": merge, "tests": tests,
+                         "notes": "Merged origin/main. Nothing was pushed.", "declines": []}
+                flag = ("--integration-branch", "main") if flagged else ()
+                status, answer = land.call("fixed", "--holder", self.delivery([("answer-fix", "done", reply)]),
+                                           "--worktree-path", str(worktree), "--head", head, "--base", head, *flag)
+                self.assertEqual((status, answer["verdict"]), (0, want), answer)
+                if want == "committed":
+                    self.assertEqual(answer["commit"], merge)
+
     def test_looked_is_moved_for_a_commit_made_after_publishing_before_any_look_read(self):
         """A CI fix whose review stopped the first look leaves a local commit and no look read: a continue must not
         verify and push it."""

@@ -362,7 +362,7 @@ class ProveTest(ProveFixture, unittest.TestCase):
         result = self.prove(self.declared(), untouched="tests/indep.sh")
         self.assertEqual((result["verdict"], result["passing"], result["warnings"]),
                          ("proved", [], ["tests/indep.sh"]))
-        self.assertNotIn("named", result)
+        self.assertEqual(result["named"], [])  # the gate of `prove` reads it after any proof
         by_name = {row["name"]: row for row in result["tests"]}
         self.assertEqual(by_name["tests/indep.sh"], {
             "name": "tests/indep.sh", "passes_with_change": True,

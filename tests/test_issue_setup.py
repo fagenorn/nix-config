@@ -44,7 +44,7 @@ ISSUE_READ = ["api", f"repos/{SLUG}/issues/7"]
 OPEN_PULLS = ["api", "--paginate", "--slurp", f"repos/{SLUG}/pulls?state=open&per_page=100"]
 COMMENTS = ["api", "--paginate", "--slurp", f"repos/{SLUG}/issues/7/comments?per_page=100"]
 PR_LIST = ["pr", "list", "--repo", SLUG, "--state", "all", "--search", "7", "--json",
-           "number,state,headRefName,closingIssuesReferences"]
+           "number,state,headRefName,closingIssuesReferences,isCrossRepository"]
 HEAD_LIST = ["pr", "list", "--repo", SLUG, "--head", "issue-7-add-a-greeting", "--state", "open", "--json", "number,baseRefName"]
 
 
@@ -72,7 +72,11 @@ class JudgeTest(unittest.TestCase):
         ]
         for issue, pulls, want in rows:
             with self.subTest(issue=issue, pulls=pulls):
-                self.assertEqual(issue_setup.judge(issue, pulls, BRANCH, 7), want)
+                self.assertEqual(issue_setup.judge(issue, pulls, BRANCH, 7, frozenset()), want)
+
+    def test_an_open_pull_request_the_run_may_close_does_not_refuse_and_another_still_does(self):
+        self.assertEqual(issue_setup.judge(OPEN, [ELSEWHERE], BRANCH, 7, frozenset({11})), ("clear", None))
+        self.assertEqual(issue_setup.judge(OPEN, [ELSEWHERE], BRANCH, 7, frozenset({12})), ("open-pr", 11))
 
     def test_the_issue_text_holds_the_title_the_body_and_each_comment_in_order(self):
         self.assertEqual(
@@ -340,6 +344,48 @@ class ForgeCommandTest(unittest.TestCase):
                 code, report = self.preflight()
                 self.assertEqual((code, report["verdict"]), (0, "clear"), (report, self.forge.calls()))
                 self.assertEqual(report["published"], published)
+
+    def test_preflight_closes_an_open_pull_request_on_a_retired_branch_with_a_comment_and_is_clear(self):
+        issue = {"number": 7, "title": "Add a greeting", "body": "Say hi.", "state": "open", "labels": []}
+        own = "issue-7-add-a-greeting"
+        pull = {"number": 31, "state": "OPEN", "headRefName": "issue-7-old", "closingIssuesReferences": [],
+                "isCrossRepository": False}
+        comment = ("The run that retired branch issue-7-old has ended, so this pull request is closed. "
+                   f"The issue's run now works on branch {own} (pull request #21).")
+        close = ["pr", "close", "31", "--repo", SLUG, "--comment", comment]
+        self.world.git(self.root, "config", "retiredbranch.issue-7-old.run", "run-1 abc")
+        self.register_reads(issue, pulls=[pull], headed=[{"number": 21, "baseRefName": "main"}])
+        self.forge.respond("gh", close)
+        code, report = self.preflight()
+        self.assertEqual((code, report["verdict"], report["closed_pulls"]), (0, "clear", [31]),
+                         (report, self.forge.calls()))
+        self.assertEqual([argv for argv in self.forge.argvs("gh") if argv[:2] == ["pr", "close"]], [close])
+        self.forge.reset()
+        self.register_reads(issue, pulls=[dict(pull, headRefName="issue-7-other")])
+        code, report = self.preflight()
+        self.assertEqual((code, report["verdict"], report["pr"]), (0, "open-pr", 31), report)
+        self.assertEqual([argv for argv in self.forge.argvs("gh") if argv[:2] == ["pr", "close"]], [])
+
+    def test_preflight_leaves_a_retired_name_pull_request_of_a_fork_or_of_another_issue_open(self):
+        """A pull request found by the issue number is closed only when it is headed in this repository on a
+        retired branch of this issue; a fork's same-named branch, another issue's retired branch that mentions
+        this issue and a pull request with no cross-repository answer all still refuse as `open-pr`."""
+        issue = {"number": 7, "title": "Add a greeting", "body": "Say hi.", "state": "open", "labels": []}
+        pull = {"number": 31, "state": "OPEN", "headRefName": "issue-7-old", "closingIssuesReferences": [],
+                "isCrossRepository": False}
+        self.world.git(self.root, "config", "retiredbranch.issue-7-old.run", "run-1 abc")
+        self.world.git(self.root, "config", "retiredbranch.issue-9-old.run", "run-2 abc")
+        rows = {"fork": dict(pull, isCrossRepository=True),
+                "another issue": dict(pull, headRefName="issue-9-old"),
+                "no answer": {key: value for key, value in pull.items() if key != "isCrossRepository"}}
+        for name, row in rows.items():
+            with self.subTest(name):
+                self.forge.reset()
+                self.register_reads(issue, pulls=[row])
+                code, report = self.preflight()
+                self.assertEqual((code, report["verdict"], report["pr"], report["closed_pulls"]),
+                                 (0, "open-pr", 31, []), report)
+                self.assertEqual([argv for argv in self.forge.argvs("gh") if argv[:2] == ["pr", "close"]], [])
 
     def routing_world(self, *, bar=True, shard=True, worktree=True):
         """Write or leave out the platform bar and python shard and the issue worktree."""
@@ -848,6 +894,8 @@ OUTLINE_STEPS = [
 ]
 SLICE_STEPS = [{"id": "slice", "kind": "command", "command": "issue-setup", "subcommand": "outline-slice"},
                {"id": "build", "kind": "command", "command": "issue-setup", "subcommand": "outline-slice"}]
+TOGETHER_STEPS = [{"id": "read", "kind": "command", "command": "issue-setup", "subcommand": "outline-together"},
+                  {"id": "build-all", "kind": "agent", "role": "implementer", "reply": "outline-together.reply.json"}]
 OUTLINE_SLICES = [{"n": 1, "change": "first", "files": ["a.py"], "test": "t1", "assertion": "a1", "carries": ""},
                   {"n": 2, "change": "second", "files": ["b.py"], "test": "t2", "assertion": "a2", "carries": "a cache",
                    "depends": [1]}]  # one lane: the slices build in the issue worktree
@@ -1108,6 +1156,154 @@ class OutlineCommandsTest(unittest.TestCase):
             self.assertEqual(git(path, "rev-parse", f"{branch}-lane-d-{k}").strip(), head, k)
         self.assertEqual(self.command("outline-lanes", *self.holder_issue()), (0, report))
         self.assertEqual(git(path, "rev-parse", "HEAD").strip(), head)
+
+    def root_run_recording(self, trials):
+        """A root run whose `run_started` recorded `trials`, holding the outline note of `self.record`: its holder."""
+        root = self.tree.run("outline", OUTLINE_STEPS, issue=7, inputs={"issue": 7}, trials=trials)
+        self.tree.result(root, "outline-note", 1, self.record)
+        return f"host-a/{root.name}"
+
+    def test_outline_lanes_answers_together_and_makes_no_lane_when_the_run_recorded_one_builder_on(self):
+        git = self.world.git
+        slices = [OUTLINE_SLICES[0], {**OUTLINE_SLICES[1], "depends": []}]  # disjoint files: two lanes
+        self.record = {**self.record, "outline": {**REPLY, "slices": slices}}
+
+        code, report = self.command("outline-lanes", *self.holder_issue(self.root_run_recording({"one-builder": True})))
+
+        self.assertEqual((code, report), (0, {"verdict": "together"}))
+        self.assertNotIn("-lane-", git(self.root, "worktree", "list"))
+        self.assertEqual(git(self.root, "branch", "--list", f"{OUTLINE_BRANCH}-lane-*").strip(), "")
+
+        code, report = self.command("outline-lanes", *self.holder_issue(self.root_run_recording({"one-builder": False})))
+
+        self.assertEqual((code, report), (0, {"verdict": "several", "lanes": [1, 2]}))
+
+    def test_outline_together_reads_the_unbuilt_slices_once_and_answers_built_when_none_is_left(self):
+        self.built_parents = []
+        self.store_note()
+        code, report = self.command("outline-together", *self.holder_issue(), "--repo-root", str(self.root))
+        self.assertEqual((code, report["verdict"]), (0, "read"), report)
+        self.assertEqual(report["slices"], OUTLINE_SLICES)
+        self.assertEqual((report["worktree_path"], report["branch"], report["digest"]),
+                         (str(self.worktree), OUTLINE_BRANCH, "d"))
+        self.assertIn("fixture/one.txt", report["diff"])
+        self.assertEqual(report["fail_proof"], "builder")
+        head = self.world.git(self.worktree, "rev-parse", "HEAD").strip()
+        build = {"status": "done", "start_head": head, "commit": head, "holds": head, "notes": "", "tests": [],
+                 "acceptance": [{"id": "AC1"}], "sensitive": False, "ineligible": False}
+        self.build_slice(1, build)
+        code, report = self.command("outline-together", *self.holder_issue(), "--repo-root", str(self.root))
+        self.assertEqual([s["n"] for s in report["slices"]], [2])
+        self.build_slice(2, build)
+        self.assertEqual(self.command("outline-together", *self.holder_issue(), "--repo-root", str(self.root)),
+                         (0, {"verdict": "built"}))
+
+    def test_outline_together_reads_a_slice_again_while_its_recorded_commit_is_not_on_the_issue_branch(self):
+        """A lane build of an earlier run is not in the issue branch until `outline-merge` takes it in."""
+        git = self.world.git
+        self.built_parents = []
+        self.store_note()
+        lane = self.world.tmp / "lane-worktree"
+        git(self.root, "worktree", "add", "--no-track", "-b", f"{OUTLINE_BRANCH}-lane-d-1", str(lane), OUTLINE_BRANCH)
+        (lane / "fixture" / "lane.txt").write_text("lane\n", encoding="utf-8")
+        git(lane, "add", "fixture/lane.txt")
+        git(lane, "commit", "--quiet", "-m", "lane")
+        lane_head = git(lane, "rev-parse", "HEAD").strip()
+        built = {"status": "done", "start_head": lane_head, "commit": lane_head, "holds": lane_head, "notes": "",
+                 "tests": [], "acceptance": [{"id": "AC1"}], "sensitive": False, "ineligible": False}
+        self.build_slice(1, built)
+        self.build_slice(2, {**built, "commit": git(self.worktree, "rev-parse", "HEAD").strip()})
+
+        code, report = self.command("outline-together", *self.holder_issue(), "--repo-root", str(self.root))
+
+        self.assertEqual((code, report["verdict"], [s["n"] for s in report["slices"]]), (0, "read", [1]), report)
+        git(self.worktree, "merge", "--no-ff", "--quiet", "-m", "merge", built["commit"])
+        self.assertEqual(self.command("outline-together", *self.holder_issue(), "--repo-root", str(self.root)),
+                         (0, {"verdict": "built"}))
+
+    def together_build(self, entries, trials=None):
+        """A root run (recording `trials`) holding the approved outline and one `outline-together` child whose read
+        assigned both slices and whose `build-all` reply gave `entries`: the run's holder."""
+        holder = self.root_run_recording(trials or {"one-builder": True})
+        root = self.tree.root / holder.partition("/")[2]
+        build = self.tree.run("outline-build", OUTLINE_STEPS, issue=7, inputs={"issue": 7}, parent=root.name)
+        self.tree.call(root, "build", 1, build, 0, 1)
+        child = self.tree.run("outline-together", TOGETHER_STEPS, issue=7, parent=build.name, inputs={"issue": 7})
+        self.tree.result(child, "read", 1, {"verdict": "read", "digest": "d", "slices": [{"n": 1}, {"n": 2}]})
+        self.tree.result(child, "build-all", 1, {"status": "done", "notes": "", "slices": entries})
+        self.tree.done(child)
+        self.tree.call(build, "build-together", 1, child, 0, 1)
+        return holder
+
+    def together_entry(self, n, commit):
+        return {"n": n, "status": "done", "start_head": "a" * 40, "commit": commit, "holds": "b" * 40, "notes": f"n{n}",
+                "acceptance": [{"id": "AC1", "text": "one", "kind": "code", "result": "r"}] if n == 1 else [],
+                "sensitive": False, "ineligible": False, "tests": []}
+
+    def test_outline_built_of_a_one_builder_run_refuses_a_slice_whose_commit_is_not_on_the_issue_branch(self):
+        git = self.world.git
+        head = git(self.worktree, "rev-parse", "HEAD").strip()
+        elsewhere = self.world.tmp / "elsewhere"
+        git(self.root, "worktree", "add", "--no-track", "-b", "elsewhere", str(elsewhere), "origin/main")
+        (elsewhere / "else.txt").write_text("else\n", encoding="utf-8")
+        git(elsewhere, "add", "else.txt")
+        git(elsewhere, "commit", "--quiet", "-m", "else")
+        foreign = git(elsewhere, "rev-parse", "HEAD").strip()  # a commit of another branch, not of the issue's
+
+        holder = self.together_build([self.together_entry(1, head), self.together_entry(2, foreign)])
+        code, report = self.command("outline-built", *self.holder_issue(holder))
+
+        self.assertEqual((code, report["error"]), (1, "slice_unbuilt"), report)
+        self.assertIn("2", report["detail"])
+        holder = self.together_build([self.together_entry(1, head), self.together_entry(2, head)])
+        code, report = self.command("outline-built", *self.holder_issue(holder))
+        self.assertEqual((code, report["verdict"], report["commit"]), (0, "built", head), report)
+
+    def test_outline_together_reads_a_slice_again_whose_recorded_commit_names_no_object(self):
+        git = self.world.git
+        head = git(self.worktree, "rev-parse", "HEAD").strip()
+        holder = self.together_build([self.together_entry(1, head), self.together_entry(2, "f" * 40)])
+
+        code, report = self.command("outline-together", *self.holder_issue(holder), "--repo-root", str(self.root))
+
+        self.assertEqual((code, report["verdict"], [s["n"] for s in report["slices"]]), (0, "read", [2]), report)
+
+    def test_outline_together_reads_a_slice_again_whose_recorded_commit_is_a_moving_name_not_a_commit_id(self):
+        git = self.world.git
+        head = git(self.worktree, "rev-parse", "HEAD").strip()
+        holder = self.together_build([self.together_entry(1, head), self.together_entry(2, "HEAD")])
+
+        code, report = self.command("outline-together", *self.holder_issue(holder), "--repo-root", str(self.root))
+
+        self.assertEqual((code, report["verdict"], [s["n"] for s in report["slices"]]), (0, "read", [2]), report)
+
+    def test_outline_together_and_outline_built_refuse_a_worktree_on_another_branch_though_it_holds_the_commit(self):
+        git = self.world.git
+        git(self.worktree, "checkout", "--quiet", "-b", "unrelated")
+        (self.worktree / "other.txt").write_text("other\n", encoding="utf-8")
+        git(self.worktree, "add", "other.txt")
+        git(self.worktree, "commit", "--quiet", "-m", "other")
+        elsewhere = git(self.worktree, "rev-parse", "HEAD").strip()  # on `unrelated` only
+        holder = self.together_build([self.together_entry(1, elsewhere), self.together_entry(2, elsewhere)])
+
+        for command, extra in (("outline-together", ["--repo-root", str(self.root)]), ("outline-built", [])):
+            with self.subTest(command=command):
+                code, report = self.command(command, *self.holder_issue(holder), *extra)
+                self.assertEqual((code, report["error"]), (1, "branch_mismatch"), report)
+
+    def test_outline_merge_refuses_a_slice_whose_recorded_commit_is_an_option_not_a_commit_id(self):
+        git = self.world.git
+        self.store_note()
+        self.built_parents = []
+        head = git(self.worktree, "rev-parse", "HEAD").strip()
+        self.build_slice(1, {"status": "done", "start_head": head, "commit": head, "holds": head, "acceptance": []})
+        self.build_slice(2, {"status": "done", "start_head": head, "commit": "--abort", "holds": head, "acceptance": []})
+
+        code, report = self.command("outline-merge", *self.holder_issue())
+
+        self.assertEqual((code, report["error"]), (1, "slice_unbuilt"), report)
+        self.assertIn("2", report["detail"])
+        self.assertEqual(git(self.worktree, "rev-parse", "HEAD").strip(), head)
 
     def push_main_file(self, name, text):
         """One new commit on origin's main that writes `name`, pushed from another clone."""
