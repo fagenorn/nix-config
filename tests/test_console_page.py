@@ -376,9 +376,17 @@ class PageTest(unittest.TestCase):
         # and each project row's link is the literal /work.
         self.assertEqual(self.text.count("link.href = choose;"), 1)
         self.assertEqual(self.text.count('link.href = "/work";'), 1)
-        calls = re.findall(r'homeMenuItem\("[^"]*", ([^,)]*)', self.text)
-        self.assertEqual(len(calls), 6)
-        self.assertEqual([c for c in calls if c.startswith('"')], ['"/spend"', '"/work"'])
+        # Every call, whatever its quotes, in order: a seventh call, or any second argument other than these six, fails here.
+        calls = [row.strip() for row in self.text.splitlines()
+                 if "homeMenuItem(" in row and "function homeMenuItem(" not in row]
+        self.assertEqual(calls, [
+            'homeMenuItem("Spend", "/spend"),',
+            'homeMenuItem("Accounts", () => openTop("accounts")),',
+            'homeMenuItem("Sharing", () => openTop("sharing")),',
+            'homeMenuItem("Registration", showHomeRegister),',
+            'homeMenuItem("Host information", () => openTop("alerts")),',
+            'homeMenuItem("Today\'s page", "/work"));',
+        ])
         self.assertEqual(
             self.text.count('link.href = "/spend#" + kind + "=" + encodeURIComponent(id);'), 1)
         lines = self.text.splitlines()
