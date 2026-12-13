@@ -41,7 +41,7 @@ from tests.test_look_approval import CONSOLE, PAGE, cmp, comment
 
 TIER = "fast"  # the shipped procedures are replayed in this process; no repository is built and no child runs
 
-JUDGED = ("renew", "looked", "prepare", "expect", "pushed", "find-pull", "opened", "probe",
+JUDGED = ("renew", "looked", "prepare", "expect", "pushed", "find-pull", "opened", "published", "probe",
           "answer", "reread", "reasked", "owner-fix", "owner-fixed", "owner-review", "owner-graded")
 
 STEPS = StepCoverage(PROCEDURES, ("look",), only=JUDGED)
@@ -75,7 +75,7 @@ def published(head: str) -> list[tuple]:
 
 def read_at(head: str) -> list[tuple]:
     """The look's probe of the published `head`, up to its answer: no check is read before it."""
-    return [*published(head), ("probe", "clean")]
+    return [*published(head), ("published", "pushed"), ("probe", "clean")]
 
 
 class LookLandTest(LedgerMaker, Replayed):

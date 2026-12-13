@@ -24,7 +24,7 @@ from agent_tools.delivery import engine_core, landing
 from agent_tools.delivery.engine_core import StartSession, Stop
 from agent_tools.system import forge_api
 from tests.engine_land_replay import H1, document, published
-from tests.engine_look_support import (FIRST_READ, HEAD, HOLDER, LOOK, PICTURELESS, PLACED, WORKTREE, edges_of,
+from tests.engine_look_support import (FIRST_READ, HEAD, HOLDER, LOOK, PICTURELESS, PLACED, PUBLISHED, WORKTREE, edges_of,
     events_of, replayed, sessions_along, step_argv)
 from tests.engine_procedure_copies import PROCEDURES
 from tests.engine_step_coverage import StepCoverage
@@ -34,7 +34,7 @@ from tests.test_landing import CHECKS_VIEW, SLUG, lock_main
 
 TIER = "fast"  # the shipped procedure is replayed in this process; no repository is built and no child runs
 
-JUDGED = ("renew", "looked", "prepare", "expect", "pushed", "find-pull", "opened", "probe",
+JUDGED = ("renew", "looked", "prepare", "expect", "pushed", "find-pull", "opened", "published", "probe",
           "presync", "merge-of", "reread", "reasked", "owner-fix", "owner-fixed")
 
 STEPS = StepCoverage(PROCEDURES, ("look",), only=JUDGED)
@@ -186,7 +186,7 @@ class LookStopsTest(LedgerMaker, Replayed):
 
         pending = [*published(), ("probe", "clean"), ("gate", "pending")]
         chain = [("prepare", "ready", WORKTREE), ("expect", "clean", {"head": H1}), ("push", "ok"), ("pushed", "pushed"),
-                 ("find-pull", "open", {"pr": PR}), ("refresh", "unchanged"), ("opened", "open", {"pr": PR}),
+                 ("find-pull", "open", {"pr": PR}), ("refresh", "unchanged"), ("opened", "open", {"pr": PR}), PUBLISHED,
                  ("probe", "conflicted")]
         carried = [("renew", "renewed"), ("looked", "open", {**PLACED, "pr": PR, "head": H1}),
                    ("reread", "needed", {"answer": None, "words": None}), REKEEP, ("standing", "conflicted")]

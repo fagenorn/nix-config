@@ -41,7 +41,7 @@ from agent_tools.delivery import look_marker
 from agent_tools.delivery.engine_core import RunCommand, StartSession, Stop
 from agent_tools.delivery import landing
 from agent_tools.system import forge_api
-from tests.engine_look_support import (FIRST_READ, HEAD, LOOK, PICTURELESS, PLACED, WORKTREE, edges_of, in_order,
+from tests.engine_look_support import (FIRST_READ, HEAD, LOOK, PICTURELESS, PLACED, PUBLISHED, WORKTREE, edges_of, in_order,
     replayed, sessions_along, step_argv)
 from tests.engine_procedure_copies import PROCEDURES
 from tests.engine_step_coverage import StepCoverage
@@ -53,6 +53,7 @@ from tests.test_look_approval import BODY, comment
 TIER = "fast"  # the shipped procedure is replayed in this process; no repository is built and no child runs
 
 JUDGED = ("renew", "looked", "reread", "reasked", "standing", "kept", "prepare", "expect", "push", "pushed", "find-pull", "create", "opened",
+          "published",
           "probe", "answer", "presync", "merge-of", "resolve", "merge-review", "merge-fixes", "merge-fix",
           "merge-fixed", "merge-rereview", "reverify")
 
@@ -153,14 +154,22 @@ class LookSyncTest(LedgerMaker, unittest.TestCase):
 
         self.assertEqual(result.action, Stop("awaiting-look", "owner-look", "look-answered"))
         edges = edges_of(result)
-        in_order(edges, ("opened", "open"), ("probe", "clean"), ("answer", "needed"))
+        in_order(edges, ("opened", "open"), ("published", "pushed"), ("probe", "clean"), ("answer", "needed"))
         waiting = {step["id"] for step in LOOK["steps"] if step.get("wait") == "checks"}
         self.assertEqual({step for step, _ in edges[:edges.index(("answer", "needed"))]} & waiting, set())
         self.assertEqual(self.announced_waits(*steps), 0)  # `engine_shell._visit` announces no wait on the way to the look
 
+    def test_a_pull_request_whose_head_moved_after_the_push_stops_the_look_before_it_is_asked_for(self):
+        result = self.replay(*FIRST_READ[:-1], ("published", "head-moved"))
+
+        self.assertEqual(result.action, Stop("head-moved", "owner-decision", "look-answered"))
+        edges = edges_of(result)
+        in_order(edges, ("opened", "open"), ("published", "head-moved"))
+        self.assertNotIn("answer", {step for step, _ in edges})
+
     def test_a_branch_behind_in_the_look_is_synced_outside_any_lock_and_reverified(self):
         steps = [FIRST_READ[0], FIRST_READ[1], *PUBLISH[:4], ("find-pull", "absent"), ("create", "ok"),
-                 ("opened", "open", {"pr": PR}), ("probe", "behind"), *SYNCED,
+                 ("opened", "open", {"pr": PR}), PUBLISHED, ("probe", "behind"), *SYNCED,
                  ("prepare", "unverified"), ("reverify", "done", CALLED), *PUBLISH, ("probe", "clean"), NEEDED, KEEP, SHOT]
 
         result = self.replay(*steps)
@@ -209,7 +218,7 @@ class LookSyncTest(LedgerMaker, unittest.TestCase):
         # walked on, it reaches the sync with every input the core needs
         walk = [*asked, ("prepare", "ready", WORKTREE), ("expect", "clean", {"head": HEAD}), ("push", "ok"),
                 ("pushed", "pushed"), ("find-pull", "open", {"pr": PR}), ("refresh", "unchanged"),
-                ("opened", "open", {"pr": PR}), ("probe", "conflicted")]
+                ("opened", "open", {"pr": PR}), PUBLISHED, ("probe", "conflicted")]
         result = self.replay(*walk)
         self.assertEqual((type(result.action), result.action.step, result.action.visit), (StartSession, "presync", 1))
         self.assertEqual(sessions_along(replayed, *walk), [("presync", 1)])
@@ -257,11 +266,11 @@ class LookSyncTest(LedgerMaker, unittest.TestCase):
         asked = [("renew", "renewed"), LOOKED, ("reread", "needed", {"answer": "changes", "words": WORDS}), REKEEP]
         published = [("prepare", "ready", WORKTREE), ("expect", "clean", {"head": H2}), ("push", "ok"),
                      ("pushed", "pushed"), ("find-pull", "open", {"pr": PR}), ("refresh", "unchanged"),
-                     ("opened", "open", {"pr": PR})]
+                     ("opened", "open", {"pr": PR}), PUBLISHED]
         resynced = [("probe", "behind"), ("presync", "done"), ("merge-of", "clean"),
                     ("prepare", "ready", WORKTREE), ("expect", "clean", {"head": H3}), ("push", "ok"),
                     ("pushed", "pushed"), ("find-pull", "open", {"pr": PR}), ("refresh", "unchanged"),
-                    ("opened", "open", {"pr": PR}), ("probe", "clean")]
+                    ("opened", "open", {"pr": PR}), PUBLISHED, ("probe", "clean")]
         before_answer = [*asked, fixed, ("owner-fixed", "committed"),
                          ("owner-review", "pass", {"verdict": "pass", "findings": []}), *published, *resynced]
         answering = self.replay(*before_answer).action
