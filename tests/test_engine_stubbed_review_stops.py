@@ -23,7 +23,7 @@ from unittest import mock
 from agent_tools.delivery import engine_core, engine_ledger, engine_reply, engine_rounds, independent_review
 from agent_tools.delivery.engine_core import Stop, Transition
 from tests.engine_procedure_copies import PROCEDURES
-from tests.engine_route_walk import LITE_CLEAN, SHA, DirectWalk, edges_of, fixed, reported
+from tests.engine_route_walk import (LITE_CLEAN, PREFLIGHT, SHA, DirectWalk, edges_of, fixed, preflighted, reported)
 from tests.engine_step_coverage import StepCoverage
 from tests.engine_stubbed_scenario import FINDING
 
@@ -38,8 +38,8 @@ def part_finished() -> None:
     STEPS.finish_part(sys.modules[__name__], unittest.TestCase)
 
 
-JUDGED = ("preflight", "implement", "implemented", "lite-group", "lite-review", "lite-independent", "lite-tally",
-          "lite-fix", "lite-fixed")
+JUDGED = ("preflight", "implement", "implement-blocked", "implemented", "lite-group", "lite-review",
+          "lite-independent", "lite-tally", "lite-fix", "lite-fixed")
 STEPS = StepCoverage(PROCEDURES, ("direct",), only=JUDGED)
 
 UNNAMED_LITE = dict(LITE_CLEAN, verdict="findings",
@@ -165,13 +165,14 @@ class ReviewStopsTest(DirectWalk):
         self.assertIn(reason, called)
 
     def test_a_blocked_builder_or_fixer_of_any_procedure_names_its_rule_through_the_command_step_after_it(self):
-        """The landing and look fixers (`ci-fix` then the command step `ci-fixed`), the verify and prove fixers (their own
-        reply schemas) and the direct builder (`implement`, then `prove`) all name the rule in the stop's detail."""
+        """The landing and look fixers (`ci-fix` then the command step `ci-fixed`) and the verify and prove fixers (their
+        own reply schemas) all name the rule in the stop's detail. The direct builder stops at `implement-blocked`
+        itself: its own test is below."""
         reason = "size cap PACKAGE_LINES must rise"
         blocked = fixed(commit="", start_head=SHA, status="blocked", notes=reason)
         cases = (("land-attempt", "ci-fix", "ci-fixed"), ("land-attempt", "merge-fix", "merge-fixed"),
                  ("look", "owner-fix", "owner-fixed"), ("look", "answer-fix", "answer-fixed"),
-                 ("verify", "fix", "fixed"), ("outline-build", "prove-fix", None), ("direct", "implement", "prove"))
+                 ("verify", "fix", "fixed"), ("outline-build", "prove-fix", None))
         for name, fixer, then in cases:
             with self.subTest(procedure=name, fixer=fixer):
                 child, _ = self.blocked_runs(blocked, name, fixer, then)
@@ -181,6 +182,21 @@ class ReviewStopsTest(DirectWalk):
                                                           document, Transition(then or fixer, "blocked", "stop", 1))
 
                 self.assertEqual(sentence, f" The {fixer} step reported it is blocked: {reason}")
+
+    def test_a_blocked_build_reply_stops_the_run_at_once_with_the_rule_it_names_and_runs_no_proof(self):
+        reason = "size cap PACKAGE_LINES must rise"
+        blocked = {"status": "blocked", "start_head": SHA, "commit": "", "notes": reason, "acceptance": [],
+                   "sensitive": False, "ineligible": False, "tests": []}
+
+        replay = self.direct(preflighted(PREFLIGHT), reported("implement", "blocked", blocked))
+        child, _ = self.blocked_runs(blocked, "direct", "implement")
+        direct = json.loads((PROCEDURES / "direct.json").read_text(encoding="utf-8"))
+        sentence = engine_rounds.blocked_sentence(child, engine_ledger.replay(child / "events.jsonl")[:-1], direct,
+                                                  replay.transitions[-1])
+
+        self.assertEqual(replay.action, Stop("task", "owner-decision", "implement"))
+        self.assertNotIn("prove", {step for step, _ in edges_of(replay)})
+        self.assertEqual(sentence, f" The implement step reported it is blocked: {reason}")
 
     def test_a_blocked_fix_with_long_notes_puts_a_bounded_excerpt_in_the_stop_detail(self):
         notes = "size cap PACKAGE_LINES must rise " + "x" * 2000

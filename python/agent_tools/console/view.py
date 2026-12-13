@@ -1067,7 +1067,8 @@ their number. A thread is `{"id", "questions", "follow_up"}`: `id` is its first 
 A question entry is `{"id", "question", "asked_at",
 "state": "working" | "answered" | "timed_out" | "failed", "state_text", "answered_at": <time> |
 null, "answer": <str> | null, "read_text", "ran_text", "unknown_text", "back_text",
-"back_choices", "production_text", "request_key", "deep", "spend_text", "deep_offer", "deep_text"}`.
+"back_choices", "production_text", "request_key", "deep", "spend_text", "deep_offer", "deep_text", "doing_text",
+"shown_answer", "stopped_text"}`.
 `state_text` is `ASK_WORKING_TEXT` (`ASK_DEEP_WORKING_TEXT` for a working deeper question), `ASK_ANSWERED_TEXT`, or
 for a timed-out or failed question `ASK_TIMED_OUT_TEXT` or `ASK_FAILED_TEXT` and `": "` and the
 reason when the reason is a non-empty string, else the bare text. The last seven members are null unless the question is
@@ -1083,6 +1084,15 @@ last, answered with a non-empty parsed answer, and not deep (and, on the owner's
 over the integer mean tokens and mean dollars of the project's newest `DEEP_ESTIMATE_COUNT` deeper
 questions that are not working and spent above 0 tokens, or `ASK_DEEP_NO_ESTIMATE_TEXT` when none did
 (`DEEP_TIMEOUT_SECONDS // 60` minutes), and null otherwise.
+`question_progress` (#2783, ADR-console-142; a map from question id to `QuestionProgress`, the `project_question.Progress` the console
+holds in memory for a running question and whether the session stopped, default none) adds three members, each null otherwise:
+`doing_text` is the working question's doing-line, one of `project_question.DOING_TEXTS`; `shown_answer` is the answer part of
+`project_question.progress_text` (null when empty) for a working question, or for a failed or timed-out one that kept shown text;
+`stopped_text` is `ASK_STOPPED_MIDWAY_TEXT`, one plain sentence with no reason, on a failed or timed-out question whose session had written anything (shown or still waiting for its pair). An answered question
+ignores its progress: the stored row is drawn, through `project_question.shown_text`, so a secret split over two lines is drawn on
+neither half while the stored answer keeps both (a follow-up and the refusal checks still read the stored text). A colleague's view
+(`guest.scoped` keeps only the progress of their own questions) says a stopped question's `state_text` as it always did, without the stored
+reason, and `stopped_text` never carries it.
 A question is never an inbox item; it changes no count, headline, sentence, `stale`, `quiet` or
 order (#1177, #1178, ADR-console-059).
 Every comparison of `now_ms` with a threshold names the instant it next flips to `clock_due` (#2590, ADR-console-131): the
@@ -1103,6 +1113,7 @@ from dataclasses import dataclass, replace
 from datetime import datetime, timedelta, timezone
 from pathlib import PurePosixPath
 from types import MappingProxyType
+from typing import NamedTuple
 
 from agent_tools.console import (
     card_entries, card_parts, clock_due, contract_draft, cpu_parts, engine_runs as engine_runs_module, held_checks,
@@ -1322,6 +1333,7 @@ ASK_RAN_TEXT = "Ran: {text}"
 ASK_UNKNOWN_TEXT = "Could not find out: {text}"
 ASK_BACK_TEXT = "Question for you: {text}"
 ASK_DEEP_WORKING_TEXT = "Digging deeper"
+ASK_STOPPED_MIDWAY_TEXT = "It stopped before it finished."
 ASK_SPENT_TEXT = "Spent about ${dollars}"
 ASK_DEEP_ESTIMATE_TEXT = ("Dig deeper asks again on a stronger model for up to {minutes} minutes. "
                           "Earlier deeper answers here spent about ${dollars} each.")
@@ -3175,8 +3187,15 @@ def _deep_text(questions: Sequence[project_question.AskedQuestion], spend: Mappi
                                          dollars=f"{round(mean_dollars, 2):.2f}")
 
 
+class QuestionProgress(NamedTuple):
+    """What a running question has shown (`project_question.Progress`) and whether its session stopped without an answer."""
+    progress: project_question.Progress
+    stopped: bool = False
+
+
 def _question_threads(questions: Sequence[project_question.AskedQuestion],
-                      spend: Mapping | None = None, owner_view: bool = True) -> dict | None:
+                      spend: Mapping | None = None, owner_view: bool = True,
+                      question_progress: Mapping[str, QuestionProgress] | None = None) -> dict | None:
     """The project's question threads; on the owner's view only a thread the owner asked can be continued.
 
     A follow-up and Dig deeper are refused on a thread another person started (`project_question.THREAD_NOT_YOURS`),
@@ -3184,7 +3203,8 @@ def _question_threads(questions: Sequence[project_question.AskedQuestion],
     only their own threads (`guest.own_questions`), so there every thread is theirs to continue. A thread carries its last
     question's log `last_seq`, which orders threads of different projects asked within one millisecond. On a
     colleague's view a failed or timed-out question says only its state: the reason the console stored may name an
-    account (`project_question.PROFILE_GONE`), which stays the owner's (ADR-console-086, ADR-console-136).
+    account (`project_question.PROFILE_GONE`), which stays the owner's (ADR-console-086, ADR-console-136). The same holds
+    for `stopped_text`, which is one plain sentence on both views, and for `question_progress` (ADR-console-142).
     """
     deep_text = _deep_text(questions, spend)
     groups = project_question.threads(questions)
@@ -3193,17 +3213,29 @@ def _question_threads(questions: Sequence[project_question.AskedQuestion],
 
     def one(question: project_question.AskedQuestion) -> dict:
         # A row stored before the lines were withheld at write time may still hold a credential or an address (#2625); what is
-        # drawn withholds again, which changes nothing in a row already withheld. The stored text stays as it is, so a thread that
-        # holds a credential is still refused a follow-up.
-        reason = None if question.reason is None else project_question.withhold(question.reason)[0]
+        # drawn withholds again, which changes nothing in a row already withheld, and also drops a secret split over two lines
+        # (`shown_text`, as for an answer). The stored text stays as it is, so a thread that holds a credential is still
+        # refused a follow-up.
+        reason = None if question.reason is None else project_question.shown_text(question.reason)
         state_text = _ASK_STATE_TEXT[question.state]
         if question.state == project_question.WORKING and question.deep:
             state_text = ASK_DEEP_WORKING_TEXT
         if owner_view and question.state in (project_question.TIMED_OUT, project_question.FAILED) and reason:
             state_text = f"{state_text}: {reason}"
-        parts = (project_question.answer_parts(project_question.withhold(question.answer)[0])
+        parts = (project_question.answer_parts(project_question.shown_text(question.answer))
                  if question.state == project_question.ANSWERED and question.answer is not None
                  else None)
+        held = (question_progress or {}).get(question.question_id)
+        doing = shown = stopped_text = None
+        if held is not None and question.state == project_question.WORKING and not held.stopped:
+            doing = held.progress.doing
+        if held is not None and question.state != project_question.ANSWERED:
+            kept = project_question.answer_parts(project_question.progress_text(held.progress)).answer
+            if kept and (question.state == project_question.WORKING or held.stopped):
+                shown = kept
+            if held.stopped and question.state != project_question.WORKING and (
+                    kept or held.progress.lines or held.progress.partial):
+                stopped_text = ASK_STOPPED_MIDWAY_TEXT  # a line still waiting for its neighbour was written too
         offer = (question.question_id in lasts and parts is not None and bool(parts.answer)
                  and not question.deep)
         spent = None if question.state == project_question.WORKING else question_spend(question, spend)
@@ -3232,6 +3264,9 @@ def _question_threads(questions: Sequence[project_question.AskedQuestion],
                 tokens=f"{figure['tokens']:,}", dollars=f"{figure['dollars']:.2f}")),
             "deep_offer": offer,
             "deep_text": deep_text if offer else None,
+            "doing_text": doing,
+            "shown_answer": shown,
+            "stopped_text": stopped_text,
         }
 
     if not groups:
@@ -3581,6 +3616,7 @@ def derive_view(
     owner_notices: Mapping[str, tuple[Notice, ...]] | None = None,
     spend: Mapping | None = None, spend_state: str | None = None,
     project_questions: Mapping[str, Sequence[project_question.AskedQuestion]] | None = None,
+    question_progress: Mapping[str, QuestionProgress] | None = None,
     sharing: Mapping | None = None, moves: Mapping[str, MoveNote] | None = None,
     engine_runs: Iterable[engine_runs_module.RunState] | None = None, engine_lines: bool = True,
     issue_titles: Mapping[str, Mapping[int, str]] | None = None, issue_repos: Mapping[str, str] | None = None,
@@ -3734,9 +3770,10 @@ def derive_view(
     overlaps = {pid: card_entries.overlap_entries(drafted.get(pid, []) + finished.get(pid, []), titles, pid)
                 for pid in registered}
     notice_post = {pid: any(takes_notices(s) for s in drafted.get(pid, ())) for pid in registered}
-    asks = {pid: _question_threads((project_questions or {}).get(pid, ()), spend, owner_view) for pid in registered}
+    asks = {pid: _question_threads(
+        (project_questions or {}).get(pid, ()), spend, owner_view, question_progress) for pid in registered}
     console_asks = _question_threads(
-        (project_questions or {}).get(project_question.ALL_PROJECTS, ()), spend, owner_view)
+        (project_questions or {}).get(project_question.ALL_PROJECTS, ()), spend, owner_view, question_progress)
 
     sprint_waits: dict[str, list[dict]] = {}
     project_waits: dict[str, list[dict]] = {}
