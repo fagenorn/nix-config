@@ -466,6 +466,28 @@ class BuildSlotTest(unittest.TestCase):
                 self.assertEqual(outcomes, [expected])
         self.assertEqual(list(directory.glob("ticket-*.lock")), [])
 
+    def test_the_slot_reader_takes_no_queue_lock_creates_or_removes_nothing_and_gives_an_empty_list_for_an_unreadable_directory(self) -> None:
+        self.assertEqual(build_slot.slots(2), [])  # no slot directory: nothing is listed free, and nothing is created
+        self.assertFalse(self.slots.exists())
+        directory = build_slot.slot_dir()
+        taken = build_slot._take(directory, 1)
+        self.assertIsNotNone(taken)
+        self.addCleanup(os.close, taken[1])
+        ready = self.tmp / "queue-ready"
+        script = ("import sys, time\nfrom pathlib import Path\nfrom agent_tools.delivery import verify_queue\n"
+                  "assert verify_queue.lock_queue(Path(sys.argv[1])) is not None\nPath(sys.argv[2]).write_text('ok')\ntime.sleep(120)\n")
+        process = subprocess.Popen([sys.executable, "-c", script, str(directory), str(ready)],
+                                   env={**os.environ, "PYTHONPATH": str(REPO_ROOT / "python")})
+        self.holders.append(process)
+        self.wait_for(ready.exists, "the child never took queue.lock")
+        before = sorted(os.listdir(directory))
+        states = build_slot.slots(4)
+        self.assertEqual([state.held for state in states], [True, False, False, False])  # a taken queue.lock stops no read
+        self.assertEqual(sorted(os.listdir(directory)), before)
+        directory.chmod(0)
+        self.addCleanup(directory.chmod, 0o700)
+        self.assertEqual(build_slot.slots(2), [])  # a directory it may not read lists no slot held
+
     def test_the_line_reader_gives_each_waiter_its_place_and_creates_nothing(self) -> None:
         # No slot directory yet: the reader answers None and creates nothing.
         self.assertIsNone(build_slot.place("a"))
