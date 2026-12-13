@@ -1,106 +1,127 @@
 [
   {
     "pass": "set up",
+    "at": 1796898000.0,
     "owner": "db11affb39d7ed4e21de57d8c7cbbe21033a9882a2b94bfc2489dd37d0a65b86",
     "guest": "e85179b72e7373adff6d3197ecedf768493a856a6c90e04e5755c82f4c909ab8"
   },
   {
     "pass": "unchanged",
+    "at": 1796898005.0,
     "owner": "db11affb39d7ed4e21de57d8c7cbbe21033a9882a2b94bfc2489dd37d0a65b86",
     "guest": "e85179b72e7373adff6d3197ecedf768493a856a6c90e04e5755c82f4c909ab8"
   },
   {
     "pass": "account numbers",
+    "at": 1796898015.0,
     "owner": "db11affb39d7ed4e21de57d8c7cbbe21033a9882a2b94bfc2489dd37d0a65b86",
     "guest": "e85179b72e7373adff6d3197ecedf768493a856a6c90e04e5755c82f4c909ab8"
   },
   {
     "pass": "suite time p00",
+    "at": 1796898025.0,
     "owner": "e5ce50c9a0a2b85adb79cc2aafa8a41a36950e4d01abdb4af3d59de37e8df862",
     "guest": "e85179b72e7373adff6d3197ecedf768493a856a6c90e04e5755c82f4c909ab8"
   },
   {
     "pass": "unchanged again",
+    "at": 1796898028.0,
     "owner": "e5ce50c9a0a2b85adb79cc2aafa8a41a36950e4d01abdb4af3d59de37e8df862",
     "guest": "e85179b72e7373adff6d3197ecedf768493a856a6c90e04e5755c82f4c909ab8"
   },
   {
     "pass": "due",
+    "at": 1796898030.0,
     "owner": "8fe0312a2d01ca33a9c246e0ca8ec8d9ae4686aa49345d7df6e99f3578aa52c6",
     "guest": "7dc53d49e4a0812d473fd2ac3cbf33f6156c964442e78787c5d9bcb1f0991e32"
   },
   {
     "pass": "account numbers after the due pass",
+    "at": 1796898040.0,
     "owner": "8fe0312a2d01ca33a9c246e0ca8ec8d9ae4686aa49345d7df6e99f3578aa52c6",
     "guest": "7dc53d49e4a0812d473fd2ac3cbf33f6156c964442e78787c5d9bcb1f0991e32"
   },
   {
     "pass": "suite time p01 with numbers",
+    "at": 1796898050.0,
     "owner": "5c6978f961593890ba3540d75477b638c01acce1849a877eb28d880b15ee798e",
     "guest": "c7dea1c490a12505e6545ba7658bc61ccc61675a5d7b9fbadd1f3fffe95847b0"
   },
   {
     "pass": "unchanged after drawing",
+    "at": 1796898055.0,
     "owner": "5c6978f961593890ba3540d75477b638c01acce1849a877eb28d880b15ee798e",
     "guest": "c7dea1c490a12505e6545ba7658bc61ccc61675a5d7b9fbadd1f3fffe95847b0"
   },
   {
     "pass": "account numbers again",
+    "at": 1796898058.0,
     "owner": "5c6978f961593890ba3540d75477b638c01acce1849a877eb28d880b15ee798e",
     "guest": "c7dea1c490a12505e6545ba7658bc61ccc61675a5d7b9fbadd1f3fffe95847b0"
   },
   {
     "pass": "due again",
+    "at": 1796898090.0,
     "owner": "b719d4c1f6a69cbd0885ebea54827a266ae04eae224ca94e748d82a3a9aa853c",
     "guest": "7a569e9a74c5446a94f1adc11b9d435c6a866c9ed6bd695755774fc160aeef66"
   },
   {
     "pass": "unchanged after the second due pass",
+    "at": 1796898095.0,
     "owner": "b719d4c1f6a69cbd0885ebea54827a266ae04eae224ca94e748d82a3a9aa853c",
     "guest": "7a569e9a74c5446a94f1adc11b9d435c6a866c9ed6bd695755774fc160aeef66"
   },
   {
     "pass": "suite time p00 again",
+    "at": 1796898100.0,
     "owner": "b86d3fb0c49754557e3718a45b918f3ca2a2f4fdb9f3fcc8c32a4ed1cdb7517c",
     "guest": "7a569e9a74c5446a94f1adc11b9d435c6a866c9ed6bd695755774fc160aeef66"
   },
   {
     "pass": "account numbers last",
+    "at": 1796898120.0,
     "owner": "b86d3fb0c49754557e3718a45b918f3ca2a2f4fdb9f3fcc8c32a4ed1cdb7517c",
     "guest": "7a569e9a74c5446a94f1adc11b9d435c6a866c9ed6bd695755774fc160aeef66"
   },
   {
     "pass": "the same suite time",
+    "at": 1796898125.0,
     "owner": "b86d3fb0c49754557e3718a45b918f3ca2a2f4fdb9f3fcc8c32a4ed1cdb7517c",
     "guest": "7a569e9a74c5446a94f1adc11b9d435c6a866c9ed6bd695755774fc160aeef66"
   },
   {
     "pass": "due last",
+    "at": 1796898150.0,
     "owner": "fc97293d4f20174ad7a40d60e85a935fa53c0c4e85a4864fa9094d0389a63c99",
     "guest": "03e82e8c138045ddbcdcaf8659abf359a4d492f61ac6658b06d10d913a47cb9d"
   },
   {
     "pass": "a reading whose window resets in a second",
+    "at": 1796898150.0,
     "owner": "9e6c773aef351721fcd4f5de5400d06779f44844e09dc041b63607ae493ecf01",
     "guest": "144e5187468a8cfd3314d2cd6ad0d03a4f92db345c82fc8925ce9d56f29f045b"
   },
   {
     "pass": "account numbers past the due instant",
+    "at": 1796898152.001,
     "owner": "9e6c773aef351721fcd4f5de5400d06779f44844e09dc041b63607ae493ecf01",
     "guest": "144e5187468a8cfd3314d2cd6ad0d03a4f92db345c82fc8925ce9d56f29f045b"
   },
   {
     "pass": "due after the account numbers",
+    "at": 1796898152.001,
     "owner": "c8e48be1d6819f29c88c7f56ed6d941992b36dcc49ead95dc476f298d9518a3d",
     "guest": "9cc3b7d431de66b4d4d9a60ab131adf0c346c4dec1ecec2f414b0d2cd8725e62"
   },
   {
     "pass": "suite time p01 past the due instant",
+    "at": 1796898155.001,
     "owner": "93159653f8fd625057a1dfa608e6b483a2e31757840686f0418a4766cc5957af",
     "guest": "7d6bb46be3907c891ac664ac6478561fd89268020629472a689dc43538876352"
   },
   {
     "pass": "due after the suite time",
+    "at": 1796898156.001,
     "owner": "93159653f8fd625057a1dfa608e6b483a2e31757840686f0418a4766cc5957af",
     "guest": "7d6bb46be3907c891ac664ac6478561fd89268020629472a689dc43538876352"
   }

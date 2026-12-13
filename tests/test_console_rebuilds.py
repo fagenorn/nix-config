@@ -1616,6 +1616,7 @@ class OnePlanServedTest(Case):
     """What a shared service serves over a run of passes is what the commit before #2794 served: the owner's and a colleague's view bytes
     after each pass, recorded from that commit in `tests/fixtures/console-one-plan-served.json` (#2794).
 
+    The file holds the clock each pass ran at beside its digests, so a replay sets the recorded clocks and does not derive them from the service under test.
     A change that alters the served view on purpose re-records the file on its own unchanged base:
     `CONSOLE_RECORD_ONE_PLAN_SERVED=1 just test-files tests/test_console_rebuilds.py::OnePlanServedTest`."""
 
@@ -1679,8 +1680,10 @@ class OnePlanServedTest(Case):
         svc.poll_serve()
         return svc
 
-    def run_once(self, root):
-        """The (step, owner digest, colleague digest) of each pass of `RUN` on a service built over fresh files under `root`."""
+    def run_once(self, root, clocks=None):
+        """The (step, clock, owner digest, colleague digest) of each pass of `RUN` on a service built over fresh files under `root`.
+
+        With `clocks` (the clock of each step by name) the pass runs at it; without, a `due` or `past due` pass takes its clock from the service's `_due_ms`, which records them."""
         self.store, self.registry = root / "state/console/events.sqlite3", root / "state/fleet/registry.json"
         now = [self.START]
         svc = self.shared_service(now)
@@ -1688,15 +1691,22 @@ class OnePlanServedTest(Case):
         for _ in range(2):
             for step in IDLE_STEPS:
                 getattr(svc, step)()
-        digests = lambda name: (name, *(hashlib.sha256(served).hexdigest() for served in (svc.view_bytes, svc.guest_view_bytes(COLLEAGUE))))  # noqa: E731
+
+        def digests(name):
+            return (name, now[0], *(hashlib.sha256(served).hexdigest() for served in (svc.view_bytes, svc.guest_view_bytes(COLLEAGUE))))
+
         served = [digests("set up")]
         numbers = 0
         for name, offset, changes, cause in self.RUN:
-            if cause == "due":
+            if clocks is not None:
+                now[0] = clocks[name]
+            elif cause == "due":
                 now[0] = max(now[0], svc._due_ms / 1000)
             elif cause == "past due":
                 now[0] = svc._due_ms / 1000 + 2
-            elif cause == "reading":
+            elif cause != "reading":
+                now[0] = self.START + offset
+            if cause == "reading":
                 work = self.store.parents[2] / "accounts/profiles/work"
                 support.write_session(work / "sessions", pid=os.getpid(), session_id="ses-1", cwd="/srv/owner/p00", status="busy")
                 (work / ".credentials.json").write_text("cred-secret")
@@ -1706,8 +1716,7 @@ class OnePlanServedTest(Case):
                                                "account": "acc-1", "session_id": "ses-1", "windows": {"7d": window}}).encode())
                 served.append(digests(name))
                 continue
-            else:
-                now[0] = self.START + offset
+            if cause not in ("due", "past due"):
                 self.assertLess(int(now[0] * 1000), svc._due_ms, f"{name}: a pass that is not due stays before the instant the last drawing named")
             with svc._ingest:
                 if "numbers" in changes:
@@ -1725,15 +1734,18 @@ class OnePlanServedTest(Case):
         return served
 
     def test_the_owner_and_a_guest_are_served_the_starting_commits_bytes_over_a_run_of_changing_inputs_and_clocks(self):
+        if os.environ.get("CONSOLE_RECORD_ONE_PLAN_SERVED"):
+            with tempfile.TemporaryDirectory() as root:
+                first = self.run_once(pathlib.Path(root))
+            self.FIXTURE.write_text(json.dumps([{"pass": name, "at": at, "owner": owner, "guest": guest} for name, at, owner, guest in first], indent=2) + "\n")
+        recorded = json.loads(self.FIXTURE.read_text())
+        clocks = {row["pass"]: row["at"] for row in recorded}
         runs = []
         for _ in range(2):
             with tempfile.TemporaryDirectory() as root:
-                runs.append(self.run_once(pathlib.Path(root)))
+                runs.append(self.run_once(pathlib.Path(root), clocks))
         self.assertEqual(runs[0], runs[1], "the run serves different bytes when it is replayed: a value in the view is not pinned")
-        served = [{"pass": name, "owner": owner, "guest": guest} for name, owner, guest in runs[0]]
-        if os.environ.get("CONSOLE_RECORD_ONE_PLAN_SERVED"):
-            self.FIXTURE.write_text(json.dumps(served, indent=2) + "\n")
-        recorded = json.loads(self.FIXTURE.read_text())
+        served = [{"pass": name, "at": at, "owner": owner, "guest": guest} for name, at, owner, guest in runs[0]]
         self.assertEqual(served, recorded, "a pass served other bytes than the starting commit's; when the change to the served view is on "
                          "purpose, re-record on its unchanged base: CONSOLE_RECORD_ONE_PLAN_SERVED=1 just test-files "
                          "tests/test_console_rebuilds.py::OnePlanServedTest")
