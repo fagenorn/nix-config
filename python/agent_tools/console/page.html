@@ -124,31 +124,75 @@ summary { min-height: 24px; }
 .home-menu-list .btn-quiet, .home-menu-list .nav { width: 100%; min-height: 32px; padding: 0 12px; justify-content: flex-start; font-size: .875rem; color: var(--sub1); }
 body.layout-home .desk-grid, body.layout-home .chat-ask { display: none; }
 body.layout-home .top-in > :not(.brand):not(.home-bar) { display: none; }
-.home { max-width: 1360px; margin: 0 auto; padding: 56px 48px 72px; display: grid; grid-template-columns: minmax(0, 1fr) 360px; column-gap: 88px; align-items: start; }
+/* Home's light and glass (issue 2801, the Look section): one fixed illumination under everything, one smoked-glass card over it. The card's solid fill stands where the page has no backdrop blur. */
+html:has(body.layout-home) { background: radial-gradient(ellipse 72% 62% at 16% 24%, #464578 0, rgba(70, 69, 120, 0) 100%), radial-gradient(ellipse 58% 52% at 94% 42%, #244854 0, rgba(36, 72, 84, 0) 100%), radial-gradient(ellipse 62% 52% at 28% 98%, #49364e 0, rgba(73, 54, 78, 0) 100%), #1e2030; background-attachment: fixed; }
+body.layout-home { background: none; }
+body.layout-home .top { background: rgba(30, 32, 48, .54); border-bottom-color: rgba(255, 255, 255, .08); -webkit-backdrop-filter: blur(26px) saturate(125%); backdrop-filter: blur(26px) saturate(125%); }
+body.layout-home .home-bar > button, body.layout-home .home-menu > button { background: rgba(255, 255, 255, .06); border-color: transparent; border-radius: 12px; color: #cad3f5; }
+body.layout-home .home-bar > button:hover:not(:disabled), body.layout-home .home-menu > button:hover:not(:disabled) { background: rgba(255, 255, 255, .11); border-color: transparent; }
+.home { max-width: 1360px; margin: 0 auto; padding: 56px 48px 72px; display: grid; grid-template-columns: minmax(0, 1fr) 360px; grid-template-areas: "notes notes" "lines ." "main side"; column-gap: 88px; align-items: start; }
 .home[hidden] { display: none; }
-.home-left { min-width: 0; }
-.home-line { font: 650 2.25rem/1.15 var(--display); letter-spacing: -.02em; text-wrap: balance; color: var(--text); }
-.home-line + .home-line { margin-top: 12px; font-size: 1.125rem; font-weight: 400; line-height: 1.5; letter-spacing: normal; color: var(--sub1); }
+.home[data-caught-up] { grid-template-areas: "notes notes" "lines side" "main side"; }
+.home-notes { grid-area: notes; min-width: 0; }
+.home-register { grid-column: 1 / -1; }
+.home-lines { grid-area: lines; min-width: 0; }
+.home-lines:not(:empty) { margin-bottom: 24px; }
+.home-left { grid-area: main; min-width: 0; }
+.home-right { grid-area: side; min-width: 0; }
+.home-line { font: 650 2.25rem/1.15 var(--display); letter-spacing: -.02em; text-wrap: balance; color: #e9edff; }
+.home-line + .home-line { margin-top: 12px; font-size: 1.125rem; font-weight: 400; line-height: 1.5; letter-spacing: normal; color: var(--text); }
+.home-line.home-alert { display: flex; align-items: baseline; gap: 10px; font-size: 1.125rem; font-weight: 600; line-height: 1.5; letter-spacing: normal; color: #f3e5bd; }
+.home-line.home-alert:first-child { margin-top: 0; }
+.home-mark { flex: none; width: 10px; height: 10px; border-radius: 50%; background: var(--yellow); box-shadow: 0 0 0 3px rgba(238, 212, 159, .2); }
+.home-mark.home-mark-open { background: none; border: 2px solid var(--yellow); box-shadow: none; }
+.home-head { font: 600 .875rem/1.4 var(--display); letter-spacing: .02em; color: var(--sub1); }
+.home-head-row { display: flex; align-items: baseline; justify-content: space-between; gap: 16px; margin-bottom: 12px; }
+.home-all { color: var(--sub1); font-size: .875rem; line-height: 1.4; text-decoration: none; }
+.home-all:hover { color: #e9edff; }
+.home-for-you { margin-bottom: 12px; }
+.home-for-you[hidden] { display: none; }
 .home-rows { list-style: none; }
-.home-row { display: flex; align-items: baseline; justify-content: space-between; gap: 16px; min-height: 44px; padding: 12px 0; border-top: 1px solid var(--hair); color: var(--sub1); text-decoration: none; }
+.home-row { display: flex; align-items: baseline; justify-content: space-between; gap: 16px; min-height: 44px; padding: 12px 0; border-top: 1px solid var(--hair); color: var(--text); text-decoration: none; }
 .home-rows li:last-child .home-row { border-bottom: 1px solid var(--hair); }
-.home-row:hover { color: var(--text); }
-.home-row-state { color: var(--sub0); font-size: .875rem; white-space: nowrap; }
-/* the one decision: a focal surface, the question in the strongest type, its other parts behind Details, its writing space behind Something else */
-.home-left #inbox { margin-top: 28px; max-width: none; }
+.home-row:hover { color: #e9edff; }
+.home-row-state { display: inline-flex; align-items: baseline; gap: 8px; color: var(--sub1); font-size: .875rem; text-align: right; }
+.home-row[data-state="may_be_stuck"] .home-row-state { color: #f3e5bd; font-weight: 600; }
+.home-row .home-mark { align-self: center; width: 8px; height: 8px; box-shadow: none; }
+.home-row .home-mark.home-mark-open { border-width: 1.5px; }
+.home-left #inbox { margin-top: 0; max-width: none; }
 .home-left #inbox[hidden] { display: none; }
-.home-left #inbox .home-focal { margin: 0; padding: 28px 32px 24px; background: var(--s0); border: 1px solid var(--hair); border-radius: 16px; box-shadow: 0 28px 48px -30px rgba(8, 9, 16, .9), 0 3px 8px -3px rgba(8, 9, 16, .45); }
-.home-focal .q { margin-top: 12px; font: 650 2rem/1.2 var(--display); letter-spacing: -.02em; }
-.home-focal textarea[hidden] { display: none; }
-.home-details { margin-top: 12px; color: var(--sub0); font-size: .9375rem; }
-.home-details > summary { cursor: pointer; }
-.home-else { margin-top: 10px; }
-.home-next { margin-top: 36px; }
+.home-left #inbox .home-focal { margin: 0; padding: 28px; background: linear-gradient(135deg, rgba(255, 255, 255, .08), rgba(255, 255, 255, .01)), rgba(30, 32, 48, .54); -webkit-backdrop-filter: blur(26px) saturate(125%); backdrop-filter: blur(26px) saturate(125%); border: 1px solid rgba(255, 255, 255, .15); border-top-color: rgba(255, 255, 255, .29); border-left-color: rgba(255, 255, 255, .22); border-radius: 22px; box-shadow: 0 30px 70px -36px rgba(8, 9, 16, .6), 0 2px 8px -4px rgba(8, 9, 16, .3); }
+@supports not ((backdrop-filter: blur(1px)) or (-webkit-backdrop-filter: blur(1px))) { .home-left #inbox .home-focal { background: #2d2f4b; } }
+#home-left .home-focal .head { flex-wrap: nowrap; align-items: baseline; gap: 0 8px; color: var(--sub1); }
+#home-left .home-focal .head .proj { color: var(--sub1); }
+#home-left .home-focal .head .kind.needs { color: var(--sub1); }
+#home-left .home-focal .head .wait { margin-left: 0; }
+#home-left .home-focal .head .home-dot { color: var(--sub1); }
+#home-left .home-focal .q { margin-top: 12px; font: 600 1.625rem/2.125rem var(--display); letter-spacing: -.012em; color: #e9edff; }
+#home-left .home-focal .context, #home-left .home-focal .check-part { margin-top: 12px; font-size: 1rem; line-height: 1.5625rem; color: var(--text); }
+#home-left .home-focal .abox .opts { margin-top: 16px; gap: 8px; }
+#home-left .home-focal .btn-option { border-radius: 12px; }
+#home-left .home-focal .btn-option:not([aria-pressed="true"]) { background: rgba(255, 255, 255, .06); }
+#home-left .home-focal .btn-option:not([aria-pressed="true"]) kbd { background: rgba(255, 255, 255, .1); border-color: transparent; color: #e9edff; }
+#home-left .home-focal .abox .opts li .rec { border: 0; padding: 0; font-weight: 500; color: var(--sub1); }
+#home-left .home-focal .abox { display: flex; flex-wrap: wrap; align-items: center; column-gap: 12px; }
+#home-left .home-focal .abox > * { flex: 0 0 100%; min-width: 0; }
+#home-left .home-focal .abox > .act, #home-left .home-focal .abox > .home-else { flex: 0 0 auto; margin-top: 16px; }
+#home-left .home-focal .abox > .act { order: 1; }
+#home-left .home-focal .abox > .home-else { order: 2; }
+#home-left .home-focal .btn-primary { min-height: 44px; border-radius: 12px; box-shadow: inset 0 1px 0 rgba(255, 255, 255, .45); }
+#home-left .home-focal .btn-quiet.home-else { background: rgba(255, 255, 255, .06); border-color: transparent; border-radius: 12px; }
+#home-left .home-focal textarea[hidden] { display: none; }
+#home-left .home-focal .words-text { margin-top: 16px; border-radius: 12px; }
+.home-details { margin-top: 12px; color: var(--sub1); font-size: .9375rem; }
+.home-details > summary { display: inline-flex; min-height: 24px; padding: 0; border: 0; background: none; color: var(--sub1); font-weight: 500; cursor: pointer; }
+.home-details > summary:hover { color: #e9edff; }
+.home-next { margin-top: 24px; }
 .home-next[hidden] { display: none; }
-.home-next-head { font: 600 .875rem/1.4 var(--display); letter-spacing: .02em; color: var(--sub0); }
+.home-next-head { font: 600 .875rem/1.4 var(--display); letter-spacing: .02em; color: var(--sub1); }
 .home-next-list { list-style: none; margin-top: 4px; }
-.home-next-title { display: block; width: 100%; min-height: 44px; padding: 10px 0; border: 0; border-top: 1px solid var(--hair); background: none; text-align: left; font: inherit; color: var(--sub1); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; cursor: pointer; }
-.home-next-title:hover { color: var(--text); }
+.home-next-title { display: block; width: 100%; min-height: 44px; padding: 10px 0; border: 0; border-top: 1px solid var(--hair); border-radius: 0; background: none; text-align: left; font: inherit; color: var(--text); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; cursor: pointer; }
+.home-next-title:hover { color: #e9edff; }
 .home-next-title.btn-quiet.btn-bare:hover:not(:disabled):not([aria-disabled="true"]) { border-top-color: var(--hair); }
 .home-view-all { margin-top: 8px; }
 .home-queue-line { display: none; }
@@ -676,7 +720,8 @@ html:has(#viewer:not([hidden])) { overflow: hidden; }
   /* The lead card bleeds 8px past the inbox's edges; the inbox's own padding holds that bleed, so it is inside the inbox and does not scroll it sideways. */
   #inbox { margin-inline: -8px; padding-inline: 8px; max-width: calc(44rem + 16px); }
   .desk-grid { grid-template-columns: minmax(0, 1fr); padding: 32px 16px 56px; }
-  .home { grid-template-columns: minmax(0, 1fr); row-gap: 40px; padding: 32px 16px 48px; }
+  .home, .home[data-caught-up] { grid-template-columns: minmax(0, 1fr); grid-template-areas: "notes" "lines" "main" "side"; padding: 32px 16px 48px; }
+  .home-left { margin-bottom: 24px; }
   .home-line { font-size: 1.75rem; }
   .home-line + .home-line { font-size: 1rem; }
   .top-in { padding: 10px 16px; gap: 10px 16px; flex-wrap: wrap; }
@@ -738,12 +783,11 @@ html:has(#viewer:not([hidden])) { overflow: hidden; }
   body.layout-home .chat[data-open] { position: static; inset: auto; z-index: auto; width: auto; margin: 12px 0 0; padding: 12px; border: 1px solid var(--hair); border-radius: 8px; box-shadow: none; background: var(--mantle); }
   html:has(body.layout-home .chat[data-open]) { overflow: visible; }
   body.layout-home .goal-box { position: static; width: 100%; max-height: none; margin-top: 8px; overflow: visible; }
-  .home { padding: 16px 16px 32px; row-gap: 24px; }
-  .home-left #inbox { margin-top: 16px; }
-  .home-left #inbox .home-focal { padding: 20px 16px 16px; }
-  .home-focal .q { font-size: 1.5rem; }
+  .home { padding: 16px 16px 32px; }
+  .home-left #inbox .home-focal { padding: 18px; border-radius: 18px; }
+  #home-left .home-focal .q { font-size: 1.375rem; line-height: 1.8125rem; }
   .home-next { margin-top: 8px; }
-  .home-queue-line { display: flex; width: 100%; min-height: 44px; justify-content: flex-start; }
+  .home-queue-line { display: flex; width: 100%; min-height: 44px; justify-content: flex-start; background: rgba(255, 255, 255, .06); border-color: transparent; border-radius: 12px; }
   .home-next:not([data-open]) .home-next-body { display: none; }
   .home-view-all { min-height: 44px; }
 }
@@ -773,7 +817,7 @@ html:has(#viewer:not([hidden])) { overflow: hidden; }
 <section class="register" id="register" aria-label="Register project"></section>
 </aside>
 </div>
-<div class="home" id="home" hidden><div class="home-left" id="home-left"></div><div class="home-right"><ul class="home-rows" id="home-rows" aria-label="Projects"></ul></div></div>
+<div class="home" id="home" hidden><div class="home-left" id="home-left"></div><div class="home-right"><div class="home-head-row"><h2 class="home-head">Projects</h2><a class="home-all" href="/work" aria-label="All projects, with those that have no work">All &rsaquo;</a></div><ul class="home-rows" id="home-rows" aria-label="Projects"></ul></div></div>
 <div class="viewer" id="viewer" role="dialog" aria-modal="true" aria-label="Picture" tabindex="-1" hidden></div>
 <template id="quiet-icon"><svg class="ic" viewBox="0 0 16 16" aria-hidden="true"><path d="M12.5 9.5A5 5 0 0 1 6.5 3.5a5 5 0 1 0 6 6z"/></svg></template>
 <template id="decision-icon"><svg class="ic" viewBox="0 0 16 16" aria-hidden="true"><path d="M8 13.5V9.5M8 9.5c0-3-3.6-2.6-3.6-6M8 9.5c0-3 3.6-2.6 3.6-6"/></svg></template>
@@ -8092,17 +8136,23 @@ if (homeLayout) {
   const home = document.getElementById("home");
   const inbox = document.getElementById("inbox");
   inbox.hidden = true;
-  const lines = el("div");
+  const lines = el("div", "home-lines");
   lines.id = "home-lines";
+  const forYou = el("h2", "home-head home-for-you");
+  forYou.id = "home-for-you";
+  forYou.hidden = true;
   const next = el("div", "home-next");
   next.id = "home-next";
   next.hidden = true;
-  document.getElementById("home-left").append(lines, inbox, next);
+  document.getElementById("home-left").append(forYou, inbox, next);
+  home.prepend(lines);
   const place = el("div", "home-register");
   place.id = "home-register";
   place.hidden = true;
   place.appendChild(document.getElementById("register"));
-  home.prepend(document.getElementById("goal"), document.getElementById("offline"));
+  const notes = el("div", "home-notes");
+  notes.append(document.getElementById("goal"), document.getElementById("offline"));
+  home.prepend(notes);
   home.appendChild(place);
   home.hidden = false;
   document.getElementById("goal").hidden = true;
@@ -8167,8 +8217,39 @@ let homeViewAll = false;
 let homeQueueOpen = false; // a phone's "N more decisions" line is open
 const homeWords = new Set(); // the questions whose writing space the owner opened with Something else
 const homeDetailsOpen = new Set();
+let homeNames = new Map(); // a project's id to the name Home gives it (`home.projects.active`), so no card or title shows an id
+// A project's state on Home (ADR-console-144): the console's counts, with "waiting for you" counted here from the decisions the page holds, the very ones "For you" counts, so the two cannot disagree and an answer clears its wait at once. The words are the console's (`home.STATE_WORDS`, `home.STATES`, `home.ATTENTION`).
+const HOME_STATES = ["on_track", "waiting_for_you", "waiting_for_someone_else", "paused", "may_be_stuck"];
+const HOME_ATTENTION = ["may_be_stuck", "waiting_for_you", "waiting_for_someone_else", "paused", "on_track"];
+const HOME_WORDS = { on_track: "on track", waiting_for_you: "waiting for you", waiting_for_someone_else: "waiting for someone else", paused: "paused", may_be_stuck: "may be stuck" };
+function homeProject(project, waiting) {
+  if (project.state === "unable_to_confirm") return project;
+  const counts = { ...project.counts };
+  delete counts.waiting_for_you;
+  if (waiting > 0) counts.waiting_for_you = waiting;
+  const found = HOME_STATES.filter((state) => counts[state] > 0);
+  const state = HOME_ATTENTION.find((each) => counts[each] > 0) || "on_track";
+  let text = "On track";
+  if (found.some((each) => each !== "on_track")) {
+    if (found.length === 1 && found[0] === "paused") text = "Paused";
+    else if (found.length === 1 && found[0] === "may_be_stuck" && counts.may_be_stuck === 1) text = "May be stuck";
+    else text = found.map((each) => counts[each] + " " + HOME_WORDS[each]).join(" \u00b7 ");
+  }
+  return { ...project, state, text, counts };
+}
+// A decision's title in Up next: its own words, never a count of checks when it holds one, and never an id.
+function homeTitle(item) {
+  if (item.reason === "held_checks" && item.checks.length === 1) return plainText(item.checks[0].headline);
+  const name = homeNames.get(item.project_id);
+  return plainText(item.reason === "held_checks" && name !== undefined ? item.headline + " in " + name : item.headline || item.title);
+}
+function homeMark(open) {
+  const mark = el("span", open ? "home-mark home-mark-open" : "home-mark");
+  mark.setAttribute("aria-hidden", "true");
+  return mark;
+}
 // A permission prompt keeps its reason, its command and the console's reading of the command (`.words`, `pre.cmd`, `.cmd-summary`) beside Allow once: the owner authorizes what they read there (ADR-console-105).
-const HOME_KEPT = ".head, .q, .pics, .abox, .act, .keys, .guest-wait, .held-members, .words, pre.cmd, .cmd-summary";
+const HOME_KEPT = ".head, .q, .context, .pics, .abox, .act, .keys, .guest-wait, .held-members, .words, pre.cmd, .cmd-summary";
 function homeDecisions(view, order) {
   const byKey = new Map(view.inbox.open.map((item) => [item.key, item]));
   const items = order.map((key) => byKey.get(key)).filter((item) => item !== undefined);
@@ -8207,6 +8288,19 @@ function plainCardText(card) {
     if (plain !== node.textContent) node.textContent = plain;
   }
 }
+// A project's id is the console's, not the owner's word for it: wherever the card's own text names it (apart from a command), the project's name stands.
+function nameProject(card, id) {
+  const name = homeNames.get(id);
+  if (name === undefined) return;
+  const found = new RegExp("(?<![\\w/.-])" + id.replace(/[.*+?^${}()|[\]\\]/g, "\\$&") + "(?![\\w/-])", "g");
+  const walker = document.createTreeWalker(card, NodeFilter.SHOW_TEXT);
+  const texts = [];
+  for (let node = walker.nextNode(); node !== null; node = walker.nextNode()) texts.push(node);
+  for (const node of texts) {
+    if (!inCommand(node, card) && found.test(node.textContent)) node.textContent = node.textContent.replace(found, name);
+    found.lastIndex = 0;
+  }
+}
 // A daily card holds one expanded answer form (issue 2801): the member the owner opened from an Answer line, else the first member still to answer. Each other member's box sits behind its own Answer line; opening one expands that form and folds the one that was open, and an answer moves the open form to the next member.
 let homeMember = null; // the id of the member whose Answer line the owner opened
 function foldHeldMembers(card) {
@@ -8239,6 +8333,29 @@ function dressHomeCard(card, item) {
   card.classList.add("home-focal");
   card.dataset.key = item.key;
   plainCardText(card);
+  nameProject(card, item.project_id);
+  // The metadata line is the project's name and how long it has waited: a question needs no kind word, and its sprint title and the "Blocks" line are the console's inside words.
+  const head = Array.from(card.children).find((node) => node.matches(".head"));
+  if (head !== undefined) {
+    const proj = head.querySelector(".proj");
+    if (proj !== null) {
+      const dot = el("span", "home-dot", "\u00b7");
+      dot.setAttribute("aria-hidden", "true");
+      head.insertBefore(dot, Array.from(head.children)[Array.from(head.children).indexOf(proj) + 1] || null);
+    }
+    const sprint = head.querySelector(".sprint-title");
+    if (sprint !== null) sprint.remove();
+    const kind = head.querySelector(".kind");
+    if (kind !== null && (isQuestion(item) || item.reason === "held_checks")) kind.remove();
+  }
+  const blocks = card.querySelector(".held.blocks");
+  if (blocks !== null) blocks.remove();
+  if (item.reason === "held_checks" && item.checks.length === 1) {
+    // One check is the decision: its question is the card's, said once.
+    const q = Array.from(card.children).find((node) => node.matches(".q"));
+    if (q !== undefined) q.textContent = plainText(item.checks[0].headline);
+    for (const line of card.querySelectorAll(".held-member > .row-head")) line.remove();
+  }
   const id = itemId(item);
   const rest = Array.from(card.children).filter((node) => !node.matches(HOME_KEPT) && node.querySelector("button, input, textarea, a, summary") === null);
   if (rest.length > 0) {
@@ -8283,6 +8400,7 @@ function renderHome(view) {
     return;
   }
   if (fresh) homeTaken.clear();
+  homeNames = new Map(home.projects.active.map((project) => [project.project_id, project.name]));
   const items = homeDecisions(view, home.decisions.order).filter((item) => !homeAnswered(item, fresh));
   // The published order cannot reorder the card being read: the focal key is kept across frames. An answered or gone card clears it, and the first of the order takes the place.
   const featured = items.find((item) => item.key === homeSelected) || items[0];
@@ -8313,22 +8431,28 @@ function renderHome(view) {
     next.appendChild(body);
     body.appendChild(el("h2", "home-next-head", "Up next"));
     const list = el("ul", "home-next-list");
-    for (const item of homeViewAll ? queue : queue.slice(0, 3)) {
+    for (const item of homeViewAll && queue.length > 3 ? queue : queue.slice(0, 3)) {
       const row = el("li");
-      row.appendChild(actionButton("draft-pick btn-quiet btn-bare home-next-title", plainText(item.headline || item.title), () => {
+      row.appendChild(actionButton("draft-pick btn-quiet btn-bare home-next-title", homeTitle(item), () => {
         homeSelected = item.key;
         renderHome(lastView);
       }));
       list.appendChild(row);
     }
     body.appendChild(list);
-    body.appendChild(actionButton("more-open btn-quiet home-view-all", homeViewAll ? "Show fewer" : "View all", () => {
+    // View all is there only for decisions the list leaves out.
+    if (queue.length > 3) body.appendChild(actionButton("more-open btn-quiet home-view-all", homeViewAll ? "Show fewer" : "View all", () => {
       homeViewAll = !homeViewAll;
       renderHome(lastView);
     }));
   }
-  const active = home.projects.active;
+  const waiting = new Map();
+  for (const item of items) waiting.set(item.project_id, (waiting.get(item.project_id) || 0) + 1);
+  const active = home.projects.active.map((project) => homeProject(project, waiting.get(project.project_id) || 0));
   const total = active.length + home.projects.quiet;
+  const forYou = document.getElementById("home-for-you");
+  forYou.textContent = "For you \u00b7 " + items.length;
+  forYou.hidden = items.length === 0;
   // A project that may be stuck is named in the console's one sentence: it takes the reassuring second line's place when caught up, and is the line above the card otherwise. Paused and unable to confirm have no sentence; their rows say so.
   const stuck = active.filter((project) => project.state === "may_be_stuck" && project.sentence);
   // A wait on a colleague or on the lead is not the reader's decision (issue 2801): only a sprint that waits on the reader, with no card of the order to show for it, keeps Home from reading caught up.
@@ -8338,20 +8462,28 @@ function renderHome(view) {
     sentences.push(el("p", "home-line", "You're caught up."));
     if (stuck.length === 0 && total > 0 && active.every((project) => project.state === "on_track")) sentences.push(el("p", "home-line", total === 1 ? "The project is on track." : "All " + total + " projects are on track."));
   }
-  for (const project of stuck) sentences.push(el("p", "home-line", project.sentence));
+  for (const project of stuck) {
+    const line = el("p", "home-line home-alert");
+    line.append(homeMark(false), project.sentence);
+    sentences.push(line);
+  }
   lines.replaceChildren(...sentences);
-  const row = (name, state) => {
+  if (featured === undefined && !kept) document.getElementById("home").setAttribute("data-caught-up", "");
+  else document.getElementById("home").removeAttribute("data-caught-up");
+  // A project that may be stuck reads in plain words with a mark, and one that cannot be confirmed with an open mark, so neither reads as quiet as a healthy one or a planned pause.
+  const row = (project) => {
     const link = el("a", "home-row");
     link.href = "/work";
-    link.append(el("span", "home-row-name", name), " ", el("span", "home-row-state", state));
+    link.dataset.state = project.state;
+    const state = el("span", "home-row-state");
+    if (project.state === "may_be_stuck" || project.state === "unable_to_confirm") state.append(homeMark(project.state === "unable_to_confirm"));
+    state.append(project.text);
+    link.append(el("span", "home-row-name", project.name), " ", state);
     const item = el("li");
     item.appendChild(link);
     return item;
   };
-  // A project whose every running sprint is paused reads Paused alone, not a count.
-  const stateOf = (project) => project.state === "paused" && Object.keys(project.counts).length === 1 ? "Paused" : project.text;
-  rows.replaceChildren(...active.map((project) => row(project.name, stateOf(project))),
-    ...(home.projects.quiet > 0 ? [row("All", home.projects.quiet + " without work")] : []));
+  rows.replaceChildren(...active.map(row));
 }
 function ownerSays(text) {
   return guestDoor ? text.replace(/^You$/, "The owner").replace(/^for you$/, "for the owner") : text;

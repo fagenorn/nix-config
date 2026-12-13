@@ -5,7 +5,9 @@ Run: just test-files tests/test_console_home_page.py
 """
 import json
 import re
+import struct
 import unittest
+import zlib
 
 from agent_tools.console.view import encode_view
 
@@ -144,9 +146,15 @@ class HomeCaughtUpTest(HomeCase):
                 self.assertIn(f"{first['name']} 1 waiting for someone else", [row["text"] for row in drawn["rows"]])
 
 
+def title_of(item: dict) -> str:
+    """The title Home gives a decision: a held check alone is its own question, and the commit a sentence names is left out."""
+    found = item["checks"][0]["headline"] if item["reason"] == "held_checks" and len(item["checks"]) == 1 else item.get("headline") or item["title"]
+    return re.sub(r"\s+at\s+[0-9a-f]{7,40}\b", "", found)  # a brief has a title only
+
+
 def headline_of(view: dict, key: str) -> str:
-    (found,) = [item.get("headline") or item["title"] for item in view["inbox"]["open"] if item["key"] == key]  # a brief has a title only
-    return re.sub(r"\s+at\s+[0-9a-f]{7,40}\b", "", found)  # Home leaves the commit a sentence names out
+    (found,) = [item for item in view["inbox"]["open"] if item["key"] == key]
+    return title_of(found)
 
 
 class HomeDecisionsTest(HomeCase):
@@ -180,7 +188,10 @@ class HomeDecisionsTest(HomeCase):
                     drawn = page.evaluate(DECISIONS)
                 self.assertEqual(drawn["heading"], ["Up next"])
                 self.assertEqual(drawn["titles"], [headline_of(view, key) for key in queued[:3]])
-                self.assertEqual((drawn["viewAll"], drawn["viewAfterTitles"]), (["View all"], True))
+                # View all is there only for decisions the three titles leave out.
+                self.assertEqual((drawn["viewAll"], drawn["viewAfterTitles"]), (["View all"], True) if len(queued) > 3 else ([], False))
+                if len(queued) <= 3:
+                    continue
                 page.click("#home-next .home-view-all")
                 every = page.evaluate(DECISIONS)
                 self.assertEqual(every["titles"], [headline_of(view, key) for key in queued])
@@ -238,7 +249,7 @@ class HomeDraftTest(HomeCase):
         self.assertEqual(page.evaluate(TITLES), [headline[first]])
 
 
-STUCK = "nix-config may be stuck: nothing it reads has moved, so its work will not go on until someone looks."
+STUCK = "nix-config may be stuck. Work has stopped progressing."
 # The line of text above the focal card, by where it is drawn.
 ABOVE = """() => {
   const line = document.querySelector("#home-lines .home-line");
@@ -258,7 +269,7 @@ class HomeExceptionTest(HomeCase):
                 self.assertNotIn("on track", " ".join(drawn["lines"]))
                 # A paused project reads Paused alone, an unconfirmed one Unable to confirm, and neither is a stuck sentence.
                 self.assertCountEqual([row["text"] for row in drawn["rows"]], [
-                    "nix-config 1 may be stuck", "jarbird Paused", "nodo Unable to confirm"])
+                    "nix-config May be stuck", "jarbird Paused", "nodo Unable to confirm"])
         # With a card to answer, the sentence is the line above it.
         page = self.opened_view(with_cards(home_stuck(), [purchase_question()]), 1440, 900)
         self.assertEqual(page.evaluate(ABOVE), {"line": STUCK, "above": True})
@@ -348,7 +359,8 @@ FIRST_SCREEN = """() => {
 }"""
 # What names the work's insides: an issue or pull request number, a hash, a run id or a session id.
 INTERNAL = (re.compile(r"#\d+"), re.compile(r"\b(?:PR|pull request|issue)\s*#?\d+", re.I), re.compile(r"\b[0-9a-f]{7,40}\b"),
-            re.compile(r"\b\d+-\d{8}T\d{6}Z-[0-9a-f]{4}\b"), re.compile(r"\bs(?:ession)?[-_ ]?[0-9a-f]{6,}\b", re.I))
+            re.compile(r"\b\d+-\d{8}T\d{6}Z-[0-9a-f]{4}\b"), re.compile(r"\bp\d{2}\b"),
+            re.compile(r"\bs(?:ession)?[-_ ]?[0-9a-f]{6,}\b", re.I))
 
 
 PICK = """(title) => {
@@ -363,13 +375,12 @@ class HomeReviewedWorkloadTest(HomeCase):
     def plain(self, page, view: dict, count: bool) -> list:
         """The first screen of each card of `view` in the focal place in turn: no identifier, no element Home does not draw."""
         # A title Home draws is the console's sentence without the commit it names.
-        titles = {item["key"]: re.sub(r"\s+at\s+[0-9a-f]{7,40}\b", "", item.get("headline") or item["title"])
-                  for item in view["inbox"]["open"]}
+        titles = {item["key"]: title_of(item) for item in view["inbox"]["open"]}
         counts = []
         for key in view["home"]["decisions"]["order"]:
             with self.subTest(focal=key):
                 if page.evaluate(FOCAL) != [key] and not page.evaluate(PICK, titles[key]):
-                    page.click("#home-next .home-view-all")
+                    page.click("#home-next .home-view-all")  # the title is among the ones the first three leave out
                     self.assertTrue(page.evaluate(PICK, titles[key]), titles[key])
                 self.assertEqual(page.evaluate(FOCAL), [key])
                 drawn = page.evaluate(FIRST_SCREEN)
@@ -461,7 +472,8 @@ def ratio(a: tuple, b: tuple) -> float:
 
 class HomeFocalCardTest(HomeCase):
     def read_card(self, page) -> dict:
-        page.get_by_text("Details", exact=True).click()  # the card's other parts are read too
+        if page.get_by_text("Details", exact=True).count() > 0:
+            page.get_by_text("Details", exact=True).click()  # the card's other parts are read too
         page.get_by_role("button", name="Something else").click()  # and its writing space
         return page.evaluate(CARD_READING)
 
@@ -499,7 +511,241 @@ class HomeFocalCardTest(HomeCase):
                 reached.setdefault(kind, []).append(stop["id"])
             if "menu" in stop["kinds"]:
                 page.keyboard.press("Enter")  # open the menu: its items follow in the tab order
-        self.assertEqual(sorted(reached), sorted(HOME_CONTROLS), f"tabbing reached {sorted(reached)}")
+        # The purchase question has nothing behind a Details, so that control is reached on a brief's card, below.
+        self.assertEqual(sorted(reached), sorted(set(HOME_CONTROLS) - {"Details"}), f"tabbing reached {sorted(reached)}")
+
+    def test_a_cards_details_is_a_text_disclosure_that_shows_focus(self):
+        view = FIXTURES["home-every-kind"]()
+        (brief,) = [item for item in view["inbox"]["open"] if item["reason"] == "brief"]
+        page = self.opened_view(view, 1440, 900)
+        page.click("#home-next .home-view-all")
+        self.assertTrue(page.evaluate(PICK, title_of(brief)))
+        summary = page.locator("#home-left .home-details > summary")
+        summary.focus()
+        page.keyboard.press("Shift+Tab")  # the keyboard has moved focus away and back, so the ring is the keyboard's
+        page.keyboard.press("Tab")
+        stop = page.evaluate(TAB_STOP, HOME_CONTROLS)
+        self.assertIn("Details", stop["kinds"])
+        self.assertTrue(stop["outline"] != "none" and stop["width"] != "0px" or stop["shadow"] != "none")
+        self.assertEqual(page.evaluate("(node) => getComputedStyle(node).borderTopWidth", summary.element_handle()), "0px")
+
+
+# --- one set of decisions, one question that stands alone, the removed words, the light and the type (issue 2801, round 1) ----------
+
+HEADINGS = """() => {
+  const shown = (node) => node.checkVisibility({checkOpacity: true, checkVisibilityCSS: true});
+  const heading = (selector) => Array.from(document.querySelectorAll(selector)).filter(shown).map((node) => ({
+    text: node.textContent.trim().replace(/\\s+/g, " "), top: Math.round(node.getBoundingClientRect().top)}));
+  const all = document.querySelector("#home .home-all");
+  return {forYou: heading("#home-for-you"), projects: heading("#home .home-right .home-head"),
+          all: all === null ? null : {text: all.textContent.trim(), href: all.getAttribute("href")},
+          rows: Array.from(document.querySelectorAll("#home-rows .home-row")).map((row) => row.textContent.trim().replace(/\\s+/g, " "))};
+}"""
+
+
+class HomeOneSetTest(HomeCase):
+    def test_the_for_you_total_and_each_projects_waiting_are_counted_from_the_same_decisions(self):
+        for width, height in WIDTHS:
+            with self.subTest(width=width):
+                drawn = self.opened("home-reviewed", width, height).evaluate(HEADINGS)
+                self.assertEqual([h["text"] for h in drawn["forYou"]], ["For you · 4"])
+                waiting = sum(int(m.group(1)) for row in drawn["rows"] for m in [re.search(r"(\d+) waiting for you", row)] if m)
+                self.assertEqual(waiting, 4, drawn["rows"])  # nodo 1, jarbird 1 and nix-config 2: the four decisions, no sprint counted twice
+                self.assertIn("nodo 1 waiting for you", drawn["rows"])
+
+    def test_one_decision_leaves_exactly_one_project_waiting_for_you(self):
+        drawn = self.opened("home-one", 1440, 900).evaluate(HEADINGS)
+        self.assertEqual([h["text"] for h in drawn["forYou"]], ["For you · 1"])
+        self.assertEqual([row for row in drawn["rows"] if "waiting for you" in row], ["nodo 1 waiting for you"])
+        self.assertIn("nix-config 4 on track · 1 paused", drawn["rows"])  # its own sprint's wait has no decision behind it
+
+    def test_a_frame_that_no_longer_holds_a_decision_clears_that_projects_wait_and_the_total(self):
+        view = FIXTURES["home-reviewed"]()
+        first, *rest = view["home"]["decisions"]["order"]  # nodo's purchase question
+        page = self.opened_view(view, 1440, 900)
+        page.evaluate("(view) => window.__step({ frame: view })", later_frame(view, rest, answered=first))
+        page.evaluate(SETTLE)
+        drawn = page.evaluate(HEADINGS)
+        self.assertEqual([h["text"] for h in drawn["forYou"]], ["For you · 3"])
+        self.assertIn("nodo On track", drawn["rows"])  # the published counts still say nodo waits: the decisions are the one set
+
+
+class HomeSectionsTest(HomeCase):
+    def test_the_two_headings_are_aligned_and_all_opens_every_project(self):
+        for fixture in ("home-reviewed", "home-one"):
+            with self.subTest(fixture):
+                drawn = self.opened(fixture, 1440, 900).evaluate(HEADINGS)
+                (for_you,), (projects,) = drawn["forYou"], drawn["projects"]
+                self.assertEqual((projects["text"], drawn["all"]), ("Projects", {"text": "All ›", "href": "/work"}))
+                self.assertEqual(for_you["top"], projects["top"])
+                self.assertFalse([row for row in drawn["rows"] if row.startswith("All ")], drawn["rows"])  # no row for the inactive ones
+
+    def test_the_headings_stay_aligned_when_an_exception_stands_above_the_decision(self):
+        view = with_cards(home_stuck(), [purchase_question()])
+        drawn = self.opened_view(view, 1440, 900).evaluate(HEADINGS)
+        (for_you,), (projects,) = drawn["forYou"], drawn["projects"]
+        self.assertEqual(for_you["top"], projects["top"])
+
+
+# The focal card's own words, as drawn: what is there, in what order, and how it is set.
+CARD = """() => {
+  const shown = (node) => node.checkVisibility({checkOpacity: true, checkVisibilityCSS: true});
+  const card = document.querySelector("#home-left .home-focal");
+  const first = (selector) => Array.from(card.querySelectorAll(selector)).find(shown);
+  const box = (node) => node === undefined ? null : node.getBoundingClientRect();
+  const style = (node, ...names) => node === undefined ? null : names.map((name) => getComputedStyle(node)[name]);
+  const rec = first(".opt .rec");
+  return {
+    head: Array.from((first(".head") || {children: []}).children).map((node) => node.textContent.trim()),
+    q: (first(".q") || {textContent: ""}).textContent.trim(),
+    qStyle: style(first(".q"), "fontSize", "lineHeight", "fontWeight", "color"),
+    context: (first(".context") || {textContent: ""}).textContent.trim(),
+    contextStyle: style(first(".context"), "fontSize", "lineHeight"),
+    contextAboveOptions: box(first(".context")) !== null && box(first(".context")).bottom <= box(first(".opt")).top,
+    removed: ["svg.ic", ".kind", ".sprint-title", ".held.blocks"].filter((selector) => first(selector) !== undefined),
+    recStyle: style(rec, "borderTopWidth", "backgroundColor"),
+    keyStyle: style(first(".opt kbd"), "backgroundColor", "borderTopWidth"),
+    optionRadius: style(first(".opt"), "borderTopLeftRadius"),
+    send: style(first(".send"), "minHeight", "backgroundColor"),
+    elseRow: (() => { const e = first(".home-else"), s = first(".send"); return e && s ? Math.abs((box(e).top + box(e).bottom) - (box(s).top + box(s).bottom)) / 2 : null; })(),
+    card: style(card, "borderTopLeftRadius", "backdropFilter", "paddingTop", "borderTopColor", "borderLeftColor", "borderBottomColor",
+                "borderRightColor"),
+    cardImage: getComputedStyle(card).backgroundImage,
+    page: getComputedStyle(document.documentElement).backgroundImage,
+    pageColor: getComputedStyle(document.documentElement).backgroundColor,
+    separators: Array.from(document.querySelectorAll("#home-next .home-next-title")).filter(shown).map(
+      (node) => getComputedStyle(node).borderTopLeftRadius),
+    cardTop: Math.round(card.getBoundingClientRect().top),
+    headingBottom: Math.round(document.getElementById("home-for-you").getBoundingClientRect().bottom),
+  };
+}"""
+
+
+class HomeCardTest(HomeCase):
+    def test_the_featured_question_says_what_is_bought_and_what_deferring_does_above_the_choices(self):
+        for width, height in WIDTHS:
+            with self.subTest(width=width):
+                drawn = self.opened("home-reviewed", width, height).evaluate(CARD)
+                self.assertEqual(drawn["head"], ["nodo", "·", "waiting 5 h"])  # the project's name and its wait on one line, no id
+                self.assertEqual(drawn["q"], "Renew nodo.example for $48 a year?")
+                self.assertIn("If you choose Not this month, nodo.example stops loading that day", drawn["context"])
+                self.assertTrue(drawn["contextAboveOptions"])
+                self.assertEqual(drawn["removed"], [])  # no branching icon, Question label, sprint title or Blocks line
+
+    def test_the_card_is_set_in_the_type_and_the_controls_of_the_look(self):
+        for (width, height), q, radius in zip(WIDTHS, (("26px", "34px"), ("22px", "29px")), ("22px", "18px")):
+            with self.subTest(width=width):
+                drawn = self.opened("home-reviewed", width, height).evaluate(CARD)
+                self.assertEqual(drawn["qStyle"], [q[0], q[1], "600", "rgb(233, 237, 255)"])
+                self.assertEqual(drawn["contextStyle"], ["16px", "25px"])
+                self.assertEqual(drawn["card"][0], radius)
+                self.assertEqual(drawn["card"][2], "28px" if width == 1440 else "18px")
+                self.assertEqual(drawn["recStyle"][0], "0px")  # the recommendation is a word, not a capsule
+                self.assertEqual(drawn["optionRadius"], ["12px"])
+                self.assertNotEqual(drawn["keyStyle"][0], "rgba(0, 0, 0, 0)")  # a filled number key
+                self.assertEqual(drawn["send"][0], "44px")
+                self.assertLess(drawn["elseRow"], 4)  # the other answer and Send answer stand on one line
+
+    def test_the_page_has_light_in_it_and_the_card_is_one_pane_of_smoked_glass(self):
+        drawn = self.opened("home-reviewed", 1440, 900).evaluate(CARD)
+        self.assertEqual(drawn["page"].count("radial-gradient"), 3, drawn["page"])
+        for colour in ("rgb(70, 69, 120)", "rgb(36, 72, 84)", "rgb(73, 54, 78)"):
+            self.assertIn(colour, drawn["page"])
+        self.assertEqual(drawn["pageColor"], "rgb(30, 32, 48)")
+        self.assertIn("blur(26px)", drawn["card"][1])
+        self.assertIn("saturate(1.25)", drawn["card"][1])
+        self.assertIn("linear-gradient", drawn["cardImage"])
+        # The rim is lighter on top (29%) than at the left (22%) and elsewhere (15%).
+        alphas = [float(re.findall(r"[\d.]+", colour)[3]) for colour in (drawn["card"][3], drawn["card"][4], drawn["card"][5], drawn["card"][6])]
+        self.assertEqual(alphas, [0.29, 0.22, 0.15, 0.15])
+        # Section and card spacing: 12px under the heading, 24px between the card and Up next.
+        self.assertEqual(drawn["cardTop"] - drawn["headingBottom"], 12)
+
+    def test_up_next_separators_are_straight_hairlines(self):
+        self.assertEqual(set(self.opened("home-reviewed", 1440, 900).evaluate(CARD)["separators"]), {"0px"})
+
+
+# The text of the focal card with its rect and colour, for the rendered contrast check below.
+TEXT_RECTS = """() => {
+  const card = document.querySelector("#home-left .home-focal");
+  const shown = (n) => n.checkVisibility({checkOpacity: true, checkVisibilityCSS: true});
+  const found = [];
+  const walker = document.createTreeWalker(card, NodeFilter.SHOW_TEXT);
+  for (let node = walker.nextNode(); node !== null; node = walker.nextNode()) {
+    const el = node.parentElement;
+    if (node.textContent.trim() === "" || !shown(el) || el.closest(":disabled, [aria-disabled='true']") !== null) continue;
+    const range = document.createRange();
+    range.selectNodeContents(node);
+    const r = range.getBoundingClientRect();
+    let opacity = 1;
+    for (let n = el; n !== null; n = n.parentElement) opacity *= parseFloat(getComputedStyle(n).opacity);
+    found.push({what: node.textContent.trim().slice(0, 30), colour: getComputedStyle(el).color.match(/[\\d.]+/g).map(Number), opacity,
+                x: Math.floor(r.left), y: Math.floor(r.top), w: Math.ceil(r.width), h: Math.ceil(r.height)});
+  }
+  return found;
+}"""
+
+
+def png_rows(data: bytes) -> list[bytes]:
+    """The rows of an 8-bit RGB or RGBA PNG, unfiltered (the screenshot Chromium writes: no interlace, no palette)."""
+    assert data[:8] == b"\x89PNG\r\n\x1a\n"
+    pos, parts = 8, []
+    width = height = depth = kind = 0
+    while pos < len(data):
+        size, name = struct.unpack(">I4s", data[pos:pos + 8])
+        body = data[pos + 8:pos + 8 + size]
+        pos += 12 + size
+        if name == b"IHDR":
+            width, height, depth, kind = struct.unpack(">IIBB", body[:10])
+        elif name == b"IDAT":
+            parts.append(body)
+    assert depth == 8 and kind in (2, 6)
+    step = 3 if kind == 2 else 4
+    raw, stride = zlib.decompress(b"".join(parts)), width * step
+    rows: list[bytes] = []
+    for y in range(height):
+        line = bytearray(raw[y * (stride + 1) + 1:(y + 1) * (stride + 1)])
+        mode, prior = raw[y * (stride + 1)], rows[-1] if rows else bytes(stride)
+        for x in range(stride):
+            left = line[x - step] if x >= step else 0
+            up, corner = prior[x], prior[x - step] if x >= step else 0
+            if mode == 1:
+                line[x] = (line[x] + left) & 255
+            elif mode == 2:
+                line[x] = (line[x] + up) & 255
+            elif mode == 3:
+                line[x] = (line[x] + (left + up) // 2) & 255
+            elif mode == 4:
+                est = left + up - corner
+                near = min((abs(est - left), left), (abs(est - up), up), (abs(est - corner), corner))[1]
+                line[x] = (line[x] + near) & 255
+        rows.append(bytes(line))
+    return [row if step == 4 else b"".join(row[i:i + 3] + b"\xff" for i in range(0, len(row), 3)) for row in rows]
+
+
+class HomeRenderedContrastTest(HomeCase):
+    def test_every_text_of_the_card_reads_at_4_5_over_the_lightest_pixel_the_glass_leaves_behind_it(self):
+        for width, height in WIDTHS:
+            with self.subTest(width=width):
+                page = self.opened("home-reviewed", width, height)
+                page.get_by_role("button", name="Something else").click()
+                texts = page.evaluate(TEXT_RECTS)
+                self.assertGreater(len(texts), 5)
+                # The card drawn with its text made clear: what is left is the glass over the light, and each control's own fill.
+                page.add_style_tag(content="#home-left .home-focal * { color: transparent !important; -webkit-text-fill-color: transparent !important; }")
+                rows = png_rows(page.screenshot())
+                failures = []
+                for text in texts:
+                    lightest = None
+                    for y in range(max(0, text["y"]), min(len(rows), text["y"] + text["h"])):
+                        for x in range(max(0, text["x"]), min(len(rows[y]) // 4, text["x"] + text["w"])):
+                            pixel = tuple(float(c) for c in rows[y][x * 4:x * 4 + 3]) + (1.0,)
+                            lightest = pixel if lightest is None or sum(pixel) > sum(lightest) else lightest
+                    red, green, blue, alpha = text["colour"] if len(text["colour"]) == 4 else [*text["colour"], 1]
+                    got = ratio(over((red, green, blue, alpha * text["opacity"]), lightest), lightest)
+                    if got < MIN_RATIO:
+                        failures.append(f"{text['what']!r} reads {got:.2f}:1")
+                self.assertEqual(failures, [])
 
 
 if __name__ == "__main__":

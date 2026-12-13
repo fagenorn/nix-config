@@ -93,10 +93,12 @@ def with_cards(view: dict, cards: list) -> dict:
 
 
 def purchase_question() -> dict:
-    return question(0, "May the manager buy the nodo.example domain for 48 dollars a year?", ["Buy it", "Not this month"],
-                    "Not this month", key=f"question/{NODO_SPRINT}/{NODO_ISSUE}/0", project_id="p02", sprint_id=NODO_SPRINT,
+    return question(0, "Renew nodo.example for $48 a year?", ["Renew for $48", "Not this month"],
+                    "Renew for $48", key=f"question/{NODO_SPRINT}/{NODO_ISSUE}/0", project_id="p02", sprint_id=NODO_SPRINT,
                     title="Renew the Nodo domain", blocks="the renewal slice", issue=NODO_ISSUE,
-                    context="The registrar renews it by hand and the price went up.", waiting_since=iso(NOW - 5 * 60 * MIN))
+                    context="The registration ends on 3 January. If you choose Not this month, nodo.example stops loading that day "
+                            "and the registrar keeps the name for 30 days before it can be taken.",
+                    waiting_since=iso(NOW - 5 * 60 * MIN))
 
 
 def repeated_look() -> dict:
@@ -109,7 +111,7 @@ def repeated_look() -> dict:
     return asked
 
 
-CHECK_QUESTIONS = (("p00", 102, "Does the invoice list read well at 480 px?"), ("p01", 70, "Is the export button easy to find?"))
+CHECK_QUESTIONS = (("p00", 102, "Is the invoice list readable at 480 px?"), ("p01", 70, "Is the export button easy to find?"))
 
 
 def held_checks() -> list:
@@ -139,7 +141,7 @@ def every_kind() -> list:
     """One card of every kind the fixtures can build, in an order whose first is not the one Home features."""
     brief_view, _ = first_screen_view()
     drawn = {item["reason"]: item for item in brief_view["inbox"]["open"]}
-    held = held_card(held_member("A", project_id="owner/p00"), project_id="owner/p00")
+    held = held_card(held_member("A", project_id="p00"), project_id="p00")
     return [drawn["brief"], drawn["manager"], drawn["progress"], permission_item(), ADOPTION_ITEM, RELEASE_ITEM,
             register_item(0, ASK_A), RETRY_ITEM, APPLY_ITEM, held, repeated_look(), purchase_question()]
 

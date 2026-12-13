@@ -14,7 +14,7 @@ The per-host loopback service and its two pages: the desk page, which says wheth
 _Avoid_: dashboard, lead console
 
 **Home**:
-The console's page at `/` for the owner (ADR-console-143): `page.html` with its layout meta set to `home`. It is one file with today's page, so every answer mechanism of the desk's cards is Home's too (issue 2801). A colleague's page keeps today's layout.
+The console's page at `/` for the owner (ADR-console-143): `page.html` with its layout meta set to `home`. It is one file with today's page, so every answer mechanism of the desk's cards is Home's too (issue 2801). A colleague's page keeps today's layout. Home's "For you" total and each project's "waiting for you" are counted from one set, the decisions addressed to the owner that Home still holds, so an answer clears both at once.
 _Avoid_: dashboard, start page
 
 **Today's page**:

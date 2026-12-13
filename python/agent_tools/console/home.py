@@ -20,6 +20,9 @@ added there without one fails `tests/test_console_home_state.py`. No manager sen
 - Otherwise `counts` holds the number of its running sprints in each state, plus one `may_be_stuck` for each of its runs that reads
   `since` (a run is work of its own), in the fixed order of `STATES`. `text` is "On track" when every one is on track (or none
   is running), else the distribution in that order, as "4 on track · 1 waiting for you · 1 paused".
+- The page does not show `waiting_for_you` from here: it counts each project's waiting from the same owner-addressed decisions it
+  counts "For you" from (`decisions.order`, less the ones just answered), so the two cannot disagree and an answer clears its wait at once.
+  The other counts and the `sentence` are shown as published.
 - `state` is the first of `ATTENTION` the project holds (the one that most needs a look), `on_track` with nothing running.
 - `sentence` is `STUCK_SENTENCE` naming the project for `may_be_stuck`, else None.
 
@@ -54,7 +57,7 @@ STATE_WORDS = {ON_TRACK: "on track", WAITING_FOR_YOU: "waiting for you", WAITING
 ATTENTION = (MAY_BE_STUCK, WAITING_FOR_YOU, WAITING_FOR_SOMEONE_ELSE, PAUSED, ON_TRACK)
 ON_TRACK_TEXT = "On track"
 UNABLE_TEXT = "Unable to confirm"
-STUCK_SENTENCE = "{name} may be stuck: nothing it reads has moved, so its work will not go on until someone looks."
+STUCK_SENTENCE = "{name} may be stuck. Work has stopped progressing."
 
 READING_STATE = {
     "moving": ON_TRACK, "moved": ON_TRACK,
