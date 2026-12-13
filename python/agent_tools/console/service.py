@@ -2160,7 +2160,7 @@ unreadable, again only after it read successfully in between) and `console: jour
 <session_id> <reason>` (a session's journal listing turned unreadable, likewise).
 Engine runs: right after `poll_deliveries()` the same thread calls `poll_engine_runs()`, which reads the runs
 root with `engine_runs.EngineRuns` outside the ingest lock (none without `engine_runs_root`), holds the states in memory,
-logs only the ending of a run (`engine_run.ended`, once per run, see `engine_runs.py` P10) and publishes. Stderr lines: `console: engine_run_unreadable <run> <reason>` (once, until it reads again)
+logs only the ending of a run (`engine_run.ended`, once per run, see `engine_runs.py` P10) and the poll date of a run with no recorded end (`engine_run.gone`, P16) and publishes. Stderr lines: `console: engine_run_unreadable <run> <reason>` (once, until it reads again)
 and `console: engine_poll_failed <Type>: <message>`.
 
 Spend (#1134): the thread named `SPEND_THREAD`, started by `start()`, calls `poll_spend()` every
@@ -5671,7 +5671,7 @@ class ConsoleService(ActionPermit):
         self._session_poll_seconds = session_poll_seconds
         self._repo_of = repo_of
         self._sessions: dict[str, sessions.SessionState] = {}
-        self._gone_sessions: frozenset[str] = frozenset()  # sessions the registry poll confirmed gone (#2490)
+        self._gone_sessions: Mapping[str, int | None] = {}  # sessions the registry poll confirmed gone -> when each ended (#2490, #2753)
         self._use = manager.ProfileUse({}, {})
         self._spend = spend.SpendReader(repo_of=repo_of, record=Path(store).with_name(spend.RECORD_FILE))  # opened by the first read (#2619)
         self._spend_view: dict | None = None
@@ -5694,10 +5694,11 @@ class ConsoleService(ActionPermit):
         self._finished: set[Path] = set()  # journals whose final record a poll handled (`deliveries.ended_unseen`)
         self._delivery_floor_ms = int(clock() * 1000)
         self._engine_ended: frozenset[str] = frozenset()
+        self._engine_gone: dict[str, int] = {}  # run -> the poll date `engine_run.gone` rows hold (`engine_runs.gone_dates`)
         self._run_ended: dict[tuple[str, int], int] = {}
         self._ended_noted: set[str] = set()
         self._unreadable: set[str] = set()
-        self._engine = None if engine_runs_root is None else engine_runs.EngineRuns(engine_runs_root)
+        self._engine = None if engine_runs_root is None else engine_runs.EngineRuns(engine_runs_root, clock=clock)
         self._engine_states: tuple = ()
         self._engine_events: Mapping[str, tuple] = {}  # the latest poll's family events by shown run id (engine_runs P14)
         self._engine_roots: Mapping[str, tuple] = {}  # the same polls' root-run events by shown run id
@@ -5898,8 +5899,7 @@ class ConsoleService(ActionPermit):
                 self._sweep_pictures(events)
                 self._states = project_states(events)
                 self._rerun_record = permit.rerun_record(events)
-                self._sessions = sessions.session_states(events)
-                self._gone_sessions = sessions.gone_ids(events)
+                self._sessions, self._gone_sessions = sessions.session_and_gone_ends(events)
                 self._use = manager.profile_use(events)
                 self._spend_profiles = spend.session_profiles(events)
                 self._spend_questions = spend.question_sessions(events)
@@ -5926,6 +5926,9 @@ class ConsoleService(ActionPermit):
                 self._derive_digest(events)
                 self._deliveries = deliveries.delivery_states(events)
                 self._engine_ended = engine_runs.ended_runs(events)
+                self._engine_gone = engine_runs.gone_dates(events)
+                if self._engine is not None:
+                    self._engine.date_gone(self._engine_gone)
                 self._run_ended = revive.run_endings(events)
                 self._moved = idle.last_moved(events)
                 self._worked = self._pruned_activity(worked_activity.fold(events))
@@ -13651,7 +13654,8 @@ class ConsoleService(ActionPermit):
             self._engine_events = poll.events
             self._engine_roots = poll.roots
             self._engine_earlier = poll.earlier
-            appended = self.log.append(engine_runs.ended_changes(poll.states, self._engine_ended, int(self._clock() * 1000)))
+            appended = self.log.append(engine_runs.ended_changes(poll.states, self._engine_ended, int(self._clock() * 1000))
+                                       + engine_runs.gone_changes((*poll.states, *poll.earlier), self._engine_gone))
             if appended:
                 self._fold(appended)
             self._publish(cause="poll_engine_runs")
@@ -13785,8 +13789,7 @@ class ConsoleService(ActionPermit):
         self._looked = digest.last_looked(appended, self._looked)
         self._states = project_states(appended, self._states)
         self._rerun_record = permit.rerun_record(appended, self._rerun_record)
-        self._sessions = sessions.session_states(appended, self._sessions)
-        self._gone_sessions = sessions.gone_ids(appended, self._gone_sessions)
+        self._sessions, self._gone_sessions = sessions.session_and_gone_ends(appended, self._sessions, self._gone_sessions)
         self._use = manager.profile_use(appended, self._use)
         self._spend_profiles = spend.session_profiles(appended, self._spend_profiles)
         self._spend_questions = spend.question_sessions(appended, self._spend_questions)
@@ -13812,6 +13815,7 @@ class ConsoleService(ActionPermit):
         self._pin_launches = pin.pin_launches(appended, self._pin_launches)
         self._deliveries = deliveries.delivery_states(appended, self._deliveries)
         self._engine_ended = engine_runs.ended_runs(appended, self._engine_ended)
+        self._engine_gone = engine_runs.gone_dates(appended, self._engine_gone)
         self._moved = idle.last_moved(appended, self._moved)
         self._worked = self._pruned_activity(worked_activity.fold(appended, self._worked))
         self._sprints = sprints.sprint_states(appended, self._sprints)
@@ -13847,8 +13851,7 @@ class ConsoleService(ActionPermit):
             removed = self.log.retain()
             events = self.log.events()
             if removed:
-                self._sessions = sessions.session_states(events)
-                self._gone_sessions = sessions.gone_ids(events)
+                self._sessions, self._gone_sessions = sessions.session_and_gone_ends(events)
                 self._use = manager.profile_use(events)
                 self._spend_profiles = spend.session_profiles(events)
                 self._inbox = inbox_records(events)
