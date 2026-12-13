@@ -104,7 +104,8 @@ class MergedWaitingTest(unittest.TestCase):
     def test_a_merged_change_stopped_on_anything_but_the_hold_still_reads_stopped(self):
         # `close-out` is a dirty worktree or an issue close that failed; `code-unmet` and `close-main-red` are the code's or main's own.
         stops = ("close-out", "close-main-red", "code-unmet", "claim-lost")
-        _, lines = run_lines(*[merged_waiting(11 + n, stop) for n, stop in enumerate(stops)])
+        held = merged_waiting(11 + len(stops), "hold")  # the one stop beside them that is a wait: it is not listed
+        _, lines = run_lines(*[merged_waiting(11 + n, stop) for n, stop in enumerate(stops)], held)
         self.assertEqual(lines, [(11 + n, "stopped") for n in range(len(stops))])
 
 
