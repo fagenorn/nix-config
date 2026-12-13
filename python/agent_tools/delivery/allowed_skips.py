@@ -201,14 +201,17 @@ def to_commit(skips: Iterable[Mapping], allowed: Iterable[Allowance], host: str)
     `*` before the end, a doubled or edge space, a line break), as the text up to that point followed by `*`. A skip with
     no reason, and a reason with nothing before such a point, has no entry."""
     patterns = [entry for entry in allowed if entry.where != "online"]
-    uncapped = {entry.reason for entry in patterns if entry.count is None}
     counts: dict[str, int] = {}
+    uncapped: set[str] = set()
     for row in skips:
         reason = row["reason"]
         if reason != NO_REASON:
-            pattern = next((entry.reason for entry in patterns if entry.matches(reason)), _acceptable(reason))
+            covering = next((entry for entry in patterns if entry.matches(reason)), None)
+            pattern = covering.reason if covering else _acceptable(reason)
             if pattern is not None:
                 counts[pattern] = counts.get(pattern, 0) + row["count"]
+                if covering is not None and covering.count is None:
+                    uncapped.add(pattern)
     return [{"reason": reason, "where": "local", "host": host, **({} if reason in uncapped else {"count": count})}
             for reason, count in counts.items()]
 

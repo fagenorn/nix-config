@@ -1216,6 +1216,14 @@ class AllowedSkipsTest(RunnerCase):
                           {"reason": "s", "where": "local", "host": "g", "count": 2}],
                          allowed_skips.to_commit(table, allowed, "g"))
 
+    def test_an_entry_to_commit_takes_its_count_policy_from_the_entry_it_reuses_not_from_another_hosts_entry(self):
+        # Host a lists "r" with a cap and host b lists "r" with none; the first match, a's, is the one reused for host c.
+        allowed = allowed_skips.parse('[{"reason": "r", "where": "local", "host": "a", "count": 2},'
+                                      ' {"reason": "r", "where": "local", "host": "b"}]')
+        table = [{"reason": "r", "count": 3, "members": []}]
+        self.assertEqual([{"reason": "r", "where": "local", "host": "c", "count": 3}],
+                         allowed_skips.to_commit(table, allowed, "c"))
+
     def test_the_committed_list_loads_and_a_malformed_list_is_refused(self):
         committed = allowed_skips.load()
         self.assertTrue(committed)
