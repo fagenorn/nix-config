@@ -1364,6 +1364,7 @@ class OutlineCommandsTest(unittest.TestCase):
                 self.assertEqual((code, report), (0, {"verdict": "built"}))
 
     def test_outline_together_reads_again_the_parts_a_reply_left_out_and_all_of_them_when_it_recorded_none(self):
+        # Its none-recorded case is a guard, it passes on main: a reply that records nothing changes nothing.
         head = self.world.git(self.worktree, "rev-parse", "HEAD").strip()
         for entries, left in (([{**self.together_entry(1, head), "acceptance": []}], [2]), ([], [1, 2])):
             with self.subTest(recorded=[entry["n"] for entry in entries]):
