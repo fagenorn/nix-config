@@ -220,7 +220,7 @@ import threading
 import time
 import uuid
 import re
-from collections.abc import Callable, Collection, Iterable, Mapping, Sequence
+from collections.abc import Callable, Collection, Iterable, Iterator, Mapping, Sequence
 from dataclasses import dataclass, field, replace
 from pathlib import Path
 from typing import Protocol
@@ -406,22 +406,27 @@ class _Searchable(Protocol):
 class _LinearShape:
     """A shape judged by code in time linear in the text, where one regex would backtrack.
 
-    `search` answers like `re.Pattern.search`: something truthy when the text holds the shape."""
+    `spans` yields the `(start, end)` of each place the text holds the shape; `search` answers like
+    `re.Pattern.search`: something truthy when it holds the shape."""
 
-    def __init__(self, search: Callable[[str], bool]) -> None:
-        self.search = search
+    def __init__(self, spans: Callable[[str], Iterator[tuple[int, int]]]) -> None:
+        self.spans = spans
+
+    def search(self, text: str, /) -> bool:
+        return next(self.spans(text), None) is not None
 
 
 _JWT_HEAD = re.compile(r"\beyJ[A-Za-z0-9_-]*", re.ASCII)
 _JWT_TAIL = re.compile(r"\.[A-Za-z0-9_-]{8,}\.[A-Za-z0-9_-]{8,}", re.ASCII)
 
 
-def _jwt_search(text: str) -> bool:
+def _jwt_spans(text: str) -> Iterator[tuple[int, int]]:
     # Every `eyJ` head in one run of token characters ends at the same place, so the first one,
     # which has the most characters, decides for the run: each run is read once as a head.
-    return any(
-        head.end() - head.start() >= 11 and _JWT_TAIL.match(text, head.end())
-        for head in _JWT_HEAD.finditer(text))
+    for head in _JWT_HEAD.finditer(text):
+        tail = _JWT_TAIL.match(text, head.end()) if head.end() - head.start() >= 11 else None
+        if tail:
+            yield head.start(), tail.end()
 
 
 _ASSIGNMENT_NAME = re.compile(
@@ -456,7 +461,7 @@ class _ValueRun:
             self.last[kind] = start + found.start(1) if found else -1
 
 
-def _assignment_search(text: str) -> bool:
+def _assignment_spans(text: str) -> Iterator[tuple[int, int]]:
     run = None
     for name in _ASSIGNMENT_NAME.finditer(text):
         for kind, opening in _ASSIGNMENT_VALUES:
@@ -474,14 +479,15 @@ def _assignment_search(text: str) -> bool:
             if last["letter"] < value:
                 continue
             if kind in ("quoted", "json"):
-                return True
-            if kind == "colon":
-                if last["digit"] >= value:
-                    return True
-            elif (last["digit_or_hyphen"] >= value and last["bracket"] < value
-                  and not (last["dot_word"] >= value and last["digit"] < value)):
-                return True
-    return False
+                found = True
+            elif kind == "colon":
+                found = last["digit"] >= value
+            else:
+                found = (last["digit_or_hyphen"] >= value and last["bracket"] < value
+                         and not (last["dot_word"] >= value and last["digit"] < value))
+            if found:
+                yield name.start(), run.end
+                break
 
 
 _BASE64_RUN = re.compile(
@@ -499,7 +505,7 @@ def _path_part(part: str) -> bool:
             or (len(part) <= 10 and _SHORT_CAMEL.fullmatch(part) is not None))
 
 
-def _base64_run_search(text: str) -> bool:
+def _base64_run_spans(text: str) -> Iterator[tuple[int, int]]:
     for found in _BASE64_RUN.finditer(text):
         run = found.group(1)
         if not (_TWO_UPPER.match(run) and _TWO_LOWER.match(run) and _TWO_DIGITS.match(run)):
@@ -508,8 +514,7 @@ def _base64_run_search(text: str) -> bool:
         # A path is parts separated by slashes that are each a word, a short label or a short CamelCase
         # name, with no padding after it; the last part is not one when padding follows the run.
         if found.group(2) or len(parts) < 2 or not all(_path_part(part) for part in parts):
-            return True
-    return False
+            yield found.span()
 
 
 CREDENTIAL_SHAPES: tuple[tuple[str, _Searchable], ...] = (
@@ -523,12 +528,12 @@ CREDENTIAL_SHAPES: tuple[tuple[str, _Searchable], ...] = (
     ("aws_key_id", re.compile(r"\b(?:AKIA|ASIA)[0-9A-Z]{16}\b", re.ASCII)),
     ("slack", re.compile(r"\bxox[abposr]-[A-Za-z0-9-]{10,}", re.ASCII)),
     ("gitlab", re.compile(r"\bglpat-[A-Za-z0-9_-]{20,}", re.ASCII)),
-    ("jwt", _LinearShape(_jwt_search)),
-    ("assignment", _LinearShape(_assignment_search)),
+    ("jwt", _LinearShape(_jwt_spans)),
+    ("assignment", _LinearShape(_assignment_spans)),
     ("console_token", re.compile(
         r"(?<![A-Za-z0-9_-])(?=(?:[A-Za-z0-9_-]*?[A-Z]){2})(?=(?:[A-Za-z0-9_-]*?[a-z]){2})"
         r"[A-Za-z0-9_-]{43}(?![A-Za-z0-9_-])", re.ASCII)),
-    ("base64_run", _LinearShape(_base64_run_search)),
+    ("base64_run", _LinearShape(_base64_run_spans)),
 )
 
 
@@ -583,19 +588,47 @@ def _shape_kinds(text: str) -> frozenset[str]:
     return frozenset(kinds)
 
 
-def _split_pair(first: str, second: str, known: frozenset[str]) -> bool:
-    """Whether two neighbouring lines hold, joined by nothing or by a space, a shape that is not one they hold alone (`known`)."""
+def _shape_spans(text: str) -> Iterator[tuple[str, int, int]]:
+    """Each place `text` holds a shape: its name and where it starts and ends (an address from the character before its `@`)."""
+    for name, pattern in CREDENTIAL_SHAPES:
+        spans = pattern.spans(text) if isinstance(pattern, _LinearShape) else (m.span() for m in pattern.finditer(text))
+        for start, end in spans:
+            yield name, start, end
+    at = text.find("@")
+    while at != -1:
+        domain = _EMAIL_DOMAIN.match(text, at + 1)
+        if at > 0 and _EMAIL_LOCAL_END.match(text, at - 1) and domain:
+            yield "email", at - 1, domain.end()
+        at = text.find("@", at + 1)
+
+
+def _split_pair(first: str, second: str) -> bool:
+    """Whether two neighbouring lines, joined by nothing or by a space, hold a shape that runs across the join.
+
+    A shape that starts in `first` where `first` alone holds the same shape is that line's own, only read on into the next, so
+    it does not count: a line withheld on its own does not take its neighbour with it. Whatever else crosses the join does, even
+    when `second` holds a shape of the same kind beside it.
+    """
     if not first.strip() or not second.strip():
         return False
-    return bool((_shape_kinds(first + second) | _shape_kinds(first + " " + second)) - known)
+    own = None
+    for gap in ("", " "):
+        seam = len(first) + len(gap)
+        for name, start, end in _shape_spans(first + gap + second):
+            if start < len(first) and end > seam:
+                if own is None:
+                    own = {(found, begin) for found, begin, _ in _shape_spans(first)}
+                if (name, start) not in own:
+                    return True
+    return False
 
 
 def _shown_lines(text: str) -> tuple[list[str], bool, bool]:
     """The lines `shown_text` keeps, whether the last line is kept and so still waiting for a neighbour, and whether any went.
 
     The line endings are made `\\n` first, so a `\\r` between two halves never hides their join. A line is dropped when it holds a
-    shape alone (`withhold`'s rule) or is half of a neighbouring raw pair whose join holds a shape neither holds alone, even
-    when the other half also goes for another shape. A `WITHHELD_TEXT` line ending the text is the note `withhold` wrote,
+    shape alone (`withhold`'s rule) or is half of a neighbouring raw pair with a shape running across the join (`_split_pair`), even
+    when the other half also goes for a shape of its own, of any kind. A `WITHHELD_TEXT` line ending the text is the note `withhold` wrote,
     not a line of the answer, so it never pairs and is written again once, at the end.
     """
     lines = text.replace("\r\n", "\n").replace("\r", "\n").split("\n")
@@ -605,8 +638,7 @@ def _shown_lines(text: str) -> tuple[list[str], bool, bool]:
     kinds = [_shape_kinds(line) for line in lines]
     dropped = [bool(one) for one in kinds]
     for index in range(len(lines) - 1):
-        if not (dropped[index] and dropped[index + 1]) and _split_pair(
-                lines[index], lines[index + 1], kinds[index] | kinds[index + 1]):
+        if not (dropped[index] and dropped[index + 1]) and _split_pair(lines[index], lines[index + 1]):
             dropped[index] = dropped[index + 1] = True
     shown = [line for line, gone in zip(lines, dropped) if not gone]
     waiting = bool(lines) and not dropped[-1]

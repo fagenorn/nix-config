@@ -72,6 +72,23 @@ class ShownLinesTest(unittest.TestCase):
         # A line withheld on its own does not take its clean neighbours with it.
         self.assertEqual(project_question.shown_text("before\nask x@example.com\nafter"), f"before\nafter\n{NOTE}")
 
+    def test_a_half_whose_other_half_shares_its_line_with_a_shape_of_the_same_kind_is_shown_on_neither(self):
+        token = FAKE_CREDENTIALS["github"]
+        cases = {
+            "address beside an address": ("someone@", "example.org also y@z.com"),
+            "token beside a token": (token[:20], f"{token[20:]} {token}"),
+            "token assignment beside an address": ("note GH_TOKEN=", "abc123def456 mail x@example.com"),
+        }
+        for name, (first, second) in cases.items():
+            with self.subTest(split=name):
+                text = f"before\n{first}\n{second}\nafter"
+                expected = f"before\nafter\n{NOTE}"
+                self.assertEqual(project_question.shown_text(text), expected)
+                self.assertEqual(project_question.released_text(text.split("\n")), f"before\n{NOTE}")
+        # A line that ends in a whole shape does not take the next line with it.
+        for line in ("ask x@example.com", f"why {token}"):
+            self.assertEqual(project_question.shown_text(f"{line}\nafter"), f"after\n{NOTE}")
+
     def test_an_address_split_by_a_carriage_return_is_shown_on_neither_half(self):
         text = "before\r\nsomeone@\r\nexample.org\r\nafter"
         self.assertEqual(project_question.shown_text(text), f"before\nafter\n{NOTE}")
