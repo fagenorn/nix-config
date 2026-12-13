@@ -1,9 +1,10 @@
 """The committed list of skipped tests a run allows, and the judge that holds a run to it (issue 2586).
 
 `allowed_skips.json` is a strict JSON list of `{"reason", "where", "count"}` objects, each `local` or `both` one with a
-`host` too, and nothing else. `reason` is the text of a skipped test's reason, with a final `*` standing for any
+`host` too, and nothing else; an entry may leave `count` out, and then no number of skips for it is refused (issue 2831:
+the browser tests that skip for want of playwright, whose number changes with every browser test a branch adds). `reason` is the text of a skipped test's reason, with a final `*` standing for any
 trailing text (so one entry covers a reason that ends in an error or a recipe); `where` is `online` (CI), `local` or
-`both`; `count` is how many tests may skip for it in one whole-suite run at that place, a whole number above 0; `host`
+`both`; `count`, when given, is how many tests may skip for it in one whole-suite run at that place, a whole number above 0; `host`
 is the short host name (`host_name()`) the local count was measured on, required on a `local` or `both` entry and
 refused on an `online` one, so every host keeps its own local counts (issue 2602). Two entries never share a reason and
 place (online, or local on one host), and no entry names `NO_REASON`: a skip with no reason is never allowed. `parse`
@@ -57,6 +58,7 @@ DEFAULT_PLACE = "local"
 COMMITTED = Path(__file__).with_name("allowed_skips.json")
 KEYS = frozenset({"reason", "where", "count"})
 HOST_KEY = "host"
+COUNT_KEY = "count"
 REPO_ROOT = Path(__file__).resolve().parents[3]
 MIN_LITERAL = 8  # letters an f-string must spell out to count: `f"{a}: {b}"` could say anything
 
@@ -69,7 +71,7 @@ class AllowedSkipsError(ValueError):
 class Allowance:
     reason: str
     where: str
-    count: int
+    count: int | None  # None: any number of skips is allowed
     host: str | None = None
 
     def matches(self, reason: str) -> bool:
@@ -101,17 +103,17 @@ def parse(text: str) -> list[Allowance]:
         raise AllowedSkipsError("not a JSON list")
     entries: list[Allowance] = []
     for index, row in enumerate(rows):
-        if not (isinstance(row, dict) and set(row) - {HOST_KEY} == KEYS):
-            raise AllowedSkipsError(f"entry {index} is not an object with exactly reason, where and count, "
-                                    "and a host only on a local or both entry")
-        reason, where, count, host = row["reason"], row["where"], row["count"], row.get(HOST_KEY)
+        if not (isinstance(row, dict) and KEYS - {COUNT_KEY} <= set(row) <= KEYS | {HOST_KEY}):
+            raise AllowedSkipsError(f"entry {index} is not an object with exactly reason, where and count "
+                                    "(the count may be left out), and a host only on a local or both entry")
+        reason, where, count, host = row["reason"], row["where"], row.get(COUNT_KEY), row.get(HOST_KEY)
         if not (isinstance(reason, str) and reason.strip() and reason == " ".join(reason.split())):
             raise AllowedSkipsError(f"entry {index}: reason is not a non-empty text on one line with single spaces")
         if reason == NO_REASON:
             raise AllowedSkipsError(f"entry {index}: a skip with no reason is never allowed")
         if where not in WHERES:
             raise AllowedSkipsError(f"entry {index}: where is not one of {', '.join(WHERES)}")
-        if not (isinstance(count, int) and not isinstance(count, bool) and count > 0):
+        if COUNT_KEY in row and not (isinstance(count, int) and not isinstance(count, bool) and count > 0):
             raise AllowedSkipsError(f"entry {index}: count is not a whole number above 0")
         if where == "online":
             if HOST_KEY in row:
@@ -186,7 +188,7 @@ def judge(skips: Iterable[Mapping], allowed: Iterable[Allowance], place: str, ho
         else:
             used[entry] = used.get(entry, 0) + count
     lines.extend(f"{entry.reason}: {count} skipped, {entry.count} allowed"
-                 for entry, count in used.items() if count > entry.count)
+                 for entry, count in used.items() if entry.count is not None and count > entry.count)
     return lines
 
 
@@ -198,6 +200,7 @@ def to_commit(skips: Iterable[Mapping], allowed: Iterable[Allowance], host: str)
     `*` before the end, a doubled or edge space, a line break), as the text up to that point followed by `*`. A skip with
     no reason, and a reason with nothing before such a point, has no entry."""
     patterns = [entry for entry in allowed if entry.where != "online"]
+    uncapped = {entry.reason for entry in patterns if entry.count is None}
     counts: dict[str, int] = {}
     for row in skips:
         reason = row["reason"]
@@ -205,7 +208,8 @@ def to_commit(skips: Iterable[Mapping], allowed: Iterable[Allowance], host: str)
             pattern = next((entry.reason for entry in patterns if entry.matches(reason)), _acceptable(reason))
             if pattern is not None:
                 counts[pattern] = counts.get(pattern, 0) + row["count"]
-    return [{"reason": reason, "where": "local", "host": host, "count": count} for reason, count in counts.items()]
+    return [{"reason": reason, "where": "local", "host": host, **({} if reason in uncapped else {"count": count})}
+            for reason, count in counts.items()]
 
 
 def _acceptable(reason: str) -> str | None:
