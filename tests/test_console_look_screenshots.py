@@ -4,7 +4,6 @@ Run: just console-browser-tests
 """
 import contextlib
 import hashlib
-import io
 import os
 import shutil
 import subprocess
@@ -15,7 +14,7 @@ import unittest
 from pathlib import Path
 from unittest import mock
 
-from . import console_look_screenshots as look, console_screenshots as shots
+from . import console_screenshots as shots
 from .console_look_screenshots import known_moments
 from .accounts_sandbox import setUpModule, tearDownModule  # noqa: F401 -- module fixtures (#1027)
 from .console_browser import chromium_or_skip
@@ -48,22 +47,13 @@ class LookScreenshotsTest(unittest.TestCase):
                 digests.append({name: hashlib.sha256((out / name).read_bytes()).hexdigest() for name in names})
         self.assertEqual(digests[0], digests[1])
 
-    def test_a_desk_moment_name_hands_the_moment_shooter_that_number_at_both_widths_and_prints_its_pictures(self) -> None:
-        # Replaces a Chromium-backed run of the module (it added a playwright skip the allowed-skips table does not
-        # list); the fault it catches is the same: a `desk-moment-<n>` name never reaching the moment shooter, or a
-        # made-up one reaching it. The shooter itself is judged by `console_screenshot_desk_moments`' own tests.
-        out = Path("out-folder")
-        pictures = [out / "desk-moment-10-1440.png", out / "desk-moment-10-390.png"]
-        printed = io.StringIO()
-        with mock.patch.object(look, "shoot_desk_moments", return_value=(pictures, [])) as shoot, \
-                mock.patch.object(shots, "capture") as capture, \
-                mock.patch.dict(os.environ, {"LOOK_STATES": "desk-moment-10,desk-moment-99"}), \
-                contextlib.redirect_stdout(printed):
-            code = look.main(["--out", str(out)])
-        self.assertEqual(code, 0)
-        shoot.assert_called_once_with(out, look.WIDTHS, False, [10])
-        capture.assert_not_called()
-        self.assertEqual(printed.getvalue().splitlines(), [str(path) for path in pictures])
+    def test_a_desk_moment_name_leaves_that_moments_two_pictures_and_a_made_up_one_none(self) -> None:
+        chromium_or_skip(self)
+        with tempfile.TemporaryDirectory() as tmp:
+            out = Path(tmp) / "out"
+            done = run_module(out, "desk-moment-10,desk-moment-99")
+            self.assertEqual(done.returncode, 0, done.stderr)
+            self.assertEqual(sorted(path.name for path in out.iterdir()), ["desk-moment-10-1440.png", "desk-moment-10-390.png"])
 
     def test_the_moments_a_list_names_are_the_known_desk_moments_once_each(self) -> None:
         self.assertEqual(known_moments("desk-rows, desk-moment-10,desk-moment-9,desk-moment-10,desk-moment-99,desk-moment-x"), [10, 9])
