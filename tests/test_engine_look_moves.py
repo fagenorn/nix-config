@@ -43,7 +43,7 @@ from tests.test_look_approval import CONSOLE, PAGE, cmp, comment
 
 TIER = "fast"  # the shipped procedures are replayed in this process; no repository is built and no child runs
 
-JUDGED = ("renew", "looked", "prepare", "expect", "pushed", "find-pull", "opened", "gate", "required", "probe",
+JUDGED = ("renew", "looked", "prepare", "expect", "pushed", "find-pull", "opened", "probe",
           "answer", "keep", "reread", "rekeep", "reasked", "standing", "reshoot", "rematched", "kept", "owner-fix",
           "owner-fixed", "owner-review", "owner-graded", "rematch")
 
@@ -54,7 +54,7 @@ PR = 7
 H2 = "b" * 40
 WORDS = "greet in French too"
 AWAITING = Stop("awaiting-look", "owner-look", "looking")
-GREEN = [("gate", "green"), ("required", "green"), ("probe", "clean")]
+PROBED = [("probe", "clean")]  # the branch is current with its base: the look is asked for next, with no check read before it
 FIXED = ("owner-fix", "done", {"status": "done", "start_head": HEAD, "commit": H2, "tests": ["checks/check_greet.py"],
                                "notes": "greeted in French"})
 
@@ -77,7 +77,7 @@ class LookMovesTest(LedgerMaker, Replayed):
         self.assertEqual(edges_of(walked)[-2:], [("verification", "done"), ("look-gate", "marked")])
         stopped = self.walk("deliver", *DELIVERED, ("looking", "awaiting-look", ended("awaiting-look")))
         self.assertEqual(stopped.action, AWAITING)
-        asked = [*FIRST_READ[:6], ("find-pull", "absent"), ("create", "ok"), ("opened", "open", {"pr": PR}), *GREEN]
+        asked = [*FIRST_READ[:6], ("find-pull", "absent"), ("create", "ok"), ("opened", "open", {"pr": PR}), *PROBED]
 
         answering = self.walk("look", *asked)
 
@@ -87,14 +87,14 @@ class LookMovesTest(LedgerMaker, Replayed):
         self.assertEqual(result.action, Stop("awaiting-look", "owner-look", "look-answered"))
         self.assertEqual({step for step, _ in edges_of(result)},
                          {"look-answered", "renew", "looked", "prepare", "expect", "push", "pushed", "find-pull", "create", "opened",
-                          "gate", "required", "probe", "answer", "keep", "shoot-ready"})
+                          "probe", "answer", "keep", "shoot-ready"})
         self.assertEqual(self.sessions("look", *asked), [])
         # the look has no `landing lock` step; that it takes no lock at all is asserted over the forge by
         # `lock_refs() == {}` in `test_engine_look_on_dotnet`
         self.assertNotIn(("landing", "lock"), {(step.get("command"), step.get("subcommand")) for step in LOOK["steps"]})
 
     def test_a_first_look_whose_pictures_are_shot_is_rematched_and_asked_again_at_awaiting_look(self):
-        first = [*FIRST_READ[:6], ("find-pull", "absent"), ("create", "ok"), ("opened", "open", {"pr": PR}), *GREEN,
+        first = [*FIRST_READ[:6], ("find-pull", "absent"), ("create", "ok"), ("opened", "open", {"pr": PR}), *PROBED,
                  ("answer", "needed", {"verdict": "needed", "pr": PR, "head": HEAD}),
                  ("keep", "needed", {"states": "stopped-runs,desk-rows"}), ("shoot-ready", "ready")]
         shot = {"look": {"head": HEAD, "pictures": [{"kind": "before", "path": "/run/look/b.png"}]}}
@@ -117,7 +117,7 @@ class LookMovesTest(LedgerMaker, Replayed):
                   ("prepare", "unverified"), ("reverify", "done", ended("done")),
                   ("prepare", "ready", WORKTREE), ("expect", "clean", {"head": H2}), ("push", "ok"),
                   ("pushed", "pushed"), ("find-pull", "open", {"pr": PR}), ("refresh", "unchanged"),
-                  ("opened", "open", {"pr": PR}), *GREEN,
+                  ("opened", "open", {"pr": PR}), *PROBED,
                   ("answer", "needed", {"verdict": "needed", "pr": PR, "head": H2}), ("keep", "needed", PICTURELESS), ("shoot-ready", "none")]
 
         result = self.walk("look", *fixing)
@@ -198,7 +198,7 @@ class LookMovesTest(LedgerMaker, Replayed):
         holder = {**HOLDER, "holder": f"host-a/{root.name}", "repo": SLUG, "issue": str(ISSUE)}
 
         asked = [FIRST_READ[0], FIRST_READ[1], FIRST_READ[2], ("expect", "clean", {"head": h2}), *FIRST_READ[4:6],
-                 ("find-pull", "absent"), ("create", "ok"), ("opened", "open", {"pr": PR}), *GREEN]
+                 ("find-pull", "absent"), ("create", "ok"), ("opened", "open", {"pr": PR}), *PROBED]
         reading = self.walk("look", *asked, holder=holder).action
         self.assertEqual(reading.step, "answer")
         status, read = self.ran(look_approval.main, reading)
