@@ -1,16 +1,22 @@
-"""The fixture views Home's browser tests load (issue 2801): each is `derive_view` over fixture sprints, never a hand-written
-view, so the page reads what the console derives. Each fixture is added by the first test that draws it.
+"""The fixture views Home's browser tests load (issue 2801): each is `derive_view` over fixture sprints, so the page reads
+what the console derives; the cards of the decision frames are the page tests' own builders (`question`, `check_item`) and the
+view tests' own items, and their published order is `home.decision_order` over them. Each fixture is added by the first test
+that draws it.
 
 `HOME_PAGE_TEXT` is the page the service serves at `/`: `page.html` with its layout meta set to home and the token slot filled,
 which a test serves from a route-fulfilled `http://console.test/` (the page the browser tier loads without a service).
 """
 import dataclasses
 
-from agent_tools.console import service
+from agent_tools.console import home, service
 from agent_tools.console.sprints import Manager
 from agent_tools.console.view import ReadState, derive_view
 
-from .test_console_view import MIN, R, T0, reported, session, started, state
+from .test_console_page import check_item, look_of, question
+from .test_console_page_held_checks import card as held_card, member as held_member
+from .test_console_view import (
+    ADOPTION_ITEM, APPLY_ITEM, ASK_A, MIN, R, RELEASE_ITEM, RETRY_ITEM, T0, first_screen_view, iso, open_item,
+    permission_item, register_item, reported, session, started, state)
 
 HOME_PAGE_TEXT = service.HOME_PAGE.replace(b"__CONSOLE_TOKEN__", b"test-token").decode("utf-8")
 NOW = R + 10 * MIN  # under ADR-console-042's fifteen minutes, so every sprint below moved a moment ago
@@ -35,4 +41,98 @@ def home_caught_up() -> dict:
                        sessions=[session for _, _, session in made], health={p: READ for p, _, _ in HEALTHY})
 
 
-FIXTURES = {"home-caught-up": home_caught_up}
+# The reviewed workload (issue 2801, the Look section): five projects, three with work. nix-config holds seven sprints, four on
+# track, one waiting for the owner, one paused and one done; Jarbird and Nodo hold one each, Nodo's waiting for the owner.
+FOLDERS = (("p00", "nix-config"), ("p01", "jarbird"), ("p02", "nodo"), ("p03", "arcwave"), ("p04", "engine-fixture"))
+STATUS = {"going": "The importer's first two slices are building and the third waits for review.",
+          "paused": "Paused until the lead has looked at the checks that failed on the pull request.",
+          "asking": "A question about the next step is waiting for you.",
+          "done": "Every slice landed and the closing report is written."}
+LOOK_SPRINT, NODO_SPRINT = "e" * 16, "n" * 16
+LOOK_ISSUE, NODO_ISSUE = 41, 60
+
+
+def running_sprint(project_id: str, folder: str, sprint_id: str, seq: int, issue: int, mode: str):
+    """A sprint of `project_id` and its idle manager session; `mode` is `going`, `asking`, `paused` or `done`."""
+    name = f"{folder} sprint {sprint_id[:4]}"
+    sprint = dataclasses.replace(started(sprint_id), project_id=project_id, manager=Manager("started", T0, "work", name))
+    sprint = reported(sprint, R, issues=((issue, "building"),), status=STATUS[mode])
+    if mode == "paused":
+        sprint = dataclasses.replace(sprint, report=dataclasses.replace(sprint.report, paused="the lead paused it"))
+    if mode == "done":
+        sprint = dataclasses.replace(sprint, stopped_at=iso(R + MIN))
+    return sprint, session(f"s{seq}", "idle", repo=f"/srv/{folder}", seq=seq, name=name)
+
+
+def reviewed_workload() -> dict:
+    """The five projects over their eleven sprints, with no card yet."""
+    folders = dict(FOLDERS)
+    modes = (("p00", "a" * 16, 100, "going"), ("p00", "b" * 16, 101, "going"), ("p00", "c" * 16, 102, "going"),
+             ("p00", "d" * 16, 103, "going"), ("p00", LOOK_SPRINT, LOOK_ISSUE, "asking"), ("p00", "f" * 16, 105, "paused"),
+             ("p00", "g" * 16, 106, "done"), ("p01", "h" * 16, 70, "going"), ("p02", NODO_SPRINT, NODO_ISSUE, "asking"))
+    made = [(each[1], *running_sprint(each[0], folders[each[0]], each[1], seq, each[2], each[3]))
+            for seq, each in enumerate(modes, 1)]
+    projects = [dataclasses.replace(state(pid, seq, work={"p00": 7, "p01": 1, "p02": 1}.get(pid, 0)), root=f"/srv/{folder}")
+                for seq, (pid, folder) in enumerate(FOLDERS, 1)]
+    records = {("p00", "look"): open_item("p00", "look", LOOK_ISSUE), ("p02", "buy"): open_item("p02", "buy", NODO_ISSUE)}
+    return derive_view(projects, records, sprints={sid: sprint for sid, sprint, _ in made}, now_ms=NOW,
+                       sessions=[session for _, _, session in made], health={pid: READ for pid, _ in FOLDERS})
+
+
+def with_cards(view: dict, cards: list) -> dict:
+    """`view` holding `cards` as its open decisions, with the order the console publishes for them."""
+    return {**view, "inbox": {**view["inbox"], "open": cards},
+            "home": {**view["home"], "decisions": home.decision_order(cards, view["entries"])}}
+
+
+def purchase_question() -> dict:
+    return question(0, "May the manager buy the nodo.example domain for 48 dollars a year?", ["Buy it", "Not this month"],
+                    "Not this month", key=f"question/{NODO_SPRINT}/{NODO_ISSUE}/0", project_id="p02", sprint_id=NODO_SPRINT,
+                    title="Renew the Nodo domain", blocks="the renewal slice", issue=NODO_ISSUE,
+                    context="The registrar renews it by hand and the price went up.", waiting_since=iso(NOW - 5 * 60 * MIN))
+
+
+def repeated_look() -> dict:
+    options = ["approve", "approve with one fix", "ask for changes"]
+    asked = question(0, "Does the settings page look right now?", options, "approve", key=f"question/{LOOK_SPRINT}/{LOOK_ISSUE}/0",
+                     project_id="p00", sprint_id=LOOK_SPRINT, title="Redo the settings page", blocks="the merge of the settings page",
+                     issue=LOOK_ISSUE, look=look_of("open", None), waiting_since=iso(NOW - 4 * 60 * MIN),
+                     context="This is the second time the pictures were taken; the first set showed the old header.")
+    asked["questions"] = [{**asked["questions"][0], "needs_words_index": [1, 2]}]
+    return asked
+
+
+def held_checks() -> list:
+    return [check_item(key, "manual-check", project_id="p01", issue=70 + n, headline=headline, to=None, to_owner_at=None,
+                       waiting_since=iso(NOW - (3 - n) * 60 * MIN), url=f"/{key}")
+            for n, (key, headline) in enumerate((("check-a", "Does the invoice list read well at 480 px?"),
+                                                 ("check-b", "Is the export button easy to find?")))]
+
+
+def home_reviewed() -> dict:
+    """The reviewed workload with its four decisions: the Nodo purchase question, the repeated look and two held checks."""
+    return with_cards(reviewed_workload(), [*held_checks(), repeated_look(), purchase_question()])
+
+
+def home_one() -> dict:
+    """The reviewed workload with one decision."""
+    return with_cards(reviewed_workload(), [purchase_question()])
+
+
+def every_kind() -> list:
+    """One card of every kind the fixtures can build, in an order whose first is not the one Home features."""
+    brief_view, _ = first_screen_view()
+    drawn = {item["reason"]: item for item in brief_view["inbox"]["open"]}
+    one = held_checks()[0]
+    held = held_card(held_member("A", project_id="owner/p00"), project_id="owner/p00")
+    return [drawn["brief"], drawn["manager"], drawn["progress"], permission_item(), ADOPTION_ITEM, RELEASE_ITEM,
+            register_item(0, ASK_A), RETRY_ITEM, APPLY_ITEM, held, one, repeated_look(), purchase_question()]
+
+
+def home_every_kind() -> dict:
+    """The reviewed workload with a card of every kind the fixtures can build."""
+    return with_cards(reviewed_workload(), every_kind())
+
+
+FIXTURES = {"home-caught-up": home_caught_up, "home-reviewed": home_reviewed, "home-one": home_one,
+            "home-every-kind": home_every_kind}

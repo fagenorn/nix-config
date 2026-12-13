@@ -65,19 +65,45 @@ class HomeCase(unittest.TestCase):
 
     def draw(self, fixture: str, width: int, height: int) -> dict:
         """Load Home at `width` x `height`, push the fixture's frame and read what is drawn."""
+        return self.opened(fixture, width, height).evaluate(DRAWN)
+
+    def opened(self, fixture: str, width: int, height: int):
+        """The page showing the fixture's frame, with no error so far."""
         page = self.browser.new_page(viewport={"width": width, "height": height})
         self.addCleanup(page.close)
         errors = []
         page.on("pageerror", lambda err: errors.append(str(err)))
         page.route(f"{CONSOLE_URL}/**", served)
         page.add_init_script(PAGE_STUBS)
-        page.clock.set_fixed_time(NOW)
+        page.clock.set_fixed_time(NOW / 1000)  # the Python API takes seconds
         page.goto(CONSOLE_URL + "/")
         page.evaluate(SETTLE)
         page.evaluate("(view) => window.__step({ frame: view })", json.loads(encode_view(FIXTURES[fixture]())))
         page.evaluate(SETTLE)
         self.assertEqual(errors, [])
-        return page.evaluate(DRAWN)
+        page.on("pageerror", lambda err: self.fail(str(err)))
+        return page
+
+
+# The decision part of the left column: the cards drawn, their writing space and the Up next list, by what is visible.
+DECISIONS = """() => {
+  const shown = (node) => node.checkVisibility({checkOpacity: true, checkVisibilityCSS: true});
+  const all = (selector) => Array.from(document.querySelectorAll(selector)).filter(shown);
+  const text = (nodes) => nodes.map((node) => node.textContent.trim().replace(/\\s+/g, " "));
+  const view = all("#home-next .home-view-all");
+  const last = all("#home-next .home-next-title").pop();
+  return {
+    focal: all("#home-left .home-focal").map((node) => node.dataset.key),
+    cards: all("#home-left .card, #home-left li.row").filter((node) => node.closest(".home-focal") === null).length,
+    forms: all("#home-left .abox").length,
+    writing: all("#home-left .home-focal textarea").length,
+    nextForms: all("#home-next .abox, #home-next textarea, #home-next input, #home-next .opt").length,
+    heading: text(all("#home-next .home-next-head")),
+    titles: text(all("#home-next .home-next-title")),
+    viewAll: text(view),
+    viewAfterTitles: view.length === 1 && (last === undefined || !!(last.compareDocumentPosition(view[0]) & Node.DOCUMENT_POSITION_FOLLOWING)),
+  };
+}"""
 
 
 class HomeCaughtUpTest(HomeCase):
@@ -92,6 +118,45 @@ class HomeCaughtUpTest(HomeCase):
                                                  for name in ("nodo", "jarbird", "nix-config")])
                 self.assertEqual(drawn["others"], [])  # the desk's sections, the Ask dock, the boxes and the menu are not drawn
                 self.assertLess(len(drawn["words"]), 40, drawn["words"])
+
+
+def headline_of(view: dict, key: str) -> str:
+    (found,) = [item.get("headline") or item["title"] for item in view["inbox"]["open"] if item["key"] == key]  # a brief has a title only
+    return found
+
+
+class HomeDecisionsTest(HomeCase):
+    def test_four_decisions_expand_exactly_one_form_and_list_three_titles_then_view_all(self):
+        for fixture, width, height in (("home-one", 1440, 900), ("home-reviewed", 1440, 900), ("home-every-kind", 1440, 900),
+                                       ("home-reviewed", 390, 844)):
+            with self.subTest(fixture=fixture, width=width):
+                view = FIXTURES[fixture]()
+                order = view["home"]["decisions"]["order"]
+                page = self.opened(fixture, width, height)
+                drawn = page.evaluate(DECISIONS)
+                # Exactly one card is expanded, and it is the first of the published order, which is not the first card
+                # the view lists nor the first kind the desk would draw.
+                self.assertEqual(drawn["focal"], [order[0]])
+                self.assertEqual((drawn["cards"], drawn["forms"] <= 1), (0, True))
+                if fixture == "home-every-kind":
+                    self.assertNotEqual(order[0], view["inbox"]["open"][0]["key"])
+                    self.assertEqual(len(order), len(view["inbox"]["open"]))
+                # The writing space is closed until Something else is chosen.
+                self.assertEqual(drawn["writing"], 0)
+                self.assertEqual(drawn["nextForms"], 0)
+                queued = order[1:]
+                if not queued:
+                    self.assertEqual((drawn["heading"], drawn["titles"], drawn["viewAll"]), ([], [], []))
+                    page.get_by_role("button", name="Something else").click()  # a question's writing space opens from it
+                    self.assertEqual(page.evaluate(DECISIONS)["writing"], 1)
+                    continue
+                self.assertEqual(drawn["heading"], ["Up next"])
+                self.assertEqual(drawn["titles"], [headline_of(view, key) for key in queued[:3]])
+                self.assertEqual((drawn["viewAll"], drawn["viewAfterTitles"]), (["View all"], True))
+                page.click("#home-next .home-view-all")
+                every = page.evaluate(DECISIONS)
+                self.assertEqual(every["titles"], [headline_of(view, key) for key in queued])
+                self.assertEqual((every["nextForms"], every["focal"]), (0, [order[0]]))
 
 
 if __name__ == "__main__":

@@ -146,6 +146,22 @@ body.layout-home .top-in > :not(.brand):not(.home-bar) { display: none; }
 .home-rows li:last-child .home-row { border-bottom: 1px solid var(--hair); }
 .home-row:hover { color: var(--text); }
 .home-row-state { color: var(--sub0); font-size: .875rem; white-space: nowrap; }
+/* the one decision: a focal glass surface, the question in the strongest type, its other parts behind Details, its writing space behind Something else */
+.home-left #inbox { margin-top: 28px; max-width: none; }
+.home-left #inbox[hidden] { display: none; }
+.home-left #inbox .home-focal { margin: 0; padding: 28px 32px 24px; background: var(--glass-fill); border: 1px solid var(--glass-edge); border-radius: var(--glass-radius); box-shadow: var(--glass-shadow); }
+.home-focal .q { margin-top: 12px; font: 650 2rem/1.2 var(--display); letter-spacing: -.02em; }
+.home-focal textarea[hidden] { display: none; }
+.home-details { margin-top: 12px; color: var(--sub0); font-size: .9375rem; }
+.home-details > summary { cursor: pointer; }
+.home-else { margin-top: 10px; }
+.home-next { margin-top: 36px; }
+.home-next[hidden] { display: none; }
+.home-next-head { font: 600 .875rem/1.4 var(--display); letter-spacing: .02em; color: var(--sub0); }
+.home-next-list { list-style: none; margin-top: 4px; }
+.home-next-title { display: block; width: 100%; min-height: 44px; padding: 10px 0; border: 0; border-top: 1px solid var(--hair); background: none; text-align: left; font: inherit; color: var(--sub1); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; cursor: pointer; }
+.home-next-title:hover { color: var(--text); }
+.home-view-all { margin-top: 8px; }
 
 .statement h1 { font: 650 3.5rem/1.04 var(--display); letter-spacing: -.028em; text-wrap: balance; }
 .statement .sub { margin-top: 16px; font-size: 1.125rem; line-height: 1.5; color: var(--sub1); max-width: 44rem; text-wrap: pretty; }
@@ -4340,7 +4356,7 @@ const TOP_PANELS = {
     button: "capacity", panel: "accounts", back: null, blurLost: true,
     isOpen: () => accountsOpen, set: (on) => { accountsOpen = on; },
     draw: (view) => {
-      if (anySigninLive() && !homeLayout) renderInbox(view);
+      if (anySigninLive()) drawDecisions(view);
       renderAccounts(view);
     },
   },
@@ -5320,9 +5336,14 @@ function picksComplete(item, state) {
 function redraw() {
   if (guestDoor && lastView !== null) renderGuest(lastView);
   else if (lastView !== null) {
-    if (!homeLayout) renderInbox(lastView);
+    drawDecisions(lastView);
     renderAccounts(lastView);
   }
+}
+// The decisions: the desk's inbox, or in home layout Home's one card and its queue.
+function drawDecisions(view) {
+  if (homeLayout) renderHome(view);
+  else renderInbox(view);
 }
 function choose(state, qi, oi) {
   if (!choosable(state)) return;
@@ -6341,9 +6362,24 @@ function seatHint(strip, host) {
 function renderInbox(view) {
   holdPictures(() => drawInbox(view));
 }
+// The sign-in items the page makes for the running attempts of profiles the view's open items do not name (a profile a colleague added is signed in by them, #1361, so its attempt raises none here).
+function pageSignins(view, named) {
+  const runs = view.signin_runs !== null && typeof view.signin_runs === "object" ? view.signin_runs : {};
+  const made = [];
+  for (const [profile, run] of Object.entries(runs)) {
+    if (run === null || typeof run !== "object" || run.state !== "running" || !Number.isInteger(run.attempt)) continue;
+    if (profile === accountSignin || named.some((item) => item.profile === profile)) continue;
+    if (colleagueProfiles(view).has(profile)) continue;
+    made.push({ type: "inbox_item", reason: "signin", key: "signin/" + profile, project_id: null, profile,
+      headline: "Sign in to " + profile, action: "signin", run, signin: null, answered: false, waiting_since: null });
+  }
+  return made;
+}
 // `guest` is null on the owner's door; on the guest's it is { fresh }, the guest's own cards only: renderGuest alone assigns lastView, to the whole frame.
-function drawInbox(view, guest = null) {
+// `only` is the one item Home seats (issue 2801): every item still holds its state, but nothing else is drawn, and the key hint, the answered lines and the Coming up lines are left out.
+function drawInbox(view, guest = null, only = null) {
   const fresh = guest === null ? view !== lastView : guest.fresh;
+  const seated = (items) => only === null ? items : items.filter((item) => item === only);
   if (guest === null) lastView = view;
   const section = document.getElementById("inbox");
   const active = document.activeElement;
@@ -6372,14 +6408,7 @@ function drawInbox(view, guest = null) {
   // A sign-in stays the owner's: the colleague's page draws none.
   const signins = guest === null ? open.filter(isSignin) : [];
   const signinRuns = guest === null && view.signin_runs !== null && typeof view.signin_runs === "object" ? view.signin_runs : {};
-  for (const [profile, run] of Object.entries(signinRuns)) {
-    if (run === null || typeof run !== "object" || run.state !== "running" || !Number.isInteger(run.attempt)) continue;
-    if (profile === accountSignin || signins.some((item) => item.profile === profile)) continue;
-    // A profile a colleague added is signed in by him (#1361): his running attempt raises no card here.
-    if (colleagueProfiles(view).has(profile)) continue;
-    signins.push({ type: "inbox_item", reason: "signin", key: "signin/" + profile, project_id: null, profile,
-      headline: "Sign in to " + profile, action: "signin", run, signin: null, answered: false, waiting_since: null });
-  }
+  if (guest === null) signins.push(...pageSignins(view, signins));
   const tracked = open.filter((item) => !isBrief(item) && !isStall(item) && !isFailedStart(item) && !isProgress(item) && !isAccountOut(item) && !isUnwakeable(item) && !isHeldSprint(item) && !isSignin(item) && !isAdoption(item) && !isRelease(item) && !isPermission(item) && !isLookCard(item));
   const looks = open.filter(isLookCard);
   for (const [key, state] of [...stallPosts]) {
@@ -6468,13 +6497,13 @@ function drawInbox(view, guest = null) {
     const busy = state !== undefined && (state.phase === "waiting" || state.phase === "sending" || keptWords(state));
     if (!present.has(id) && !busy) drafts.delete(key);
   }
-  const current = currentEntry(guest === null ? open : open.filter((item) => item.steer === true));
+  const current = currentEntry(seated(guest === null ? open : open.filter((item) => item.steer === true)));
   currentId = current === null ? null : itemId(current.item);
   // The element that holds each open item's card, so the key hint lands on the card it acts on.
   const cardOf = new Map();
   rowSink = cardOf;
   const [typing, typedFrom, typedTo] = typingBrief();
-  const after = placeBriefCards(section, briefs, colleagueBriefs);
+  const after = placeBriefCards(section, seated(briefs), seated(colleagueBriefs));
   for (const item of allBriefs) cardOf.set(stateId(item), briefRecord(item.sprint_id));
   const seat = (item, card) => {
     if (readOnly(item)) card.appendChild(guestWait(item));
@@ -6482,8 +6511,8 @@ function drawInbox(view, guest = null) {
     section.appendChild(card);
   };
   // The reader's own cards are drawn first, then each kind again for the colleagues' (`toColleague`).
-  const ownFirst = (items) => items.filter((item) => !toColleague(item));
-  const lastly = (items) => items.filter(toColleague);
+  const ownFirst = (items) => seated(items.filter((item) => !toColleague(item)));
+  const lastly = (items) => seated(items.filter(toColleague));
   const seatKinds = (pick) => {
     for (const item of pick(stalls)) seat(item, stallCard(item));
     for (const item of pick(starts)) seat(item, failedStartCard(item));
@@ -6493,20 +6522,20 @@ function drawInbox(view, guest = null) {
     for (const item of pick(heldSprints)) seat(item, heldSprintCard(item));
   };
   seatKinds(ownFirst);
-  for (const item of signins) section.appendChild(signinCard(item));
+  for (const item of seated(signins)) section.appendChild(signinCard(item));
   for (const [id, state] of answers) {
-    if (present.has(id) || !keptWords(state)) continue;
+    if (only !== null || present.has(id) || !keptWords(state)) continue;
     const kept = keptWordsCard(id, state);
     if (guest !== null) kept.dataset.steer = "1";
     section.appendChild(kept);
   }
   const adoptions = open.filter(isAdoption);
-  for (const item of adoptions) seat(item, adoptionCard(item));
+  for (const item of seated(adoptions)) seat(item, adoptionCard(item));
   for (const [key, state] of adoptionMerges) {
-    if (state.phase === "failed" && !adoptions.some((item) => item.key === state.plan && item.number === state.number && item.commit === state.commit)) section.appendChild(adoptionNotice(key, state));
+    if (only === null && state.phase === "failed" && !adoptions.some((item) => item.key === state.plan && item.number === state.number && item.commit === state.commit)) section.appendChild(adoptionNotice(key, state));
   }
   const releases = open.filter(isRelease);
-  for (const item of releases) seat(item, releaseCard(item));
+  for (const item of seated(releases)) seat(item, releaseCard(item));
   for (const key of [...releaseAnswers.keys()]) {
     if (!releases.some((item) => item.key === key)) releaseAnswers.delete(key);
   }
@@ -6517,7 +6546,8 @@ function drawInbox(view, guest = null) {
   }
   for (const item of ownFirst(looks)) seat(item, lookCard(item));
   const trackedOwn = ownFirst(tracked);
-  if (briefs.length === 0 && trackedOwn.length > 0) {
+  const seatedBriefs = seated(briefs);
+  if (seatedBriefs.length === 0 && trackedOwn.length > 0) {
     const lead = leadItem(trackedOwn[0]);
     cardOf.set(stateId(trackedOwn[0]), lead);
     section.appendChild(lead);
@@ -6530,7 +6560,7 @@ function drawInbox(view, guest = null) {
     }
     section.appendChild(rest);
   };
-  seatRows(briefs.length === 0 ? trackedOwn.slice(1) : trackedOwn);
+  seatRows(seatedBriefs.length === 0 ? trackedOwn.slice(1) : trackedOwn);
   seatKinds(lastly);
   for (const item of lastly(permissions)) seat(item, permissionCard(item));
   for (const item of lastly(looks)) seat(item, lookCard(item));
@@ -6538,7 +6568,7 @@ function drawInbox(view, guest = null) {
   // A colleague's brief goes after every card of the reader's own; a row already last is not moved, and a field the move blurred is focused again.
   for (const node of after) if (section.lastChild !== node) section.appendChild(node);
   refocusBrief(typing, typedFrom, typedTo);
-  inboxCards = cardOf; comingLines(section, coming, false);
+  inboxCards = cardOf; comingLines(section, only === null ? coming : [], false);
   // Only a steerable item's card is stamped: a brief card outlives a render, so a stamp an earlier frame left is taken off.
   if (guest !== null) {
     for (const item of open) {
@@ -6551,7 +6581,7 @@ function drawInbox(view, guest = null) {
   }
   // A colleague sees the answered cards of their own sprints, each naming who answered it.
   const answered = guest === null ? view.inbox.answered : view.inbox.answered.filter((item) => item.steer === true);
-  if (answered.length > 0) {
+  if (answered.length > 0 && only === null) {
     const done = el("ul", "done");
     for (const item of answered) done.appendChild(answeredLine(item));
     section.appendChild(done);
@@ -6563,7 +6593,7 @@ function drawInbox(view, guest = null) {
   if (keyHint !== null) keyHint.remove();
   keyHint = null;
   hintHost = null;
-  const strip = guest === null ? keyStrip(current, open) : null;
+  const strip = guest === null && only === null ? keyStrip(current, open) : null;
   if (strip !== null) {
     const owner = current !== null ? current.item : withMembers(open).find((item) => { const s = answers.get(stateId(item)); return s !== undefined && s.phase === "waiting"; });
     const host = owner === undefined ? undefined : cardOf.get(stateId(owner));
@@ -7959,14 +7989,13 @@ function render(view) {
       if (fold.dataset.key !== draftMoreKey) wasOpen.add(fold.dataset.key);
     }
     // Home draws none of the desk's sections; the panels, the chat box, the goal box and the register stay, each opened on demand.
-    if (homeLayout) lastView = view;
-    else renderStatement(view);
+    if (!homeLayout) renderStatement(view);
     recentProjects = view.recent_projects || [];
     renderGoal();
     renderCapacity(view);
     if (!homeLayout) renderPromoted(view);
     renderAccountAdd(view);
-    if (!homeLayout) renderInbox(view);
+    drawDecisions(view);
     renderAccounts(view);
     renderSharing(view);
     renderHostAlerts(view);
@@ -7977,7 +8006,6 @@ function render(view) {
     renderChat(view);
     if (!homeLayout) renderUnmanaged(view);
     renderRegister(view);
-    if (homeLayout) renderHome(view);
     for (const fold of document.querySelectorAll("details")) {
       if (wasOpen.has(fold.dataset.key)) fold.open = true;
     }
@@ -8054,6 +8082,14 @@ function showHomeRegister() {
 if (homeLayout) {
   document.body.classList.add("layout-home");
   const home = document.getElementById("home");
+  const inbox = document.getElementById("inbox");
+  inbox.hidden = true;
+  const lines = el("div");
+  lines.id = "home-lines";
+  const next = el("div", "home-next");
+  next.id = "home-next";
+  next.hidden = true;
+  document.getElementById("home-left").append(lines, inbox, next);
   const place = el("div", "home-register");
   place.id = "home-register";
   place.hidden = true;
@@ -8093,25 +8129,97 @@ if (homeLayout) {
     else openGoal();
   });
 }
-// Home's two lines and its project rows, from the view's `home` member. Without it nothing is drawn: health is never drawn from missing data.
+// Home's decisions (issue 2801): the published order plus the sign-ins the page makes, the featured one drawn whole by the desk's own card constructors, and the others as titles.
+let homeSelected = null; // the key the owner chose from Up next
+let homeViewAll = false;
+const homeWords = new Set(); // the questions whose writing space the owner opened with Something else
+const homeDetailsOpen = new Set();
+const HOME_KEPT = ".head, .q, .pics, .abox, .act, .keys, .guest-wait, .held-members";
+function homeDecisions(view, order) {
+  const byKey = new Map(view.inbox.open.map((item) => [item.key, item]));
+  const items = order.map((key) => byKey.get(key)).filter((item) => item !== undefined);
+  // A sign-in the page makes has no age: it goes in after every item that has one.
+  return [...items, ...pageSignins(view, view.inbox.open.filter(isSignin))];
+}
+// Everything of the card but its question, its pictures, its answer and its action sits behind one Details; the writing space opens from Something else or from a choice that needs words.
+function dressHomeCard(card, item) {
+  card.classList.add("home-focal");
+  card.dataset.key = item.key;
+  const id = itemId(item);
+  const rest = Array.from(card.children).filter((node) => !node.matches(HOME_KEPT) && node.querySelector("button, input, textarea, a, summary") === null);
+  if (rest.length > 0) {
+    const fold = el("details", "home-details");
+    fold.dataset.key = "home-details:" + id;
+    fold.open = homeDetailsOpen.has(id);
+    fold.addEventListener("toggle", () => { if (fold.open) homeDetailsOpen.add(id); else homeDetailsOpen.delete(id); });
+    fold.appendChild(el("summary", "btn-quiet", "Details"));
+    fold.append(...rest);
+    const first = Array.from(card.children).find((node) => node.matches(".abox, .act, .held-members"));
+    card.insertBefore(fold, first === undefined ? null : first);
+  }
+  const state = answers.get(id);
+  for (const area of card.querySelectorAll("textarea.words-text")) {
+    const wanted = homeWords.has(id) || area.value !== ""
+      || (state !== undefined && item.questions.some((q, qi) => needsWords(q, state.picks[qi])));
+    if (wanted) continue;
+    area.hidden = true;
+    const more = actionButton("home-else btn-quiet", "Something else", () => {
+      homeWords.add(id);
+      area.hidden = false;
+      more.remove();
+      area.focus();
+    });
+    area.parentNode.insertBefore(more, area);
+  }
+}
 function renderHome(view) {
-  const left = document.getElementById("home-left");
+  lastView = view;
+  const lines = document.getElementById("home-lines");
+  const inbox = document.getElementById("inbox");
+  const next = document.getElementById("home-next");
   const rows = document.getElementById("home-rows");
   const home = view.home;
   if (home === undefined || home === null) {
-    left.replaceChildren();
+    lines.replaceChildren();
     rows.replaceChildren();
+    next.hidden = true;
     return;
+  }
+  const items = homeDecisions(view, home.decisions.order);
+  const featured = items.find((item) => item.key === homeSelected) || items[0];
+  // Every item keeps its state; the card of the featured one alone is seated.
+  holdPictures(() => drawInbox(view, null, featured === undefined ? {} : featured));
+  inbox.hidden = featured === undefined;
+  if (featured !== undefined && inbox.firstElementChild !== null) dressHomeCard(inbox.firstElementChild, featured);
+  const queue = items.filter((item) => item !== featured);
+  next.replaceChildren();
+  next.hidden = queue.length === 0;
+  if (queue.length > 0) {
+    next.appendChild(el("h2", "home-next-head", "Up next"));
+    const list = el("ul", "home-next-list");
+    for (const item of homeViewAll ? queue : queue.slice(0, 3)) {
+      const row = el("li");
+      row.appendChild(actionButton("home-next-title", item.headline || item.title, () => {
+        homeSelected = item.key;
+        renderHome(lastView);
+      }));
+      list.appendChild(row);
+    }
+    next.appendChild(list);
+    next.appendChild(actionButton("home-view-all btn-quiet", homeViewAll ? "Show fewer" : "View all", () => {
+      homeViewAll = !homeViewAll;
+      renderHome(lastView);
+    }));
   }
   const active = home.projects.active;
   const total = active.length + home.projects.quiet;
-  const caughtUp = home.decisions.count === 0 && active.every((project) => project.state === "on_track");
-  const lines = [];
+  const caughtUp = items.length === 0 && active.every((project) => project.state === "on_track");
+  const sentences = [];
   if (caughtUp) {
-    lines.push(el("p", "home-line", "You're caught up."));
-    if (total > 0) lines.push(el("p", "home-line", total === 1 ? "The project is on track." : "All " + total + " projects are on track."));
+    sentences.push(el("p", "home-line", "You're caught up."));
+    if (total > 0) sentences.push(el("p", "home-line", total === 1 ? "The project is on track." : "All " + total + " projects are on track."));
   }
-  left.replaceChildren(...lines);
+  lines.replaceChildren(...sentences);
   const row = (name, state) => {
     const link = el("a", "home-row");
     link.href = "/work";
