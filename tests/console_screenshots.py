@@ -832,7 +832,8 @@ STYLE_LISTS = {
                  "rgba(8, 9, 16, 0.9)", _CLEAR, *(v for k, v in _GLASS_COLOURS.items() if not k.startswith("--field-"))],
         "spend": [*_SPEND_PALETTE.values(), _HOVER, _HAIR, _CLEAR],
         "notices": [PALETTE[k] for k in ("--text", "--sub1", "--sub0", "--ov2", "--s0", "--s1",
-                                         "--s2", "--base", "--mantle")] + [_HAIR, _HOVER, _CLEAR],
+                                         "--s2", "--base", "--mantle")] + [_HAIR, _HOVER, _CLEAR]
+                   + [_GLASS_COLOURS[k] for k in ("--glass-control", "--glass-edge", "--glass-edge-top")],  # the quiet buttons' glass (#2628)
     },
     "tokens": {
         "desk": {"names": list(_DESK_TOKENS),
@@ -1769,11 +1770,14 @@ def _glass_well_rows():
     for name, state, selector in (("goal-filter", "goal-open", ".goal-filter"),
                                   ("md-pre", "question-read", ".md-pre"),
                                   ("md-code", "question-read", "code.md-code")):
+        fixture = state == "question-read"  # a real answer need not hold a fenced block or inline code
         rows += [
-            _row(f"glass-{name}-fill", state, selector, "background-color", "equals", well, _RGB, every=True),
-            _row(f"glass-{name}-edge", state, selector, "border-color", "equals", edge, _RGB, every=True),
+            _row(f"glass-{name}-fill", state, selector, "background-color", "equals", well, _RGB, every=True,
+                 fixture=fixture),
+            _row(f"glass-{name}-edge", state, selector, "border-color", "equals", edge, _RGB, every=True,
+                 fixture=fixture),
             _row(f"glass-{name}-no-blur", state, selector, "backdrop-filter", "equals", "none", "blur(4px)",
-                 every=True)]
+                 every=True, fixture=fixture)]
     rows += [
         _row("glass-kbd-edge", _NOTHING, "kbd", "border-color", "equals", edge, _RGB,
              probe='<kbd data-style-probe>x</kbd>'),

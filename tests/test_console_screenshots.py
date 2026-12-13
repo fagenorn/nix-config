@@ -3821,6 +3821,19 @@ class ScreenshotStyleTableTest(unittest.TestCase):
         moved_names = {name for entry in MOVED for name in entry.rows}
         self.assertTrue({*fills, "glass-sprint-edge", "glass-lead-edge"} <= moved_names)
 
+    def test_the_code_block_glass_rows_read_only_the_fixture_answer_and_the_notices_palette_holds_the_button_glass(self) -> None:
+        # A real answer holds no fenced block or inline code: `question-read` rows for them are fixture rows (#2628); the Notices fold draws quiet buttons, so its palette names their glass fill, edge and top highlight.
+        rows = {row.name: row for row in shots.STYLE_CHECKS}
+        for name in ("md-pre", "md-code"):
+            for part in ("fill", "edge", "no-blur"):
+                with self.subTest(row=f"glass-{name}-{part}"):
+                    self.assertTrue(rows[f"glass-{name}-{part}"].fixture)
+        self.assertFalse(rows["glass-goal-filter-fill"].fixture)
+        notices = set(shots.STYLE_LISTS["palette"]["notices"])
+        for token in ("--glass-control", "--glass-edge", "--glass-edge-top"):
+            with self.subTest(token=token):
+                self.assertIn(shots._GLASS_COLOURS[token], notices)
+
     def test_the_coverage_check_names_a_property_or_width_no_row_reads(self) -> None:
         entry = Moved("t", ".held.blocks", "white-space", (1440, 480), ("h",))
         both = style_row("h", prop="text-overflow", widths=(1440, 480))
