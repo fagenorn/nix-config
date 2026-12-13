@@ -1569,6 +1569,38 @@ class PageAskTest(unittest.TestCase):
         (row,) = self.read(after_frame, "ask")
         self.assertEqual(full(self.read(after_frame, "ask-state")[0]), "Working on it")
 
+    def test_a_question_live_member_draws_the_doing_line_and_growing_answer_before_a_pass_draws_the_thread(self) -> None:
+        def live(*questions: dict) -> dict:
+            """A frame as the owner is served between passes: the project entry holds no thread, `question_live` does."""
+            return {**view([asking(project(0, []))]),
+                    "question_live": {"owner/p00": {
+                        "label": "Questions", "count": 1, "threads": [thread(*questions)]}}}
+
+        started = ask(doing_text="Getting ready to read")
+        reading = ask(doing_text="Writing the answer", shown_answer="First line")
+        growing = ask(doing_text="Writing the answer", shown_answer="First line\nSecond line")
+        accepted, a, b, c, drawn = render([
+            *self.sent({"click": "chat-send"}, {"snapshot": "page"},
+                       {"frame": live(started)}, {"snapshot": "page"},
+                       {"frame": live(reading)}, {"snapshot": "page"},
+                       {"frame": live(growing)}, {"snapshot": "page"},
+                       {"frame": view([asking(project(0, []), thread(growing))])}, {"snapshot": "page"})])
+        (pending,) = self.found(accepted, "ask")
+        self.assertEqual([role(n["cls"]) for n in pending["children"]][1:], ["ask-state"])
+        self.assertEqual(self.read(accepted, "ask-doing"), [])
+
+        def drawing(snap: dict) -> list:
+            self.assertEqual(self.found(snap, "ask"), [])  # the pending row has been replaced by the thread's own
+            (row,) = self.read(snap, "ask")
+            return [(role(n["cls"]), full(n)) for n in row["children"] if not has_class(n, "ask-question")]
+
+        self.assertEqual(drawing(a), [("ask-state", "Working on it"), ("ask-doing", "Getting ready to read")])
+        self.assertEqual(drawing(b), [("ask-state", "Working on it"), ("ask-doing", "Writing the answer"),
+                                      ("ask-answer", "First line")])
+        self.assertEqual(drawing(c), [("ask-state", "Working on it"), ("ask-doing", "Writing the answer"),
+                                      ("ask-answer", "First line\nSecond line")])
+        self.assertEqual(drawing(drawn), drawing(c))  # a pass-drawn frame without the member draws the same
+
     def test_a_credential_refusal_reads_plainly_and_clears_the_paste(self) -> None:
         # A synthetic Hugging Face token, split so no scanner reads it as one.
         secret = "h" + "f_" + "abcd12" * 5

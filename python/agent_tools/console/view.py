@@ -1059,7 +1059,10 @@ open (not finished) sprints `takes_notices`, so the page offers the owner's post
 quiet project, one whose only sprints are finished or stopping, and every entry in a quiet group.
 The view's top level carries `console_questions` (#2626, ADR-console-138): the threads of the questions asked under
 `project_question.ALL_PROJECTS` ("*"), shaped like a project entry's `questions` below (null when none), with no goal,
-sprint message or delivery beside it.
+sprint message or delivery beside it. `derive_view` never writes the top-level `question_live` member (#2818, ADR-console-143): the console's service
+splices it into the owner's served bytes between passes, a map from a project id (or `ALL_PROJECTS`) to that project's `questions` member as
+`question_member` draws it from the progress held at that moment, and drops a project's entry when a pass has drawn the write that made it.
+A guest's view never carries it.
 Every project entry, quiet ones and those inside a quiet group too, carries `questions`
 (`project_questions`, a map from project id to its folded `AskedQuestion`s, default none): null
 when the project has no question, else `{"label": QUESTIONS_LABEL, "count", "threads"}` with one
@@ -3196,10 +3199,13 @@ class QuestionProgress(NamedTuple):
     stopped: bool = False
 
 
-def _question_threads(questions: Sequence[project_question.AskedQuestion],
-                      spend: Mapping | None = None, owner_view: bool = True,
-                      question_progress: Mapping[str, QuestionProgress] | None = None) -> dict | None:
-    """The project's question threads; on the owner's view only a thread the owner asked can be continued.
+def question_member(questions: Sequence[project_question.AskedQuestion],
+                    spend: Mapping | None = None, owner_view: bool = True,
+                    question_progress: Mapping[str, QuestionProgress] | None = None) -> dict | None:
+    """The project's `questions` member: its question threads; on the owner's view only a thread the owner asked can be continued.
+
+    Public because the service draws it again between passes, for the owner's `question_live` member (#2818, ADR-console-143): the one
+    place `project_questions` and `question_progress` are read, so an overlay member and the pass's are the same drawing of the same inputs.
 
     A follow-up and Dig deeper are refused on a thread another person started (`project_question.THREAD_NOT_YOURS`),
     so a colleague's thread on the owner's page has `follow_up` and its `deep_offer` false. A colleague's view holds
@@ -3780,9 +3786,9 @@ def derive_view(
     overlaps = {pid: card_entries.overlap_entries(drafted.get(pid, []) + finished.get(pid, []), titles, pid)
                 for pid in registered}
     notice_post = {pid: any(takes_notices(s) for s in drafted.get(pid, ())) for pid in registered}
-    asks = {pid: _question_threads(
+    asks = {pid: question_member(
         (project_questions or {}).get(pid, ()), spend, owner_view, question_progress) for pid in registered}
-    console_asks = _question_threads(
+    console_asks = question_member(
         (project_questions or {}).get(project_question.ALL_PROJECTS, ()), spend, owner_view, question_progress)
 
     sprint_waits: dict[str, list[dict]] = {}

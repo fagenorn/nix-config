@@ -1169,6 +1169,8 @@ function scopeLabel(projectId) {
 // The thread open in the chat box, {project, thread}, per tab and in memory: dropped when the view no longer carries it.
 let chatOpen = null;
 const askLatest = new Map();
+// The latest frame's `question_live` (a map from a project id to its questions member), replaced on every frame: a frame without it clears it (ADR-console-143).
+let questionLive = null;
 const followOpen = new Set();
 const followDrafts = new Map();
 const followPosts = new Map();
@@ -3078,8 +3080,14 @@ function noticeFold(entry, afterLine) {
   item.appendChild(fold);
   return item;
 }
+// A project's questions member: the owner's `question_live` member of the latest frame when it holds one for the project (a question running between passes, #2818, ADR-console-143), else the entry's own `questions`; null when none.
+function askFold(entry) {
+  if (entry === undefined) return null;
+  const source = questionLive !== null && Object.hasOwn(questionLive, entry.project_id) ? questionLive[entry.project_id] : entry.questions;
+  return source !== null && typeof source === "object" ? source : null;
+}
 function askThreads(entry) {
-  const folded = entry !== undefined && entry.questions !== null && typeof entry.questions === "object" ? entry.questions : null;
+  const folded = askFold(entry);
   return folded !== null && Array.isArray(folded.threads) ? folded.threads.filter((thread) => Array.isArray(thread.questions) && thread.questions.length > 0) : [];
 }
 function askRows(entry) {
@@ -3988,7 +3996,7 @@ function questionsFold(entry, afterLine) {
   fold.dataset.key = "questions:" + entry.project_id;
   if (revealed(fold.dataset.key) || followHolds(entry.project_id)) fold.open = true;
   const summary = el("summary");
-  summary.appendChild(el("b", "", entry.questions.label + " (" + threads.length + ")"));
+  summary.appendChild(el("b", "", askFold(entry).label + " (" + threads.length + ")"));
   if (!afterLine) summary.appendChild(el("span", "questions-project", entry.project_id));
   fold.appendChild(summary);
   const list = el("ul", "thread-list");
@@ -8026,6 +8034,7 @@ const draftMoreKey = "draft-more";
 const SPEND_NOTES = { reading: "Spend is being read", unreadable: "Spend cannot be read" };
 function render(view) {
   if (guestDoor) return renderGuest(view);
+  questionLive = view.question_live !== null && typeof view.question_live === "object" ? view.question_live : null;
   const who = document.getElementById("top-who");
   who.textContent = view.host || "";
   who.hidden = !view.host;
