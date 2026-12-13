@@ -241,6 +241,33 @@ class QuestionCheckTest(unittest.TestCase):
         code, line = h.run()
         self.assertEqual((code, line["status"], len(h.posts)), (0, "met", 6))
 
+    def test_a_kept_key_accepted_and_served_only_in_question_live_is_not_taken_for_an_expired_receipt(self):
+        # #2818: between passes the owner's state holds an accepted question only in its top-level `question_live` member.
+        h = Harness(self)
+        h.state_file.parent.mkdir(parents=True)
+        h.state_file.write_text(json.dumps({"projects": {PROJECT: {
+            "revision": REV, "keys": dict(zip(TEXTS, KEYS))}}}), encoding="utf-8")
+
+        def live_only(url):
+            shown = h.state(url)
+            for entry in shown["entries"]:
+                if entry.get("project_id") == PROJECT:
+                    live = entry["questions"]
+                    entry["questions"] = None
+                    return {**shown, "question_live": {PROJECT: live}}
+            return shown
+
+        def post(document):
+            number = len(h.posts)
+            h.add(h.asked(f"q{number}", document["question"], document["request_key"]))
+            return 204, ""
+
+        h.after_post = post
+        code, line = h.run("--wait", "1", state=live_only)
+        self.assertEqual(h.new_keys, 0)
+        self.assertEqual([d["request_key"] for d in h.documents()], list(KEYS))
+        self.assertEqual(h.saved()["projects"][PROJECT]["keys"], dict(zip(TEXTS, KEYS)))
+
     def test_an_older_revisions_answered_questions_are_never_judged(self):
         h = Harness(self)
         old = ("d" * 32, "e" * 32, "f" * 32)

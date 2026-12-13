@@ -3933,6 +3933,16 @@ class QuestionReplayServiceTest(QuestionCase):
         for before, after in growths:
             self.assertTrue(after.startswith(before), (before, after))
         expected = project_question.answer_parts(project_question.shown_text(outcome.answer)).answer
+        # The recording's own Answer section, read off the fixture's result line by hand: a truncation that withholding and
+        # parsing applied alike to the shown and the expected answer would still differ from it.
+        self.assertEqual(expected, (
+            "Widget is a tiny library with one function, `add(a, b)`, which adds two numbers. The project folder holds only a README, "
+            "so I found no code, releases or live deployment.\n"
+            "- **Project:** Widget, a small library.\n"
+            "- **Function:** `add(a, b)` returns the sum of two numbers.\n"
+            "- **Live:** I can't tell. No production read is declared, and the records file only has a three-line description.\n"
+            "- **Spend and history:** The records file has no spend, sprints or delivery runs. There is no git history.\n"
+            "- **Code:** The README describes the function, but no source file for it exists in the folder."))
         self.assertEqual(reads[-1]["shown_answer"], expected)
         self.assertEqual(reads[-1]["state"], "working")
         done = self.question(question_id)

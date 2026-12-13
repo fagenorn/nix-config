@@ -101,6 +101,14 @@ class ShownLinesTest(unittest.TestCase):
         # An address cut over two lines is still withheld, whatever the second half starts with.
         self.assertEqual(project_question.shown_text("write to someone@\nexample.org\nafter"), f"after\n{NOTE}")
 
+    def test_a_line_that_ends_in_an_address_leaves_the_next_line_whole_when_it_starts_with_a_mixed_case_word(self):
+        # The joined domain reads on into 'GitHub' or 'iPhone', letters only, which is the next sentence and not an address's rest.
+        for first, second in (("x@example.org", "GitHub checks passed"), ("write to x@example.org", "iPhone ok")):
+            with self.subTest(second=second):
+                self.assertEqual(project_question.shown_text(f"{first}\n{second}"), f"{second}\n{NOTE}")
+        # The rest of an address with a digit or a dot in it is still the address's.
+        self.assertEqual(project_question.shown_text("x@example.org\nGitHub2.com ok"), NOTE)
+
     def test_the_first_word_after_a_line_that_ends_in_a_credential_is_withheld_and_the_rest_of_that_line_shown(self):
         token = FAKE_CREDENTIALS["github"]
         slack = "xo" + "xb-1234567890-abcdefghij"
@@ -182,6 +190,19 @@ class ShownLinesTest(unittest.TestCase):
         text = "before\r\nsomeone@\r\nexample.org\r\nafter"
         self.assertEqual(project_question.shown_text(text), f"before\nafter\n{NOTE}")
         self.assertEqual(project_question.shown_text("a\rsomeone@\rexample.org\rz"), f"a\nz\n{NOTE}")
+
+    def test_a_split_secret_whose_first_half_ends_a_line_with_a_carriage_return_is_not_released_before_its_other_half(self):
+        # A delta that ends in CRLF leaves the line with its '\r'; it must not read as a blank line after the half.
+        token = FAKE_CREDENTIALS["github"]
+        for first in ("someone@", token[:20]):
+            with self.subTest(first=first):
+                crlf, plain = ["before\r", f"{first}\r"], ["before", first]
+                self.assertEqual(project_question.released_text(plain), "before")
+                self.assertEqual(project_question.released_text(crlf), "before")
+                progress = project_question.Progress()
+                for piece in (f"before\r\n{first}\r", "\n"):
+                    progress = project_question.progress_after(progress, _text(piece), (), Path("/var/q.records.json"))
+                self.assertEqual(project_question.progress_text(progress), "before")
 
     def test_a_finished_answer_releases_its_last_line(self):
         lines = ["First line", "Last line"]

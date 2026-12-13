@@ -603,6 +603,7 @@ def _shape_spans(text: str) -> Iterator[tuple[str, int, int]]:
 
 
 _PLAIN_WORD = re.compile(r"[A-Za-z][a-z]*|[A-Z]{2,}", re.ASCII)
+_LETTERS = re.compile(r"[A-Za-z]+", re.ASCII)
 _FIRST_WORD = re.compile(r"\s*\S+", re.ASCII)
 
 
@@ -626,7 +627,7 @@ def _split_pair(first: str, second: str) -> bool:
     when `second` holds a shape of the same kind beside it. Two exceptions. A credential that runs to the end of `first` is never
     a pair: `_shown_lines` withholds the first word of `second` instead (ADR-console-142). Any other shape read on into `second`
     by more than a plain word (a word, a capitalised word or an acronym: the next sentence) counts: its extra digits, capitals or separators
-    are the rest of the secret.
+    are the rest of the secret. An address read on by letters alone (`GitHub`, `iPhone`) is still the next sentence.
     """
     if not first.strip() or not second.strip():
         return False
@@ -642,7 +643,7 @@ def _split_pair(first: str, second: str) -> bool:
                     return True
                 if name != "email" and own[(name, start)] >= len(first.rstrip()):
                     continue
-                if _PLAIN_WORD.fullmatch(joined[seam:end]) is None:
+                if (_LETTERS if name == "email" else _PLAIN_WORD).fullmatch(joined[seam:end]) is None:
                     return True
     return False
 
@@ -729,7 +730,8 @@ def released_text(lines: Sequence[str], final: bool = False) -> str:
     """
     if not lines:
         return ""
-    shown, waiting, noted = _shown_lines("\n".join(lines))
+    # A line the stream cut at `\n` that ends `\r` was ended by CRLF: the `\r` is no line of its own, or a blank one would wait in its place.
+    shown, waiting, noted = _shown_lines("\n".join(line.removesuffix("\r") for line in lines))
     return _with_note(shown[:-1] if waiting and not final else shown, noted)
 
 
