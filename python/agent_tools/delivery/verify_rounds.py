@@ -80,6 +80,13 @@ session was cut by its wall bound after committing and `outside_diff` empty, so 
 goes on to the fix review and the checks; any other worktree with no reply answers `uncommitted`, which stops
 `verify-fix`. Nothing is stored: the reply, or its absence, is read from the ledger and the worktree each call.
 
+With the `mechanical-fix` trial switch on for the current verify run (`mechanical_fix.switched_on`) and no `id: review`
+problem in its latest `round` result (a fix of a failed check, not of a review finding), a `read` or `unread` answer is
+`mechanical` in its place, with the same members: the fix goes to the skipped-test lint (`mechanical-fix lint`) and the rerun, not
+to a fix review. `round-reviewed` then answers `passed` where it would answer `retest`, as the lint stands in for that
+retest's review of an untested fix. The switch is read from the run's `run_started` event on each call and with it off
+nothing here changes.
+
 `retested` (`deliver-standard.js:2942-2944`): `untested` unless the latest `retest` reply is `done`, names the
 latest `round` result's head as its start and commit, the worktree's HEAD is that head and its `tests` hold a
 non-blank string; then `dirty` unless the reply says `clean` and `git status --porcelain --untracked-files=all`
@@ -129,7 +136,7 @@ import sys
 from collections.abc import Mapping, Sequence
 from pathlib import Path
 
-from agent_tools.delivery import engine_ledger, land_tally
+from agent_tools.delivery import engine_ledger, land_tally, mechanical_fix
 from agent_tools.delivery.land_tally import TallyError
 from agent_tools.verification import verified_tree
 
@@ -394,7 +401,8 @@ def answer(holder: str, worktree: str, root: Path | None = None, reviewed: bool 
         verdict = "verify"
     elif verdict == "passed":
         found = untested_start(runs)
-        verdict, start = ("passed", "") if found is None or found == read.get("head") else ("retest", found)
+        trial = reviewed and mechanical_fix.switched_on(runs[-1])
+        verdict, start = ("passed", "") if found is None or found == read.get("head") or trial else ("retest", found)
     elif verdict not in ("failed", "dirty") or any(
             isinstance(r, dict) and r.get("status") == "fail" and r.get("no_slot") for r in results):
         verdict = "verify"
@@ -443,6 +451,13 @@ def _committed_since(root: Path, start_head: str) -> bool:
         return False
 
 
+def _mechanical(run: Path) -> bool:
+    """Whether the run recorded the `mechanical-fix` switch on and its latest round holds no review finding."""
+    problems = (land_tally.latest_result(run, (ROUND,)) or {}).get("problems")
+    return mechanical_fix.switched_on(run) and not (
+        isinstance(problems, list) and any(isinstance(p, dict) and p.get("id") == "review" for p in problems))
+
+
 def fix_range(worktree: str, start_head: str, holder: str | None = None, root: Path | None = None) -> dict:
     """The live head and the fix range `start_head`..HEAD; `unread` when git cannot read them.
 
@@ -450,8 +465,11 @@ def fix_range(worktree: str, start_head: str, holder: str | None = None, root: P
     cut after committing when its commit is in the worktree, else `uncommitted`."""
     tree = Path(worktree)
     members: dict = {}
+    mechanical = False
     if holder is not None:
-        reply = _fix_reply(verify_runs(holder, root)[-1])
+        current = verify_runs(holder, root)[-1]
+        mechanical = _mechanical(current)
+        reply = _fix_reply(current)
         if reply is not None:
             outside = reply.get("outside_diff")
             members = {"notes": reply.get("notes") if isinstance(reply.get("notes"), str) else "",
@@ -466,9 +484,9 @@ def fix_range(worktree: str, start_head: str, holder: str | None = None, root: P
         commit = verified_tree._git(["rev-parse", "HEAD"], tree)
         read = verified_tree.fix_range(tree, start_head, commit)
     except verified_tree.VerifiedTreeError as error:
-        return {"verdict": "unread", "start_head": start_head, "commit": commit, "whitespace_only": False,
-                "changed_paths": [], "detail": str(error), **members}
-    return {"verdict": "read", "start_head": start_head, "commit": commit,
+        return {"verdict": "mechanical" if mechanical else "unread", "start_head": start_head, "commit": commit,
+                "whitespace_only": False, "changed_paths": [], "detail": str(error), **members}
+    return {"verdict": "mechanical" if mechanical else "read", "start_head": start_head, "commit": commit,
             "whitespace_only": read["whitespace_only"], "changed_paths": read["changed_paths"], **members}
 
 

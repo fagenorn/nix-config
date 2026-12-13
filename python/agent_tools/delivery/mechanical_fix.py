@@ -8,7 +8,8 @@ every other review (of a review finding's fix, the independent review) is unchan
 branch against its merge base with the integration branch through `never_rise.judge`, with the skipped-test enforcer
 (`skipped_test_lint.ENFORCER`, B23) alone, so a fix that adds a skipped test is seen and one that adds none is not.
 
-Prints one compact JSON line with `verdict`: `held` (exit 0: the skipped-test count did not rise); `rose` (exit 1) with
+Prints one compact JSON line with `verdict`: `held` (exit 0: the skipped-test count did not rise) with `findings` empty, so a
+step reads the list on every answer; `rose` (exit 1) with
 `findings`, one `{severity: important, file, failing_input: B23, summary}` for each skip the branch added; `error`
 (exit 1) when the comparison gave no verdict (a failed git read, a missing `origin/<branch>`) or the enforcer could
 not judge, with `detail`. A usage error is `error` too. The lint judges the whole branch against the merge base, not
@@ -61,7 +62,7 @@ def lint(worktree_path: str, integration_branch: str) -> dict:
         return {"verdict": "error", "detail": "the branch could not be compared with its merge base"}
     new = [violation for rise in verdict.rises for violation in rise.new]
     if not new:
-        return {"verdict": "held"}
+        return {"verdict": "held", "findings": []}
     return {"verdict": "rose", "findings": [_finding(violation) for violation in new]}
 
 

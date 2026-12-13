@@ -35,6 +35,7 @@
       ],
       "members": [
         "tests/test_engine_verify_*.py",
+        "tests/test_engine_mechanical_fix.py",
         "tests/test_engine_step_problems.py"
       ]
     },
