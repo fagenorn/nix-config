@@ -100,7 +100,7 @@ TABLE = {
     "/api/withdraw-notice": "owner", "/api/live-fault": "owner", "/api/problem": "owner", "/api/problems": "owner",
     "/api/picture": "owner", "/api/permit": "owner",
     "/api/hooks": "owner", "/api/readings": "owner", "/api/release-card": "owner",
-    "/api/release-answer": "owner", "/spend": "owner", "/api/permission-prompt": "owner",
+    "/api/release-answer": "owner", "/spend": "owner", "/work": "owner", "/api/permission-prompt": "owner",
     "/api/permission-answer": "guest-write", "/api/sprint-status": "owner", "/api/profile": "owner",
     "/api/excluded": "owner", "/": "guest", "/api/state": "guest", "/api/stream": "guest",
     "/api/whoami": "guest", "/api/picture/": "guest", "/api/guest-account": "guest-account",
@@ -831,7 +831,7 @@ class OwnerPortTest(GuestCase):
                             svc, lambda: self.owner(svc, method, route, headers=headers))
                         self.assertEqual(
                             (status, body), (403, guest.OWNER_PORT_TEXT.encode() + b"\n"))
-        status, _, body = self.owner(svc, "GET", "/")
+        status, _, body = self.owner(svc, "GET", service.WORK_PAGE_PATH)
         self.assertEqual(status, 200)
         self.assertEqual(body, service.PAGE.replace(
             write_guard.TOKEN_SLOT, svc.page_token.encode()))

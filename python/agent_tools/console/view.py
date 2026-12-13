@@ -77,6 +77,9 @@ Wire format, one object:
      "profile_sessions": {"<profile>": <int>, ...},
      "unstopped": [{"project_id", "sprint_id", "title", "text", "failed_at"}, ...],
      "console_faults": [{"kind": "listing_unreadable" | "copy_standing", "text"}, ...],
+     "home": {"projects": {"active": [<project health>, ...], "quiet": <int>},
+              "decisions": {"order": [<key>, ...], "waiting": [{"project_id", "sprint_id"}, ...],
+                           "count": <int>, "projects": {"<project id>": <int>, ...}}},
      "activation": <activation line> | null,
      "spend": <spend view> | null,
      "spend_state": "reading" | "read" | "unreadable" | null,
@@ -87,6 +90,13 @@ Wire format, one object:
                  "state": "off" | "unreadable" | "unchecked" | "not_proxying" | "serving",
                  "last_request": <guest-door reading> | null, "socket": <guest socket path> | null,
                  "other_device_seen": <bool>}}
+
+`home` (issue 2801, ADR-console-144) is on the owner's view only (`owner_view`): `home.projects` is `home.projects` over the entries and
+`console_faults`, each active project's Home state (`home.project_health`, a regrouping of the turn readings, its table in `home.py`) and
+the number of quiet projects, which Home counts for All. `home.decisions` is `home.decision_order` over `inbox.open` and the entries, the one set of the owner's decisions: the keys (`order`) of the
+cards addressed to the owner (a colleague's are not counted, ADR-console-118), blocked work first, then a stated deadline, then age, and
+`waiting`, each running sprint that reads the owner's turn with no card (a wait with no question asked yet); `count` is both and `projects`
+each project's share of it. Each active project's `waiting_for_you` count in `home.projects` is that share, so the two cannot disagree.
 
 `host_alerts` is null without a panel, is never on a guest's view (`guest.scrub`) and never holds the bot token.
 `sharing` is the owner's access list for the guest door and its Serve state (#1237,
@@ -645,6 +655,7 @@ only. `unmanaged` is always present, possibly empty, sorted by `root`.
     `engine_runs` is the `engine_runs` argument's runs of this project as `engine_runs.project_lines` gives them (each with
     its `spend`), in issue order; it is empty without the argument, a run of an unregistered project shows nowhere, and a project with one is active.
     A run stopped with a `need` other than `nothing` shows on its project's run line only and counts nowhere in `inbox_items` or the headline (#2303).
+    A run whose stop is no stopped work (`engine_runs.lapsed`, issue 2770, P18: a merged change waiting for a reading, a claim lost while its engine lives or a newer run of its issue moves) shows on no run line and the page adds no line for it: its held checks already show.
     A stopped run whose issue the tracker reads closed (the `closed_issues` argument: a project id to the issue numbers read closed, None
     by default) shows nowhere: no run line, no active project, no count, and its time in the sprint lane and the host totals ends at its last event
     (`sprint_time.place_task(closed=...)`), keeping what was worked; an open or unknown one shows on its project's run line only (#2357).
@@ -1112,7 +1123,7 @@ from typing import NamedTuple
 
 from agent_tools.console import (
     card_entries, card_parts, clock_due, contract_draft, cpu_parts, engine_runs as engine_runs_module, held_checks,
-    helper_wait, inbox,
+    helper_wait, home, inbox,
     project_question, question_records, spend as spend_module)
 from agent_tools.console import deliveries as work_words
 from agent_tools.console.activation import Activation
@@ -3563,6 +3574,13 @@ def named_sentence(one: str, many: str, titles: Iterable[str]) -> str:
     return many.format(n=len(found))
 
 
+def _home(inbox_open: Iterable[Mapping], entries: list, console_faults: Iterable[Mapping], accounts: Mapping[str, str | None]) -> dict:
+    """The owner's `home`: the one set of decisions derived once (`home.decision_order`), and the projects' states counting their
+    "waiting for you" from it (issue 2801, ADR-console-144)."""
+    decisions = home.decision_order(inbox_open, entries)
+    return {"projects": home.projects(entries, console_faults, accounts, decisions["projects"]), "decisions": decisions}
+
+
 def _console_fault_entries(faults: Iterable[Mapping], sprints: Mapping[str, SprintState]) -> list[dict]:
     """The `console_faults` member: one `{"kind", "text"}` per fault, listing faults first (by account, root), then copy faults (by sprint id); a listing fault whose text is already shown is not shown again."""
     faults = list(faults)
@@ -4025,6 +4043,23 @@ def derive_view(
     # on them and is counted as waiting, not on you, never dropped (#2402). A colleague's view is counted by its page.
     counted = count_line(running, elsewhere=owner_view)
     lap("statement")
+    inbox_open = (brief_cards + stall_cards + start_cards + progress_cards + unwakeable_cards
+                  + account_outs
+                  + held
+                  + [_signin_entry(e, signin_runs) for e in signins]
+                  + adoptions
+                  + releases
+                  + prompt_cards
+                  + question_cards
+                  + retries
+                  + trusts
+                  + registering
+                  + applies
+                  + confirms
+                  + failures
+                  + card_entries_open
+                  + [_inbox_entry(r, health) for r in placed]
+                  + colleague_cards)
     return {
         "statement": {"inbox_items": open_count, "headline": headline,
                       "sentence": sentence, "stale": bool(stale_projects)},
@@ -4037,23 +4072,7 @@ def derive_view(
                              else NEW_REPLIES_TEXT.format(n=len(new_replies))),
         "capacity": capacity,
         "time": time_entry, "host_time": host_spans,
-        "inbox": {"open": brief_cards + stall_cards + start_cards + progress_cards + unwakeable_cards
-                          + account_outs
-                          + held
-                          + [_signin_entry(e, signin_runs) for e in signins]
-                          + adoptions
-                          + releases
-                          + prompt_cards
-                          + question_cards
-                          + retries
-                          + trusts
-                          + registering
-                          + applies
-                          + confirms
-                          + failures
-                          + card_entries_open
-                          + [_inbox_entry(r, health) for r in placed]
-                          + colleague_cards,
+        "inbox": {"open": inbox_open,
                   "answered": [_inbox_entry(r, health) for r in answered] + answered_prompts,
                   "coming_up": [{**_inbox_entry(r, health), "not_ready": {
                       **inbox.not_ready_reason(r.item, drafted.get(r.item["project_id"], ()), sprint_issue_numbers),
@@ -4085,6 +4104,9 @@ def derive_view(
                  if p.reason is not None and p.project_id in registered),
                 key=lambda p: (p.failed_at, p.sprint_id))],
         "console_faults": _console_fault_entries(console_faults, sprints or {}),
+        **({"home": _home(inbox_open, entries, console_faults, {
+            sprint.sprint_id: live_profile(sprint, in_sprint.get(sprint.sprint_id, ())) for group in drafted.values() for sprint in group})}
+           if owner_view else {}),
         "activation": _activation_line(activation, activation_run, now_ms),
         "spend": dict(spend) if spend is not None else None, "spend_state": spend_state,
         "host_alerts": dict(host_alerts) if host_alerts is not None else None,
