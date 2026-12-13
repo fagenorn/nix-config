@@ -220,13 +220,17 @@ class ReproveRouteTests(DirectWalk):
     ERRORED = {"verdict": "error", "measured": False, "reason": "no results", "tests": [], "passing": []}
 
     def after_fix(self, route: str, outcome: str, result: dict, briefed: bool = False):
+        # the build proof carries `named` (empty), as the command's every result does: the gate of a re-prove reads it
         if route == "lite":
-            before = self.built() + self.lite_group({**LITE_CLEAN, "verdict": "findings", "findings": [FINDING]})
+            before = self.built_named() + self.lite_group({**LITE_CLEAN, "verdict": "findings", "findings": [FINDING]})
         else:
-            before = self.built(sensitive=True) + self.full_group({**FULL_CLEAN, "verdict": "findings", "findings": [FINDING]})
+            before = self.built_named(sensitive=True) + self.full_group({**FULL_CLEAN, "verdict": "findings", "findings": [FINDING]})
         return self.direct(before, self.marked(route), reported(f"{route}-fix", "done", fixed()),
                            self.published_again(route), reported(f"{route}-reprove", outcome, result),
                            reported(f"{route}-brief", "filled", BRIEF_FILLED) if briefed else [])
+
+    def built_named(self, **members) -> list[dict]:
+        return self.built(**members)[:-2] + reported("prove", "unmeasured", {**UNMEASURED, "named": []})
 
     @staticmethod
     def published_again(route: str) -> list[dict]:
@@ -247,13 +251,16 @@ class ReproveRouteTests(DirectWalk):
                                                              (f"{route}-reprove", outcome),
                                                              (f"{route}-brief", "filled")])
 
-    def test_a_proof_after_the_fix_that_still_passes_or_fails_ends_at_prove_unresolved(self):
+    def test_a_proof_after_the_fix_that_still_passes_goes_to_prove_gate_and_one_that_fails_ends_at_prove_unresolved(self):
         for route in ("lite", "full"):
-            for outcome, result in (("passing", PASSING), ("error", self.ERRORED)):
-                with self.subTest(route=route, outcome=outcome):
-                    replay = self.after_fix(route, outcome, result)
-                    self.assertEqual(replay.action, Stop("prove-unresolved", "owner-decision", "preflight"))
-                    self.assertEqual(edges_of(replay)[-1], (f"{route}-reprove", outcome))
+            with self.subTest(route=route, outcome="passing"):
+                replay = self.after_fix(route, "passing", PASSING)
+                self.assertEqual(replay.action, Stop("test-passes", "owner-decision", "prove-answer"))
+                self.assertEqual(edges_of(replay)[-2:], [(f"{route}-reprove", "passing"), ("prove-gate", "stop")])
+            with self.subTest(route=route, outcome="error"):
+                replay = self.after_fix(route, "error", self.ERRORED)
+                self.assertEqual(replay.action, Stop("prove-unresolved", "owner-decision", "preflight"))
+                self.assertEqual(edges_of(replay)[-1], (f"{route}-reprove", "error"))
 
     def test_every_route_of_both_procedures_proves_the_fixed_head_before_its_re_review(self):
         for name in ("direct", "outline-build"):
@@ -261,12 +268,13 @@ class ReproveRouteTests(DirectWalk):
             for route in ("lite", "escalated", "full"):
                 with self.subTest(procedure=name, route=route):
                     self.assertEqual(steps[f"{route}-repush"]["on"], {"done": f"{route}-reprove",
-                                                                      "exhausted": f"{route}-reprove"})
+                                                                      "exhausted": "prove-unresolved"})
                     self.assertEqual(steps[f"{route}-reprove"]["command"], "fail-proof")
                     self.assertEqual(steps[f"{route}-reprove"]["in"], steps["prove"]["in"])
                     self.assertEqual(steps[f"{route}-reprove"]["on"]["proved"], f"{route}-brief")
+                    self.assertEqual(steps[f"{route}-reprove"]["on"]["passing"], "prove-gate")
                     self.assertEqual({steps[f"{route}-reprove"]["on"][outcome]
-                                      for outcome in ("passing", "error", "refused", "exhausted")}, {"prove-unresolved"})
+                                      for outcome in ("error", "refused", "exhausted")}, {"prove-unresolved"})
                     self.assertTrue({f"{route}-reprove.tests", f"{route}-reprove.measured", f"{route}-reprove.reason"}
                                     <= set(steps[f"{route}-rereview"]["in"]))
                     self.assertFalse([path for path in steps[f"{route}-rereview"]["in"] if path.startswith("prove.")])
