@@ -143,7 +143,9 @@ class LandingWorld:
         gh_dir = gh_only(self.forge, tmp / "gh")
         # the copy of the fake gh on PATH is answered in this process too, as the one in `forge.bin` is
         self.forge.answer_in_process(forge_api, also=[gh_dir])
-        self.env = {**self.world.env, "FORGE_WORLD": str(self.forge.state),
+        # no host `agent-tools` build rides along: `call` lays this env over os.environ, where a test's scripted child names its own
+        self.env = {**{k: v for k, v in self.world.env.items() if k != "AGENT_TOOLS_DOTNET"},
+                    "FORGE_WORLD": str(self.forge.state),
                     "VERIFY_SLOT_DIR": str(tmp / "slots"),
                     "PATH": os.pathsep.join([str(gh_dir), self.world.env["PATH"]])}
 
@@ -337,6 +339,11 @@ class LandingWorldTest(unittest.TestCase):
         self.assertNotIn("side", git(land.fixture.root, "branch", "--list"))
         with self.assertRaises(subprocess.CalledProcessError):  # the issue branch tracks nothing, as in a new world
             git(worktree, "rev-parse", "--abbrev-ref", f"{land.issue_branch}@{{upstream}}")
+
+    def test_a_world_carries_no_host_dotnet_tool_over_the_one_a_test_scripts(self):
+        with mock.patch.dict(os.environ, {"AGENT_TOOLS_DOTNET": "/host/saved-build/agent-tools"}):
+            land = LandingWorld(self, fixtures=FIXTURES)
+        self.assertNotIn("AGENT_TOOLS_DOTNET", land.env)  # `call` lays this env over os.environ and would undo the scripted tool
 
     def test_a_worlds_placement_is_what_the_placement_command_derives(self):
         land = LandingWorld(self, fixtures=FIXTURES)
