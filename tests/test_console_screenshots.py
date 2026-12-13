@@ -28,6 +28,7 @@ from agent_tools.console import account_add, answer, approve, event_log, picture
 from agent_tools.delivery import engine_ledger
 
 from . import accounts_sandbox
+from . import console_screenshot_clock as shot_clock
 from . import console_screenshots as shots
 from . import console_test_support as support
 from .console_screenshot_controls import END_FOLD, OPEN_SPRINT_FOLDS
@@ -3182,10 +3183,10 @@ class ScreenshotFixtureTest(unittest.TestCase):
                     self.assertTrue(path.resolve().is_relative_to(root), path)
                 self.assertFalse(accounts_sandbox.overlaps(paths, protected))
                 self.assertNotEqual(fixture.registry.resolve(), real_registry.resolve())
-                for value in shots.sandbox_environ(root).values():
+                for value in shot_clock.sandbox_environ(root).values():
                     self.assertTrue(Path(value).resolve().is_relative_to(root), value)
                 self.assertEqual(
-                    sorted(shots.sandbox_environ(root)),
+                    sorted(shot_clock.sandbox_environ(root)),
                     ["CLAUDE_ACCOUNTS_DIR", "CLAUDE_CONFIG_DIR", "HOME", "XDG_CONFIG_HOME",
                      "XDG_STATE_HOME"])
                 svc = shots.start_service(fixture, time.time())
