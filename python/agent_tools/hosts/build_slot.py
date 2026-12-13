@@ -263,11 +263,13 @@ def _read_claim(descriptor: int) -> Claim:
 def _walk(directory: Path, count: int) -> Iterator[tuple[int, bool, int | None]]:
     """`(index, held, descriptor)` of each of the first `count` slot files, in index order: a file that does not exist or that nobody
     locks is free (`held` False, no descriptor, whatever it says); one locked now is held, with its open descriptor; one that cannot be
-    opened is held with no descriptor (it counts as held). The descriptor is closed when the caller asks for the next."""
+    opened is held with no descriptor (it counts as held). Each file is opened read-only (a shared `flock` and a `pread` need no write
+    access), so a reader that may not write a slot file still tells it locked from free. The descriptor is closed when the caller asks
+    for the next."""
     for index in range(count):
         path = directory / slot_ancestry.SLOT_FILE.format(index=index)
         try:
-            descriptor = verify_history.regular_descriptor(os.open(path, os.O_RDWR | os.O_NOFOLLOW | os.O_NONBLOCK), path)
+            descriptor = verify_history.regular_descriptor(os.open(path, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK), path)
         except FileNotFoundError:
             yield index, False, None
             continue

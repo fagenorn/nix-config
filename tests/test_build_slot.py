@@ -366,6 +366,17 @@ class BuildSlotTest(unittest.TestCase):
                     self.assertEqual((state.held, state.key, state.kind), (True, expected, "build"))
                     self.assertTrue(before <= state.admitted_at <= time.time())
 
+    def test_the_slot_reader_reads_slot_files_it_may_only_read(self) -> None:
+        directory = build_slot.slot_dir()
+        held = build_slot._take(directory, 2, build_slot.Claim("build", 5.5, 1, "run-a/build"))
+        self.addCleanup(os.close, held[1])
+        free = directory / "slot-1.lock"
+        free.write_bytes(build_slot._claim_bytes(build_slot.Claim("stale", 6.5, 2, "gone")))
+        for path in (held[0], free):
+            path.chmod(0o444)  # a reader with no write access to a regular slot file
+        self.assertEqual(build_slot.slots(2), [build_slot.SlotState(0, True, "run-a/build", "build", 5.5), build_slot.SlotState(1, False)])
+        self.assertEqual(build_slot.held_count(directory, 2), 1)
+
     def test_an_activation_waiting_in_line_takes_the_first_freed_slot_ahead_of_two_waiting_deliveries_which_keep_their_order(self) -> None:
         directory = build_slot.slot_dir()
         occupants = [build_slot._take(directory, 2) for _ in range(2)]
