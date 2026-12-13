@@ -1326,8 +1326,7 @@ class OutlineCommandsTest(unittest.TestCase):
         self.assertEqual((code, report["verdict"], [s["n"] for s in report["slices"]]), (0, "read", [2]), report)
 
     def test_outline_together_does_not_count_an_earlier_stopped_session_s_short_entry_for_the_session_that_took_over(self):
-        # A guard, not a regression test: it passes on main, which never counted a short entry. It stays to hold that
-        # only the latest live session's entries are exempt from the acceptance check, not an earlier session's.
+        # A guard, it passes on main: only the session now walking is exempt from the acceptance check, not an earlier one.
         head = self.world.git(self.worktree, "rev-parse", "HEAD").strip()
         short = [{**self.together_entry(1, head), "acceptance": []}, self.together_entry(2, head)]
         holder = self.together_build([], live=True, stopped=[short])
@@ -1351,8 +1350,7 @@ class OutlineCommandsTest(unittest.TestCase):
                 self.assertEqual((code, report), (0, {"verdict": "built"}))
 
     def test_outline_together_counts_a_short_entry_stored_after_an_engine_update_or_fault_walked_the_session_on(self):
-        # A guard, not a regression test: it passes without the fix to the stop, which never rejected an entry stored
-        # after one. It stays to hold that a short entry recorded once the session is walked on counts.
+        # The pair of the test above: a short entry stored once the session is walked on counts too (fails on main).
         head = self.world.git(self.worktree, "rev-parse", "HEAD").strip()
         short = {**self.together_entry(1, head), "acceptance": []}
         for stop in ("engine-updated", "engine-fault"):
