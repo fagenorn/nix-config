@@ -117,11 +117,16 @@ continue already left, a run at a `retry` or `nothing` stop and a stop recorded 
 are exit 2 with nothing written (`engine_shell` is the contract).
 
 `--grant lead|owner` (issue 2573, ADR-delivery-046; it needs `--answer`, else a usage error) is a self-asserted grant of one fix round at a landing stop: the run
-copy's `grant` member (`procedure_check`; `default`, `outline` and `deliver` each declare it) lists the stops that take it and the stage whose `stopped-by-request` stop does, and `engine_rounds.refuse_grant` refuses it elsewhere, with nothing
+copy's `grant` member (`procedure_check`; `default`, `outline` and `deliver` each declare it) lists the stops that take it, and `engine_rounds.refuse_grant` refuses it elsewhere (a `stopped-by-request` stop included), with nothing
 written. The continue appends one `run_continued {step: <grant.step>, answer, grant: {by}}` with no visit, after ending the leftover process group and resuming nothing, so the answer and the grant are recorded
 together or the call is a `Fault`; the core takes it as `granted` (`engine_core`). The walk then runs the `land-answer` round (an implementer session whose brief is the answer, a review of its commit), the
 verification, the look gate and the land gate, and a new land attempt takes the land lock and lands. A kill during the round resumes the same child in place with no new continue; a plain continue, or an answer
 without a grant, never reuses a spent grant, so a failed round (its stop `land-answer`) needs a new grant. `engine status` prints each grant (`grants`: `by`, the stop it answered, `at`).
+
+A stop by request takes an answer and never a grant (issue 2785). An `--answer` at one whose step is of the copy's `grant.stage` (the landing) appends one `run_continued {step: <grant.step>, answer}` with no visit and no
+grant, after ending the leftover process group and resuming nothing; `engine_shell.core_events` gives the core `granted` for it, so the pending landing call is discarded and the round's visit bounds count again, and the walk
+runs the `land-answer` round, so the cut is fixed, reviewed and pushed before any merge. No grant is recorded, so `engine status` shows none. An `--answer` at any other stop by request re-enters the step it stopped at, the
+`run_continued` carrying the answer and a visit, and no resume in place skips that record.
 
 `engine stop <issue> [--project <slug>]` asks the run of the issue that is running on this host to stop: it writes the
 run's `stop-request` file naming the lock holder, signals no process, appends no event, waits for nothing, and prints

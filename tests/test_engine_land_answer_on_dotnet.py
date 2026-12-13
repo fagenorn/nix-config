@@ -135,7 +135,7 @@ class LandAnswerTest(Landing):
         with mock.patch.dict(os.environ, run.env):
             return lock_child.ask(action, run.fixture.slug, "main", OTHER_SHA, tries=1)["verdict"]
 
-    def test_a_granted_answer_at_a_request_stop_holding_the_land_lock_frees_it_for_another_run_during_the_round(self):
+    def test_an_answer_at_a_request_stop_holding_the_land_lock_runs_one_round_with_no_grant(self):
         run = self.stubbed(rollups=[GREEN], replies={
             "answer-fix": {**FIXED, "sleep": 25}, "answer-review": PASSING})
         self.request_after_the_lock(run)
@@ -145,7 +145,7 @@ class LandAnswerTest(Landing):
         answer = Path(run.tmp) / "answer.txt"
         answer.write_text(ANSWER, encoding="utf-8")
         ended: list = []
-        engine = threading.Thread(target=lambda: ended.append(run.deliver(answer=answer, grant="lead")), daemon=True)
+        engine = threading.Thread(target=lambda: ended.append(run.deliver(answer=answer)), daemon=True)
 
         engine.start()
         deadline = 240
@@ -165,9 +165,13 @@ class LandAnswerTest(Landing):
         self.assertEqual([p["state"] for p in run.pulls() if p["headRefName"] == run.branch], ["MERGED"])
         self.assertEqual(run.lock_refs(), {})
         root = run.runs()[0]
-        continued = [e for e in run.events(root) if e["event"] == "run_continued" and "grant" in e]
-        self.assertEqual([(e["step"], e["grant"]) for e in continued], [("answer-round", {"by": "lead"})])
+        continued = [e for e in run.events(root) if e["event"] == "run_continued"]
+        self.assertEqual([(e["step"], e.get("answer"), "grant" in e, "visit" in e) for e in continued],
+                         [("answer-round", ANSWER, False, False)])
+        self.assertEqual(json.loads(run.status().stdout)["grants"], [])
         self.assertEqual(self.keys(run).count("answer-fix"), 1)
+        round_run = self.child(run, "land-answer")
+        self.assertIn(ANSWER.strip(), (round_run / "sessions/answer-fix.1.prompt.md").read_text("utf-8"))
 
 
 if __name__ == "__main__":

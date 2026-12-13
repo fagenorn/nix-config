@@ -337,7 +337,8 @@ def unrecorded(answer: str | None) -> str:
 def refuse_answer(open_runs: Sequence[Path], replaced: Path | None) -> None:
     """Raise `Refused` unless `--answer` may continue the issue's open run: it exists, this call does not replace
     it, and its last decisive event (`engine_ledger.last_decisive`) is a `stop_reached` whose recorded
-    `need` is `owner-decision`. A stop recorded `answerable: false` is refused too (continue it without `--answer`);
+    `need` is `owner-decision`, or whose stop is `stopped-by-request` (recorded need `retry`, which takes an answer since
+    issue 2785). A stop recorded `answerable: false` is refused too (continue it without `--answer`);
     otherwise what the procedure declares does not matter: an answer no step reads is allowed."""
     if not open_runs:
         raise engine_runs.Refused("--answer has no open run of the issue to continue")
@@ -345,7 +346,8 @@ def refuse_answer(open_runs: Sequence[Path], replaced: Path | None) -> None:
     if replaced is not None:
         raise engine_runs.Refused(f"--answer cannot continue {run_dir.name}: this call replaces it")
     last = engine_ledger.last_decisive(engine_ledger.replay(run_dir / "events.jsonl"))
-    if last is None or last["event"] != "stop_reached" or last.get("need") != "owner-decision":
+    if last is None or last["event"] != "stop_reached" or (
+            last.get("need") != "owner-decision" and last["stop"] != engine_stop.STOPPED_BY_REQUEST):
         raise engine_runs.Refused(f"--answer needs a run stopped at a stop that needs your decision, and "
                                   f"{run_dir.name} is not")
     if last.get("answerable") is False:
@@ -368,12 +370,13 @@ def refuse_grant(open_runs: Sequence[Path], replaced: Path | None, answer: str |
     """Raise `Refused`, before anything is written, when the continue `answer` and `grant` (issue 2573) may not continue the open run.
 
     The run copy's `grant` member (`procedure_check`) decides, and a copy that declares none continues as today. A `grant`
-    (`lead` or `owner`, with an `answer`) is accepted when the open run, not replaced, last stopped at a stop in `grant.stops`
-    or at a `stopped-by-request` stop whose step is in `grant.stage`; any other stop is refused, naming it. Without a
-    `grant`, an `answer` is refused where no answer is taken today and a grant buys one (a stop in `grant.stops` recorded
-    `answerable: false`, a request stop of the stage), naming the grants already spent and `--grant lead|owner`; a continue
+    (`lead` or `owner`, with an `answer`) is accepted when the open run, not replaced, last stopped at a stop in `grant.stops`;
+    any other stop, a stop by request included (issue 2785: it takes an answer and never a grant), is refused, naming it.
+    Without a `grant`, an `answer` is refused where no answer is taken today and a grant buys one (a stop in `grant.stops`
+    recorded `answerable: false`), naming the grants already spent and `--grant lead|owner`; a continue
     of the stop that re-enters `grant.step` (a spent round's stop) is refused with or without an `answer`, since only a
-    new grant may follow a failed round. Every other continue is left to `refuse_answer`."""
+    new grant may follow a failed round. Every other continue, a plain `--answer` at a stop by request included, is left
+    to `refuse_answer`."""
     if not open_runs or replaced is not None:
         if grant is not None:
             raise engine_runs.Refused("--grant has no open run of the issue to continue, or this call replaces it")
@@ -394,9 +397,7 @@ def refuse_grant(open_runs: Sequence[Path], replaced: Path | None, answer: str |
     if not stopped:
         return
     name = last["stop"]
-    requested = name == engine_stop.STOPPED_BY_REQUEST and bool(declared) and any(
-        step["id"] == last["step"] and step["stage"] == declared["stage"] for step in copy["steps"])
-    covered = bool(declared) and (name in declared["stops"] or requested)
+    covered = bool(declared) and name in declared["stops"]
     if grant is not None:
         if not covered:
             raise engine_runs.Refused(
@@ -405,7 +406,7 @@ def refuse_grant(open_runs: Sequence[Path], replaced: Path | None, answer: str |
         return
     if not declared:
         return
-    if answer is not None and covered and (requested or last.get("answerable") is False):
+    if answer is not None and covered and last.get("answerable") is False:
         raise engine_runs.Refused(
             f"--answer cannot continue {run_dir.name}: its stop {name} takes no answer; the grants already spent are "
             f"{_spent(ledger)}, and --grant lead|owner buys one more round")

@@ -272,11 +272,17 @@ def core_events(run_dir: Path, ledger: list[dict], computed: frozenset[str] = fr
     """The core's events for a run's ledger events; every other ledger event is skipped.
     An `outcome_graded` of a step in `computed` (a group, graded by the core) is skipped. A `procedure_reentered` is a
     `reentered` carrying the highest visit each step has in the events before it. A `run_continued` with a `grant` is a
-    `continued` with `granted`, the only way the core is given one (issue 2573); the grant is `{"by": "lead" | "owner"}`
-    and the event has no visit, or `CoreError` is raised, since the core reads `granted` as given and checks no shape."""
+    `continued` with `granted` (issue 2573); the grant is `{"by": "lead" | "owner"}` and the event has no visit, or
+    `CoreError` is raised, since the core reads `granted` as given and checks no shape. The one other `granted` (issue 2785)
+    is a `run_continued` with no visit, an answer and no grant, whose step is not the step of the last `stop_reached`
+    before it, when that stop is `stopped-by-request`: the answered continue of a landing request stop into the answer
+    round, which discards the pending landing call and clears the visit counts as a grant does, with no grant recorded."""
     stored = {(e["step"], e["visit"]): e["result"] for e in ledger if e["event"] == "result_stored"}
     events: list[dict] = []
+    stopped: dict = {}  # the last `stop_reached` seen
     for position, event in enumerate(ledger):
+        if event["event"] == "stop_reached":
+            stopped = event
         if event["event"] == "step_entered":
             events.append({"type": "entered", "step": event["step"]})
         elif event["event"] == "run_continued":
@@ -284,8 +290,10 @@ def core_events(run_dir: Path, ledger: list[dict], computed: frozenset[str] = fr
             if "grant" in event and (event.get("visit") is not None or not isinstance(grant, dict)
                                      or grant.get("by") not in engine_ledger.GRANTERS):
                 raise engine_core.CoreError(f"run_continued carries the grant {grant!r} with visit {event.get('visit')!r}")
+            answered = (event.get("visit") is None and event.get("answer") is not None and "grant" not in event
+                        and stopped.get("stop") == engine_stop.STOPPED_BY_REQUEST and stopped["step"] != event["step"])
             events.append({"type": "continued", "step": event["step"], "visit": event.get("visit"),
-                           **({"granted": True} if "grant" in event else {})})
+                           **({"granted": True} if "grant" in event or answered else {})})
         elif event["event"] == "procedure_reentered":
             visits: dict[str, int] = {}
             for earlier in ledger[:position]:  # the highest visit any event recorded for each step, decides included
@@ -638,7 +646,8 @@ def _continue(run_dir: Path, table: CommandTable, inputs: dict, answer: str | No
               grant: str | None = None) -> None:
     """Record where the run's next walk re-enters; a stored but ungraded visit is graded first.
     An `answer` rides on the `run_continued` appended, and so does a `grant` (issue 2573), so each is recorded with it or
-    not at all; no append is a `Fault`."""
+    not at all; no append is a `Fault`. A stop by request takes an answer and never a grant (issue 2785): `_continue_at`
+    records it at the landing's answer round or at the step it re-entered."""
     before = len(engine_ledger.replay(run_dir / "events.jsonl")) if answer is not None else 0
     _continue_at(run_dir, table, inputs, answer, grant)
     if answer is not None and not any(
@@ -651,8 +660,14 @@ def _continue(run_dir: Path, table: CommandTable, inputs: dict, answer: str | No
 def _continue_at(run_dir: Path, table: CommandTable, inputs: dict, answer: str | None, grant: str | None = None) -> None:
     _end_leftover(run_dir)
     procedure = _load(run_dir / "procedure" / f"{engine_ledger.read_run(run_dir)['procedure']}.json")
-    if grant is not None:  # issue 2573: a granted continue enters the procedure's grant step with no visit and nothing resumed
-        _record(run_dir, "run_continued", step=procedure["grant"]["step"], answer=answer, grant={"by": grant})
+    last = engine_ledger.last_decisive(engine_ledger.replay(run_dir / "events.jsonl")) or {}
+    asked = answer is not None and last.get("event") == "stop_reached" and last["stop"] == engine_stop.STOPPED_BY_REQUEST
+    landing = asked and any(step["id"] == last["step"] and step["stage"] == procedure.get("grant", {}).get("stage")
+                            for step in procedure["steps"])
+    if grant is not None or landing:  # issue 2573: a granted continue enters the procedure's grant step with no visit and nothing resumed
+        # issue 2785: so does the answer at a landing request stop, with no grant
+        _record(run_dir, "run_continued", step=procedure["grant"]["step"], answer=answer,
+                **({"grant": {"by": grant}} if grant is not None else {}))
         return
     inputs = engine_rounds.run_inputs(run_dir, procedure, inputs)
     steps = {item["id"]: item for item in procedure["steps"]}
@@ -700,15 +715,15 @@ def _continue_at(run_dir: Path, table: CommandTable, inputs: dict, answer: str |
         for wait in engine_resume.open_waits(ledger):  # no run_continued closes what the killed engine left open
             _record(run_dir, "wait_ended", wait=wait)
 
-    if (isinstance(action, engine_core.StartSession)
+    if (not asked and isinstance(action, engine_core.StartSession)
             and engine_resume.resumed(run_dir, ledger, action.step, action.visit) is not None
             and ((action.step, action.visit) == (point.step, point.visit) or same_read(point.stale))):
         end_waits()
         return  # the interrupted visit resumes its own session: no rewind, no new visit
-    if (isinstance(action, engine_core.RunCall) and engine_resume.named_children(ledger, action.step, action.visit)
+    if (not asked and isinstance(action, engine_core.RunCall) and engine_resume.named_children(ledger, action.step, action.visit)
             and ((action.step, action.visit) == (point.step, point.visit) or same_read(point.stale))):
         return  # the interrupted call walks its child runs again in place: no rewind, no new child run
-    if (not isinstance(action, engine_core.Stop) and point.stale
+    if (not asked and not isinstance(action, engine_core.Stop) and point.stale
             and (point.step, point.visit) != (action.step, action.visit) and same_read(point.stale)):
         point = engine_resume.pending_reentry(action, ledger)  # an unchanged read leaves the pending action in place
         if point is None:
