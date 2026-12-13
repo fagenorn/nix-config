@@ -919,9 +919,9 @@ SETTLE = "new Promise((done) => setTimeout(done, 25))"
 
 
 def served(route) -> None:
-    """Serve the real desk page at `/` and the real Spend page at `/spend`; nothing else."""
+    """Serve the real desk page at `/` and `/work` and the real Spend page at `/spend`; nothing else."""
     path = route.request.url.removeprefix(CONSOLE_URL) or "/"
-    pages = {"/": (PAGE, "__CONSOLE_TOKEN__"), "/spend": (SPEND, None)}
+    pages = {"/": (PAGE, "__CONSOLE_TOKEN__"), support.WORK_PAGE_PATH: (PAGE, "__CONSOLE_TOKEN__"), "/spend": (SPEND, None)}
     if path not in pages:
         route.fulfill(status=204, body="")
         return
@@ -960,7 +960,7 @@ def real_readings(browser, width: int, expression: str) -> dict:
 
     for steps in desk_scenarios():
         first = next(step["start"] for step in steps if "start" in step)
-        load("/", first["clock"])
+        load(support.WORK_PAGE_PATH, first["clock"])
         for step in steps:
             if "start" in step:
                 continue

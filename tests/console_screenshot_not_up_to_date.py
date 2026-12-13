@@ -24,6 +24,7 @@ from agent_tools.console import pictures
 from agent_tools.console.peer import UNREADABLE_TEXT
 
 from . import console_screenshot_clock as shot_clock
+from .console_test_support import WORK_PAGE_PATH
 from .console_desk_moments import NOW, moment_1, moment_2
 from .console_screenshot_desk_moments import HEIGHT, Unavailable, served_page
 
@@ -72,7 +73,7 @@ class _Handler(BaseHTTPRequestHandler):
         self.wfile.flush()
 
     def do_GET(self) -> None:
-        if self.path == "/":
+        if self.path == WORK_PAGE_PATH:
             self.reply(200, "text/html; charset=utf-8", self.server.html)
         elif self.path == "/api/stream":
             with self.server.lock:
@@ -118,7 +119,7 @@ def _shoot(browser, width: int, out: Path) -> tuple[list[Path], list[str]]:
     page = shot_clock.open_page(browser, width, HEIGHT, NOW / 1000)
     page.set_default_timeout(WAIT_MS)
     try:
-        page.goto(f"http://127.0.0.1:{door.server_address[1]}/")
+        page.goto(f"http://127.0.0.1:{door.server_address[1]}{WORK_PAGE_PATH}")
         if not door.refused.wait(WAIT_MS / 1000):
             raise TimeoutError(f"{width} px: the page never asked to refresh")
         page.wait_for_function("() => !document.getElementById('offline').hidden")

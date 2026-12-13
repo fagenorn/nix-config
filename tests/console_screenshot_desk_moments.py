@@ -34,6 +34,7 @@ import agent_tools.console
 from agent_tools.console import pictures
 
 from . import console_screenshot_clock as shot_clock
+from .console_test_support import WORK_PAGE_PATH
 from .console_desk_moments import (
     COLLEAGUE, HELPER_NOW, HELPER_REASON, MOMENT_8_NOW, NOW, UNWAKEABLE_NOW, WAIT_REASON, moment_1, moment_2, moment_3, moment_4, moment_5, moment_6,
     moment_7, moment_8, moment_9, moment_10)
@@ -104,7 +105,7 @@ class _Handler(BaseHTTPRequestHandler):
             except OSError:
                 pass
             return
-        body, kind, status = (self.server.html, "text/html; charset=utf-8", 200) if self.path == "/" else (b"", "text/plain", 404)
+        body, kind, status = (self.server.html, "text/html; charset=utf-8", 200) if self.path == WORK_PAGE_PATH else (b"", "text/plain", 404)
         self.send_response(status)
         self.send_header("Content-Type", kind)
         self.send_header("Content-Length", str(len(body)))
@@ -135,7 +136,7 @@ def _shoot(browser, number: int, derived: dict, clock_ms: int, width: int, out: 
     threading.Thread(target=server.serve_forever, daemon=True).start()
     page = shot_clock.open_page(browser, width, HEIGHT, clock_ms / 1000)
     try:
-        page.goto(f"http://127.0.0.1:{server.server_address[1]}/")
+        page.goto(f"http://127.0.0.1:{server.server_address[1]}{WORK_PAGE_PATH}")
         page.wait_for_selector("#statement h1")
         reading = page.evaluate(READING)
         path = out / f"desk-moment-{number}-{width}.png"

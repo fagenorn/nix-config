@@ -18,6 +18,7 @@ from agent_tools.console.peer import UNREADABLE_TEXT
 
 from .accounts_sandbox import setUpModule, tearDownModule  # noqa: F401 -- module fixtures (#1027)
 from .console_browser import LAUNCH_ARGS, chromium_or_skip
+from .console_test_support import WORK_PAGE_PATH
 from .test_console_controls import PAGE
 
 TIER = "integration"  # it drives Chromium against a local server
@@ -72,7 +73,7 @@ class DoorHandler(http.server.BaseHTTPRequestHandler):
         self.wfile.flush()
 
     def do_GET(self):
-        if self.path == "/":
+        if self.path == WORK_PAGE_PATH:
             with self.server.lock:
                 self.server.page_requests += 1
             html = PAGE.read_text(encoding="utf-8").replace("__CONSOLE_TOKEN__", "test-token")
@@ -119,7 +120,7 @@ class RefusedRefreshTest(unittest.TestCase):
         page.clock.set_fixed_time(OPENED_AT)  # a known 14:22; the page's timers keep running
         errors = []
         page.on("pageerror", lambda err: errors.append(str(err)))
-        page.goto(f"http://127.0.0.1:{door.server_address[1]}/")
+        page.goto(f"http://127.0.0.1:{door.server_address[1]}{WORK_PAGE_PATH}")
         self.assertTrue(door.requests[1].wait(WAIT_MS / 1000), "the page never asked to refresh")
         # The refusal has closed the source for good: read the page once the corner word says so, in one step.
         before = page.wait_for_function(

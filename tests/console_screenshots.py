@@ -3449,7 +3449,8 @@ def capture(out: Path, states: Sequence[str] = STATES, widths: Sequence[int] = W
                             for width in group:
                                 if state in HELD_PROMPTS:
                                     keep_permission(service, fixture, held)
-                                path = "spend" if state in ("spend-page", SPEND_READING_PAGE_STATE) else ""
+                                path = ("spend" if state in ("spend-page", SPEND_READING_PAGE_STATE) else "" if state in ("guest-page", "guest-steer")
+                                else support.WORK_PAGE_PATH.lstrip("/"))
                                 taken.append(
                                     _shoot(browser, f"http://{host}:{port}/{path}", state, width, out,
                                            question=read[0],
@@ -3669,6 +3670,9 @@ def _shoot(browser, url: str, state: str, width: int, out: Path, *, question: st
         page.goto(url)
         page.wait_for_selector(
             "#breakdowns h2" if state == "spend-page" else "#summary .empty" if state == SPEND_READING_PAGE_STATE else "#projects h2")
+        if state not in ("spend-page", SPEND_READING_PAGE_STATE, "guest-page", "guest-steer") and page.evaluate(
+                "() => (document.querySelector('meta[name=console-layout]') || {}).content") == "home":
+            raise RuntimeError(f"not today's page: the {state} shot at {url} draws the home layout")
         if state in ("guest-page", "guest-steer") and page.query_selector("#console-door") is not None:
             page.wait_for_selector("#top-who:not([hidden])")
             if page.query_selector("#capacity") is not None:

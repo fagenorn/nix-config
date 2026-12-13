@@ -175,7 +175,7 @@ class StartTrustTest(Case):
         self.begin(trust_granter=granter)
         self.addCleanup(release.set)
         self.assertTrue(entered.wait(5))
-        status, _, _ = support.get_page(self.svc.address, "/")
+        status, _, _ = support.get_page(self.svc.address, support.WORK_PAGE_PATH)
         self.assertEqual(status, 200)
         status, _, _ = support.post_hook(self.svc.address, support.hook_body("session start"))
         self.assertEqual(status, 204)

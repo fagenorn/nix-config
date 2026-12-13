@@ -2,6 +2,7 @@
 
 Run: just agent-workflow-tests
 """
+import ast
 import contextlib
 import dataclasses
 import shutil
@@ -20,6 +21,7 @@ import time
 import types
 import unittest
 import uuid
+import warnings
 from datetime import datetime, timezone
 from pathlib import Path
 from unittest import mock
@@ -419,6 +421,56 @@ class PageAddressTest(Case):
         for method in ("POST", "PUT", "DELETE", "PATCH"):
             status, headers, _ = support.request(svc.address, method, "/work")
             self.assertEqual((method, status, headers["Allow"]), (method, 405, "GET"))
+
+    def test_every_test_that_starts_the_service_opens_todays_page_at_work_through_the_desk_check(self):
+        tests = Path(__file__).resolve().parent
+        loaders = ("console_screenshots", "console_screenshot_desk_moments", "console_screenshot_not_up_to_date",
+                   "console_screenshot_account_out", "test_console_action_command_lines", "test_console_page_phone_lanes",
+                   "test_console_issue_link_touch", "test_console_controls", "test_console_screenshots_desk_rows",
+                   "test_console_screenshots_desk_lanes", "test_console_goal_box", "test_console_page_refused_refresh",
+                   "test_console_trust_start")
+        left = []
+        for source in sorted(tests.glob("*.py")):
+            if source.name.startswith(("test_console_home", "console_home")):
+                continue  # Home's own tests open its address
+            with warnings.catch_warnings():
+                warnings.simplefilter("ignore", SyntaxWarning)
+                tree = ast.parse(source.read_text(encoding="utf-8"))
+            for node in ast.walk(tree):
+                if not isinstance(node, ast.Call):
+                    continue
+                name = node.func.attr if isinstance(node.func, ast.Attribute) else getattr(node.func, "id", "")
+                if name not in ("goto", "get_page") or not node.args:
+                    continue
+                url = node.args[-1]  # goto(url), get_page(address, path)
+                last = url.values[-1] if isinstance(url, ast.JoinedStr) and url.values else (
+                    url.right if isinstance(url, ast.BinOp) else url)
+                text = last.value if isinstance(last, ast.Constant) and isinstance(last.value, str) else ""
+                if text == "/" or (isinstance(url, ast.JoinedStr) and text.endswith("/") and text != "http://console.test/"):
+                    left.append(f"{source.name}:{node.lineno}")
+        self.assertEqual(left, [], "these load a started service's root, which is Home: open today's page at /work")
+        for name in loaders:
+            text = (tests / f"{name}.py").read_text(encoding="utf-8")
+            with self.subTest(name):
+                self.assertTrue("open_todays_page" in text or "WORK_PAGE_PATH" in text)
+
+        class Page:
+            def __init__(self, layout, drawn=True):
+                self.opened, self.reading = [], {"layout": layout, "drawn": drawn}
+
+            def goto(self, url):
+                self.opened.append(url)
+
+            def evaluate(self, script):
+                return self.reading
+
+        desk = Page("desk")
+        support.open_todays_page(desk, "http://127.0.0.1:8080")
+        self.assertEqual(desk.opened, ["http://127.0.0.1:8080/work"])
+        for layout, drawn in (("home", True), ("home", False), ("desk", False), (None, False)):
+            with self.subTest(layout=layout, drawn=drawn):
+                with self.assertRaisesRegex(RuntimeError, "not today's page"):
+                    support.open_todays_page(Page(layout, drawn), "http://127.0.0.1:8080")
 
 
 class MethodTest(Case):

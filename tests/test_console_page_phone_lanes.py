@@ -16,6 +16,7 @@ import unittest
 from .accounts_sandbox import setUpModule, tearDownModule  # noqa: F401 -- module fixtures
 from .console_browser import LAUNCH_ARGS, chromium_or_skip
 from .console_screenshot_desk_rows import PAUSED_FOLD_SUMMARY
+from .console_test_support import WORK_PAGE_PATH
 from .test_console_controls import CONSOLE_URL, PAGE_STUBS, SETTLE, served
 from .test_console_page_desk_rows import TIME
 from .test_console_page_paused_fold import PAUSED_ROWS, frame
@@ -88,7 +89,7 @@ class PhoneLanesTest(unittest.TestCase):
         page.add_init_script(PAGE_STUBS)
         page.clock.install(time=0)
         page.clock.set_system_time(0)
-        page.goto(CONSOLE_URL + "/")
+        page.goto(CONSOLE_URL + WORK_PAGE_PATH)
         page.evaluate(SETTLE)
         view = frame() if time is None else {**frame(), "time": time}
         page.evaluate("(view) => window.__step({ frame: view })", view)
