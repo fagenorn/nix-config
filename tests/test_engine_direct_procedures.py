@@ -612,6 +612,10 @@ class DirectProcedureTest(unittest.TestCase):
                     self.assertEqual(steps[f"{route}-fixed"]["in"], [f"{route}-fix.status"])
                     self.assertEqual(steps[f"{route}-fixed"]["on"]["done"], f"{route}-repush")
                     self.assertEqual(steps[f"{route}-reprove"]["on"]["unmeasured"], f"{route}-brief")
+                    self.assertEqual(steps[f"{route}-reprove"]["on"]["passing"], f"{route}-reprove-gate")
+                    self.assertEqual(steps[f"{route}-reprove-gate"]["grader"], "prove-gate")
+                    self.assertEqual(steps[f"{route}-reprove-gate"]["in"],
+                                     [path.replace("prove.named", f"{route}-reprove.named") for path in steps["prove-gate"]["in"]])
                     self.assertEqual(steps[f"{route}-brief"], {
                         "id": f"{route}-brief", "stage": "final review", "kind": "command", "command": "issue-setup",
                         "subcommand": "rereview-brief", "holds": "run",
@@ -683,38 +687,44 @@ REPROVE_NAMING = {"verdict": "passing", "measured": True, "reason": "", "passing
                   "tests": [{"name": EDITED_TEST, "passes_with_change": True, "fails_without_change": False, "seconds": 0.5}]}
 DOCUMENTING_ANSWER = {"status": "done", "start_head": SHA, "commit": SHA, "notes": "n", "tests": [],
                       "documents": [{"test": EDITED_TEST, "behaviour": "farewell() already said goodbye"}]}
+# what the proof after that answer reports: the test still passes without the change and carries what the answer documented
+PROVED_DOCUMENTED = {"verdict": "proved", "measured": True, "reason": "", "passing": [], "named": [], "tests": [
+    {"name": EDITED_TEST, "passes_with_change": True, "fails_without_change": False, "seconds": 0.5,
+     "documents": DOCUMENTING_ANSWER["documents"][0]["behaviour"]}]}
 FOUND = {"severity": "important", "file": "a.py:1", "failing_input": "f('')", "summary": "s", "kind": "other"}
 
 
 class ReproveNamingTest(unittest.TestCase):
-    def walk(self, procedure: str, stopped: str | None, *later: list[dict], documents=()) -> engine_core.Replay:
+    def walk(self, procedure: str, stopped: str | None, *later: list[dict]) -> engine_core.Replay:
         """`procedure` replayed from its start to the implementer's reply, as a run continued from `stopped`, then over `later`."""
         if procedure == "direct":
-            inputs = {**SHIPPED_INPUTS, "rounds": [], "answers": [], "documents": list(documents), "stopped": stopped}
+            inputs = {**SHIPPED_INPUTS, "rounds": [], "answers": [], "stopped": stopped}
             events = preflighted(PREFLIGHT) + reported("implement", "done", IMPLEMENTED)
         else:
-            inputs = {**BUILD_INPUTS, "documents": list(documents), "stopped": stopped}
+            inputs = {**BUILD_INPUTS, "stopped": stopped}
             events = to_the_implement() + reported("implement", "built", BUILT_SLICE)
         return engine_core.replay(load(PROCEDURES, procedure), inputs, events + [e for one in later for e in one])
 
     def test_a_reprove_naming_an_edited_documented_test_reaches_prove_gate_and_one_documenting_answer_goes_on_to_review(self):
         for procedure in ("direct", "outline-build"):
+            to_the_reprove = (reported("prove", "proved", PROVED_BUILD), lite_round(lite_review("findings", [FOUND])),
+                              fixed_by(fix(1)), called("lite-repush"), reported("lite-reprove", "passing", REPROVE_NAMING))
             with self.subTest(procedure=procedure, walk="first"):
-                stopped = self.walk(procedure, None, reported("prove", "proved", PROVED_BUILD),
-                                    lite_round(lite_review("findings", [FOUND])), fixed_by(fix(1)), called("lite-repush"),
-                                    reported("lite-reprove", "passing", REPROVE_NAMING))
+                stopped = self.walk(procedure, None, *to_the_reprove)
                 self.assertEqual(stopped.action, Stop("test-passes", "owner-decision", "prove-answer"))
                 self.assertEqual([(t.step, t.outcome) for t in stopped.transitions][-2:],
-                                 [("lite-reprove", "passing"), ("prove-gate", "stop")])
+                                 [("lite-reprove", "passing"), ("lite-reprove-gate", "stop")])
+                self.assertEqual(stopped.transitions[-1].named, tuple(REPROVE_NAMING["named"]))
             with self.subTest(procedure=procedure, walk="continued"):
                 continued = self.walk(
-                    procedure, "test-passes", reported("prove", "passing", REPROVE_NAMING),
-                    reported("prove-answer", "done", DOCUMENTING_ANSWER), reported("prove", "proved", PROVED_BUILD),
-                    documents=DOCUMENTING_ANSWER["documents"])
-                self.assertEqual([(t.step, t.outcome) for t in continued.transitions][-4:],
-                                 [("prove-gate", "answer"), ("prove-answer", "done"), ("prove", "proved"),
-                                  ("implemented", "lite")])
-                self.assertEqual(continued.action.step, "lite-publish")
+                    procedure, "test-passes", *to_the_reprove, reported("prove-answer", "done", DOCUMENTING_ANSWER),
+                    reported("prove", "proved", PROVED_DOCUMENTED), called("lite-publish"))
+                self.assertEqual([(t.step, t.outcome) for t in continued.transitions][-6:],
+                                 [("lite-reprove", "passing"), ("lite-reprove-gate", "answer"), ("prove-answer", "done"),
+                                  ("prove", "proved"), ("implemented", "lite"), ("lite-publish", "done")])
+                reads = {path: value for member in continued.action.members for path, value in member.args}
+                self.assertEqual(continued.action.step, "lite-group")
+                self.assertEqual(reads["prove.tests"], PROVED_DOCUMENTED["tests"])
 
 
 class VerifyProcedureTest(unittest.TestCase):

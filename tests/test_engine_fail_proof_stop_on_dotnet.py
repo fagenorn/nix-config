@@ -256,7 +256,7 @@ class ReproveRouteTests(DirectWalk):
             with self.subTest(route=route, outcome="passing"):
                 replay = self.after_fix(route, "passing", PASSING)
                 self.assertEqual(replay.action, Stop("test-passes", "owner-decision", "prove-answer"))
-                self.assertEqual(edges_of(replay)[-2:], [(f"{route}-reprove", "passing"), ("prove-gate", "stop")])
+                self.assertEqual(edges_of(replay)[-2:], [(f"{route}-reprove", "passing"), (f"{route}-reprove-gate", "stop")])
             with self.subTest(route=route, outcome="error"):
                 replay = self.after_fix(route, "error", self.ERRORED)
                 self.assertEqual(replay.action, Stop("prove-unresolved", "owner-decision", "preflight"))
@@ -272,7 +272,7 @@ class ReproveRouteTests(DirectWalk):
                     self.assertEqual(steps[f"{route}-reprove"]["command"], "fail-proof")
                     self.assertEqual(steps[f"{route}-reprove"]["in"], steps["prove"]["in"])
                     self.assertEqual(steps[f"{route}-reprove"]["on"]["proved"], f"{route}-brief")
-                    self.assertEqual(steps[f"{route}-reprove"]["on"]["passing"], "prove-gate")
+                    self.assertEqual(steps[f"{route}-reprove"]["on"]["passing"], f"{route}-reprove-gate")
                     self.assertEqual({steps[f"{route}-reprove"]["on"][outcome]
                                       for outcome in ("error", "refused", "exhausted")}, {"prove-unresolved"})
                     self.assertTrue({f"{route}-reprove.tests", f"{route}-reprove.measured", f"{route}-reprove.reason"}
