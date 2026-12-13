@@ -2256,7 +2256,8 @@ Between passes the owner's served bytes carry it already (#2818, ADR-console-143
 again (`_draw_question_live`, `view.question_member` over the inputs a pass reads) and splice it into `_view` as the top-level `question_live` member beside
 `_view_base`, the last pass's bytes, with a version bump, so the owner's stream sends a whole-view frame and `GET /api/state` serves it without a pass. These
 two writes are `_publish(drawn_by_overlay=True)`: they count in `_marked` and leave `_owner_marked`, which every other write sets to `_marked`. A pass whose
-`covered` reaches a member's mark drops it (`_publish_derived`, which never takes `_ingest` while it holds `_published`). The guests' snapshot is never touched:
+`covered` reaches a member's mark drops it (`_publish_derived`, or a skipped pass, `_settle_question_live`; neither takes `_ingest` while it holds `_published`). The answered, failed and timed-out
+row and a delete draw the member again too, as ordinary writes (`_owner_marked` follows them), so the final answer, or a stopped question's kept lines and `stopped_text`, stay served until a pass covers that row. The guests' snapshot is never touched:
 a guest sees the progress a pass gives them. The overlay is in memory only and a restart loses it. `_record_project_answer` still stores
 `withhold(outcome.answer)[0]`, unchanged, and in the same section as the answered row drops the entry for an answer or keeps it marked
 stopped for any other outcome (the view then keeps the shown lines and adds `view.ASK_STOPPED_MIDWAY_TEXT`);
@@ -6492,6 +6493,7 @@ class ConsoleService(ActionPermit):
                         self._count_skipped()
                         self._pass_tally.end("signature")  # ended at the unchanged signature (#2778)
                         with self._published:
+                            self._settle_question_live(covered)
                             self._drawn = covered
                             self._published.notify_all()
                         self._resolve_writes(covered)
@@ -6790,9 +6792,25 @@ class ConsoleService(ActionPermit):
         if ending is not None:
             self._pass_tally.end(ending)
         with self._published:
+            self._settle_question_live(covered)
             self._drawn = covered
             self._published.notify_all()
         self._resolve_writes(covered)
+
+    def _settle_question_live(self, covered: int) -> None:
+        """A pass that is skipped as its inputs are the last drawing's draws the writes it covers in that drawing: drop their members; `_published` held.
+
+        The base is then the pass's drawing of those inputs, so the member whose write the pass covers is served no longer and the
+        served bytes are the base's (ADR-console-143). A pass that failed drops none: its base does not draw the write.
+        """
+        kept = {pid: held for pid, held in self._question_live.items() if held[1] > covered}
+        if len(kept) == len(self._question_live):
+            return
+        self._question_live = kept
+        view = _spliced(self._view_base, kept)
+        if view != self._view:
+            self._view = view
+            self._version += 1
 
     def _check_signature(self, guests: bool, last: tuple[bytes, float]) -> None:
         """`verify_signature`: a signature that says nothing changed must agree with the full key at the last rebuild's clock."""
@@ -7745,6 +7763,8 @@ class ConsoleService(ActionPermit):
                 item for item in self._project_questions.get(project_id, ()) if item.question_id in ids)
             self._question_progress = {one: held for one, held in self._question_progress.items() if one not in ids}
             self._apply([self.log.delete_question_thread(project_id, thread_id, ids, facts)])
+            if project_id in self._question_live:  # a member the pass has not covered would still draw the deleted thread
+                self._draw_question_live(project_id)
 
     def _run_project_question(self, question_id: str, project_id: str, root: str, text: str,
                               profile: str, session_id: str,
@@ -8050,6 +8070,7 @@ class ConsoleService(ActionPermit):
                             else {**self._question_progress, question_id: held._replace(stopped=True)})
                     self._apply(self.log.append(
                         [(PROJECT_QUESTION_ANSWERED, project_id, payload)]))
+                    self._draw_question_live(project_id)  # the answered row, drawn as a pass draws it, stays served until a pass covers it (ADR-console-143)
             except Exception as error:
                 print(f"console: project_question_unrecorded {question_id} "
                       f"{type(error).__name__}: {error}", file=sys.stderr)

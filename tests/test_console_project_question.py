@@ -3595,6 +3595,90 @@ class QuestionStreamServiceTest(QuestionCase):
         self.assertIsNone(stopped["doing_text"])
         self.assertIsNone(stopped["answer"])
 
+    def test_with_passes_held_a_split_secret_is_never_served_and_a_dying_session_keeps_what_it_showed(self):
+        now, passes, jobs = [1000.0], [], []
+        self.svc = svc = self.start(state_wait=0.5, rebuild_dispatch=passes.append,
+                                    project_question_dispatch=jobs.append, **_clocks(now))
+        svc.open_reader()  # a reader is connected, so a held pass is due for each write
+        self.addCleanup(svc.close_reader)
+
+        def run_held():
+            while passes:
+                passes.pop()()
+
+        def drain():  # a question left unanswered holds `close`: every held job runs, then the passes it marked
+            while jobs:
+                jobs.pop()()
+            run_held()
+
+        self.addCleanup(drain)
+        token = FAKE_CREDENTIALS["github"]
+        halves = (token[:20], token[20:])
+        served = []  # every byte string the owner is served while a split secret is in the session
+
+        def watched(line):
+            def read(records):
+                served.append(svc.view_bytes)  # served after the previous report
+                return line(records) if callable(line) else line
+            return read
+
+        def ask(lines, outcome, text):
+            svc._project_asker = self.session([watched(line) for line in lines], outcome)
+            question_id = svc.ask_project_question(WHY, text)
+            jobs.pop()()  # the job runs with every pass held
+            served.append(svc.view_bytes)
+            return question_id
+
+        def live_question(question_id):
+            live = json.loads(svc.view_bytes)["question_live"][WHY]
+            return {q["id"]: q for t in live["threads"] for q in t["questions"]}[question_id]
+
+        def pass_question(question_id):
+            view_after = json.loads(svc.view_bytes)
+            served.append(svc.view_bytes)
+            self.assertNotIn("question_live", view_after)
+            (entry,) = [p for p in _project_entries(view_after) if p["project_id"] == WHY]
+            return {q["id"]: q for t in entry["questions"]["threads"] for q in t["questions"]}[question_id]
+
+        def stored_answer(question_id):
+            return [payload for kind, _, payload in self.question_rows()
+                    if kind == ANSWERED_KIND and payload["question_id"] == question_id][-1]
+
+        run_held()
+        # an answer whose token is split over two stream pieces: the final answer is served, drawn as the stored row draws it
+        text = f"Answer: before\n{halves[0]}\n{halves[1]}\nafter"
+        answered = ask([_stream_text(piece) for piece in (text[:30], text[30:] + "\n\n")],
+                       project_question.Outcome("answered", answer=text), "split?")
+        self.assertEqual(stored_answer(answered)["answer"], text)  # the store keeps both halves, as before
+        expected = project_question.answer_parts(project_question.shown_text(stored_answer(answered)["answer"])).answer
+        before = live_question(answered)
+        self.assertEqual((before["state"], before["answer"]), ("answered", expected))
+        self.assertTrue(before["answer"].endswith(project_question.WITHHELD_TEXT))
+        run_held()  # the covering pass
+        self.assertEqual(pass_question(answered), before)
+        # a session that fails after two released lines keeps serving them, stopped and with no doing-line
+        failed = ask([_stream_text("First line\n\n"), _stream_text("Second line\n\n")],
+                     project_question.Outcome("failed", reason="the session ended"), "dies?")
+        stopped = live_question(failed)
+        self.assertEqual((stopped["state"], stopped["shown_answer"], stopped["stopped_text"], stopped["doing_text"],
+                          stopped["answer"]),
+                         ("failed", "First line\n\nSecond line", view.ASK_STOPPED_MIDWAY_TEXT, None, None))
+        run_held()
+        self.assertEqual(pass_question(failed), stopped)
+        # a thread deleted before its covering pass is no longer served from the member, and the pass draws none either
+        gone = ask([_stream_text("Kept line\n\n")], project_question.Outcome("answered", answer="Answer: x"), "gone?")
+        self.assertEqual(live_question(gone)["state"], "answered")
+        svc.delete_question_thread(WHY, gone)
+        live = json.loads(svc.view_bytes)["question_live"][WHY]
+        self.assertNotIn(gone, [q["id"] for t in (live or {"threads": []})["threads"] for q in t["questions"]])
+        run_held()
+        self.assertNotIn(b"question_live", svc.view_bytes)
+        self.assertNotIn(gone.encode(), svc.view_bytes)
+        for half in halves:
+            for body in served:
+                self.assertNotIn(half.encode(), body)
+        self.assertNotIn(b"question_live", svc.view_bytes)
+
     def test_a_one_line_answer_with_no_newline_is_shown_when_the_result_event_comes(self):
         now = [1000.0]
         self.svc = svc = self.start(**_clocks(now))
