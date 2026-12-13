@@ -7894,8 +7894,8 @@ function renderGoal() {
 const draftMoreKey = "draft-more";
 const SPEND_NOTES = { reading: "Spend is being read", unreadable: "Spend cannot be read" };
 function render(view) {
-  questionLive = view.question_live !== null && typeof view.question_live === "object" ? view.question_live : null;
   if (guestDoor) return renderGuest(view);
+  questionLive = view.question_live !== null && typeof view.question_live === "object" ? view.question_live : null;
   const who = document.getElementById("top-who");
   who.textContent = view.host || "";
   who.hidden = !view.host;
