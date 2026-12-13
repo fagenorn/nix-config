@@ -1,15 +1,22 @@
-"""The desk page's glass: shared tokens, blur only where supported, solid under reduced transparency (#2627)."""
+"""The desk page's glass: shared tokens, blur only where supported, solid under reduced transparency (#2627); Home's focal card takes
+the same glass, reads at 4.5:1 on the composited background and every Home control shows a focus ring, read in Chromium (issue 2801).
+
+Run: just test-files tests/test_console_page_glass.py
+"""
 import re
 import unittest
 from pathlib import Path
 
 from .accounts_sandbox import setUpModule, tearDownModule  # noqa: F401 -- module fixtures (#1027)
+from .test_console_home_page import HomeCase
 
-TIER = "fast"
+TIER = "integration"  # its HomeGlassTest drives Chromium; the rest of the file reads the page's style text
 
 PAGE = Path(__file__).resolve().parents[1] / "python/agent_tools/console/page.html"
 SUPPORTS_BLUR = re.compile(r"@supports\s*\(?\s*\(\s*(?:-webkit-)?backdrop-filter\s*:\s*blur\(1px\)\s*\)")
 BLURRED = ("main::before", "aside.side::before", ".top")  # the column glass is a layer behind each column, so it takes no room (#2627)
+HOME_CARD = ".home-left #inbox .home-focal"  # Home's focal card: the one glass surface of the home layout (issue 2801)
+HOME_BLURRED = (*BLURRED, HOME_CARD)
 
 
 def style_text() -> str:
@@ -109,7 +116,7 @@ class GlassStyleTest(unittest.TestCase):
                 continue  # `none` under reduced transparency is checked in (3)
             self.assertTrue(any(SUPPORTS_BLUR.match(a) for a in at), f"{sel} blurs outside @supports")
         blurred = {s.strip() for at, sel in filters if any(SUPPORTS_BLUR.match(a) for a in at) for s in sel.split(",")}
-        self.assertEqual(blurred, set(BLURRED))
+        self.assertEqual(blurred, set(HOME_BLURRED))
         # (3) Reduced transparency: solid mantle, no blur, no colour fields.
         reduced = [(sel, body) for at, sel, body in self.blocks if any("prefers-reduced-transparency: reduce" in a for a in at)]
         self.assertTrue(reduced, "no prefers-reduced-transparency: reduce block")
@@ -128,7 +135,7 @@ class GlassStyleTest(unittest.TestCase):
     def test_each_blurred_panel_computes_a_real_blur_and_a_translucent_fill_where_supported_and_none_and_a_solid_fill_otherwise_at_a_phone_and_a_desk_width(self) -> None:
         # A `--glass-blur: none` or an opaque `--glass-fill` keeps every token and reference the test above reads, and so would pass it with the glass gone;
         # a width condition on the reduced-transparency block would leave the phone translucent while the desk reads solid.
-        for panel in BLURRED:
+        for panel in HOME_BLURRED:
             fill_prop = "background"
             for width in (PHONE, DESK):
                 for supported, reduced in ((True, False), (False, False), (True, True), (False, True)):
@@ -321,6 +328,125 @@ class GlassContrastTest(unittest.TestCase):
         # The fill the columns take is the solid mantle under reduced transparency.
         roots = [v.strip() for at, sel, body in self.blocks if sel == ":root" and reduced(at) for v in declared(body, "--glass-fill")]
         self.assertEqual(roots, ["var(--mantle)"])
+
+
+# --- Home's focal card in Chromium (issue 2801) ------------------------------------------------------------------
+
+FIELDS = ("--field-peach", "--field-violet", "--field-teal", "--field-blue", "--field-green")
+# The page's colour tokens, and for every drawn text of the focal card (and every drawn field) its colour, its opacity and the
+# background layers from it up to and including the card's own fill. A disabled control is left out (it is exempt from contrast).
+CARD_READING = """() => {
+  const card = document.querySelector("#home-left .home-focal");
+  const probe = (value) => { const n = document.createElement("i"); n.style.color = value; document.body.appendChild(n);
+    const got = getComputedStyle(n).color; n.remove(); return got; };
+  const rgba = (css) => { const m = css.match(/[\\d.]+/g).map(Number); return [m[0], m[1], m[2], m.length > 3 ? m[3] : 1]; };
+  const root = getComputedStyle(document.documentElement);
+  const tokens = {};
+  for (const name of ["--base", ...__FIELDS__]) tokens[name] = rgba(probe(root.getPropertyValue(name).trim()));
+  const shown = (n) => n.checkVisibility({checkOpacity: true, checkVisibilityCSS: true});
+  const inert = (n) => n.closest(":disabled, [aria-disabled='true']") !== null;
+  const stack = (el) => {
+    const layers = [];
+    let opacity = 1;
+    for (let n = el; n !== null; n = n === card ? null : n.parentElement) {
+      const s = getComputedStyle(n);
+      opacity *= parseFloat(s.opacity);
+      const bg = rgba(s.backgroundColor);
+      if (bg[3] > 0) layers.push(bg);
+    }
+    return {layers, opacity};
+  };
+  const found = [];
+  const walker = document.createTreeWalker(card, NodeFilter.SHOW_TEXT);
+  for (let node = walker.nextNode(); node !== null; node = walker.nextNode()) {
+    const el = node.parentElement;
+    if (node.textContent.trim() === "" || !shown(el) || inert(el) || el.closest("img, figure") !== null) continue;
+    found.push({what: node.textContent.trim().slice(0, 40), colour: rgba(getComputedStyle(el).color), ...stack(el)});
+  }
+  for (const field of card.querySelectorAll("textarea, input")) {
+    if (shown(field) && !inert(field)) found.push({what: "field " + field.className, colour: rgba(getComputedStyle(field).color), ...stack(field)});
+  }
+  const style = getComputedStyle(card);
+  return {tokens, found, fill: rgba(style.backgroundColor), blur: style.backdropFilter,
+          supported: CSS.supports("backdrop-filter", "blur(1px)"), reduced: matchMedia("(prefers-reduced-transparency: reduce)").matches};
+}""".replace("__FIELDS__", str(list(FIELDS)))
+# The Home controls by name, and what a tab stop's ring is.
+HOME_CONTROLS = {
+    "header Ask": "#home-ask", "header New goal": "#home-goal", "menu": "#home-menu-open",
+    "menu item": ".home-menu-list a, .home-menu-list button", "option": "#home-left .home-focal .opt",
+    "Details": "#home-left .home-details > summary", "Something else": "#home-left .home-else",
+    "Up next title": "#home-next .home-next-title", "project row": "#home-rows .home-row",
+}
+TAB_STOP = """(controls) => {
+  const el = document.activeElement;
+  const style = getComputedStyle(el);
+  const kinds = Object.entries(controls).filter(([, selector]) => el.matches(selector)).map(([kind]) => kind);
+  return {kinds, id: el.id || el.className || el.tagName, home: el.closest("header.top, #home") !== null,
+          outline: style.outlineStyle, width: style.outlineWidth, shadow: style.boxShadow, body: el === document.body};
+}"""
+
+
+class HomeGlassTest(HomeCase):
+    def read_card(self, page) -> dict:
+        page.get_by_text("Details", exact=True).click()  # the card's other parts are read too
+        page.get_by_role("button", name="Something else").click()  # and its writing space
+        return page.evaluate(CARD_READING)
+
+    def contrast_failures(self, read: dict) -> list[str]:
+        tokens = {name: tuple(value) for name, value in read["tokens"].items()}
+        lightest = tokens["--base"]
+        for name in reversed(FIELDS):  # every colour field at its peak, all overlapping, as the contrast test above reads them
+            lightest = over(tokens[name], lightest)
+        failures = []
+        for point, background in (("darkest point (--base)", tokens["--base"]), ("lightest point (every field at peak)", lightest)):
+            for found in read["found"]:
+                fill = background
+                for layer in reversed(found["layers"]):
+                    fill = over(tuple(layer), fill)
+                red, green, blue, alpha = found["colour"]
+                text = over((red, green, blue, alpha * found["opacity"]), fill)
+                got = ratio(text, fill)
+                if got < MIN_RATIO:
+                    failures.append(f"{found['what']!r} reads {got:.2f}:1 over the {point}")
+        return failures
+
+    def test_the_focal_card_reads_at_4_5_on_the_composited_background_goes_solid_under_reduced_transparency_and_every_control_shows_focus(self) -> None:
+        # Where the blur is supported the card is translucent glass that blurs, and its words and controls read at 4.5:1 over the lightest and
+        # darkest point of the page behind it.
+        page = self.opened("home-reviewed", 1440, 900)
+        glass = self.read_card(page)
+        self.assertTrue(glass["supported"] and not glass["reduced"])
+        self.assertGreater(len(glass["found"]), 5, "the card's words and controls were not read")
+        self.assertLess(glass["fill"][3], 1, "the card's fill is opaque where the blur shows through")
+        self.assertRegex(glass["blur"], r"blur\(\s*[\d.]+px\s*\)", "the card does not blur where supported")
+        self.assertEqual(self.contrast_failures(glass), [], f"under {MIN_RATIO}:1")
+
+        # Under reduced transparency the same card is opaque, has no blur, and still reads.
+        cdp = page.context.new_cdp_session(page)
+        cdp.send("Emulation.setEmulatedMedia", {"features": [{"name": "prefers-reduced-transparency", "value": "reduce"}]})
+        solid = page.evaluate(CARD_READING)
+        self.assertTrue(solid["reduced"])
+        self.assertEqual((solid["fill"][3], solid["blur"]), (1, "none"))
+        self.assertEqual(self.contrast_failures(solid), [], f"under {MIN_RATIO}:1")
+
+        # Tabbing from the top of the page reaches every kind of Home control with a ring (an outline or a shadow), the menu opened by the keyboard.
+        page = self.opened("home-reviewed", 1440, 900)
+        reached: dict[str, list[str]] = {}
+        stops = []
+        for _ in range(60):
+            page.keyboard.press("Tab")
+            stop = page.evaluate(TAB_STOP, HOME_CONTROLS)
+            if stop["body"]:
+                break
+            stops.append(stop)
+            ring = stop["outline"] != "none" and stop["width"] != "0px" or stop["shadow"] != "none"
+            if stop["home"]:
+                self.assertTrue(ring, f"{stop['id']} takes focus with no ring")
+            for kind in stop["kinds"]:
+                reached.setdefault(kind, []).append(stop["id"])
+            if "menu" in stop["kinds"]:
+                page.keyboard.press("Enter")  # open the menu: its items follow in the tab order
+        self.assertEqual(sorted(reached), sorted(HOME_CONTROLS), f"tabbing reached {sorted(reached)}")
 
 
 if __name__ == "__main__":
