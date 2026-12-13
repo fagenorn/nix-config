@@ -252,8 +252,8 @@ console-screenshots out="":
   CONSOLE_REQUIRE_CHROMIUM=1 PLAYWRIGHT_BROWSERS_PATH="$browsers" PYTHONPATH="{{agent_tools_path}}" "$py/bin/python3" -m unittest tests.test_console_screenshots_desk_rows tests.test_console_screenshots_desk_lanes tests.test_console_issue_link_touch || code=$?
   exit "$code"
 
-# Run each console browser test file in its own process with a Chromium required, retrying a file once after a playwright timeout or launch error, and write the tier report to `report` when given (#2586).
-console-browser-tests report="":
+# Run each console browser test file in its own process with a Chromium required, retrying a file once after a playwright timeout or launch error, and write the tier report to `report` when given; file names after `report` run only those files (#2586, #2636).
+console-browser-tests report="" *files:
   #!/usr/bin/env bash
   set -euo pipefail
   pkgs='(builtins.getFlake (toString ./.)).inputs.nixpkgs.legacyPackages.${builtins.currentSystem}'
@@ -264,6 +264,10 @@ console-browser-tests report="":
   if [ -n "$report" ]; then
     mkdir -p "$(dirname "$report")"
     args+=(--report "$report")
+  fi
+  files=({{files}})
+  if [ "${#files[@]}" -gt 0 ]; then
+    args+=(--files "${files[@]}")
   fi
   {{build_slot}} env PLAYWRIGHT_BROWSERS_PATH="$browsers" PYTHONPATH="{{agent_tools_path}}" "$py/bin/python3" -m agent_tools.delivery.browser_tier run "${args[@]}"
 

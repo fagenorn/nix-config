@@ -1,12 +1,15 @@
 """The console browser tier: each console browser test file in its own process, with a Chromium required (#2586).
 
-    python -m agent_tools.delivery.browser_tier run [--root DIR] [--report FILE]
+    python -m agent_tools.delivery.browser_tier run [--root DIR] [--report FILE] [--files FILE ...]
     python -m agent_tools.delivery.browser_tier history --report FILE --history FILE
     python -m agent_tools.delivery.browser_tier flaky --repo <owner>/<name> --history FILE
 
 `files(root)` is the `tests/test_console_*.py` files under `root` that call `chromium_or_skip`.
-`run` executes each in its own `python -m unittest -v <file>` process from `root`, with
+`run` executes each (with `--files`, only the named ones, in the given order) in its own `python -m unittest -v <file>` process from `root`, with
 `CONSOLE_REQUIRE_CHROMIUM=1`, so a missing playwright or Chromium fails the file instead of skipping it.
+
+A `--files` name that is not one of those files is refused before anything runs: `browser-tier: not a console
+browser test file: <file>` on stderr, exit 2.
 
 A failed file whose output shows a playwright launch error (`BrowserType.launch`) or a timeout
 (`TimeoutError`) runs once more, and the runner prints `browser-tier: retry <file>: <reason>`. No other
@@ -76,9 +79,21 @@ def execute(root: Path, file: str) -> tuple[bool, str]:
     return run.returncode == 0, run.stdout
 
 
-def run(root: Path, report: Path | None = None) -> int:
+def chosen(root: Path, named: Sequence[str] | None) -> list[str]:
+    """Every console browser file under `root`, or the `named` ones in order; a name that is not one is refused."""
+    found = files(root)
+    if named is None:
+        return found
+    picked = [os.path.relpath(root / name, root) for name in named]
+    for name, path in zip(named, picked):
+        if path not in found:
+            raise Refusal(f"not a console browser test file: {name}")
+    return picked
+
+
+def run(root: Path, report: Path | None = None, named: Sequence[str] | None = None) -> int:
     rows = []
-    for file in files(root):
+    for file in chosen(root, named):
         started = time.monotonic()
         passed, output = execute(root, file)
         reason = None if passed else retry_reason(output)
@@ -188,6 +203,7 @@ def parser() -> argparse.ArgumentParser:
     runner = commands.add_parser("run", help="run the console browser test files")
     runner.add_argument("--root", type=Path, default=Path.cwd())
     runner.add_argument("--report", type=Path)
+    runner.add_argument("--files", nargs="+", metavar="FILE", help="run only these browser files, in this order")
     kept = commands.add_parser("history", help="append this run's flaky files to the retry history")
     kept.add_argument("--report", type=Path, required=True)
     kept.add_argument("--history", type=Path, required=True)
@@ -199,7 +215,7 @@ def parser() -> argparse.ArgumentParser:
 
 def dispatch(args: argparse.Namespace) -> int:
     if args.command == "run":
-        return run(args.root, args.report)
+        return run(args.root, args.report, args.files)
     if args.command == "history":
         record_history(args.report, args.history)
         return 0

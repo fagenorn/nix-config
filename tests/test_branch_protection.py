@@ -1658,7 +1658,7 @@ class ConsoleBrowserWorkflowTest(unittest.TestCase):
         self.assertIn("        uses: actions/upload-artifact@v4", upload)
         self.assertIn("          path: console-browser/report.json", upload)
 
-        recipe = re.search(r"^console-browser-tests report=\"\":\n((?:  .*\n|\n)+)",
+        recipe = re.search(r"^console-browser-tests report=\"\" \*files:\n((?:  .*\n|\n)+)",
                            (REPO_ROOT / "justfile").read_text(encoding="utf-8"), re.M)
         self.assertIsNotNone(recipe)
         body = recipe.group(1)
@@ -1666,6 +1666,10 @@ class ConsoleBrowserWorkflowTest(unittest.TestCase):
         self.assertIn("playwright-driver.browsers", body)
         self.assertIn('PLAYWRIGHT_BROWSERS_PATH="$browsers"', body)
         self.assertIn("-m agent_tools.delivery.browser_tier run", body)
+        # named files reach `--files`; with none the flag is left off, so every browser file runs (#2636)
+        self.assertIn("files=({{files}})", body)
+        self.assertIn('args+=(--files "${files[@]}")', body)
+        self.assertRegex(body, r'if \[ "\$\{#files\[@\]\}" -gt 0 \]; then\n\s+args\+=\(--files')
 
         playwright_files = sorted(
             str(path.relative_to(REPO_ROOT)) for path in (REPO_ROOT / "tests").glob("test_console_*.py")
