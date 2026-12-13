@@ -18,7 +18,7 @@ from agent_tools.delivery import engine_ledger, engine_trials, land_tally, mecha
 
 from .engine_land_replay import (BASE, CONFLICTED, FIXING, H1, H2, H3, PASS, RED, RESOLVED, LandReplay,
                                  document as land_document, fix_reply as land_fix_reply, published, republished)
-from .engine_look_support import edges_of, step_argv
+from .engine_look_support import FIRST_READ, HEAD, LOOK, PLACED, WORKTREE, Replayed as LookReplayed, edges_of, step_argv
 from .engine_procedure_copies import PROCEDURES
 from .engine_step_coverage import StepCoverage
 from agent_tools.delivery.engine_core import Done, Stop
@@ -31,8 +31,9 @@ from .test_verify_rounds import document
 
 TIER = "integration"  # the lint compares two committed revisions, so the case builds a small git world
 
-STEPS = StepCoverage(PROCEDURES, ("verify", "land-attempt"),
-                     only=("fix-lint", "lint-narrowing", "land-attempt.ci-mechanical", "land-attempt.merge-mechanical"))
+STEPS = StepCoverage(PROCEDURES, ("verify", "land-attempt", "look"),
+                     only=("fix-lint", "lint-narrowing", "land-attempt.ci-mechanical", "land-attempt.merge-mechanical",
+                           "look.ci-mechanical", "look.merge-mechanical"))
 Replayed = replayed_case(STEPS)
 ON = {**engine_trials.read({}), "mechanical-fix": True}
 OFF = engine_trials.read({})
@@ -43,11 +44,11 @@ ROSE = {"verdict": "rose", "findings": [SKIP]}
 
 
 def tearDownModule() -> None:
-    STEPS.finish(sys.modules[__name__], (Replayed, LandReplay))
+    STEPS.finish(sys.modules[__name__], (Replayed, LandReplay, LookReplayed))
 
 
 def part_finished() -> None:
-    STEPS.finish_part(sys.modules[__name__], (Replayed, LandReplay))
+    STEPS.finish_part(sys.modules[__name__], (Replayed, LandReplay, LookReplayed))
 
 
 RUNNING = "import unittest\n\n\nclass T(unittest.TestCase):\n    def test_one(self):\n        self.assertEqual(1, 1)\n"
@@ -304,6 +305,61 @@ class MergeRouteOffTest(LandWalk):
         self.assertEqual(self.sessions(*steps)[-2:], [("merge-fix", 1), ("merge-rereview", 1)])
 
 
+STOPPED = "look-answered"
+MECHANICAL = {**CI_FIXED, "start_head": HEAD, "verdict": "mechanical"}
+MERGE_MECHANICAL = {"verdict": "mechanical"}
+MERGE_FINDING = {"severity": "important", "file": "a.py:1", "failing_input": "f('')", "summary": "s", "kind": "other"}
+LOOK_CI_FIX = ("ci-fix", "done", land_fix_reply(HEAD, H3))
+# a red required check read in a look run and the fix session that committed on it
+LOOK_RED = [*FIRST_READ, ("gate", "red", {"verdict": "red", "failing": ["Fixture Checks"]}),
+            ("red", "fix", {"verdict": "fix", "failing": ["Fixture Checks"]}), LOOK_CI_FIX]
+# a conflict the look resolved, whose merge a review found findings in, and the merge fix that committed on it
+LOOK_MERGE = [FIRST_READ[0], FIRST_READ[1], *FIRST_READ[2:], ("gate", "green"), ("required", "green"),
+              ("probe", "conflicted"), ("presync", "conflicted"), ("resolve", "done"),
+              ("merge-of", "review", {"merge_commit": "d" * 40, "head": HEAD}),
+              ("merge-review", "findings", {"verdict": "findings", "findings": [MERGE_FINDING]}),
+              ("merge-fixes", "fix"), ("merge-fix", "done", land_fix_reply(HEAD, H3))]
+
+
+class LookRouteTest(LookReplayed):
+    steps = STEPS
+
+    def test_with_the_switch_on_the_look_routes_ci_and_merge_fixes_through_the_lint_back_to_prepare(self):
+        ci = self.walk("look", *LOOK_RED, ("ci-fixed", "mechanical", MECHANICAL), ("ci-mechanical", "held", HELD))
+        merge = self.walk("look", *LOOK_MERGE, ("merge-fixed", "mechanical", MERGE_MECHANICAL), ("merge-mechanical", "held", HELD))
+
+        self.assertEqual((ci.action.step, merge.action.step), ("prepare", "prepare"))
+        self.in_order(edges_of(ci), ("ci-fixed", "mechanical"), ("ci-mechanical", "held"))
+        self.in_order(edges_of(merge), ("merge-fixed", "mechanical"), ("merge-mechanical", "held"))
+        self.assertEqual(self.sessions("look", *LOOK_RED, ("ci-fixed", "mechanical", MECHANICAL), ("ci-mechanical", "held", HELD))[-1:],
+                         [("ci-fix", 1)])
+        self.assertEqual(self.sessions("look", *LOOK_MERGE, ("merge-fixed", "mechanical", MERGE_MECHANICAL),
+                                       ("merge-mechanical", "held", HELD))[-1:], [("merge-fix", 1)])
+        steps = {step for step, _ in edges_of(ci) + edges_of(merge)}
+        self.assertFalse(steps & {"ci-review", "merge-rereview"})
+        # an unchanged merge fix is re-reviewed as ever
+        unchanged = self.walk("look", *LOOK_MERGE, ("merge-fixed", "unchanged"))
+        self.assertEqual(unchanged.action.step, "merge-rereview")
+
+    def test_with_the_switch_on_a_rise_in_the_look_stops_at_the_fix_stop_of_its_kind(self):
+        rose = ("rose", ROSE)
+        ci = self.walk("look", *LOOK_RED, ("ci-fixed", "mechanical", MECHANICAL), ("ci-mechanical", rose[0], rose[1]))
+        merge = self.walk("look", *LOOK_MERGE, ("merge-fixed", "mechanical", MERGE_MECHANICAL), ("merge-mechanical", rose[0], rose[1]))
+
+        self.assertEqual(ci.action, Stop("checks-fix", "owner-decision", STOPPED))
+        self.assertEqual(merge.action, Stop("sync-fix", "owner-decision", STOPPED))
+
+    def test_the_look_procedure_stays_within_its_step_cap_and_asks_the_holder_of_a_merge_fix(self):
+        steps = {step["id"]: step for step in LOOK["steps"]}
+        values = {name: "x" for name in steps["merge-fixed"]["in"]} | {"run.holder": "h"}
+        argv = step_argv(LOOK, "merge-fixed", values)
+
+        self.assertLessEqual(len(LOOK["steps"]), 60)
+        self.assertEqual(argv[argv.index("--holder") + 1], "h")
+        self.assertEqual([steps[name]["on"]["held"] for name in ("ci-mechanical", "merge-mechanical")],
+                         ["prepare", "prepare"])
+
+
 class SkippedFixTest(LandWalk):
     def rose(self, step: str) -> dict:
         """What the shipped lint `step` answers over a branch whose fix added a skipped test."""
@@ -334,7 +390,7 @@ class SkippedFixTest(LandWalk):
 
     def test_with_the_switch_on_a_merge_fix_that_adds_a_skipped_test_stops_the_landing(self):
         rose = self.rose("merge-mechanical")
-        steps = [*MERGE_FIXING, ("merge-fixed", "mechanical", {"verdict": "mechanical"}),
+        steps = [*MERGE_FIXING, ("merge-fixed", "mechanical", MERGE_MECHANICAL),
                  ("merge-mechanical", rose["verdict"], rose)]
 
         result = self.attempt(*steps)
