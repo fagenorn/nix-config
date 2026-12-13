@@ -333,6 +333,27 @@ class LedgerTest(LedgerMaker, unittest.TestCase):
                     self.visit(run, step, 1 + sum(1 for earlier, _ in visits[:at] if earlier == step), outcome, {})
                 self.assertIs(land_tally.answer_unreviewed("host-a/" + root.name), want)
 
+    def test_an_answer_review_is_owed_for_every_unreviewed_commit_it_can_settle_and_not_for_a_verify_fix(self):
+        """`answer_owed`: an answer, owner, check or merge fix commit (and a moved merge) is settled by `answer-graded`
+        `clear`; a verify fix is settled only by its own round, so a verify-only flag owes the answer no review."""
+        cases = (
+            ("look", [("answer-fixed", "committed")], True),
+            ("look", [("owner-fixed", "committed")], True),
+            ("look", [("ci-fixed", "committed")], True),
+            ("land-attempt", [("merge-of", "moved")], True),
+            ("look", [("owner-fixed", "committed"), ("answer-graded", "clear")], False),
+            ("verify", [("fixed", "done")], False),
+            ("verify", [("fixed", "unrelated")], False),
+        )
+        for procedure, visits, want in cases:
+            with self.subTest(procedure=procedure, visits=visits):
+                root = self.run_of("deliver")
+                run = self.run_of(procedure, parent=root)
+                self.call(root, run)
+                for at, (step, outcome) in enumerate(visits):
+                    self.visit(run, step, 1 + sum(1 for earlier, _ in visits[:at] if earlier == step), outcome, {})
+                self.assertIs(land_tally.answer_owed("host-a/" + root.name), want)
+
     def test_a_re_entered_answer_fix_that_changed_nothing_over_an_empty_range_lowers_the_answer_flag(self):
         """A cut fix re-entered and checked `unchanged` over a placement whose base is its head holds no answer commit:
         the flag its re-entry raised is lowered. A placement with another base, or none, keeps it raised."""

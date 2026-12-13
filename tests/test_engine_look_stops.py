@@ -190,6 +190,40 @@ class LookStopsTest(LedgerMaker, Replayed):
         self.assertEqual(edges_of(moved), [("look-answered", "unanswered"), ("renew", "renewed"), ("looked", "moved")])
         self.assertNotIn("push", {step for step, _ in edges_of(moved)})
 
+    def test_an_owner_answer_over_a_rejected_owner_fix_reviews_it_and_publishes_it_without_head_moved(self):
+        h2 = COMMITTED[2]["commit"]
+        findings = ("owner-review", "findings", {"verdict": "findings", "findings": [FINDING]})
+        holder = self.rejected_fix_ledger([("renew", "renewed"), LOOKED, reread("changes", WORDS), REKEEP, COMMITTED,
+                                           ("owner-fixed", "committed"), findings])
+        placed = ("answer-placed", "placed", {**PLACED, "head": h2, "base": HEAD, "read": False})
+        nothing = ("answer-fix", "done", {"status": "done", "start_head": h2, "commit": h2, "tests": [],
+                                          "notes": "the owner's answer needs no change"})
+        self.visit_all([placed, nothing])
+
+        status, fixed = lock_main(self, *step_argv(LOOK, "answer-fixed", {
+            "run.holder": holder, "answer-placed.worktree_path": "/w", "answer-placed.head": h2,
+            "answer-placed.base": HEAD, "answer-placed.integration_branch": "main"}))
+
+        self.assertEqual((status, fixed["verdict"], fixed["commit"]), (0, "committed", h2), fixed)
+        self.visit_all([("answer-fixed", "committed", fixed), ("answer-review", "pass", {"verdict": "pass", "findings": []}),
+                        ("answer-graded", "clear")])
+        status, relooked = lock_main(self, *step_argv(LOOK, "relooked", {
+            "run.repo_root": "/r", "run.issue": 1, "run.repo": SLUG, "run.holder": holder,
+            "answer-fixed.commit": fixed["commit"]}))
+
+        self.assertEqual((status, relooked["verdict"]), (0, "first"), relooked)
+        along = [placed, nothing, ("answer-fixed", "committed", fixed),
+                 ("answer-review", "pass", {"verdict": "pass", "findings": []}), ("relooked", "first", relooked),
+                 ("prepare", "ready", WORKTREE), ("expect", "clean", {"head": h2}), ("push", "ok")]
+        answered = {**HOLDER, "answered": "look-fix-review"}
+        publishing = engine_core.replay(LOOK, answered, events_of(along))
+        self.assertEqual((publishing.action.step, dict(publishing.action.args)["expect.head"]), ("pushed", h2))
+
+        replay = engine_core.replay(LOOK, answered, events_of([*along, ("pushed", "pushed")]))
+
+        self.assertEqual(replay.action.step, "find-pull")
+        self.assertNotIn("head-moved", {outcome for _, outcome in edges_of(replay)})
+
     def test_a_continue_of_a_run_stopped_at_the_gate_or_a_look_with_a_conflicting_pull_request_reaches_sync(self):
         forge = ForgeWorld(self)
         forge.answer_in_process(forge_api)
@@ -254,18 +288,21 @@ class LookStopsTest(LedgerMaker, Replayed):
         place = {"worktree_path": "/w", "branch": "b", "integration_branch": "main"}
         self.enterContext(mock.patch.object(landing, "placement", return_value=place))
         local = COMMITTED[2]["commit"]
+        self.seen: dict[str, int] = {}
         self.enterContext(mock.patch.object(
             landing, "_git", side_effect=lambda root, *args: f"{local}\n" if args[0] == "rev-parse" else ""))
         root = self.run_of("deliver")
-        run = self.run_of("look", parent=root)
-        self.call(root, run)
+        self.look_run = self.run_of("look", parent=root)
+        self.call(root, self.look_run)
         read = {"verdict": "needed", "pr": PR, "head": HEAD}
-        seen: dict[str, int] = {}
-        for step, outcome, *result in [("opened", "open", {"pr": PR, "head": HEAD}), ("answer", "needed", read),
-                                       *reviewed]:
-            seen[step] = seen.get(step, 0) + 1
-            self.visit(run, step, seen[step], outcome, result[0] if result else {})
+        self.visit_all([("opened", "open", {"pr": PR, "head": HEAD}), ("answer", "needed", read), *reviewed])
         return f"host-a/{root.name}"
+
+    def visit_all(self, steps: list[tuple]) -> None:
+        """Append `steps` to the ledger of the look run `rejected_fix_ledger` made, each at its next visit."""
+        for step, outcome, *result in steps:
+            self.seen[step] = self.seen.get(step, 0) + 1
+            self.visit(self.look_run, step, self.seen[step], outcome, result[0] if result else {})
 
 
 if __name__ == "__main__":

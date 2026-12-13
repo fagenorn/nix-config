@@ -443,12 +443,8 @@ def held_shas(holder: str, root: Path | None = None) -> set[str]:
     return {sha for run in attempts(holder, root) for sha in locked_shas(run)}
 
 
-def unreviewed(holder: str, root: Path | None = None) -> bool:
-    """Whether a run may have left a local commit that no review passed and no push published.
-
-    A `COMMITS` outcome raises its kind's flag and a `REVIEWED` one lowers it; a check or merge fix, a verify fix and
-    a merge main moved past (`MOVES`, settled by `MOVES_SETTLED`) are three kinds, so a passing verify never clears a
-    CI fix its review rejected, nor a clean re-sync a fix no review has passed."""
+def _flags(holder: str, root: Path | None) -> dict[str, bool]:
+    """The three kinds of `unreviewed`'s flag, read from the delivery's transitions in order."""
     flags: dict[str, bool] = {"review": False, "verify": False, "move": False}
     for run in live(delivery_runs(holder, root)):
         procedure = _procedure(run)
@@ -459,7 +455,24 @@ def unreviewed(holder: str, root: Path | None = None) -> bool:
             for kind, table in (("review", REVIEWED), ("verify", VERIFY_REVIEWED), ("move", MOVES_SETTLED)):
                 if (procedure, step, outcome) in table:
                     flags[kind] = False
-    return any(flags.values())
+    return flags
+
+
+def unreviewed(holder: str, root: Path | None = None) -> bool:
+    """Whether a run may have left a local commit that no review passed and no push published.
+
+    A `COMMITS` outcome raises its kind's flag and a `REVIEWED` one lowers it; a check or merge fix, a verify fix and
+    a merge main moved past (`MOVES`, settled by `MOVES_SETTLED`) are three kinds, so a passing verify never clears a
+    CI fix its review rejected, nor a clean re-sync a fix no review has passed."""
+    return any(_flags(holder, root).values())
+
+
+def answer_owed(holder: str, root: Path | None = None) -> bool:
+    """Whether a commit no review passed awaits the look run's answer review: `answer_unreviewed`, or a check, owner or
+    merge fix, or a merge main moved past, that its `answer-graded` `clear` settles. A verify fix is not one: only its
+    own round settles it, so it never makes an unchanged answer a committed one."""
+    flags = _flags(holder, root)
+    return answer_unreviewed(holder, root) or flags["review"] or flags["move"]
 
 
 def answer_unreviewed(holder: str, root: Path | None = None) -> bool:
