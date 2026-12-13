@@ -295,8 +295,8 @@ class ShapeTest(unittest.TestCase):
         for name in STOPS:
             stop = deliver["stops"][name]
             # a stop after a merge-less change is verified again, a checks stop only when the head moved (`reverified`
-            # reads that); a refused merge review's stop is re-entered at the re-entry sync, which stops while the
-            # branch holds that merge (issue 2389); a pinned one follows an effect nothing may redo
+            # reads that); a refused merge review's stop is re-entered at the re-entry sync, which takes main in
+            # like any other branch's (issues 2389, 2759); a pinned one follows an effect nothing may redo
             wanted = ("start" if name in ("claim", "claim-lost") else
                       "looking" if name == "awaiting-look" else
                       "landing" if stop.get("pinned") else
