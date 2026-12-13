@@ -286,9 +286,10 @@ def _statistics(values: list[float]) -> dict:
 
 
 def _per_issue(totals: Mapping[int, dict], member: str, digits: int | None = None) -> dict:
-    """`{total, per_issue}` of one member over the issues: the sum and its mean per issue (`None` with no issue)."""
+    """`{total, per_issue}` of one member over the issues: the sum, rounded to `digits` decimals when given (0 too), and
+    its mean per issue (`None` with no issue)."""
     total = sum(each[member] for each in totals.values())
-    return {"total": round(total, 2) if digits else total,
+    return {"total": round(total, digits) if digits is not None else total,
             "per_issue": round(total / len(totals), 2) if totals else None}
 
 

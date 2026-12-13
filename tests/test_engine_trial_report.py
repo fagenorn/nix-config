@@ -216,6 +216,12 @@ class ReportTest(unittest.TestCase):
         self.assertEqual(arm["build_spend_usd"], {"total": 15.0, "per_issue": 7.5})  # 2 + 3 + 4 and 6
         self.assertEqual(arm["build_cuts"], {"total": 1, "per_issue": 0.5})        # the second slice build
 
+    def test_a_per_issue_total_is_rounded_to_the_digits_given_zero_included(self):
+        totals = {1: {"spend": 0.4}, 2: {"spend": 2.2}}
+        self.assertEqual(trial_report._per_issue(totals, "spend", 0)["total"], 3.0)
+        self.assertEqual(trial_report._per_issue(totals, "spend", 1)["total"], 2.6)
+        self.assertEqual(trial_report._per_issue(totals, "spend")["total"], 0.4 + 2.2)
+
     def test_without_fault_or_diff_inputs_those_counts_are_unknown_not_zero(self):
         arm = self.arms(f"on=on:{SWITCH}", evidence=False)["on"]
 
