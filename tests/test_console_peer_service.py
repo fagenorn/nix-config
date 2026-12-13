@@ -220,7 +220,7 @@ class OwnerTest(Case):
                 with self.subTest(route=route, method=method):
                     got = self.raw(svc, method, route, length=0)
                     self.assertNotIn(got[2], (NOT_OWNER, UNREADABLE))
-        got = self.raw(svc, "GET", "/")
+        got = self.raw(svc, "GET", service.WORK_PAGE_PATH)
         self.assertEqual((got[0], got[2]), (
             200, service.PAGE.replace(write_guard.TOKEN_SLOT, svc.page_token.encode())))
         self.assertEqual(support.post_hook(svc.address, SESSION_START)[0], 204)
@@ -235,7 +235,7 @@ class OwnerTest(Case):
     def test_an_owner_sshd_forward_is_admitted(self):
         svc = self.start(owner_as("sshd-session"))
         host = f"{svc.address[0]}:{svc.address[1]}"
-        got = self.raw(svc, "GET", "/")
+        got = self.raw(svc, "GET", service.WORK_PAGE_PATH)
         self.assertEqual((got[0], got[2]), (
             200, service.PAGE.replace(write_guard.TOKEN_SLOT, svc.page_token.encode())))
         before = [row for row in support.log_rows(self.store) if row[2] == "page.looked"]

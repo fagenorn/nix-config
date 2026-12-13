@@ -341,7 +341,7 @@ class LoopbackTest(Case):
 class PageRouteTest(Case):
     def test_the_page_is_served_from_memory_with_its_policy(self):
         svc = self.start()
-        status, headers, body = support.request(svc.address, "GET", "/")
+        status, headers, body = support.request(svc.address, "GET", service.WORK_PAGE_PATH)
         self.assertEqual(status, 200)
         self.assertEqual(
             body, PAGE_FILE.read_bytes().replace(b"__CONSOLE_TOKEN__", svc.page_token.encode()))
@@ -389,6 +389,36 @@ class PageRouteTest(Case):
         self.assertEqual(policy["connect-src"], "'self'")
         self.assertEqual(policy["default-src"], "'none'")
         self.assertEqual(policy["frame-ancestors"], "'none'")
+
+
+class PageAddressTest(Case):
+    def test_todays_page_is_served_whole_at_the_work_address_and_home_at_the_root(self):
+        svc = self.start()
+        token = svc.page_token.encode()
+        desk = b'<meta name="console-layout" id="console-layout" content="desk">'
+        home = desk.replace(b"desk", b"home")
+        filled = PAGE_FILE.read_bytes().replace(b"__CONSOLE_TOKEN__", token)
+        self.assertEqual(filled.count(desk), 1)
+        self.assertEqual(service.WORK_PAGE_PATH, "/work")
+        self.assertEqual(support.request(svc.address, "GET", service.WORK_PAGE_PATH)[2], filled)
+        for path, expected in (("/work", filled), ("/", filled.replace(desk, home))):
+            with self.subTest(path):
+                status, headers, body = support.request(svc.address, "GET", path)
+                self.assertEqual((status, body), (200, expected))
+                self.assertEqual(headers["Content-Security-Policy"], service.CSP)
+                self.assertEqual(headers["Cache-Control"], "no-store")
+                self.assertEqual(int(headers["Content-Length"]), len(body))
+                # A page that is not the console's own (a foreign Host) is refused, and it carries the token only in its slot.
+                status, _, refused = support.request(svc.address, "GET", path, host="attacker.example")
+                self.assertEqual((status, refused), (403, b"loopback only\n"))
+                self.assertNotIn(token, refused)
+        self.assertEqual(service.HOME_PAGE.count(home), 1)
+        self.assertNotIn(desk, service.HOME_PAGE)
+        self.assertEqual(service.GUEST_PAGE, service.PAGE.replace(service.DOOR_OWNER, service.DOOR_GUEST))
+        self.assertIn(desk, service.GUEST_PAGE)  # the guest door keeps today's layout
+        for method in ("POST", "PUT", "DELETE", "PATCH"):
+            status, headers, _ = support.request(svc.address, method, "/work")
+            self.assertEqual((method, status, headers["Allow"]), (method, 405, "GET"))
 
 
 class MethodTest(Case):
