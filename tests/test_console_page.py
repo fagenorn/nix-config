@@ -173,7 +173,7 @@ class PageTest(unittest.TestCase):
         self.assertEqual(re.findall(r'\shref="([^"]*)"', header), ["/spend"])
         self.assertEqual(
             re.findall(r'\shref="([^"]*)"', self.text[:self.text.index("<script>")]),
-            ["data:,", "/spend"],
+            ["data:,", "/spend", "/work"],  # the last is Home's own "All" link, which opens today's page (issue 2801)
         )
 
     def test_the_top_bar_fits_480_wide(self) -> None:

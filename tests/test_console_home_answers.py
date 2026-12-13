@@ -52,7 +52,8 @@ def render_home(steps: list) -> list:
 def home_frame(cards: list) -> dict:
     """The console's frame for `cards`, with the Home members the owner's view publishes: the cards in this order."""
     return {**frame(cards), "home": {"projects": {"active": [], "quiet": 0},
-                                     "decisions": {"order": [c["key"] for c in cards], "count": len(cards)}}}
+                                     "decisions": {"order": [c["key"] for c in cards], "waiting": [],
+                                                   "count": len(cards), "projects": {}}}}
 
 
 def look_card(**fields) -> dict:
@@ -361,7 +362,7 @@ class HomeQueuedBriefTest(HomeCase):
 class HomeAskTest(HomeCase):
     def test_a_past_thread_chosen_in_homes_ask_menu_opens_with_its_replies(self) -> None:
         asked = {**view([asking(project(0, []), thread(ASK_ANSWERED))]),
-                 "home": {"projects": {"active": [], "quiet": 0}, "decisions": {"order": [], "count": 0}}}
+                 "home": {"projects": {"active": [], "quiet": 0}, "decisions": {"order": [], "waiting": [], "count": 0, "projects": {}}}}
         shown, opened = render_home([HOME_START, {"frame": asked}, {"click": "ask-open"}, {"snapshot": "page"},
                                      {"click": "chat-thread"}, {"snapshot": "page"}])
         (home,) = [n for n in shown["page"]["children"] if has_class(n, "home")]  # Home's own element is the page shown
