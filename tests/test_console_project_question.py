@@ -3412,7 +3412,9 @@ class QuestionStreamServiceTest(QuestionCase):
         return asker
 
     def question(self, question_id):
-        found = {q["id"]: q for t in self.shown(self.svc)["questions"]["threads"] for q in t["questions"]}
+        """The question as the served bytes show it: the `question_live` member between passes (#2818), else the pass's."""
+        live = json.loads(self.svc.view_bytes).get("question_live", {}).get(WHY)
+        found = {q["id"]: q for t in (live or self.shown(self.svc)["questions"])["threads"] for q in t["questions"]}
         return found[question_id]
 
     def test_the_thread_shows_a_doing_line_at_once_and_changes_it_as_the_session_reads_on(self):
@@ -3446,6 +3448,105 @@ class QuestionStreamServiceTest(QuestionCase):
         self.assertEqual((done["state"], done["answer"], done["doing_text"], done["shown_answer"]),
                          ("answered", "x", None, None))
         self.assertEqual(svc._question_progress, {})
+
+    def test_with_every_pass_held_the_owners_state_read_serves_the_doing_line_at_accept_and_each_report_and_a_guest_sees_none(self):
+        now, passes, jobs, errors = [1000.0], [], [], io.StringIO()
+        ana = visitor("ana")
+        with contextlib.redirect_stderr(errors):
+            self.svc = svc = self.start(
+                share=("ana",), state_wait=0.5, rebuild_dispatch=passes.append,
+                guest_socket=support.guest_socket_path(self),
+                project_question_dispatch=jobs.append, **_clocks(now))
+
+            def run_held():
+                while passes:
+                    passes.pop()()
+
+            def drain():  # a question left unanswered holds `close`: every held job runs, then the passes it marked
+                while jobs:
+                    jobs.pop()()
+                run_held()
+
+            self.addCleanup(drain)
+
+            def route():
+                status, _, body = support.get_page(svc.address, "/api/state")
+                self.assertEqual(status, 200)
+                return body
+
+            def served(question_id):
+                """The route's answer (its bytes, and the `WHY` question_live member's question `question_id`, or None)."""
+                body = route()
+                member = json.loads(body).get("question_live", {}).get(WHY)
+                found = {} if member is None else {
+                    q["id"]: q for t in member["threads"] for q in t["questions"]}
+                return body, member, found.get(question_id)
+
+            def guest_unchanged():
+                self.assertEqual(svc.guest_view_bytes(ana.login), guest_base)
+                self.assertNotIn(b"question_live", svc.guest_view_bytes(ana.login))
+                change = svc.wait_for_guest_change(guest_seen, 0)
+                if change is not None:  # woken by the owner's frame: the guest's stream sends what differs from its last, and nothing does
+                    self.assertEqual(change[1].views[ana.login], guest_base)
+
+            run_held()
+            base = json.loads(svc.view_bytes)
+            guest_base, guest_seen = svc.guest_view_bytes(ana.login), svc.version
+            self.assertIsNotNone(guest_base)
+            self.assertNotIn("question_live", base)
+            ana_id = svc.ask_project_question(WHY, "ana asks?", by=ana)  # a guest's, held: the owner's view shows it, hers does not
+            guest_unchanged()
+            reads, last, published = [], [], []
+
+            def reading(line):
+                def read(records):
+                    reads.append(served(owner_id)[2])  # the route after the previous report
+                    guest_unchanged()
+                    return line(records) if callable(line) else line
+                return read
+
+            def finish(records):
+                last.extend(served(owner_id))
+                guest_unchanged()
+                run_held()  # the held pass runs, with the question still working
+                published.append(json.loads(svc.view_bytes))
+                return "{}"
+
+            owner_asked = svc.version
+            staged = self.session([
+                reading(lambda records: _stream_tool("Read", file_path=str(records))),
+                reading(_stream_text("First line\n")), reading(_stream_text("Second line\n")), finish],
+                project_question.Outcome("answered", answer="Answer: x"))
+            svc._project_asker = lambda ask, cancel: (
+                staged(ask, cancel) if ask.question_id == owner_id else self.asker(ask, cancel))
+            owner_id = svc.ask_project_question(WHY, "what does the build check?")
+            body, member, asked = served(owner_id)
+            self.assertIsNotNone(asked, "the route serves no question_live member holding the new question")
+            self.assertEqual((asked["state"], asked["doing_text"], asked["shown_answer"]),
+                             ("working", project_question.START_DOING, None))
+            self.assertIn(ana_id, [q["id"] for t in member["threads"] for q in t["questions"]])
+            change = svc.wait_for_change(owner_asked, 0)
+            self.assertEqual((change is not None and change[0] > owner_asked, change[1] == body), (True, True))
+            guest_unchanged()
+            jobs.pop(1)()  # the owner's job; ana's stays held
+        self.assertEqual([r["doing_text"] for r in reads], [
+            project_question.START_DOING, project_question.RECORDS_DOING, project_question.WRITING_DOING])
+        self.assertEqual([r["shown_answer"] for r in reads], [None, None, None])
+        body, member, final = last
+        self.assertEqual((final["doing_text"], final["shown_answer"]),
+                         (project_question.WRITING_DOING, "First line"))
+        self.assertNotIn("view_wait_expired", errors.getvalue())
+        # the pass that ran with the question working draws the member the route last served, and nothing else of the view
+        (drawn,) = published
+        self.assertNotIn("question_live", drawn)
+
+        def questions_of(view):
+            (entry,) = [p for p in _project_entries(view) if p["project_id"] == WHY]
+            return entry.pop("questions")
+
+        self.assertEqual(questions_of(drawn), member)
+        questions_of(base)
+        self.assertEqual(drawn, base)
 
     def test_the_shown_text_at_the_end_is_what_the_stored_row_draws_and_the_store_is_unchanged(self):
         now = [1000.0]
