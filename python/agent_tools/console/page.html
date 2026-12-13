@@ -728,7 +728,7 @@ body::before { content: ""; display: none; position: fixed; inset: 0; z-index: -
   .chat[data-open] { position: fixed; inset: 0; z-index: 40; width: auto; max-height: none; margin: 0; padding: 16px; background: var(--mantle); border: 0; border-radius: 0; box-shadow: none; }
   html:has(.chat[data-open]) { overflow: hidden; }
   .chat-ask { position: fixed; right: 16px; bottom: 16px; z-index: 35; display: inline-flex; justify-content: center; align-items: center; box-sizing: border-box; min-width: 44px; min-height: 44px; padding: 0; }
-  #projects { padding-right: 52px; } /* stops 8 px short of the fixed Ask button */
+  #projects > :not(.sec-h) { padding-right: 32px; } /* the rows' text stops short of the fixed Ask button; the heading keeps its width, so the line on its row (#2635) does not wrap */
   .chat-close { min-width: 44px; min-height: 44px; }
 }
 @media (prefers-reduced-motion: reduce) {
