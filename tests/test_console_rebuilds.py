@@ -1790,8 +1790,8 @@ class OnePlanServedTest(Case):
         kept = ({"work": 1}, {"work": True}, {"gone": 2})
         self.assertEqual(service.ConsoleService._plan_signature(read, types.SimpleNamespace(numbers=None)), read)
         recorded = service.ConsoleService._plan_signature(read, types.SimpleNamespace(numbers=kept))
-        self.assertEqual({name: value for name, value in zip(names, recorded) if value != f"read:{name}"},
-                         dict(zip(("account_numbers", "numbers_established", "retired_numbers"), kept)))
+        sets = dict(zip(("account_numbers", "numbers_established", "retired_numbers"), kept))
+        self.assertEqual(recorded, tuple(sets.get(name, f"read:{name}") for name in names))
 
 
 if __name__ == "__main__":
