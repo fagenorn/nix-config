@@ -333,7 +333,7 @@ from agent_tools.hosts import build_slot
 from agent_tools.canonical import reject_duplicate_keys, reject_nonfinite_literal
 from agent_tools.system.siblings import sibling_argv
 from agent_tools.verification import suite_record
-from agent_tools.verification.suite_output import SUITE_PREFIX, failure_summary, output_summary
+from agent_tools.verification.suite_output import SUITE_PREFIX, SUMMARY_LINES, failure_summary, output_summary
 from agent_tools.verification.worktree_inspection import hidden_from_status
 from agent_tools.verification.pass_ledger import (
     MAX_PASSES, PASSES_NAME, PASSES_SCHEMA, TREE_PATTERN, changed_digest as _changed_digest,
