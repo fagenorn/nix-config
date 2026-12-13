@@ -38,8 +38,8 @@ closed, now as `completed` and read back, or already) or `open-criteria` (`--clo
 issue's criteria do not let the pull request close it, and nothing changed).
 
 `measures --repo <owner/name> --issue <n>` reads the issue body and prints `none` or `some` with `asked`, one `{id,
-measure}` for each criterion whose `measured`/`measure` clause asks to post a result
-(`issue_body.posted_measures`; `id` is `AC<i>`, `measure` the clause).
+measure, text}` for each criterion whose `measured`/`measure` clause asks to post a result
+(`issue_body.posted_measures`; `id` is `AC<i>`, `measure` the clause, `text` the criterion's whole text).
 `measured --repo <owner/name> --issue <n> --pr <n> --asked <json> --citations <json>` prints `posted` when each asked
 criterion has a citation of its id (any case) whose url is a comment of the issue or the pull request
 (`https://github.com/<owner/name>/issues|pull/<n>#issuecomment-<id>` with `<n>` that issue or pull request and the
@@ -53,7 +53,8 @@ JSON-valued flag is strict JSON (no repeated key, no NaN), and one that does not
 `hold-facts --repo-root <path> --repo <owner/name> --issue <n> --pr <n> --merge-commit <sha> --asked <json>` reads
 the issue body: `bad-kinds` (`acs`) when a criterion's kind is not code, evidence, human or note; `closes` when
 `landing.criteria_close` holds, or when every criterion is code, note or an evidence criterion whose id (any case) is
-in `--asked` with the measure clause the criterion has now (a criterion edited since `measures` keeps the issue open),
+in `--asked` (an id `--asked` lacks is never met) with the text and the measure clause the criterion has now (a
+criterion edited or replaced since `measures` keeps the issue open),
 after that one read; else it fetches origin and checks the merge commit
 (`absent-merge` when the checkout lacks it) and prints `open` with `criteria` and `open` (evidence and human
 ones), both without the met evidence criteria, `met` (their ids), `verification`, `blocks`, `pr_head`, `pr_branch`,
@@ -310,7 +311,7 @@ def _body(slug: str, number: int) -> str:
 
 def measures(args: argparse.Namespace) -> dict:
     wanted = issue_body.posted_measures(issue_body.acceptance_criteria(_body(args.repo, args.issue)))
-    asked = [{"id": issue_body.ac_id(c), "measure": issue_body.measure_clause(c.text)}
+    asked = [{"id": issue_body.ac_id(c), "measure": issue_body.measure_clause(c.text), "text": c.text}
              for c in wanted]
     return {"verdict": "some" if asked else "none", "asked": asked}
 
@@ -349,9 +350,10 @@ def hold_facts(args: argparse.Namespace) -> dict:
     bad = [item["id"] for item in every if item["kind"] not in holding.KINDS]
     if bad:
         return {"verdict": "bad-kinds", "acs": bad}
-    asked = {ask["id"].upper(): ask["measure"] for ask in args.asked}
-    met = [item["id"] for item in every if item["kind"] == "evidence"
-           and asked.get(item["id"].upper(), "") == issue_body.measure_clause(item["text"])]
+    asked = {ask["id"].upper(): ask for ask in args.asked}
+    met = [item["id"] for item in every if item["kind"] == "evidence" and item["id"].upper() in asked
+           and asked[item["id"].upper()].get("text") == item["text"]
+           and asked[item["id"].upper()]["measure"] == issue_body.measure_clause(item["text"])]
     counted = [item for item in every if item["id"] not in met]
     settled = bool(met) and all(item["kind"] in ("code", "note") for item in counted)
     if landing.criteria_close(body) or settled:

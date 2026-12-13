@@ -335,30 +335,42 @@ class HoldFactsTest(HoldTest):
         self.assertEqual(self.facts(self.merge()), (0, {"verdict": "closes", "closes": True}))
         self.assertEqual(self.landing.forge.argvs("gh"), [ISSUE_READ])
 
-    def test_hold_facts_keeps_an_evidence_criterion_whose_measure_changed_since_measures_open(self):
+    def open_facts(self, body: str, asked: list) -> dict:
         forge, merge = self.landing.forge, self.merge()
-        self.respond_body("## Acceptance criteria\n\n- [ ] [code] The greeting is printed.\n"
-                          "- [ ] [evidence] it is fast, measured: post the latency on the pull request\n")
+        self.respond_body(body)
         forge.comment_store(SLUG, ISSUE, [], labels=[])
         forge.respond_json("gh", BLOCKING, [])
         forge.respond_json("gh", PR_VIEW, {"headRefOid": HEAD, "headRefName": "b", "statusCheckRollup": []})
-        asked = [{"id": "AC2", "measure": "post the call count on the pull request"}]
         status, facts = self.call("hold-facts", "--repo-root", str(self.root), "--repo", SLUG, "--issue", str(ISSUE),
                                   "--pr", "7", "--merge-commit", merge, "--asked", json.dumps(asked))
-        self.assertEqual((status, facts["verdict"], facts["met"]), (0, "open", []))
+        self.assertEqual(status, 0)
+        return facts
+
+    def test_hold_facts_keeps_an_evidence_criterion_whose_measure_changed_since_measures_open(self):
+        facts = self.open_facts("## Acceptance criteria\n\n- [ ] [code] The greeting is printed.\n"
+                                "- [ ] [evidence] it is fast, measured: post the latency on the pull request\n",
+                                [{"id": "AC2", "measure": "post the call count on the pull request",
+                                  "text": "it is fast, measured: post the call count on the pull request"}])
+        self.assertEqual((facts["verdict"], facts["met"]), ("open", []))
         self.assertEqual([item["id"] for item in facts["open"]], ["AC2"])
 
+    def test_hold_facts_keeps_an_evidence_criterion_whose_text_changed_under_the_same_measure_open(self):
+        facts = self.open_facts("## Acceptance criteria\n\n- [ ] [code] The greeting is printed.\n"
+                                "- [ ] [evidence] latency under 50 ms, measured: post the latency\n",
+                                [{"id": "AC2", "measure": "post the latency",
+                                  "text": "latency under 100 ms, measured: post the latency"}])
+        self.assertEqual((facts["verdict"], facts["met"]), ("open", []))
+
+    def test_hold_facts_keeps_an_evidence_criterion_with_an_empty_measure_open_when_nothing_was_asked(self):
+        facts = self.open_facts("## Acceptance criteria\n\n- [ ] [code] The greeting is printed.\n"
+                                "- [ ] [evidence] it is fast, measured:\n", [])
+        self.assertEqual((facts["verdict"], facts["met"]), ("open", []))
+
     def test_hold_facts_with_a_met_evidence_criterion_and_a_human_one_names_the_met_one(self):
-        forge, merge = self.landing.forge, self.merge()
-        self.respond_body("## Acceptance criteria\n\n- [ ] [evidence] it is used, measured: post the call count\n"
-                          "- [ ] [human] the page looks right\n")
-        forge.comment_store(SLUG, ISSUE, [], labels=[])
-        forge.respond_json("gh", BLOCKING, [])
-        forge.respond_json("gh", PR_VIEW, {"headRefOid": HEAD, "headRefName": "b", "statusCheckRollup": []})
-        asked = [{"id": "AC1", "measure": "post the call count"}]
-        status, facts = self.call("hold-facts", "--repo-root", str(self.root), "--repo", SLUG, "--issue", str(ISSUE),
-                                  "--pr", "7", "--merge-commit", merge, "--asked", json.dumps(asked))
-        self.assertEqual((status, facts["verdict"], facts["met"]), (0, "open", ["AC1"]))
+        text = "it is used, measured: post the call count"
+        facts = self.open_facts(f"## Acceptance criteria\n\n- [ ] [evidence] {text}\n- [ ] [human] the page looks right\n",
+                                [{"id": "AC1", "measure": "post the call count", "text": text}])
+        self.assertEqual((facts["verdict"], facts["met"]), ("open", ["AC1"]))
         self.assertEqual([item["id"] for item in facts["criteria"]], ["AC2"])
 
     def test_hold_facts_on_an_untagged_criterion_answers_bad_kinds(self):

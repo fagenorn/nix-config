@@ -52,9 +52,10 @@ CRITERIA = holding.criteria(EVIDENCE_BODY)
 DECLARED = ["lint", "test", "smoke"]
 POSTED_NOTHING = {"split", "hold-post", "hold-label", "once-run", "remove", "close"}
 PR = 7  # the pull request `READ` reports
+COUNTED_TEXT = "the greeting is used, measured: post the count of calls on the pull request"
 COUNTED_BODY = ("Add a greet() function.\n\n## Acceptance criteria\n\n"
                 "- [ ] [code] greet() returns the greeting\n"
-                "- [ ] [evidence] the greeting is used, measured: post the count of calls on the pull request\n")
+                f"- [ ] [evidence] {COUNTED_TEXT}\n")
 
 
 class CloseOutChecksTest(CloseOutWalk):
@@ -130,16 +131,16 @@ class CloseOutChecksTest(CloseOutWalk):
     def test_an_evidence_criterion_measured_as_posted_closes_the_issue_without_a_hold(self):
         forge = ForgeWorld(self)
         forge.answer_in_process(forge_api)
-        forge.respond_json("gh", ["api", f"repos/{SLUG}/issues/{ISSUE}"], {"number": ISSUE, "body": COUNTED_BODY})
-        forge.comment_store(SLUG, PR, [{"id": 700, "body": "calls: 12"}], labels=[])
+        forge.comment_store(SLUG, ISSUE, [{"id": 700, "body": "calls: 12"}], labels=[], body=COUNTED_BODY)
         self.home = self.enterContext(tempfile.TemporaryDirectory())
         inputs = {**CLOSE_OUT_INPUTS, "repo": SLUG, "issue": ISSUE, "repo_root": self.home}
-        url = f"https://github.com/{SLUG}/pull/{PR}#issuecomment-700"
+        url = f"https://github.com/{SLUG}/issues/{ISSUE}#issuecomment-700"
         events = reported("read", "merged", READ) + reported("main-run", "green", GREEN_PUSH_RUN)
 
         asked = self.ran(self.replay("close-out", inputs, events), "measures")
         self.assertEqual(asked, {"verdict": "some", "asked": [
-            {"id": "AC2", "measure": "post the count of calls on the pull request"}]})
+            {"id": "AC2", "measure": "post the count of calls on the pull request",
+             "text": COUNTED_TEXT}]})
         events += reported("measures", "some", asked)
         cited = {"verdict": "cited", "citations": [{"id": "AC2", "url": url}]}
         events += reported("measure-read", "cited", cited)
@@ -157,7 +158,11 @@ class CloseOutChecksTest(CloseOutWalk):
         closed = replay.action
         self.assertEqual((closed.step, dict(closed.args)["hold-facts.closes"]), ("close", True))
         self.assertEqual(command_argv(closed)[-2:], ["--closes", "true"])
-        events += reported("close", "closed", {"verdict": "closed"})
+        self.assertEqual(forge.issue()["state"], "open")
+        closing_now = self.ran(replay, "close")
+        self.assertEqual(closing_now, {"verdict": "closed"})
+        self.assertEqual((forge.issue()["state"], forge.issue()["state_reason"]), ("closed", "completed"))
+        events += reported("close", "closed", closing_now)
         replay = self.replay("close-out", inputs, events)
         self.assertEqual(replay.action, Done())
         steps = [step for step, _ in edges_of(replay)]
@@ -165,14 +170,20 @@ class CloseOutChecksTest(CloseOutWalk):
         self.assertFalse(set(steps) & {"hold-look", "hold-draft", "hold-gate", "hold"})
 
     def test_the_hold_look_of_a_mixed_hold_is_handed_the_evidence_criteria_hold_facts_met(self):
-        facts = {**self.facts(CRITERIA), "met": ["AC9"]}
+        remaining = [{"id": "AC3", "kind": "human", "text": "the page looks right"}]
+        facts = {**self.facts(remaining), "met": ["AC2"]}
+        asked = {"verdict": "some", "asked": [{"id": "AC2", "measure": "post the count of calls",
+                                               "text": "it is used, measured: post the count of calls"}]}
 
         replay = self.close_out(reported("read", "merged", READ), reported("main-run", "green", GREEN_PUSH_RUN),
-                                reported("measures", "none", {"verdict": "none", "asked": []}),
+                                reported("measures", "some", asked),
+                                reported("measure-read", "cited", {"verdict": "cited", "citations": [
+                                    {"id": "AC2", "url": "https://github.com/o/r/issues/41#issuecomment-1"}]}),
+                                reported("measured", "posted", {"verdict": "posted"}),
                                 reported("hold-facts", "open", facts))
 
         self.assertEqual(replay.action.step, "hold-look")
-        self.assertIn('--met=["AC9"]', command_argv(replay.action))
+        self.assertIn('--met=["AC2"]', command_argv(replay.action))
 
 
 if __name__ == "__main__":
