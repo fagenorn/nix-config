@@ -20,7 +20,8 @@ sentence. `sprint_turn` maps that rule to a turn, so the label and the sentence 
   lead's, with the moving sentence and the refusal beside it when a run moves.
 - `moving`: every other rule, labelled "may be stuck" when nobody holds the ball. A run that moves (whatever a stated
   wait, a stated pause or a usage limit says), a free host slot, CI, the land lock and a sprint that is idle with no
-  stated reason are all moving.
+  stated reason are all moving. A typed wait on an ended helper that nobody picked up is moving only until 5 minutes after
+  the end (or its stated time when earlier), then "may be stuck" like an idle manager (#2753).
 
 A sprint whose owner-turn cards are all addressed to the colleague who started it (#2402, ADR-console-118) keeps the
 `owner` turn, so `RANK` and `order` are unchanged, but reads `COLLEAGUE_TEXT` ("waits on <login>") and its

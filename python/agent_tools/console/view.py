@@ -1801,6 +1801,8 @@ class WaitSignals:
     output_ms: int | None = None
     check_ms: int | None = None
     engine: engine_runs_module.SprintEngine = engine_runs_module.NO_ENGINE
+    unnoticed_ms: int | None = None  # the instant an ended helper's wait nobody picked up reads as needing the manager (`helper_wait.unnoticed`)
+    picked_ms: int | None = None  # the manager's pickup of an ended helper's wait, a movement signal
 
 
 NO_WAITS = WaitSignals()
@@ -1982,7 +1984,8 @@ def sprint_quiet_for(state: SprintState, now_ms: int | None, listed: Collection[
     is no sign of life); a run, a report, an approval or a wait signal inside the window still
     moves the sprint whatever its order against the failure. With no signal left, the sprint reads
     quiet at once, for the time since the goal was stated. A moving engine run of its issues moves it
-    at once whatever its age."""
+    at once whatever its age. A typed wait on an ended helper reads from `waits.unnoticed_ms` as `helper_wait.unnoticed` says
+    (#2753; a session's output or check after the end is the pickup `picked_ms`, one more signal, and one before it moves nothing)."""
     if now_ms is None or WORKING in listed or waits.engine.moves:
         return None
     brief, report = state.brief, state.report
@@ -1994,7 +1997,7 @@ def sprint_quiet_for(state: SprintState, now_ms: int | None, listed: Collection[
     if state.moved_ms is not None:
         signals.append(state.moved_ms)
     signals += [ms for ms in (waits.ci_ms, waits.commit_ms, waits.release_ms, waits.lock_ms,
-                              waits.output_ms, waits.check_ms) if ms is not None]
+                              waits.output_ms, waits.check_ms, waits.picked_ms) if ms is not None]
     failed = state.manager is not None and state.manager.state == FAILED and not listed
     if not failed:
         signals.append(_millis(state.stated_at))
@@ -2002,6 +2005,9 @@ def sprint_quiet_for(state: SprintState, now_ms: int | None, listed: Collection[
         return max(0, now_ms - _millis(state.stated_at))
     elapsed = max(0, now_ms - max(signals))
     clock_due.flips_at(now_ms, max(signals) + QUIET_AFTER_MS)  # the sprint reads quiet from then (#2590)
+    if waits.unnoticed_ms is not None:  # a gone helper's wait nobody picked up: moving until then, quiet from then (#2753)
+        clock_due.flips_at(now_ms, waits.unnoticed_ms)
+        return elapsed if now_ms >= waits.unnoticed_ms else None
     return elapsed if elapsed >= QUIET_AFTER_MS else None
 
 
@@ -2013,8 +2019,8 @@ def sprint_wait(state: SprintState, now_ms: int | None, listed: Collection[str],
     the waits say, it is None. Else the first of CI, a committing delivery, a release step and the
     land lock whose signal is inside `QUIET_AFTER_MS` or whose engine wait is open, then the engine's
     usage limit and free host slot."""
-    base = WaitSignals(output_ms=waits.output_ms, check_ms=waits.check_ms,
-                       engine=replace(waits.engine, waits=frozenset()))
+    base = WaitSignals(output_ms=waits.output_ms, check_ms=waits.check_ms, unnoticed_ms=waits.unnoticed_ms,
+                       picked_ms=waits.picked_ms, engine=replace(waits.engine, waits=frozenset()))
     if (now_ms is None or sprint_quiet_for(state, now_ms, listed, base) is None
             or sprint_quiet_for(state, now_ms, listed, waits) is not None):
         return None
@@ -2885,6 +2891,8 @@ def _sprint_entry(state: SprintState, now_ms: int | None, managers: bool, sessio
     # The helper a typed wait names (#2490): read from every session and engine run the console holds, fresh on each derive.
     alive = helper_wait.liveness(None if report is None else report.wait_helper, registry, runs, gone_sessions)
     helper_gone = alive is False
+    unnoticed, picked = helper_wait.unnoticed(state, registry, runs, sprint_issue_numbers(state), now_ms, (waits.output_ms, waits.check_ms), gone_sessions) if helper_gone else (None, None)
+    waits = replace(waits, unnoticed_ms=unnoticed, picked_ms=picked)
     name, text = sprint_state(state, now_ms, waiting, quota, listed=listed, waits=waits)
     ended = ended_at(state)
     failed = failed_start(state, bool(sessions), managers)

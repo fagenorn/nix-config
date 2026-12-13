@@ -529,21 +529,39 @@ def session_states(
     return result
 
 
-def gone_ids(events: Iterable[Event], known: frozenset[str] = frozenset()) -> frozenset[str]:
-    """The sessions the registry poll confirmed gone (`session.gone`) and no hook or reading has brought back (#2490).
+def session_and_gone_ends(
+    events: Iterable[Event],
+    states: Mapping[str, SessionState] | None = None,
+    ends: Mapping[str, int | None] | None = None,
+) -> tuple[dict[str, SessionState], dict[str, int | None]]:
+    """`session_states` of `events` onto `states`, and with it when each gone session ended, onto `ends` (#2490, #2753).
 
-    The fold drops a gone session, so this is how a wait on one still reads gone; a later `session.hook` or `session.seen`
-    of the same id (a resumed session) removes it."""
-    result = set(known)
+    A session the registry poll confirmed gone (`session.gone`) and no hook or reading has brought back stays in the second
+    mapping, which the fold otherwise forgets: its end is the `state_ms` it held when removed if that was a rest (idle, at
+    its limit, ended), else the removal row's own time (None when that does not read). A later `session.hook` or
+    `session.seen` of the same id (a resumed session) removes it."""
+    ends = dict(ends or {})
+    states = dict(states or {})
+    pending: list[Event] = []
     for event in events:
         payload = event.payload
-        if not isinstance(payload, dict) or not isinstance(payload.get("session_id"), str):
-            continue
-        if event.kind == GONE:
-            result.add(payload["session_id"])
-        elif event.kind in (HOOK, SEEN):
-            result.discard(payload["session_id"])
-    return frozenset(result)
+        if isinstance(payload, dict) and isinstance(payload.get("session_id"), str):
+            session_id = payload["session_id"]
+            if event.kind == GONE:
+                states = session_states(pending, states)
+                pending = []
+                held = states.get(session_id)
+                rested = held is not None and held.state in (IDLE, LIMIT, ENDED) and held.state_ms is not None
+                ends[session_id] = held.state_ms if rested else at_ms(event.at)
+            elif event.kind in (HOOK, SEEN):
+                ends.pop(session_id, None)
+        pending.append(event)
+    return session_states(pending, states), ends
+
+
+def gone_ids(events: Iterable[Event], known: frozenset[str] = frozenset()) -> frozenset[str]:
+    """The ids of the sessions the registry poll confirmed gone and no hook or reading has brought back (#2490)."""
+    return frozenset(session_and_gone_ends(events, None, dict.fromkeys(known))[1])
 
 
 def poll_changes(
