@@ -314,7 +314,8 @@
   "look-lint": null,
   "look-shoot": {
     "subcommands": {
-      "shoot": ["shot", "failed", "none", "error"]
+      "shoot": ["shot", "failed", "none", "error"],
+      "ready": ["ready", "none", "error"]
     }
   },
   "memory-floor": null,
