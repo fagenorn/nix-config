@@ -1544,7 +1544,7 @@ def now() -> float:
 
 
 def read_limits(args: argparse.Namespace, sprint: str) -> str:
-    """The lines of `limits.limits_lines` and the console's answer time; the console's published view and `build_slot.read_slots` only."""
+    """`limits.limits_lines` plus the console's answer time, from its published view and `build_slot.read_slots`."""
     started = time.monotonic()
     text = ask(args.port, "GET", service.STATE_PATH)
     took = round((time.monotonic() - started) * 1000)
