@@ -139,7 +139,7 @@ class PooledRunUseTest(base.SlotHarness, unittest.TestCase):
         self.assertEqual(claim["used"], 3 * GIB)  # the fixture footprint
         self.assertGreaterEqual(claim["used_at"], before)
         self.assertLess(time.time() - claim["used_at"], 60)
-        self.assertEqual(claim["charge"], build_slot.build_budget.UNMEASURED_BYTES)  # nothing else of the claim changed
+        self.assertEqual(claim["charge"], build_slot._DEFAULT_CHARGE)  # nothing else of the claim changed
         self.assertGreaterEqual(claim["admitted_at"], before)
 
 

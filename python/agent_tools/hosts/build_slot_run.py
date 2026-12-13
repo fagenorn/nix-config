@@ -14,13 +14,13 @@ VBCSCompiler servers held slots four times on 9 Dec). The command's stdout is ne
 `agent-tools-dotnet-build`'s is captured as a path.
 
 While every slot is taken it prints `WAITING_LINE` once on stderr. When none comes free within `--wait-limit` it prints
-`NO_SLOT_LINE` (on a host that states `memory_budget_gib`, `NO_ROOM_LINE`: no room in the memory budget came free, as `verify-slot` says), exits 75 and runs nothing (the caller runs the identical call again, as for `verify-slot`); a signal
+`NO_SLOT_LINE` (on a pool host, one that states `memory_budget_gib`, `NO_ROOM_LINE`: no room above the memory floor came free), exits 75 and runs nothing (the caller runs the identical call again, as for `verify-slot`); a signal
 during the wait exits 128 plus its number. A process that inherited a slot (an engine heavy step's, or an enclosing
 `build-slot run`) uses it and takes none. A host that declares no `build_slots`, or whose installed declaration the
 tree's validator refuses (the previous generation's, until `just switch` installs the matching one), has no bound: the
 second case prints `UNUSABLE_LINE` on stderr and `ARGV` runs at once, so `just build` and `just switch` can still install
-the declaration that fixes it. On a host that states `memory_budget_gib` the run is admitted by the memory its kind (`verify_history.job_kind` of
-its argv) is charged (`build_slot`, issue 2638, ADR-delivery-051).
+the declaration that fixes it. On a pool host, one that states `memory_budget_gib`, the run starts by the floor rule of `build_slot` (issue 2787,
+ADR-delivery-051); its kind (`verify_history.job_kind` of its argv) is a report label only.
 
 History. A run that took a slot of its own appends one line to `history.jsonl` of the verify slot directory
 (`verify_slot.slot_dir()`, `agent_tools.delivery.verify_history`), after it freed the slot: lane `build-slot`, the wait
@@ -59,7 +59,7 @@ from agent_tools.hosts import build_slot
 
 WAITING_LINE = "build-slot: all {count} build slots of this host are taken; waiting"
 NO_SLOT_LINE = "build-slot: no build slot came free within {limit}s; nothing ran"
-NO_ROOM_LINE = "build-slot: no room in the memory budget of this host came free within {limit}s; nothing ran"  # as `verify_slot.NO_ROOM_LINE`
+NO_ROOM_LINE = "build-slot: no room above the memory floor of this host came free within {limit}s; nothing ran"  # as `verify_slot.NO_ROOM_LINE`
 UNUSABLE_LINE = "build-slot: the host declaration is unusable ({error}); running with no build bound"
 HISTORY_LOST_LINE = "build-slot: cannot record this run in {path}: {error}"
 NO_SLOT_EXIT = 75
@@ -143,7 +143,7 @@ def run_command(argv: list[str], wait_limit: int | None) -> int:
     previous: dict[int, object] = {}
 
     def on_wait() -> None:
-        if build_slot.budget_gib() is None:  # a budget host is told what its memory budget holds, never a count of slots
+        if not build_slot.pooled():  # a pool host is told what blocks its start, never a count of slots
             _say(WAITING_LINE.format(count=count))
         for number in _WAIT_SIGNALS:
             previous[number] = signal.signal(number, _leave_on_signal)
@@ -174,7 +174,7 @@ def run_command(argv: list[str], wait_limit: int | None) -> int:
             except OSError as error:
                 _say(f"build-slot: cannot start {argv[0]}: {error}")
     except build_slot.NoBuildSlot:
-        _say((NO_SLOT_LINE if build_slot.budget_gib() is None else NO_ROOM_LINE).format(limit=wait_limit))  # a budget host waited for memory, not a slot
+        _say((NO_ROOM_LINE if build_slot.pooled() else NO_SLOT_LINE).format(limit=wait_limit))  # a pool host waited for room above the floor, not a slot
         _record(argv, started, time.monotonic() - begin, None, NO_SLOT_EXIT, (None, None))
         return NO_SLOT_EXIT
     except SystemExit as leaving:
