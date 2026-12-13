@@ -2259,7 +2259,7 @@ two writes are `_publish(drawn_by_overlay=True)`: they count in `_marked` and le
 `covered` reaches a member's mark drops it (`_publish_derived`, or a skipped pass, `_settle_question_live`; neither takes `_ingest` while it holds `_published`). The answered, failed and timed-out
 row and a delete draw the member again too, as ordinary writes (`_owner_marked` follows them), so the final answer, or a stopped question's kept lines and `stopped_text`, stay served until a pass covers that row. The guests' snapshot is never touched:
 a guest sees the progress a pass gives them. The overlay is in memory only and a restart loses it. `_record_project_answer` still stores
-`withhold(outcome.answer)[0]`, unchanged, and in the same section as the answered row drops the entry for an answer or keeps it marked
+`project_question.stored_text(outcome.answer)` (`withhold`'s text, unless that would draw half of a split secret), and in the same section as the answered row drops the entry for an answer or keeps it marked
 stopped for any other outcome (the view then keeps the shown lines and adds `view.ASK_STOPPED_MIDWAY_TEXT`);
 `delete_question_thread` drops the thread's entries.
 
@@ -7730,8 +7730,14 @@ class ConsoleService(ActionPermit):
             self._project_questions_open += 1
             self._project_questions_running.add(question_id)
             self._question_progress = {**self._question_progress, question_id: QuestionProgress(project_question.Progress())}
-            self._draw_question_live(project_id)
+            drawing = None
+            try:
+                self._draw_question_live(project_id)
+            except Exception as error:  # the accepted question is still answered once, below, so its open count falls
+                drawing = error
         try:
+            if drawing is not None:
+                raise drawing
             self._project_question_dispatch(
                 lambda: self._run_project_question(
                     question_id, project_id, root, text, profile, session_id, thread, deep,
@@ -8053,7 +8059,7 @@ class ConsoleService(ActionPermit):
         try:
             payload = {"question_id": question_id, "outcome": outcome.outcome}
             if outcome.outcome == project_question.ANSWERED:
-                payload["answer"] = project_question.withhold(outcome.answer)[0]
+                payload["answer"] = project_question.stored_text(outcome.answer)
             else:
                 # A failure's reason can carry the client's own error text or stderr: it is withheld like an answer
                 # before it is logged, stored or shown.

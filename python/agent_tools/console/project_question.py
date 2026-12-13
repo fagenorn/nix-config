@@ -661,6 +661,18 @@ def shown_text(text: str) -> str:
     return _with_note(shown, noted)
 
 
+def stored_text(text: str) -> str:
+    """`withhold(text)`'s text, or `shown_text(text)` when dropping lines one by one would leave half of a split secret drawn.
+
+    A line `withhold` drops for an address of its own can be the neighbour that made the next line half of a split secret: the
+    kept half then draws as a fragment the stream had hidden. When drawing `withhold`'s text differs from drawing `text`, the
+    drawing is stored, so the end view and the stream agree. Otherwise the stored text is `withhold`'s, unchanged (ADR-console-142).
+    """
+    kept = withhold(text)[0]
+    shown = shown_text(text)
+    return kept if shown_text(kept) == shown else withhold(shown)[0]
+
+
 def released_text(lines: Sequence[str], final: bool = False) -> str:
     """`shown_text` of the complete `lines`, up to the last line but one unless the answer is `final`.
 
