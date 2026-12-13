@@ -105,6 +105,16 @@ def ended_state(observed_ms, fixture="sprint-moving.jsonl"):
         return poll_at(tmp, observed_ms).states[0]
 
 
+def recorded_end_state():
+    """The state of the fixture's run, which recorded its stop at R + 2 s (the fixture's last event) and whose engine is gone; no poll clock is read."""
+    with tempfile.TemporaryDirectory() as tmp:
+        run = make_run(tmp, ROOT, "sprint-moving.jsonl", issue=4, project="p00")
+        with (run / "events.jsonl").open("a") as events:
+            events.write(json.dumps({"at": iso(R + 2_000), "event": "stop_reached", "need": "owner-decision",
+                                     "step": "build", "stop": "claim-lost"}) + "\n")
+        return EngineRuns(Path(tmp), alive=DEAD).poll().states[0]
+
+
 class HelperWaitStateTest(unittest.TestCase):
     now = R + 12 * MIN
 
@@ -159,7 +169,7 @@ class HelperEndedUnnoticedTest(unittest.TestCase):
     STUCK = ("may be stuck", "nobody", "nobody", "quiet")
 
     def shown(self, now, until_ms=R + 25 * MIN, sprint_state=BASE, polled=None, **extra):
-        states, earlier = ([ended_state(self.END)], []) if polled is None else polled
+        states, earlier = ([recorded_end_state()], []) if polled is None else polled
         return entry(line(typed_wait(sprint_state, ("delivery", ROOT), until_ms), now, sessions=[idle_session],
                           engine_runs=states, engine_earlier=earlier, **extra))
 
@@ -210,6 +220,22 @@ class HelperEndedUnnoticedTest(unittest.TestCase):
         polled = ([ended_state(observed)], [])
         self.assertEqual(self.read(self.shown(observed + 4 * MIN, polled=polled)), self.MOVING)
         self.assertEqual(self.read(self.shown(observed + 5 * MIN, polled=polled)), self.STUCK)
+
+    def test_a_run_that_died_before_its_first_event_reads_from_the_poll_that_found_it_gone(self):
+        observed = R + 2 * MIN  # no event dates it: the poll is the only date, and the report's 15 minute window would hold it to R + 15 min
+        with tempfile.TemporaryDirectory() as tmp:
+            make_run(tmp, ROOT, None, issue=4, project="p00").joinpath("events.jsonl").write_bytes(b"")
+            polled = (list(poll_at(tmp, observed).states), [])
+        self.assertEqual(self.read(self.shown(observed + 4 * MIN, polled=polled)), self.MOVING)
+        self.assertEqual(self.read(self.shown(observed + 5 * MIN, polled=polled)), self.STUCK)
+
+    def test_a_session_that_wrote_or_checked_before_the_run_ended_does_not_hold_the_row_past_the_5_minutes(self):
+        before = self.END - MIN
+        for kind, output, check in (("output", before, None), ("check", None, before)):
+            with self.subTest(kind):
+                movement = session_movement(SessionMovement("m-1", A, output, check, None, read_ms=before))
+                self.assertEqual(self.read(self.shown(self.END + 4 * MIN, movement=movement)), self.MOVING)
+                self.assertEqual(self.read(self.shown(self.END + 5 * MIN, movement=movement)), self.STUCK)
 
     def test_a_poll_date_later_than_the_view_s_own_time_is_no_date_and_the_run_reads_from_its_last_event(self):
         later = ([ended_state(self.END + 20 * MIN)], [])  # a poll the view's clock has not reached: no poll dates the end
