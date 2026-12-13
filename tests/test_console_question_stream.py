@@ -59,6 +59,26 @@ class ShownLinesTest(unittest.TestCase):
                 self.assertEqual(project_question.released_text(text.split("\n")), f"before\n{NOTE}")
                 self.assertEqual(project_question.released_text(text.split("\n") + ["tail"]), expected)
 
+    def test_a_half_whose_other_half_shares_its_line_with_a_withheld_shape_is_shown_on_neither(self):
+        token = FAKE_CREDENTIALS["github"]
+        text = "\n".join(["Here it is:", token[:20], f"{token[20:]} mail me at x@example.com", "Thanks."])
+        expected = f"Here it is:\nThanks.\n{NOTE}"
+        self.assertEqual(project_question.shown_text(text), expected)
+        self.assertEqual(project_question.released_text(text.split("\n")), f"Here it is:\n{NOTE}")
+        self.assertEqual(project_question.released_text([*text.split("\n"), "tail"]), f"Here it is:\nThanks.\n{NOTE}")
+        # A line withheld on its own does not take its clean neighbours with it.
+        self.assertEqual(project_question.shown_text("before\nask x@example.com\nafter"), f"before\nafter\n{NOTE}")
+
+    def test_an_address_split_by_a_carriage_return_is_shown_on_neither_half(self):
+        text = "before\r\nsomeone@\r\nexample.org\r\nafter"
+        self.assertEqual(project_question.shown_text(text), f"before\nafter\n{NOTE}")
+        self.assertEqual(project_question.shown_text("a\rsomeone@\rexample.org\rz"), f"a\nz\n{NOTE}")
+
+    def test_a_finished_answer_releases_its_last_line(self):
+        lines = ["First line", "Last line"]
+        self.assertEqual(project_question.released_text(lines), "First line")
+        self.assertEqual(project_question.released_text(lines, final=True), "First line\nLast line")
+
 
 def _assistant(*blocks):
     return json.dumps({"type": "assistant", "message": {"role": "assistant", "content": list(blocks)}})
@@ -132,8 +152,9 @@ class ProgressFoldTest(unittest.TestCase):
                     self.assertNotIn(word, progress.doing)
                 for tool in ("Read", "Grep", "Glob", "Bash", "Agent", "git", "gh", "devenv"):
                     self.assertNotIn(tool, progress.doing.split())
-        self.assertEqual(progress.lines, ())
-        self.assertEqual(progress.partial, "An answer")
+        # The result event ended the answer: the line under way is complete and the last line is released.
+        self.assertEqual(progress.lines, ("An answer",))
+        self.assertEqual((progress.partial, progress.final), ("", True))
         self.assertEqual(project_question.START_DOING, project_question.DOING_TEXTS[0])
         self.assertEqual(set(project_question.DOING_TEXTS), {
             "Getting ready to read", "Reading the console's records", "Reading production",
@@ -167,6 +188,20 @@ class ProgressFoldTest(unittest.TestCase):
         progress = project_question.progress_after(progress, _text("Final\nanswer\n"), (), records)
         self.assertEqual(progress.lines, ("Final", "answer"))
         self.assertEqual(project_question.progress_text(progress), "Final")
+
+    def test_the_result_event_ends_the_answer_so_a_one_line_answer_with_no_newline_is_shown(self):
+        records = Path("/var/q.records.json")
+        progress = project_question.progress_after(
+            project_question.Progress(), _text("Only line, no newline"), (), records)
+        self.assertEqual(project_question.progress_text(progress), "")
+        failed = project_question.progress_after(
+            progress, json.dumps({"type": "result", "is_error": True, "result": "boom"}), (), records)
+        self.assertEqual(project_question.progress_text(failed), "")
+        done = project_question.progress_after(
+            progress, json.dumps({"type": "result", "subtype": "success", "result": "Only line, no newline"}),
+            (), records)
+        self.assertEqual(project_question.progress_text(done), "Only line, no newline")
+        self.assertEqual((done.lines, done.partial), (("Only line, no newline",), ""))
 
 
 CHILD = """

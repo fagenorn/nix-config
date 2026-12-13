@@ -7714,8 +7714,12 @@ class ConsoleService(ActionPermit):
             held = self._question_progress.get(question_id)
             if held is None or held.stopped:
                 return
-            changed = (held.progress.doing != progress.doing
-                       or project_question.progress_text(held.progress) != project_question.progress_text(progress))
+            # The shown text is judged only when the complete lines (or the end of the answer) changed: a delta that only grows
+            # the line under way would otherwise rescan every line of a long answer under the ingest lock.
+            before = held.progress
+            changed = (before.doing != progress.doing
+                       or ((before.lines != progress.lines or before.final != progress.final)
+                           and project_question.progress_text(before) != project_question.progress_text(progress)))
             self._question_progress = {**self._question_progress, question_id: QuestionProgress(progress)}
             if changed:
                 self._publish(guests=True)

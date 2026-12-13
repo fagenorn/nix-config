@@ -575,39 +575,41 @@ def withhold(text: str) -> tuple[str, int]:
         kept.append(WITHHELD_TEXT)
     return "\n".join(kept), count
 
-def _shape_in(text: str) -> bool:
-    return credential_shaped(text) or _has_email(text)
+def _shape_kinds(text: str) -> frozenset[str]:
+    """The names of the shapes `text` holds: each `CREDENTIAL_SHAPES` name that matches, and `email` for an address."""
+    kinds = {name for name, pattern in CREDENTIAL_SHAPES if pattern.search(text)}
+    if _has_email(text):
+        kinds.add("email")
+    return frozenset(kinds)
 
 
-def _split_pair(first: str, second: str) -> bool:
-    """Whether two neighbouring lines, neither holding a shape alone, hold one joined by nothing or by a space."""
+def _split_pair(first: str, second: str, known: frozenset[str]) -> bool:
+    """Whether two neighbouring lines hold, joined by nothing or by a space, a shape that is not one they hold alone (`known`)."""
     if not first.strip() or not second.strip():
         return False
-    return _shape_in(first + second) or _shape_in(first + " " + second)
-
-
-def _pair_drops(kept: Sequence[str]) -> list[bool]:
-    """For each kept line, whether it is half of a neighbouring pair that holds a shape only when joined (one pass)."""
-    dropped = [False] * len(kept)
-    for index in range(len(kept) - 1):
-        if _split_pair(kept[index], kept[index + 1]):
-            dropped[index] = dropped[index + 1] = True
-    return dropped
+    return bool((_shape_kinds(first + second) | _shape_kinds(first + " " + second)) - known)
 
 
 def _shown_lines(text: str) -> tuple[list[str], bool, bool]:
-    """The lines `shown_text` keeps, whether the last kept line is still waiting for a neighbour, and whether any went.
+    """The lines `shown_text` keeps, whether the last line is kept and so still waiting for a neighbour, and whether any went.
 
-    The check is `withhold`, then the pair rule over the kept lines. A `WITHHELD_TEXT` line ending the text is the note
-    `withhold` wrote, not a line of the answer, so it never pairs and is written again once, at the end.
+    The line endings are made `\\n` first, so a `\\r` between two halves never hides their join. A line is dropped when it holds a
+    shape alone (`withhold`'s rule) or is half of a neighbouring raw pair whose join holds a shape neither holds alone, even
+    when the other half also goes for another shape. A `WITHHELD_TEXT` line ending the text is the note `withhold` wrote,
+    not a line of the answer, so it never pairs and is written again once, at the end.
     """
-    kept = withhold(text)[0].split("\n")
-    noted = kept[-1] == WITHHELD_TEXT
+    lines = text.replace("\r\n", "\n").replace("\r", "\n").split("\n")
+    noted = lines[-1] == WITHHELD_TEXT
     if noted:
-        kept.pop()
-    dropped = _pair_drops(kept)
-    shown = [line for line, gone in zip(kept, dropped) if not gone]
-    waiting = bool(kept) and not dropped[-1]
+        lines.pop()
+    kinds = [_shape_kinds(line) for line in lines]
+    dropped = [bool(one) for one in kinds]
+    for index in range(len(lines) - 1):
+        if not (dropped[index] and dropped[index + 1]) and _split_pair(
+                lines[index], lines[index + 1], kinds[index] | kinds[index + 1]):
+            dropped[index] = dropped[index + 1] = True
+    shown = [line for line, gone in zip(lines, dropped) if not gone]
+    waiting = bool(lines) and not dropped[-1]
     return shown, waiting, noted or any(dropped)
 
 
@@ -616,27 +618,27 @@ def _with_note(shown: Sequence[str], noted: bool) -> str:
 
 
 def shown_text(text: str) -> str:
-    """`text` as the page draws it: `withhold`, then no line that is half of a secret or address split over two lines.
+    """`text` as the page draws it: no line that holds a shape, and none that is half of a secret or address split over two lines.
 
-    Two neighbouring kept lines whose join, with nothing between or a space, is credential-shaped or holds an address, while
-    neither is alone, are both dropped, and `WITHHELD_TEXT` ends the text once. This is the draw-time check only: the store
-    keeps `withhold`'s text, so a split secret is stored as it is today and shown on neither half (ADR-console-140). It reads
-    each line in at most two pairs, so it takes time linear in the text.
+    Two neighbouring lines whose join, with nothing between or a space, holds a shape that neither holds alone are both
+    dropped, and `WITHHELD_TEXT` ends the text once. This is the draw-time check only: the store keeps `withhold`'s text, so
+    a split secret is stored as it is today and shown on neither half (ADR-console-140). It reads each line in at most two
+    pairs, so it takes time linear in the text.
     """
     shown, _, noted = _shown_lines(text)
     return _with_note(shown, noted)
 
 
-def released_text(lines: Sequence[str]) -> str:
-    """`shown_text` of the complete `lines`, up to the last kept line but one.
+def released_text(lines: Sequence[str], final: bool = False) -> str:
+    """`shown_text` of the complete `lines`, up to the last line but one unless the answer is `final`.
 
-    The last kept line waits for the next line, which may be its other half, so each line released here has already been
-    judged together with the line after it and a later line never takes it back.
+    The last line waits for the next line, which may be its other half, so each line released here has already been judged
+    together with the line after it and a later line never takes it back. A final answer has no next line.
     """
     if not lines:
         return ""
     shown, waiting, noted = _shown_lines("\n".join(lines))
-    return _with_note(shown[:-1] if waiting else shown, noted)
+    return _with_note(shown[:-1] if waiting and not final else shown, noted)
 
 
 START_DOING = "Getting ready to read"
@@ -658,10 +660,12 @@ _TRACKER_GH = ("issue", "pr")
 
 @dataclass(frozen=True)
 class Progress:
-    """What a running question has shown so far: the doing-line, the complete answer lines and the line under way."""
+    """What a running question has shown so far: the doing-line, the complete answer lines, the line under way, and whether the
+    session's `result` event has ended the answer."""
     doing: str = START_DOING
     lines: tuple[str, ...] = ()
     partial: str = ""
+    final: bool = False
 
 
 def _bash_doing(command: object, routes: Sequence[Route]) -> str:
@@ -715,6 +719,11 @@ def progress_after(progress: Progress, line: str | bytes, routes: Sequence[Route
         return progress
     if not isinstance(event, dict):
         return progress
+    if event.get("type") == "result":
+        if event.get("is_error") is True or progress.final:
+            return progress
+        return replace(progress, lines=(*progress.lines, progress.partial) if progress.partial else progress.lines,
+                       partial="", final=True)
     if event.get("type") == "assistant":
         message = event.get("message")
         blocks = message.get("content") if isinstance(message, dict) else None
@@ -741,8 +750,8 @@ def progress_after(progress: Progress, line: str | bytes, routes: Sequence[Route
 
 
 def progress_text(progress: Progress) -> str:
-    """The answer text `progress` may show: `released_text` of its complete lines."""
-    return released_text(progress.lines)
+    """The answer text `progress` may show: `released_text` of its complete lines, the last one too once the result event came."""
+    return released_text(progress.lines, progress.final)
 
 
 _JSON_STRING = re.compile(rb'"(?:[^"\\\x00-\x1f]|\\.)*"')

@@ -1078,7 +1078,7 @@ questions that are not working and spent above 0 tokens, or `ASK_DEEP_NO_ESTIMAT
 holds in memory for a running question and whether the session stopped, default none) adds three members, each null otherwise:
 `doing_text` is the working question's doing-line, one of `project_question.DOING_TEXTS`; `shown_answer` is the answer part of
 `project_question.progress_text` (null when empty) for a working question, or for a failed or timed-out one that kept shown text;
-`stopped_text` is `ASK_STOPPED_MIDWAY_TEXT`, one plain sentence with no reason, on that failed or timed-out question. An answered question
+`stopped_text` is `ASK_STOPPED_MIDWAY_TEXT`, one plain sentence with no reason, on a failed or timed-out question whose session had written anything (shown or still waiting for its pair). An answered question
 ignores its progress: the stored row is drawn, through `project_question.shown_text`, so a secret split over two lines is drawn on
 neither half while the stored answer keeps both (a follow-up and the refusal checks still read the stored text). A colleague's view
 (`guest.scoped` keeps only the progress of their own questions) says a stopped question's `state_text` as it always did, without the stored
@@ -3203,9 +3203,10 @@ def _question_threads(questions: Sequence[project_question.AskedQuestion],
 
     def one(question: project_question.AskedQuestion) -> dict:
         # A row stored before the lines were withheld at write time may still hold a credential or an address (#2625); what is
-        # drawn withholds again, which changes nothing in a row already withheld. The stored text stays as it is, so a thread that
-        # holds a credential is still refused a follow-up.
-        reason = None if question.reason is None else project_question.withhold(question.reason)[0]
+        # drawn withholds again, which changes nothing in a row already withheld, and also drops a secret split over two lines
+        # (`shown_text`, as for an answer). The stored text stays as it is, so a thread that holds a credential is still
+        # refused a follow-up.
+        reason = None if question.reason is None else project_question.shown_text(question.reason)
         state_text = _ASK_STATE_TEXT[question.state]
         if question.state == project_question.WORKING and question.deep:
             state_text = ASK_DEEP_WORKING_TEXT
@@ -3222,8 +3223,9 @@ def _question_threads(questions: Sequence[project_question.AskedQuestion],
             kept = project_question.answer_parts(project_question.progress_text(held.progress)).answer
             if kept and (question.state == project_question.WORKING or held.stopped):
                 shown = kept
-                if question.state != project_question.WORKING:
-                    stopped_text = ASK_STOPPED_MIDWAY_TEXT
+            if held.stopped and question.state != project_question.WORKING and (
+                    kept or held.progress.lines or held.progress.partial):
+                stopped_text = ASK_STOPPED_MIDWAY_TEXT  # a line still waiting for its neighbour was written too
         offer = (question.question_id in lasts and parts is not None and bool(parts.answer)
                  and not question.deep)
         spent = None if question.state == project_question.WORKING else question_spend(question, spend)

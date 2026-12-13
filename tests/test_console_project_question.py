@@ -2591,9 +2591,8 @@ class QuestionViewTest(unittest.TestCase):
                 self.assertIsNone(found["q1"]["stopped_text"])
                 for word in forbidden:
                     self.assertNotIn(word.encode(), encoded)
-        # the answer lines so far are drawn, but not the line under way nor the last complete one (it waits for its pair)
-        self.assertEqual(found["q1"]["shown_answer"], "A first line")
-        self.assertNotIn(b"A third", encoded)
+        # the result event ended the answer, so the line under way is complete and drawn, with no pair left to wait for
+        self.assertEqual(found["q1"]["shown_answer"], "A first line\nA second line\nA third")
         # no progress, no new members
         found, _ = self._drawn(events, None)
         self.assertEqual((found["q1"]["doing_text"], found["q1"]["shown_answer"], found["q1"]["stopped_text"]),
@@ -2643,6 +2642,17 @@ class QuestionViewTest(unittest.TestCase):
         for other in (b"Bob one", b"Bob two", b"Bob three", b"bobreason", project_question.PRODUCTION_DOING.encode()):
             self.assertNotIn(other, encoded)
         self.assertEqual(encoded.count(view.ASK_STOPPED_MIDWAY_TEXT.encode()), 1)  # their own question's only
+
+    def test_a_failed_questions_reason_that_holds_a_split_secret_draws_neither_half(self):
+        token = FAKE_CREDENTIALS["github"]
+        halves = (token[:20], token[20:])
+        events = [_registered(1, self.P1), _asked(2, self.P1, "q1"),
+                  _answered(3, self.P1, "q1", outcome="failed", reason=f"it said:\n{halves[0]}\n{halves[1]}\nbye")]
+        found, encoded = self._drawn(events, None)
+        self.assertIn(b"it said:", encoded)
+        for half in halves:
+            self.assertNotIn(half.encode(), encoded)
+        self.assertNotIn(token.encode(), encoded)
 
     def test_a_thread_offers_a_follow_up_and_dig_deeper_only_to_the_person_who_asked_it(self):
         light = "Answer: it builds.\nRead: flake.nix"
@@ -3483,6 +3493,48 @@ class QuestionStreamServiceTest(QuestionCase):
         self.assertEqual(stopped["state_text"], f"{view.ASK_FAILED_TEXT}: the session ended")
         self.assertIsNone(stopped["doing_text"])
         self.assertIsNone(stopped["answer"])
+
+    def test_a_one_line_answer_with_no_newline_is_shown_when_the_result_event_comes(self):
+        now = [1000.0]
+        self.svc = svc = self.start(**_clocks(now))
+        result = json.dumps({"type": "result", "subtype": "success", "is_error": False, "result": "Answer: Only line"})
+        svc._project_asker = self.session([_stream_text("Answer: Only line"), result],
+                                          project_question.Outcome("answered", answer="Answer: Only line"))
+        question_id = svc.ask_project_question(WHY, "one line?")
+        self.assertEqual([q["shown_answer"] for q in self.noted], [None, "Only line"])
+        self.assertEqual(self.question(question_id)["answer"], "Only line")
+
+    def test_a_session_that_dies_after_one_line_still_says_it_stopped(self):
+        now = [1000.0]
+        self.svc = svc = self.start(**_clocks(now))
+        svc._project_asker = self.session([_stream_text("First line\n")],
+                                          project_question.Outcome("failed", reason="the session ended"))
+        stopped = self.question(svc.ask_project_question(WHY, "what does the build check?"))
+        self.assertEqual(stopped["state"], "failed")
+        self.assertIsNone(stopped["shown_answer"])  # the one line still waits for a neighbour that never came
+        self.assertEqual(stopped["stopped_text"], view.ASK_STOPPED_MIDWAY_TEXT)
+        # a session that died before it wrote anything has nothing to say it stopped in the middle of
+        svc._project_asker = self.session([], project_question.Outcome("failed", reason="the session ended"))
+        silent = self.question(svc.ask_project_question(WHY, "and now?"))
+        self.assertIsNone(silent["stopped_text"])
+
+    def test_text_that_only_grows_the_line_under_way_does_not_rejudge_the_complete_lines(self):
+        now, held = [1000.0], []
+        self.svc = svc = self.start(project_question_dispatch=held.append, **_clocks(now))
+        try:
+            question_id = svc.ask_project_question(WHY, "what does the build check?")
+            doing = project_question.WRITING_DOING
+            svc._report_question(question_id, project_question.Progress(doing, ("One", "Two"), "T"))
+            with mock.patch.object(project_question, "released_text", wraps=project_question.released_text) as judged:
+                svc._report_question(question_id, project_question.Progress(doing, ("One", "Two"), "Thr"))
+                svc._report_question(question_id, project_question.Progress(doing, ("One", "Two"), "Three"))
+                self.assertEqual(judged.call_count, 0)
+                svc._report_question(question_id, project_question.Progress(doing, ("One", "Two", "Three"), ""))
+                self.assertGreater(judged.call_count, 0)
+            self.assertEqual(self.question(question_id)["shown_answer"], "One\nTwo")
+        finally:
+            while held:
+                held.pop()()
 
 
 def question_threads():
