@@ -745,6 +745,23 @@ class WorkflowSkillContractsTest(unittest.TestCase):
                     item["expected_output"],
                 )
 
+    def test_the_patched_plugin_files_name_only_the_astra_6_3_reviewer(self):
+        # A zero-context patch has no file attribution per line, so split it at
+        # `diff --git` and read each file's own section.
+        patch = (REPO_ROOT / "patches/agent-plugins/codex-plugin-cc.patch").read_text(encoding="utf-8")
+        sections = {}
+        for section in re.split(r"^(?=diff --git )", patch, flags=re.M)[1:]:
+            header = section.splitlines()[0]
+            sections[header.split(" b/", 1)[1]] = section
+        for path in ("plugins/codex/agents/codex-reviewer.md", "tests/commands.test.mjs",
+                     "tests/reviewer-detach.test.mjs"):
+            with self.subTest(path=path):
+                added = [line for line in sections[path].splitlines() if line.startswith("+")]
+                self.assertTrue(any(re.search(r"gpt-6\\?\.3-astra", line) for line in added))
+        for path, section in sections.items():
+            with self.subTest(stale=path):
+                self.assertNotRegex(section, r"gpt-6\\?\.2-astra")
+
     def test_codex_collaboration_documents_carry_their_machine_text(self):
         for path, items in CODEX_COLLABORATION_MACHINE_TEXT.items():
             text = normalized(path.read_text(encoding="utf-8").replace("\n> ", "\n"))
