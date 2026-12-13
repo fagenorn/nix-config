@@ -23,7 +23,7 @@ from .test_console_briefs import PARTS
 from .test_console_guest import at, guest_inputs
 from .test_console_inbox import C1, approve, comment_node, decision, issue_node
 from .test_console_inbox import page as tracker_page, read as tracker_read
-from .test_console_page import ASK_ANSWERED, asking, thread
+from .test_console_page import ASK_ANSWERED, ask, asking, thread
 from .test_console_page import (
     ACTIVATION, APPROVED_TEXT, APPROVING_TEXT, BRIEF, CHECK, CHECK_ITEM, DONE_SPRINT, F3, FAILED_START, FAULT_ENTRY,
     HANDOFF_W, HARNESS, HEADSUP_W, NOW_S, OWNER_W, PAGE, PERMISSION_ITEM, PROGRESS, RELEASE_ITEM, REPORTED, SENT_TEXT,
@@ -488,6 +488,23 @@ class GuestPageTest(unittest.TestCase):
         self.assertIs(guest_hidden, False)
         self.assertIn("reading-question", guest_roles)
         self.assertEqual({r for r in guest_roles if r.startswith("reading-delete")}, set())
+
+    def test_a_guest_page_draws_the_pass_thread_where_an_owner_frame_holds_a_live_question(self) -> None:
+        live = ask(id="q1", state="working", state_text="Working on it", doing_text="Writing the answer",
+                   shown_answer="Only the owner is served this line.")
+        asked = {**SCOPED, "entries": [
+            asking(e, thread(dict(ASK_ANSWERED, id="q1"))) if e.get("project_id") == "owner/p01" else e
+            for e in SCOPED["entries"]],
+            "question_live": {"owner/p01": {"label": "Questions", "count": 1, "threads": [thread(live)]}}}
+        steps = [START, {"frame": asked}, {"click": "chat-thread"}, {"click": "chat-wide"}, {"snapshot": "page"}]
+
+        def reading_text(page_bytes: bytes | None) -> str:
+            return full(harness(steps, page_bytes)[-1]["reading"])
+
+        self.assertIn("Only the owner is served this line.", reading_text(None))
+        guest_text = reading_text(GUEST)
+        self.assertIn(ASK_ANSWERED["answer"], guest_text)
+        self.assertNotIn("Only the owner is served this line.", guest_text)
 
     def test_a_guests_row_ask_button_opens_the_chat_box_with_that_project_chosen(self) -> None:
         snap = harness([START, {"frame": SCOPED}, {"click": "ask-open", "nth": 0}, {"snapshot": "page"}], GUEST)[-1]
