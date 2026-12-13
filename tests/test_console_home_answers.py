@@ -160,6 +160,23 @@ class HomeReopenedTest(unittest.TestCase):
         self.assertEqual([posted(p)["choices"] for p in resent["posts"] if p["url"] == "/api/answer"], [[1], [0]])
 
 
+class HomePlainTextTest(unittest.TestCase):
+    def test_a_permission_prompts_command_is_drawn_verbatim_as_the_answer_authorizes_it(self) -> None:
+        command = 'echo "build at deadbee"'
+        (snap,) = render([HOME_START, {"frame": home_frame([{**PERMISSION_ITEM, "command": command}])}, {"snapshot": True}])
+        (shown,) = of_class(snap["inbox"], "pre", "cmd")
+        self.assertEqual(full(shown), command)
+
+    def test_a_number_a_title_names_is_left_out_where_it_is_featured_and_where_it_is_queued(self) -> None:
+        asked = question(1, "Ship PR #42?", ["Yes", "No"], "Yes")
+        queued, featured = render([HOME_START, {"frame": home_frame([ANSWERABLE, asked])}, {"snapshot": "page"},
+                                   {"click": "home-next-title"}, {"snapshot": "page"}])
+        self.assertEqual([full(n) for n in nodes(queued["page"]) if has_class(n, "home-next-title")], ["Ship?"])
+        self.assertNotIn("42", full(queued["page"]))
+        self.assertEqual(len([n for n in nodes(featured["inbox"]) if has_class(n, "q")]), 1)
+        self.assertNotIn("42", full(featured["inbox"]))
+
+
 class HomeSigninTest(unittest.TestCase):
     """A sign-in the page rebuilds from `signin_runs` (no open item names it) is a card Home seats and answers, as today's page does."""
     RUN = {"work": {"state": "running", "at": None, "attempt": 7}}
