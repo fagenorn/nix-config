@@ -134,6 +134,7 @@
         "one",
         "several",
         "conflict",
+        "together",
         "error"
       ],
       "outline-merge": [
@@ -159,6 +160,11 @@
         "error"
       ],
       "outline-slice": [
+        "read",
+        "built",
+        "error"
+      ],
+      "outline-together": [
         "read",
         "built",
         "error"

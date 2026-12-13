@@ -25,6 +25,8 @@ STEPS = [
 ]
 SLICE_STEPS = [{"id": "slice", "kind": "command", "command": "issue-setup", "subcommand": "outline-slice"},
                {"id": "build", "kind": "command", "command": "issue-setup", "subcommand": "outline-slice"}]
+TOGETHER_STEPS = [{"id": "read", "kind": "command", "command": "issue-setup", "subcommand": "outline-together"},
+                  {"id": "build-all", "kind": "agent", "role": "implementer", "reply": "outline-together.reply.json"}]
 
 
 def reply(second: str) -> dict:
@@ -138,6 +140,87 @@ class OutlineRecordTest(unittest.TestCase):
 
         self.assertEqual(outline_record.built(self.root, "NEW"), {2: new})
         self.assertEqual(outline_record.built(self.root, "OTHER"), {})
+
+    def test_a_one_builder_run_records_each_done_slice_of_its_reply_as_that_slices_build(self):
+        def entry(n, status="done", **members):
+            return {"n": n, "status": status, "start_head": "a" * 40, "commit": str(n) * 40, "holds": str(n) * 40,
+                    "notes": "", **members}
+
+        build = self.tree.run("outline-build", STEPS, issue=7, inputs=INPUTS, parent=self.root.name)
+        self.tree.call(self.root, "build", 1, build, 0, 1)
+
+        def together(digest, entries):
+            child = self.tree.run("outline-together", TOGETHER_STEPS, issue=7, parent=build.name, inputs=INPUTS)
+            self.tree.result(child, "read", 1, {"verdict": "read", "digest": digest,
+                                                "slices": [{"n": n} for n in (1, 2, 3, 4)]})
+            self.tree.result(child, "build-all", 1, {"status": "blocked", "notes": "", "slices": entries})
+            self.tree.call(build, "build-together", 1, child, 0, 1)
+
+        together("D", [entry(1), entry(2), entry(3, "blocked", commit="", holds="")])
+        self.assertEqual(outline_record.built(self.root, "D"), {1: entry(1), 2: entry(2)})
+        self.assertEqual(outline_record.built(self.root, "OTHER"), {})
+        incomplete = [entry(1, start_head=" "), entry(2, commit=""), entry(3, holds=None), entry(4, "partial")]
+        together("E", incomplete)
+        self.assertEqual(outline_record.built(self.root, "E"), {})
+
+    def test_a_one_builder_entry_counts_only_with_full_commit_ids_never_a_moving_reference_or_an_option(self):
+        """A `HEAD` or `-x` in start_head, commit or holds names no fixed commit: the entry is left out."""
+        build = self.tree.run("outline-build", STEPS, issue=7, inputs=INPUTS, parent=self.root.name)
+        self.tree.call(self.root, "build", 1, build, 0, 1)
+        child = self.tree.run("outline-together", TOGETHER_STEPS, issue=7, parent=build.name, inputs=INPUTS)
+        self.tree.result(child, "read", 1, {"verdict": "read", "digest": "D", "slices": [{"n": n} for n in range(1, 8)]})
+        full, long = "b" * 40, "c" * 64
+        entries = [{"n": n, "status": "done", "start_head": full, "commit": full, "holds": full, "notes": "", **bad}
+                   for n, bad in ((1, {}), (2, {"commit": "HEAD"}), (3, {"start_head": "HEAD~1"}),
+                                  (4, {"holds": "main"}), (5, {"commit": "--abort"}), (6, {"commit": full[:12]}),
+                                  (7, {"commit": long, "holds": long, "start_head": long}))]
+        self.tree.result(child, "build-all", 1, {"status": "done", "notes": "", "slices": entries})
+        self.tree.call(build, "build-together", 1, child, 0, 1)
+
+        self.assertEqual(sorted(outline_record.built(self.root, "D")), [1, 7])
+
+    def test_a_one_builder_retry_changes_only_the_slices_it_was_given_and_counts_a_whole_number_n(self):
+        def entry(n, **members):
+            return {"n": n, "status": "done", "start_head": "a" * 40, "commit": str(n) * 40, "holds": str(n) * 40,
+                    "notes": "", **members}
+
+        build = self.tree.run("outline-build", STEPS, issue=7, inputs=INPUTS, parent=self.root.name)
+        self.tree.call(self.root, "build", 1, build, 0, 1)
+
+        def together(visit, assigned, entries):
+            child = self.tree.run("outline-together", TOGETHER_STEPS, issue=7, parent=build.name, inputs=INPUTS)
+            self.tree.result(child, "read", 1, {"verdict": "read", "digest": "D", "slices": [{"n": n} for n in assigned]})
+            self.tree.result(child, "build-all", 1, {"status": "done", "notes": "", "slices": entries})
+            self.tree.call(build, "build-together", visit, child, 0, 1)
+
+        together(1, (1, 2, 3), [entry(1), entry(2, status="blocked"), entry(3, commit="")])
+        # the retry was given slices 2 and 3 only: its repeat of slice 1 and its duplicated slice 4 are not its to report
+        together(2, (2, 3), [entry(1, commit="e" * 40), entry(2.0, commit="2" * 40, holds="2" * 40), entry(3, commit="b" * 40), entry(3, commit="c" * 40),
+                             entry(4)])
+
+        done = outline_record.built(self.root, "D")
+        self.assertEqual(done, {1: entry(1), 2: entry(2)})
+        self.assertIs(type(done[2]["n"]), int)
+
+    def test_a_one_builder_run_that_read_again_keeps_the_slices_an_earlier_visit_built_after_a_final_built_read(self):
+        def entry(n, status="done"):
+            return {"n": n, "status": status, "start_head": "a" * 40, "commit": str(n) * 40, "holds": str(n) * 40,
+                    "notes": ""}
+
+        build = self.tree.run("outline-build", STEPS, issue=7, inputs=INPUTS, parent=self.root.name)
+        self.tree.call(self.root, "build", 1, build, 0, 1)
+        child = self.tree.run("outline-together", TOGETHER_STEPS, issue=7, parent=build.name, inputs=INPUTS)
+        self.tree.call(build, "build-together", 1, child, 0, 1)
+
+        def visit(number, assigned, entries):
+            self.tree.result(child, "read", number, {"verdict": "read", "digest": "D", "slices": [{"n": n} for n in assigned]})
+            self.tree.result(child, "build-all", number, {"status": "done", "notes": "", "slices": entries})
+
+        visit(1, (1, 2, 3), [entry(1), entry(2, "blocked")])
+        visit(2, (2, 3), [entry(2), entry(3)])
+        self.tree.result(child, "read", 3, {"verdict": "built"})  # the read that found nothing left to build
+
+        self.assertEqual(outline_record.built(self.root, "D"), {n: entry(n) for n in (1, 2, 3)})
 
     def test_render_writes_the_outline_template_exactly(self):
         outline = {**A, "questions": [],
