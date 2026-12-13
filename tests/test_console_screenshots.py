@@ -1098,6 +1098,36 @@ MOVED += (
     moved(_GLASS_WELL, ":root", "--*", WIDE, "tokens-desk",
           via="the well token is read by the page tokens check"),
 )
+# The words on the glass controls (#2628) read at 4.5:1 and the ring at 3:1 on the glass; the style table reads the computed words, rest and hover fills, well and gradient stops, and the ring's colour, where each is drawn.
+_GLASS_CONTRAST = ("tests/test_console_page_glass.py::GlassContrastTest::"
+                   "test_words_on_every_glass_control_read_at_4_5_and_the_focus_ring_at_3_over_the_lightest_and_darkest_background")
+MOVED += (
+    *(moved(_GLASS_CONTRAST, f".{kind}", "background", BOTH, *kind_rows(kind, "background-color", "background-image"),
+            f"glass-{kind}-fill") for kind in ("btn-quiet", "btn-danger", "btn-option")),
+    *(moved(_GLASS_CONTRAST, f".{kind}:hover", "background", BOTH, f"hover-{kind}-background-color-desk",
+            f"hover-{kind}-background-image", via="the hover is forced on a specimen of the kind and its fill read")
+      for kind in ("btn-quiet", "btn-danger", "btn-option")),
+    *(moved(_GLASS_CONTRAST, f".{kind}", "color", BOTH, f"glass-{kind}-contrast",
+            via="the words are read against the glass behind them in the question cards of card-parts")
+      for kind in ("btn-danger", "btn-quiet")),
+    *(moved(_GLASS_CONTRAST, f".{kind}", "background", BOTH, *kind_rows(kind, "background-color", "background-image"))
+      for kind in _FIELDS),
+    moved(_GLASS_CONTRAST, ".field-line", "color", BOTH, "glass-field-text-contrast",
+          via="the goal box's filter text is read in goal-open"),
+    *(moved(_GLASS_CONTRAST, selector, "background-color", BOTH, f"glass-{name}-fill",
+            via="the code block is read where the answer draws it, in question-read")
+      for selector, name in ((".md-pre", "md-pre"), ("code.md-code", "md-code"))),
+    moved(_GLASS_CONTRAST, ".btn-primary", "background", BOTH, "kind-btn-primary-background-color-desk",
+          "kind-btn-primary-background-image-desk", "glass-primary-gradient"),
+    moved(_GLASS_CONTRAST, ".btn-primary:hover", "background", BOTH, "hover-btn-primary-background-color-desk",
+          "hover-btn-primary-background-image-desk",
+          via="the hover is forced on a specimen of the primary and its gradient read"),
+    *(moved(_GLASS_CONTRAST, f".{kind}:focus-visible", "outline", BOTH,
+            *(f"ring-{kind}-{prop}" for prop in _RING_PROPS[:3]), via=_FORCED_FOCUS)
+      for kind in _BTNS + _FIELDS),
+    moved(_GLASS_CONTRAST, ":root", "--*", WIDE, "tokens-desk",
+          via="the glass control tokens are read by the page tokens check"),
+)
 STRIPPED: frozenset[str] = frozenset({
     f"{PAGE}::PageTest::test_runs_are_never_peach_or_red_and_never_stalled",
     f"{PAGE}::CapacityPageTest::test_every_account_out_reads_out_in_red_and_when_work_resumes",
@@ -1109,7 +1139,7 @@ STRIPPED: frozenset[str] = frozenset({
     "tests/test_console_controls.py::ControlStateTest::test_peach_is_only_on_the_primary_kind",
     _TOP_BAR, _ARROW, _BREAKS, _BLOCKS, _HEADINGS, _DIGEST, _STRIP_THREE,
     _NOW_CLAMP, _PIPS, _WAIT, _PROJECT, _ANSWERED, _VIEWER_ARROWS, _VIEWER_BAR, _PRESSED,
-    _GUEST_HIDE, _GLASS, _GLASS_CONTROL, _GLASS_PRIMARY, _GLASS_WELL,
+    _GUEST_HIDE, _GLASS, _GLASS_CONTROL, _GLASS_PRIMARY, _GLASS_WELL, _GLASS_CONTRAST,
 })
 RENAMED: dict[str, str] = {
     f"{PAGE}::PageTest::test_runs_are_never_peach_or_red_and_never_stalled":

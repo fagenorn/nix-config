@@ -323,6 +323,77 @@ class GlassContrastTest(unittest.TestCase):
         roots = [v.strip() for at, sel, body in self.blocks if sel == ":root" and reduced(at) for v in declared(body, "--glass-fill")]
         self.assertEqual(roots, ["var(--mantle)"])
 
+    def test_words_on_every_glass_control_read_at_4_5_and_the_focus_ring_at_3_over_the_lightest_and_darkest_background(self) -> None:
+        # The glass buttons and its hover, the field and code well, and the primary's gradient stops (#2628), over the column glass or the thick bar glass, over the lightest and darkest background points
+        # (and a white screenshot under the bar); the lavender ring over the glass it is drawn over.
+        tokens = root_tokens(self.blocks, supported=True)
+        for name in ("--glass-control", "--glass-control-hover", "--glass-well", "--glass-peach-top", "--glass-peach-bottom", "--glass-peach-top-hover", "--glass-peach-bottom-hover"):
+            self.assertIn(name, tokens, f":root lacks {name}")
+        layer = "\n".join(body for at, sel, body in self.blocks if sel == "body::before")
+        stops = re.findall(r"radial-gradient\([^,()]*,\s*(var\(--field-[\w-]+\))", layer)
+        base = parse_colour("var(--base)", tokens)
+        lightest = base
+        for stop in reversed(stops):
+            lightest = over(parse_colour(stop, tokens), lightest)
+        points = {"darkest point": base, "lightest point": lightest}
+        white = (255.0, 255.0, 255.0, 1.0)
+        points_under_the_bar = {**points, "white screenshot scrolled beneath": white}
+        kept = ":not(.field-bare):not(:disabled):not([aria-disabled=\"true\"]):not([aria-busy=\"true\"])"
+        failures = []
+        for width in (PHONE, DESK):
+            for supported, reduced in ENVIRONMENTS:
+                def colour(expr: str) -> Colour:
+                    return parse_colour(resolved(expr, self.blocks, supported, reduced, width), {})
+
+                def fill_of(selector: str, prop: str = "background") -> Colour:
+                    raw = cascaded(self.blocks, selector, prop, supported, reduced, width)
+                    self.assertIsNotNone(raw, f"{selector} has no {prop}")
+                    return colour(raw)
+
+                glass = {"column glass": (colour("var(--glass-fill)"), points), "bar glass": (colour("var(--glass-fill-bar)"), points_under_the_bar)}
+                surfaces = {}
+                for kind in GLASS_KINDS:
+                    for state, selector in (("", f"{kind}{KEEPS_ITS_LOOK}"), (" hover", f"{kind}:hover{KEEPS_ITS_LOOK}")):
+                        surfaces[f"{kind[1:]}{state}"] = fill_of(selector)
+                for kind in (".field-line", ".field-area", ".field-code"):
+                    surfaces[f"{kind[1:]} well"] = fill_of(f"{kind}{kept}")
+                surfaces["md-pre well"], surfaces["md-code well"] = fill_of(".md-pre"), fill_of("code.md-code")
+                for layer_name, (below, backgrounds) in glass.items():
+                    for point, background in backgrounds.items():
+                        under = over(below, background)
+                        for surface, fill in surfaces.items():
+                            on = over(fill, under)
+                            for name in dict.fromkeys((*STATE_COLOURS, *TEXT_COLOURS)):
+                                got = ratio(over(colour(f"var({name})"), on), on)
+                                if got < MIN_RATIO:
+                                    failures.append(f"{name} on {surface} on the {layer_name} over the {point} at {width}px (blur {supported}, reduced {reduced}) reads {got:.2f}:1")
+                        ring = colour(self.ring(width, supported, reduced))
+                        got = ratio(over(ring, under), under)
+                        if got < 3:
+                            failures.append(f"the focus ring on the {layer_name} over the {point} at {width}px (blur {supported}, reduced {reduced}) reads {got:.2f}:1")
+                peach = colour("var(--peach)")
+                crust = colour("var(--crust)")
+                for state, selector in (("rest", ".btn-primary"), ("hover", ".btn-primary:hover:not(:disabled):not([aria-disabled=\"true\"])")):
+                    names = re.findall(r"var\((--[\w-]+)\)", cascaded(self.blocks, selector, "background-image", supported, reduced, width) or "")
+                    self.assertGreaterEqual(len(names), 2, f"the {state} primary has no gradient stops")
+                    for name in names:
+                        stop = over(colour(f"var({name})"), peach)
+                        got = ratio(crust, stop)
+                        if got < MIN_RATIO:
+                            failures.append(f"crust on the {state} primary's stop {name} reads {got:.2f}:1")
+        self.assertEqual(failures, [], f"under their ratio:\n" + "\n".join(dict.fromkeys(failures)))
+
+    def ring(self, width: int, supported: bool, reduced: bool) -> str:
+        """The colour of the cascaded focus ring of every control kind (they must agree), as the page names it."""
+        colours = set()
+        for selector in (":focus-visible", ".btn-primary:focus-visible", ".btn-quiet:focus-visible", ".btn-danger:focus-visible", ".btn-option:focus-visible",
+                         ".field-line:focus-visible", ".field-area:focus-visible", ".field-code:focus-visible"):
+            outline = cascaded(self.blocks, selector, "outline", supported, reduced, width)
+            self.assertIsNotNone(outline, f"{selector} draws no ring")
+            colours.add(outline.split()[-1])
+        self.assertEqual(len(colours), 1, f"the rings disagree: {colours}")
+        return colours.pop()
+
 
 # --- the controls (#2628) -----------------------------------------------------------------------------------------
 

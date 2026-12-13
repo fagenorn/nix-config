@@ -807,7 +807,7 @@ _NO_STATE_COLOURS = ("--peach", "--green", "--yellow", "--red")
 _GLASS_COLOURS = {
     "--glass-fill": "rgba(30, 32, 48, 0.82)", "--glass-fill-bar": "rgba(30, 32, 48, 0.94)", "--glass-edge": "rgba(202, 211, 245, 0.14)",
     "--glass-edge-top": "rgba(202, 211, 245, 0.22)", "--field-peach": "rgba(245, 169, 127, 0.22)",
-    "--glass-control": "rgba(30, 32, 48, 0.6)", "--glass-control-hover": "rgba(54, 58, 79, 0.72)",
+    "--glass-control": "rgba(30, 32, 48, 0.6)", "--glass-control-hover": "rgba(44, 47, 66, 0.66)",
     "--glass-peach-top": "rgb(251, 201, 172)", "--glass-peach-bottom": "rgb(242, 160, 116)",
     "--glass-peach-top-hover": "rgb(253, 216, 196)", "--glass-peach-bottom-hover": "rgb(248, 187, 152)",
     "--glass-peach-lit": "rgba(255, 244, 236, 0.6)", "--glass-peach-glow": "rgba(245, 169, 127, 0.35)",
@@ -1783,6 +1783,20 @@ def _glass_well_rows():
     return rows
 
 
+_DARK_WORDS = "rgb(36, 39, 58) !important; transition: none"  # words as dark as the page behind the glass: a button's colour transitions, and the broken rule must show at once
+
+
+def _glass_contrast_rows():
+    """The words on the glass controls read at 4.5:1 or better (#2628), where each is drawn: the danger and quiet buttons' words on
+    their dark glass in the question cards of `card-parts`, and the text of the goal box's filter on its well in `goal-open`;
+    each is read against the column glass or the bar glass behind it, over the lightest and the darkest background."""
+    rows = [_row(f"glass-{kind}-contrast", CARD_PARTS_STATE, f".{kind}{_KEEPS_ITS_LOOK}", "color", "contrast", "4.5",
+                 _DARK_WORDS, every=True) for kind in ("btn-danger", "btn-quiet")]
+    rows.append(_row("glass-field-text-contrast", "goal-open", ".goal-filter", "color", "contrast", "4.5", _DARK_WORDS,
+                     every=True))
+    return rows
+
+
 _MOTION_RULE = ".style-motion i, .style-motion i::before, .style-motion i::after"
 _MOTION = ('<span class="style-motion" data-style-probe><style>' + _MOTION_RULE
            + ' { content: ""; transition: opacity 1s; animation: none 1s }</style><i></i></span>')
@@ -1825,6 +1839,7 @@ STYLE_CHECKS += (
     *_glass_control_rows(),
     *_glass_primary_rows(),
     *_glass_well_rows(),
+    *_glass_contrast_rows(),
     *_motion_rows(),
     _row("spend-fit-top-wrap", _SPEND, ".top-in", "flex-wrap", "equals", "wrap", "nowrap",
          widths=(480,)),
