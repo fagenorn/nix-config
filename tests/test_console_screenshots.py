@@ -835,7 +835,9 @@ _SPEND_FIT = f"{SPEND_PAGE}::SpendStaticTest::test_the_spend_page_fits_480_wide"
 _BTNS = ("btn-primary", "btn-quiet", "btn-danger", "btn-option")
 _FIELDS = ("field-line", "field-area", "field-code")
 _SPLIT = {("btn-primary", "background-color"), ("btn-primary", "border-color"),
-          ("btn-primary", "color"), ("btn-danger", "color")}
+          ("btn-primary", "color"), ("btn-danger", "color"),
+          *((kind, prop) for kind in ("btn-quiet", "btn-danger", "btn-option")
+            for prop in ("background-color", "border-color"))}  # the glass buttons (#2628)
 _LOOK_GROUPS = {
     "font": ("font-style", "font-weight", "font-size", "line-height", "font-family"),
     "background": ("background-color", "background-image"),
@@ -948,8 +950,9 @@ MOVED += (
             via="the desk addendum's disabled primary is read on a disabled primary")
       for prop in ("background-color", "color")),
     # Hover is shared by both pages.
-    *(moved(_HOVER, f".{kind}", "background", BOTH, f"hover-{kind}-background-color",
-            f"hover-{kind}-background-image") for kind in ("btn-quiet", "btn-danger", "btn-option")),
+    *(moved(_HOVER, f".{kind}", "background", BOTH, f"hover-{kind}-background-color-desk",
+            f"hover-{kind}-background-color-spend", f"hover-{kind}-background-image")
+      for kind in ("btn-quiet", "btn-danger", "btn-option")),
     *(moved(_HOVER, f".{kind}", "border-color", BOTH, f"hover-{kind}-border-color")
       for kind in ("btn-quiet", "btn-danger", "btn-option")),
     moved(_HOVER, ".btn-quiet.btn-bare", "border-color", BOTH, "hover-btn-quiet-bare-border-color"),
@@ -1026,6 +1029,24 @@ MOVED += (moved(_GUEST_HIDE, ".top-in > [hidden]", "display", BOTH, "guest-top-h
 # The glass rows (#2627) read what the source-reading glass test (tests/test_console_page_glass.py) can only name: the computed fill, edge, shadow and blur of each surface.
 _GLASS = "tests/test_console_page_glass.py::GlassStyleTest::test_the_served_page_blurs_its_panels_only_where_supported_and_turns_solid_under_reduced_transparency"
 MOVED += tuple(moved(_GLASS, row.selector, row.prop, row.widths, row.name) for row in shots._glass_rows())
+# The glass controls (#2628) read what the source-reading test can only name: the computed fill, edge, highlight and blur of the buttons, and their hover.
+_GLASS_CONTROL = ("tests/test_console_page_glass.py::GlassControlTest::"
+                  "test_the_quiet_danger_and_option_buttons_take_the_dark_glass_fill_and_light_edge_from_the_shared_tokens")
+MOVED += (
+    *(moved(_GLASS_CONTROL, f".{kind}", "background", BOTH, *kind_rows(kind, "background-color", "background-image"),
+            f"glass-{kind}-fill") for kind in ("btn-quiet", "btn-danger", "btn-option")),
+    *(moved(_GLASS_CONTROL, f".{kind}", "border-color", BOTH, *kind_rows(kind, "border-color"), f"glass-{kind}-edge")
+      for kind in ("btn-quiet", "btn-danger", "btn-option")),
+    *(moved(_GLASS_CONTROL, f".{kind}:hover", "background", BOTH, f"hover-{kind}-background-color-desk",
+            f"hover-{kind}-background-image", via="the hover is forced on a specimen of the kind and its fill read")
+      for kind in ("btn-quiet", "btn-danger", "btn-option")),
+    *(moved(_GLASS_CONTROL, f".{kind}", prop, BOTH, f"glass-{kind}-{row}",
+            via="the glass look is read on the kind's buttons in the question cards of card-parts")
+      for kind in ("btn-quiet", "btn-danger", "btn-option")
+      for prop, row in (("box-shadow", "highlight"), ("backdrop-filter", "no-blur"))),
+    moved(_GLASS_CONTROL, ":root", "--*", WIDE, "tokens-desk",
+          via="the glass control tokens are read by the page tokens check"),
+)
 STRIPPED: frozenset[str] = frozenset({
     f"{PAGE}::PageTest::test_runs_are_never_peach_or_red_and_never_stalled",
     f"{PAGE}::CapacityPageTest::test_every_account_out_reads_out_in_red_and_when_work_resumes",
@@ -1037,7 +1058,7 @@ STRIPPED: frozenset[str] = frozenset({
     "tests/test_console_controls.py::ControlStateTest::test_peach_is_only_on_the_primary_kind",
     _TOP_BAR, _ARROW, _BREAKS, _BLOCKS, _HEADINGS, _DIGEST, _STRIP_THREE,
     _NOW_CLAMP, _PIPS, _WAIT, _PROJECT, _ANSWERED, _VIEWER_ARROWS, _VIEWER_BAR, _PRESSED,
-    _GUEST_HIDE, _GLASS,
+    _GUEST_HIDE, _GLASS, _GLASS_CONTROL,
 })
 RENAMED: dict[str, str] = {
     f"{PAGE}::PageTest::test_runs_are_never_peach_or_red_and_never_stalled":

@@ -323,5 +323,37 @@ class GlassContrastTest(unittest.TestCase):
         self.assertEqual(roots, ["var(--mantle)"])
 
 
+# --- the controls (#2628) -----------------------------------------------------------------------------------------
+
+GLASS_KINDS = (".btn-quiet", ".btn-danger", ".btn-option")
+ENVIRONMENTS = ((True, False), (False, False), (True, True), (False, True))  # (the blur is supported, reduced transparency is asked for)
+KEEPS_ITS_LOOK = ":not(.btn-bare):not(:disabled):not([aria-disabled=\"true\"]):not([aria-busy=\"true\"]):not([aria-pressed=\"true\"])"  # bare, disabled, busy and pressed buttons keep their look
+
+
+class GlassControlTest(unittest.TestCase):
+    def setUp(self) -> None:
+        self.blocks = blocks(style_text())
+
+    def test_the_quiet_danger_and_option_buttons_take_the_dark_glass_fill_and_light_edge_from_the_shared_tokens(self) -> None:
+        # The glass is the desk addendum's: no backdrop-filter of their own (the column glass behind them blurs), solid wherever the blur is not.
+        base = parse_colour("var(--base)", root_tokens(self.blocks, supported=True))
+        for kind in GLASS_KINDS:
+            rest, hover = f"{kind}{KEEPS_ITS_LOOK}", f"{kind}:hover{KEEPS_ITS_LOOK}"
+            for width in (PHONE, DESK):
+                for supported, reduced in ENVIRONMENTS:
+                    with self.subTest(kind=kind, width=width, supported=supported, reduced=reduced):
+                        fills = {}
+                        for state, selector in (("rest", rest), ("hover", hover)):
+                            raw = cascaded(self.blocks, selector, "background", supported, reduced, width)
+                            self.assertRegex(raw or "none", r"var\(--glass-[\w-]+\)", f"{kind} {state} fill is {raw}, not one --glass-* token")
+                            fills[state] = parse_colour(resolved(raw, self.blocks, supported, reduced, width), {})
+                            self.assertEqual(fills[state][3] < 1, supported and not reduced, f"{kind} {state} fill {fills[state]} is not translucent exactly where the blur is supported")
+                            for prop in ("backdrop-filter", "-webkit-backdrop-filter"):
+                                self.assertIsNone(cascaded(self.blocks, selector, prop, supported, reduced, width), f"{kind} {state} blurs on its own")
+                        self.assertEqual(cascaded(self.blocks, rest, "border-color", supported, reduced, width), "var(--glass-edge)")
+                        self.assertEqual(cascaded(self.blocks, rest, "box-shadow", supported, reduced, width), "inset 0 1px 0 var(--glass-edge-top)")
+                        self.assertGreater(luminance(over(fills["hover"], base)), luminance(over(fills["rest"], base)), f"{kind}'s hover fill is not lighter")
+
+
 if __name__ == "__main__":
     unittest.main()

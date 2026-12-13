@@ -807,6 +807,7 @@ _NO_STATE_COLOURS = ("--peach", "--green", "--yellow", "--red")
 _GLASS_COLOURS = {
     "--glass-fill": "rgba(30, 32, 48, 0.82)", "--glass-fill-bar": "rgba(30, 32, 48, 0.94)", "--glass-edge": "rgba(202, 211, 245, 0.14)",
     "--glass-edge-top": "rgba(202, 211, 245, 0.22)", "--field-peach": "rgba(245, 169, 127, 0.22)",
+    "--glass-control": "rgba(30, 32, 48, 0.6)", "--glass-control-hover": "rgba(54, 58, 79, 0.72)",
     "--field-violet": "rgba(198, 160, 246, 0.16)", "--field-teal": "rgba(139, 213, 202, 0.14)",
     "--field-blue": "rgba(138, 173, 244, 0.16)", "--field-green": "rgba(166, 218, 149, 0.08)",
 }
@@ -1490,6 +1491,12 @@ _KIND_DESK = {
                     "color": PALETTE["--crust"]},
     "btn-danger": {"color": PALETTE["--red"]},
 }
+# The quiet, danger and option buttons take the dark glass fill and the glass edge on the desk page only (#2628); the spend page keeps its own.
+for _kind in ("btn-quiet", "btn-danger", "btn-option"):
+    _KIND_DESK.setdefault(_kind, {}).update({"background-color": _GLASS_COLOURS["--glass-control"],
+                                             "border-color": _GLASS_COLOURS["--glass-edge"]})
+# What the desk page's hover of those buttons holds differently from the shared hover (#2628): the lighter glass.
+_HOVER_DESK = {"background-color": _GLASS_COLOURS["--glass-control-hover"]}
 
 
 def _specimen(classes, attrs="", mark=True):
@@ -1594,6 +1601,12 @@ def _state_rows():
         probe = {"probe": _specimen(kind), "forced": ("hover",)}
         for prop, value in (("background-color", _HOVER), ("border-color", PALETTE["--s2"]),
                             ("background-image", "none")):
+            if prop in _HOVER_DESK:
+                rows += [_row(f"hover-{kind}-{prop}-desk", _NOTHING, f".{kind}", prop, "equals",
+                              _HOVER_DESK[prop], _REFUSED[prop], **probe),
+                         _row(f"hover-{kind}-{prop}-spend", _SPEND, f".{kind}", prop, "equals",
+                              value, _REFUSED[prop], **probe)]
+                continue
             rows.append(_row(f"hover-{kind}-{prop}", _PAGES, f".{kind}", prop, "equals", value,
                              _REFUSED[prop], **probe))
     rows += [
@@ -1693,6 +1706,28 @@ def _glass_rows():
     return rows
 
 
+_NOW = f"{_RGB} !important; transition: none"  # a button's colours transition, and the broken rule must show at once, not at the transition's start
+_KEEPS_ITS_LOOK = ':not(.btn-bare):not(:disabled):not([aria-disabled="true"]):not([aria-busy="true"]):not([aria-pressed="true"])'
+
+
+def _glass_control_rows():
+    """The glass look of the quiet, danger and option buttons (#2628), read on the question cards of `card-parts`: the dark glass
+    fill, the glass edge and the faint inset top highlight, and no blur of their own (the column glass behind them blurs)."""
+    rows = []
+    for kind in ("btn-quiet", "btn-danger", "btn-option"):
+        selector = f".{kind}{_KEEPS_ITS_LOOK}"
+        rows += [
+            _row(f"glass-{kind}-fill", CARD_PARTS_STATE, selector, "background-color", "equals",
+                 _GLASS_COLOURS["--glass-control"], _NOW, every=True),
+            _row(f"glass-{kind}-edge", CARD_PARTS_STATE, selector, "border-top-color", "equals",
+                 _GLASS_COLOURS["--glass-edge"], _NOW, every=True),
+            _row(f"glass-{kind}-highlight", CARD_PARTS_STATE, selector, "box-shadow", "equals",
+                 "rgba(202, 211, 245, 0.22) 0px 1px 0px 0px inset", "none", every=True),
+            _row(f"glass-{kind}-no-blur", CARD_PARTS_STATE, selector, "backdrop-filter", "equals",
+                 "none", "blur(4px)", every=True)]
+    return rows
+
+
 _MOTION_RULE = ".style-motion i, .style-motion i::before, .style-motion i::after"
 _MOTION = ('<span class="style-motion" data-style-probe><style>' + _MOTION_RULE
            + ' { content: ""; transition: opacity 1s; animation: none 1s }</style><i></i></span>')
@@ -1732,6 +1767,7 @@ STYLE_CHECKS += (
                           ("color", "--crust"))),
     *_placeholder_rows(),
     *_glass_rows(),
+    *_glass_control_rows(),
     *_motion_rows(),
     _row("spend-fit-top-wrap", _SPEND, ".top-in", "flex-wrap", "equals", "wrap", "nowrap",
          widths=(480,)),
