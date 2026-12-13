@@ -1279,6 +1279,7 @@ class OutlineCommandsTest(unittest.TestCase):
         self.assertEqual((code, report["verdict"], report["commit"]), (0, "built", head), report)
 
     def test_outline_together_reads_a_slice_again_whose_recorded_commit_names_no_object(self):
+        # A guard, it passes on main: a recorded commit that is no object is still read again, not counted, whatever the session.
         git = self.world.git
         head = git(self.worktree, "rev-parse", "HEAD").strip()
         holder = self.together_build([self.together_entry(1, head), self.together_entry(2, "f" * 40)])
@@ -1288,6 +1289,7 @@ class OutlineCommandsTest(unittest.TestCase):
         self.assertEqual((code, report["verdict"], [s["n"] for s in report["slices"]]), (0, "read", [2]), report)
 
     def test_outline_together_reads_a_slice_again_whose_recorded_commit_is_a_moving_name_not_a_commit_id(self):
+        # A guard, it passes on main: a recorded name such as HEAD is still read again, not counted, whatever the session.
         git = self.world.git
         head = git(self.worktree, "rev-parse", "HEAD").strip()
         holder = self.together_build([self.together_entry(1, head), self.together_entry(2, "HEAD")])
@@ -1385,6 +1387,7 @@ class OutlineCommandsTest(unittest.TestCase):
         self.assertEqual((code, report["verdict"], [s["n"] for s in report["slices"]]), (0, "read", [2]), report)
 
     def test_outline_together_and_outline_built_refuse_a_worktree_on_another_branch_though_it_holds_the_commit(self):
+        # A guard, it passes on main: a worktree on another branch is refused with branch_mismatch whatever the entries record.
         git = self.world.git
         git(self.worktree, "checkout", "--quiet", "-b", "unrelated")
         (self.worktree / "other.txt").write_text("other\n", encoding="utf-8")
