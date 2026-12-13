@@ -56,7 +56,8 @@ rule under `queue.lock` (`_admit_by_floor`): only the first waiter in service or
 - fewer than `POOL_SLOTS` slot files are locked;
 - the `last-start` stamp is at least `START_SPACING_SECONDS` old, or ahead of now (a clock that stepped back blocks no one);
 - `verify_slot.memory_wait(MemoryRule(floor_record, START_ROOM_GIB), now)` answers None: a floor record at most 60 s old shows `START_ROOM_GIB`
-  free above the floor (`verify_memory.floor_record` of the declaration).
+  free above the floor (`verify_memory.floor_record` of the declaration), and its stamp is later than the `last-start` stamp (a start waits for
+  the next sample rather than ride a reading already used; a `last-start` stamp ahead of now bars no reading).
 The taker writes the JSON `kind`, `admitted_at` and ticket `arrived` stamp of its claim into the slot file it took (a count-only taker leaves it
 empty) and rewrites the `last-start` stamp, the epoch second of this start, in the same pass; `kind` is a report label that admission never reads.
 `last-start` is a file of the slot directory opened as the other pool files are (`verify_queue.open_shared`); it is never removed. A stamp that cannot be written
@@ -628,10 +629,15 @@ def _admit_by_floor(directory: Path, count: int, waiting: Waiting, queue: Sequen
     service = verify_queue.service_order(queue)
     why = rule.unread
     short = None
+    since = _since_last_start(directory, now)
+    after = now - since if since is not None and since >= 0 else None  # a stamp ahead of now (a clock stepped back) bars no reading
+    old = False
     if rule.record is not None:
-        answer = verify_slot.memory_wait(verify_slot.MemoryRule(rule.record, START_ROOM_GIB), now)
+        answer = verify_slot.memory_wait(verify_slot.MemoryRule(rule.record, START_ROOM_GIB), now, after=after)
         if answer is not None and answer[0] == "unread":
             why = UNREAD_WHY.get(answer[1], answer[1])
+        elif answer is not None and answer[0] == "old":
+            old = True
         elif answer is not None:
             short = answer
     fallback = why is not None
@@ -639,11 +645,12 @@ def _admit_by_floor(directory: Path, count: int, waiting: Waiting, queue: Sequen
         _say_fallback(why)
     limit = FALLBACK_COUNT if fallback else POOL_SLOTS
     held = held_count(directory, count)  # every file of the pool: a start of either mode may have left holders in any of them
-    since = _since_last_start(directory, now)
     if short is not None:
         blocked = f"only {max(short[1] - short[2], 0):.1f} GiB is free above the floor, and a start needs {START_ROOM_GIB} GiB"
     elif since is not None and 0 <= since < START_SPACING_SECONDS:
         blocked = f"the last start was {since:.1f}s ago, and a start comes {START_SPACING_SECONDS} s after the last"
+    elif old:
+        blocked = "the floor reading is not later than the last start, and a start waits for the next one"
     elif held >= limit:
         blocked = f"{limit} jobs already run"
     elif ticket.seq != service[0].seq:

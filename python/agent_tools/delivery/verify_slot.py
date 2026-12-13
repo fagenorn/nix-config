@@ -622,9 +622,11 @@ class MemoryRule:
     wait: tuple | None = field(default=None, compare=False)
 
 
-def memory_wait(rule: MemoryRule, now: float, holders: Sequence[verify_queue.Holder] = ()) -> tuple | None:
+def memory_wait(rule: MemoryRule, now: float, holders: Sequence[verify_queue.Holder] = (),
+                after: float | None = None) -> tuple | None:
     """None when the floor record shows room for one run, else `("short", available_gib, floor_gib)`
     or `("unread", why)`, `why` being missing, unreadable, malformed, future or stale (by `available_at`).
+    With `after`, a reading stamped at or before it answers `("old", sampled)` once it is otherwise usable.
     The run bounds of the `holders` admitted at or after `available_at` come off `available_gib`.
     """
     try:
@@ -655,6 +657,8 @@ def memory_wait(rule: MemoryRule, now: float, holders: Sequence[verify_queue.Hol
         return ("unread", "future")
     if now - sampled > MEMORY_STALE_SECONDS:
         return ("unread", "stale")
+    if after is not None and sampled <= after:
+        return ("old", sampled)
     available -= sum(holder.run_gib * GIB for holder in holders
                      if holder.run_gib is not None and holder.at is not None and holder.at >= sampled)
     if available >= floor + rule.run_gib * GIB:

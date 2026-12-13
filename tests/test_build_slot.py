@@ -1083,11 +1083,11 @@ class FloorAdmissionTest(unittest.TestCase):
         self.assertIsNotNone(self.pool)  # the committed declaration states `memory_budget_gib`: eleven-m5 is a pool host
         self.assertEqual(build_slot.declared(), build_slot.POOL_SLOTS)
 
-    def read_floor(self, free_gib: float) -> None:
-        """A fresh floor record showing `free_gib` free above the 10 GiB floor."""
+    def read_floor(self, free_gib: float, seconds_ago: float = 0) -> None:
+        """A floor record showing `free_gib` free above the 10 GiB floor, read `seconds_ago` before now."""
         self.record.write_text(json.dumps({"floor_bytes": self.FLOOR * self.GIB,
                                            "available_bytes": round((self.FLOOR + free_gib) * self.GIB),
-                                           "available_at": datetime.now(timezone.utc).isoformat()}), encoding="utf-8")
+                                           "available_at": datetime.fromtimestamp(time.time() - seconds_ago, timezone.utc).isoformat()}), encoding="utf-8")
 
     def last_start(self, seconds_ago: float) -> None:
         """The `last-start` stamp as a start `seconds_ago` before now left it (a negative figure is a stamp ahead of now)."""
@@ -1143,6 +1143,16 @@ class FloorAdmissionTest(unittest.TestCase):
         self.assertIsNone(self.admit(later))
         self.assertIn("7.0 GiB", later.blocked)  # the room free above the floor ...
         self.assertIn("8 GiB", later.blocked)  # ... against the 8 GiB a start needs
+
+    def test_a_start_waits_for_a_floor_reading_later_than_the_last_start(self) -> None:
+        """One frozen reading must not admit a start every 10 s (a floor daemon whose read hangs): the reading's stamp must be later than the last start."""
+        self.read_floor(9, seconds_ago=30)
+        self.last_start(20)  # the last start came after the reading, and more than 10 s ago
+        waiting = self.waiter("lone", 1)
+        self.assertIsNone(self.admit(waiting))
+        self.assertIn("floor reading", waiting.blocked)
+        self.read_floor(9)  # the daemon's next sample is stamped after the last start
+        self.assertIsNotNone(self.admit(waiting))
 
     def test_the_readings_of_12_dec_start_nothing_while_under_8_gib_is_free_above_the_floor_and_a_small_held_check_blocks_no_one(self) -> None:
         for name, held_gib, free_gib, expected in (
