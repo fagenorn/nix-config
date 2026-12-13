@@ -342,9 +342,10 @@ so the deny rules and the `PreToolUse` hooks keep judging the call.
 `sprint limits` (#2479) sends `GET /api/state` (the view the page draws, which needs no secret) and prints plain lines
 (`agent_tools.console.limits` says which and in what order): the manager's account and the share of its weekly allowance
 left, every other account with room, the sprint's age, each running delivery's issue, stage and age, which of the
-sprint's deliveries wait for a build slot (with the wait's age, the longest first) and which do not, and last
+sprint's deliveries wait for a build slot (with the wait's age, the longest first) and which do not, each of the host's build
+slots and its whole waiting line (read only through `build_slot.read_slots`, which takes no lock), and last
 `console answered in <n> ms`, how long the console took to answer the call (measured around the request). It reads only
-the console's published copy, never takes the console's ingest lock and writes nothing, so it answers while the
+the console's published copy and that reading, never takes the console's ingest lock and writes nothing, so it answers while the
 console is busy writing. A sprint the view does not list is
 `sprint: refused: the console's state does not list this sprint` and exit 1.
 
@@ -407,6 +408,7 @@ from agent_tools.canonical import reject_duplicate_keys, reject_nonfinite_litera
 from agent_tools.console import (card_parts, limits, look_card, manager, own_reads, permit, project_question_hook,
                                  problems, prompt_card, service, sprints)
 from agent_tools.console.console import port_number
+from agent_tools.hosts import build_slot
 
 TIMEOUT_SECONDS = 10
 UNLISTED = "sprint: refused: the console's state does not list this sprint"
@@ -1542,12 +1544,12 @@ def now() -> float:
 
 
 def read_limits(args: argparse.Namespace, sprint: str) -> str:
-    """The lines of `limits.limits_lines` and the console's answer time; the console's published view only."""
+    """`limits.limits_lines` plus the console's answer time, from its published view and `build_slot.read_slots`."""
     started = time.monotonic()
     text = ask(args.port, "GET", service.STATE_PATH)
     took = round((time.monotonic() - started) * 1000)
     try:
-        lines = limits.limits_lines(json.loads(text), sprint, now())
+        lines = limits.limits_lines(json.loads(text), sprint, now(), build_slot.read_slots())
     except (ValueError, KeyError, TypeError, AttributeError) as error:
         raise Refused(f"sprint: refused 200: unreadable answer: {error}") from error
     if lines is None:
