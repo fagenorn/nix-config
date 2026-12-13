@@ -743,6 +743,78 @@ def place(key: str) -> int | None:
     return standing(key)[0]
 
 
+@dataclass(frozen=True)
+class SlotState:
+    """One declared build slot as `read_slots` found it: `held` when another description holds its lock now, and then the
+    claim its file records (`kind`, `admitted_at`; both None when it records none)."""
+
+    index: int
+    held: bool
+    kind: str | None = None
+    admitted_at: float | None = None
+
+
+@dataclass(frozen=True)
+class LineState:
+    """One waiter of the line as `read_slots` found it: its `key`, the `project` its ticket records (None when it records
+    none) and its `age` in seconds since it arrived (None when its ticket records no arrival)."""
+
+    key: str
+    project: str | None
+    age: float | None
+
+
+@dataclass(frozen=True)
+class SlotReading:
+    """What `read_slots` read: every declared slot, in index order, and the waiting line in service order."""
+
+    slots: tuple[SlotState, ...]
+    waiting: tuple[LineState, ...]
+
+
+def _slot_state(directory: Path, index: int) -> SlotState:
+    """The state of slot file `index` without creating or changing anything: a file that is missing or that nobody locks
+    is free (whatever it says); one that cannot be opened counts as held with no claim, as `held_claims` counts it."""
+    path = directory / slot_ancestry.SLOT_FILE.format(index=index)
+    try:
+        descriptor = verify_history.regular_descriptor(os.open(path, os.O_RDWR | os.O_NOFOLLOW | os.O_NONBLOCK), path)
+    except FileNotFoundError:
+        return SlotState(index, False)
+    except OSError:
+        return SlotState(index, True)
+    try:
+        try:
+            fcntl.flock(descriptor, fcntl.LOCK_SH | fcntl.LOCK_NB)
+        except BlockingIOError:
+            claim = _read_claim(descriptor)
+            return SlotState(index, True, claim.kind, claim.admitted_at)
+        return SlotState(index, False)
+    finally:
+        os.close(descriptor)
+
+
+def read_slots(now: int | None = None) -> SlotReading:
+    """Every declared build slot as taken (with the holder its claim records) or free, and the waiting line in service
+    order with each waiter's project and age: the one reading of the slots for a report (`sprint limits`).
+
+    It only reads: it takes no lock but the instant shared `flock` probe of each slot and ticket file (as `line` does), and creates, writes and
+    removes nothing (not even the slot directory). `now` is the host's monotonic clock in nanoseconds (`arrival_stamp`), by default read
+    now: a waiter's age is `now` minus its arrival stamp, never below 0. No slot and no waiter when the host declares no
+    build bound, or its declaration cannot be read."""
+    try:
+        slots = declared()
+    except host_admission.DeclarationError:
+        slots = None
+    if slots is None:
+        return SlotReading((), ())
+    directory = Path(os.environ.get(DIR_ENV) or DEFAULT_SLOT_DIR)
+    at = arrival_stamp() if now is None else now
+    return SlotReading(
+        tuple(_slot_state(directory, index) for index in range(slots)),
+        tuple(LineState(waiter.key, waiter.repository,
+                        None if waiter.arrived is None else max(0, at - waiter.arrived) / 1e9) for waiter in line()))
+
+
 def _exit_on_sigterm() -> object:
     """Make SIGTERM an exit (as the engine's sessions do); the handler it replaced, None where none can be installed."""
     try:

@@ -2,8 +2,10 @@
 
 Run: just agent-workflow-tests
 """
+import builtins
 import dataclasses
 import json
+import os
 import tempfile
 import threading
 import time
@@ -16,6 +18,7 @@ from unittest import mock
 from agent_tools.console import engine_runs, guest, limits, sprint
 from agent_tools.console.sprints import Manager
 from agent_tools.delivery.engine_ledger import RunState
+from agent_tools.hosts import build_slot
 
 from .accounts_sandbox import setUpModule, tearDownModule  # noqa: F401 -- module fixtures (#1027)
 from .test_console_revive_service import T0, ReviveCase
@@ -131,6 +134,61 @@ class SprintLimitsTest(ReviveCase):
             "  issue 13 waits for a build slot, for 30 min",
         ])
         self.assertRegex(answered, r"^console answered in \d+ ms$")
+
+    def slot_tail(self, svc, sid, reading):
+        """The lines `sprint limits` prints after the sprint's own build lines, with `reading` as the slot reader's answer."""
+        with mock.patch.object(build_slot, "read_slots", return_value=reading) as reader:
+            *lines, _answered = self.limits(svc, sid)
+        reader.assert_called_once_with()
+        return lines[lines.index("  issue 13 waits for a build slot, for 30 min") + 1:]
+
+    def test_each_declared_build_slot_is_listed_as_taken_by_its_recorded_holder_or_as_free(self):
+        svc, sid = self.world()
+        held = T0 + SPRINT_AGE - 90 * 60
+        reading = build_slot.SlotReading((build_slot.SlotState(0, True, "owner/p02 session", held),
+                                          build_slot.SlotState(1, False)), ())
+        self.assertEqual(self.slot_tail(svc, sid, reading), [
+            "host build slots: 2 declared",
+            "  slot 0: taken by owner/p02 session, for 1 h 30 min",
+            "  slot 1: free",
+            "waiting for a build slot on this host: nobody"])
+        unrecorded = build_slot.SlotReading((build_slot.SlotState(0, True),), ())
+        self.assertEqual(self.slot_tail(svc, sid, unrecorded)[:2],
+                         ["host build slots: 1 declared", "  slot 0: taken, holder not recorded"])
+
+    def test_the_whole_waiting_line_is_listed_in_arrival_order_with_each_waiters_project_and_age(self):
+        svc, sid = self.world()
+        reading = build_slot.SlotReading((build_slot.SlotState(0, False),), (
+            build_slot.LineState("11-20270115T080000Z-aa11", "owner/p02", 5400.0),
+            build_slot.LineState(WAITER_RUN, "owner/p01", 1800.0),
+            build_slot.LineState("14-20270115T094500Z-ee55", None, 120.0)))
+        self.assertEqual(self.slot_tail(svc, sid, reading)[2:], [
+            "waiting for a build slot on this host: 3",
+            "  1. 11-20270115T080000Z-aa11 (owner/p02), waiting 1 h 30 min",
+            f"  2. {WAITER_RUN} (owner/p01), waiting 30 min",
+            "  3. 14-20270115T094500Z-ee55, waiting 2 min"])
+
+    def test_the_command_reads_slot_state_only_through_the_reader_and_never_opens_a_file_under_the_slot_directory(self):
+        svc, sid = self.world()
+        slots = self.tmp / "slots"
+        slots.mkdir()
+        (slots / "slot-0.lock").write_text("{}")
+        opened = []
+        real_open, real_os_open = builtins.open, os.open
+
+        def watch(real):
+            def guarded(path, *args, **kwargs):
+                if isinstance(path, (str, bytes, os.PathLike)) and slots in Path(os.fsdecode(path)).parents:
+                    opened.append(path)
+                return real(path, *args, **kwargs)
+            return guarded
+
+        reading = build_slot.SlotReading((build_slot.SlotState(0, False),), ())
+        with mock.patch.dict(os.environ, {build_slot.DIR_ENV: str(slots)}), \
+                mock.patch.object(builtins, "open", watch(real_open)), mock.patch.object(os, "open", watch(real_os_open)):
+            tail = self.slot_tail(svc, sid, reading)
+        self.assertEqual(opened, [])
+        self.assertEqual(tail[:2], ["host build slots: 1 declared", "  slot 0: free"])
 
 
 class LinesTest(unittest.TestCase):
