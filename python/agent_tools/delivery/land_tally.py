@@ -71,12 +71,14 @@ Rules, each with the program line it ports:
 - `unpassed_merges(holder)` (issue 2389): the `merge_commit` of every `merge-of` result graded `review`, in `counting`
   order, that no `merge-review` or `merge-rereview` pass settled (a refused merge review, or a route that left it at
   `land`); a pass settles only the merge its own run's latest `merge-of` review read, so a later refusal never hides an
-  earlier one. A `review` result with no merge commit is `ledger_unreadable`. `held_refusal(holder, git, target)` is the
+  earlier one; an `answer-graded` `clear` of a `land-answer` round (the owner's answer, its fix reviewed) settles the latest one
+  still named, never an earlier one (issue 2759). A `review` result with no merge commit is `ledger_unreadable`. `held_refusal(holder, git, target)` is the
   first of them that `target` holds (`git` runs one git command and answers its exit status and text): a merge missing from
   the object store is held by nothing, and any exit other than 0 or 1 of the ancestry check is `git_failed`.
-  `issue-setup integration-sync`, `landing prepare` and `landing head` refuse a head that holds one.
+  `landing prepare` and `landing head` refuse a head that holds one.
 - `answer_read(holder)`: whether the owner answer standing on the delivery's root run was read by a step (true when
   none stands), as `engine_rounds.unread_standing` reads it.
+- `answer_stop(holder)`: the stop the standing owner answer answered while no step has read it, else None; `issue-setup integration-sync` answers `answered` for one at a refused merge review's stop.
 - `answer_apply_pending(holder)`: whether a build's `answer-apply` step was entered and no transition left it since (a
   session cut before it finished); `landing answer-place` then places the answer as unread, over the edits it left.
 - `recorded(holder, steps)`: the stored result of the latest graded visit among `steps` in the last counting run
@@ -247,6 +249,17 @@ def answer_read(holder: str, root: Path | None = None) -> bool:
     `answered` since it, false while it stands unread (`engine_rounds.unread_standing`)."""
     from agent_tools.delivery import engine_rounds  # local: no import cycle can form
     return engine_rounds.unread_standing(delivery_runs(holder, root)[0]) is None
+
+
+def answer_stop(holder: str, root: Path | None = None) -> str | None:
+    """The stop the delivery's standing owner answer answered while no step has read it, else None
+    (`engine_rounds.unread_standing`)."""
+    from agent_tools.delivery import engine_rounds  # local: no import cycle can form
+    try:
+        standing = engine_rounds.unread_standing(delivery_runs(holder, root)[0])
+    except engine_ledger.LedgerError as error:
+        raise TallyError("ledger_unreadable", str(error)) from None
+    return None if standing is None else standing["stop"]
 
 
 def transitions(run_dir: Path) -> list[tuple[str, str]]:
@@ -565,6 +578,7 @@ def unpassed_merges(holder: str, root: Path | None = None) -> list[str]:
     pending: list[str] = []
     for run in counting(holder, root):
         read = None  # the merge this run's latest `merge-of` review read: the one a pass of its run settles
+        answering = _procedure(run) == ROUND
         for step, visit, outcome in _graded(run):
             if (step, outcome) == (MERGE_OF, "review"):
                 read = stored(run, step, visit).get("merge_commit")
@@ -574,6 +588,8 @@ def unpassed_merges(holder: str, root: Path | None = None) -> list[str]:
                     pending.append(read)
             elif (step, outcome) in (("merge-review", "pass"), ("merge-rereview", "pass")) and read in pending:
                 pending.remove(read)
+            elif (step, outcome) == ("answer-graded", "clear") and pending and answering:
+                pending.pop()  # the owner's answer to the latest refusal, its fix reviewed and passed
     return pending
 
 

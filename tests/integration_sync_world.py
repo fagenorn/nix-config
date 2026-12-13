@@ -122,10 +122,10 @@ class SyncWorld:
         self.worktree_git("merge", "--no-ff", "--no-edit", "origin/main")
         return self.head()
 
-    def refused(self, merge: str, root: Path | None = None, visit: int = 1) -> str:
+    def refused(self, merge: str, root: Path | None = None, visit: int = 1, passed: bool = False) -> str:
         """The holder of a delivery (a new `deliver` root, or `root`, whose `land` call is `visit`) whose landing review of
         `merge` was refused: a `land` run, its `land-attempt` with a `merge-of` that read `merge` for review and a
-        `merge-review` that found."""
+        `merge-review` that found, and with `passed` a `merge-rereview` that then passed the mended tree."""
         if self.maker is None:  # one maker, so a second refusal's run ids never repeat the first's
             self.maker = LedgerMaker()
             self.maker.use_home(Path(self.world.home))
@@ -138,6 +138,8 @@ class SyncWorld:
         maker.visit(attempt, "merge-of", 1, "review", {"verdict": "review", "merge_commit": merge, "head": merge})
         maker.visit(attempt, "merge-review", 1, "findings", {"verdict": "findings", "findings": [
             {"severity": "important", "file": "main.txt:1", "failing_input": "x", "finding": "drops a side"}]})
+        if passed:
+            maker.visit(attempt, "merge-rereview", 1, "pass", {"verdict": "pass", "findings": []})
         return f"host-a/{top.name}"
 
     def run(self, argv: list[str]) -> tuple[int, dict]:
