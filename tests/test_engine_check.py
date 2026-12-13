@@ -1590,6 +1590,13 @@ PROVE_ANSWER_ROUTE = (("prove", "exhausted"), ("prove-gate", "answer"), ("prove-
 PROVE_FIX_ROUTE = (("prove-failed", "answer"), ("prove-failed", "resolve"), ("prove-failed", "exhausted"),
                    *(("prove-fix", outcome) for outcome in ("done", "accepted", "blocked", "no-reply", "out-of-bounds", "exhausted")),
                    ("prove-accepted", "accepted"), ("prove-accepted", "refused"))
+# A re-prove that still passes reaches its route's gate (issue 2745), which `prove-answer` and `prove` lead back to `implemented`
+# and the review: the steps on that cycle carry an `exhausted` edge no walk reaches, and each gate answers only a continued run
+# (`run.stopped` holds no stop in `SHIPPED_INPUTS`) and reads no `prove.verdict`.
+REPROVE_CYCLE = (("implemented", "exhausted"), ("prove-accepted", "exhausted"),
+                 *((f"{route}-{kind}", "exhausted") for route in ("lite", "escalated", "full") for kind in ("mark", "fix", "fixed")),
+                 *((f"{route}-reprove-gate", outcome) for route in ("lite", "escalated", "full")
+                   for outcome in ("answer", "resolve", "exhausted")))
 UNREACHABLE_EXHAUSTED = {
     "deliver": (("verification", "exhausted"), *CONTINUE_ENTERED, *GRANT_ENTERED, ("stack-sync-verify", "exhausted"),
                 ("stack-sync-build", "exhausted"), ("resync-verify", "exhausted")),  # on the cycle `continue-sync` closes
@@ -1597,7 +1604,7 @@ UNREACHABLE_EXHAUSTED = {
     "direct": PROVE_ANSWER_ROUTE + PROVE_FIX_ROUTE + (("prove-gate", "resolve"), ("answer-apply", "exhausted")) + tuple((f"{route}-{kind}", "exhausted") for kind, routes in (
         ("publish", ("lite", "full")), ("tally", ("lite", "escalated", "full")),
         ("repush", ("lite", "escalated", "full")), ("reprove", ("lite", "escalated", "full")),
-        ("settled", ("lite", "escalated", "full"))) for route in routes),
+        ("settled", ("lite", "escalated", "full"))) for route in routes) + REPROVE_CYCLE,
     "verify": tuple((name, "exhausted") for name in (
         "early", "narrowed", "checks", "round", "fix", "fixed", "ws-check", "fix-review", "narrowing", "fix-review-again",
         "narrowing-again", "rerun", "retested")) + (("spent-gate", "answer"), ("spent-gate", "exhausted")),  # `SHIPPED_INPUTS` holds no answer

@@ -168,7 +168,7 @@ DEFAULT_REPLIES = {"implement": IMPLEMENTED, "lite-review": CLEAN_LITE,
                    "hold-draft": drafted(EVIDENCE_CHECK), "regrade": REGRADED}
 DEFAULT_BODY = ("Add a greet() function to the fixture module.\n\n"
                 "## Acceptance criteria\n\n- [ ] [code] greet() returns the greeting\n")
-PULL_FIELDS = "number,state,headRefName,closingIssuesReferences"
+PULL_FIELDS = "number,state,headRefName,closingIssuesReferences,isCrossRepository"
 DROPPED_ENV = ("AGENT_PLATFORM_ROOT", "GITHUB_TOKEN", "GH_TOKEN", "CLAUDE_ACCOUNT",
                "CLAUDE_CODE_SESSION_ID")
 # The git configuration of a runner that guesses no author: `GIT_CONFIG_COUNT` entries still apply beside the suite's own.

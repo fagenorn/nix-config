@@ -62,7 +62,8 @@ JUDGED = ("outline.open-findings", "outline.outline-revise", "outline.revise-map
           "outline-build.lite-repush", "outline-build.escalated-repush", "outline-build.full-repush",
           "outline-build.lite-reprove", "outline-build.escalated-reprove", "outline-build.full-reprove",
           "outline-build.lite-brief", "outline-build.escalated-brief", "outline-build.full-brief",
-          "outline-build.lite-mark", "outline-build.escalated-mark", "outline-build.full-mark")
+          "outline-build.lite-mark", "outline-build.escalated-mark", "outline-build.full-mark",
+          "outline-build.lite-reprove-gate", "outline-build.escalated-reprove-gate", "outline-build.full-reprove-gate")
 STEPS = StepCoverage(PROCEDURES, ("outline", "outline-build"), only=JUDGED)
 
 OUTLINE_PROCEDURE = load(PROCEDURES, "outline")
@@ -322,6 +323,27 @@ class OutlineBuildRouteTest(Replayed):
         self.assertEqual(taken, [("lite-tally", "escalate"), ("escalated-tally", "findings"),
                                  ("escalated-fixed", "done"), ("escalated-settled", "clean")])
         self.assertIsInstance(replay.action, engine_core.Done)
+
+
+class ReproveGateRouteTest(Replayed):
+    """A re-prove that still passes reaches its own route's gate, which stops the run at `test-passes` naming the test."""
+
+    PASSING = {"verdict": "passing", "measured": True, "reason": "", "passing": ["checks/check_a.py"], "tests": [],
+               "named": [{"finding": "checks/check_a.py", "restates": "a test that passes without the change"}]}
+
+    def test_a_reprove_that_still_passes_stops_at_the_gate_of_its_route_in_each_route(self):
+        routes = {"lite": (to_the_review(), group(("lite-review", review("findings", [FINDING])), ("lite-independent", INDEPENDENT))),
+                  "escalated": (to_the_review(), group(("lite-review", review("pass", [], escalate=True)), ("lite-independent", INDEPENDENT))
+                                + reported("escalated", "findings", full_findings())),
+                  "full": (to_the_review(dict(BUILT, sensitive=True)),
+                           group(("full-review", full_findings()), ("full-independent", INDEPENDENT)))}
+        for route, reviewed in routes.items():
+            with self.subTest(route=route):
+                replay = self.replayed("outline-build", BUILD_PROCEDURE, BUILD_INPUTS, [
+                    *reviewed, reported(f"{route}-mark", "read", MARKED), reported(f"{route}-fix", "done", FIXED),
+                    called(f"{route}-repush", "done"), reported(f"{route}-reprove", "passing", self.PASSING)])
+                self.assertEqual(self.edges(replay)[-2:], [(f"{route}-reprove", "passing"), (f"{route}-reprove-gate", "stop")])
+                self.assertEqual(replay.action, Stop("test-passes", "owner-decision", "prove-answer"))
 
 
 class ReproveAcceptedRouteTest(Replayed):

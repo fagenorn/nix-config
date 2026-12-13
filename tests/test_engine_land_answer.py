@@ -98,6 +98,12 @@ class LandAnswerReplayTest(Replaying, Walk):
 
         self.assertIsInstance(result.action, Done)
 
+    def test_the_answer_fix_check_is_told_the_integration_branch_to_grade_a_clean_sync_with_main(self):
+        fixed = next(step for step in ROUND["steps"] if step["id"] == "answer-fixed")
+
+        self.assertEqual(fixed["subcommand"], "fixed")
+        self.assertIn("answer-placed.integration_branch", fixed["in"])
+
     def test_each_failure_of_the_round_stops_it_at_a_stop_that_re_enters_the_placement(self):
         for name, steps, stop in (("a placement that errored", (("answer-placed", "error"),), "fix-stopped"),
                                   ("a closed pull request", (PLACED, ("pull", "closed")), "pull-stopped"),
