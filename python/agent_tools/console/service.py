@@ -48,7 +48,7 @@ to the writes it covers; no derive runs inside `_ingest` (ADR-console-126): a ke
 without `fast`, whose C pickler fails with a `KeyError` at the live sprints' frozensets (ADR-console-126). A pass is skipped when the
 arguments of its `derive_view` calls (the owner's and the guests'), read at the real clock before `_due_ms` (no clock-held input has flipped, so one plan serves, #2794) and at the last rebuild's after it, equal the last rebuild's; the
 service keeps only the 32-byte SHA-256 digest of the last key and its clock between passes (`_last_rebuild`), and the skip compares
-digests; it derives, encodes, bumps and counts nothing. Before anything is planned the pass compares a cheap signature (ADR-console-130):
+digests; it derives, encodes, bumps and counts nothing. A pass records one plan's key and the signature read before that plan, never one read after it (#2805). Before anything is planned the pass compares a cheap signature (ADR-console-130):
 `guests`, whether a guest server stands and each attribute of `VIEW_INPUTS` (what `_plan` and `_view_inputs` read; the clock is not one),
 each by identity and then by equality against the last pass's, pinned beside `_last_rebuild` as `_last_signature` (a deep copy for an
 `IN_PLACE_INPUTS` member, which the service changes in place). An equal signature on a mark that is not forced draws the writes with no
@@ -5243,6 +5243,7 @@ QUIET_AT = tuple(SIGNATURE_NAMES.index(name) for name in QUIET_PROJECTIONS)  # t
 CAPACITY_AT = SIGNATURE_NAMES.index("capacity")
 LAST_LISTED_AT = SIGNATURE_NAMES.index("last_listed")
 SIGNINS_AT = SIGNATURE_NAMES.index("signins")
+NUMBERS_AT = tuple(SIGNATURE_NAMES.index(name) for name in ("account_numbers", "numbers_established", "retired_numbers"))  # the members `_keep_numbers` sets from a plan
 
 
 def _same_quiet(name: str, pinned: object, current: object, signins: object) -> bool:
@@ -6412,7 +6413,9 @@ class ConsoleService(ActionPermit):
         The plan clears the stale mark and records the writes it covers. A pass that is not forced is skipped
         (no derive, no encode, no version bump, no count) when the arguments of its `derive_view` calls equal the last rebuild's.
         Before `_due_ms` its one plan is made at the real clock and its key compared with the last rebuild's, which ends the pass with no draw and no run (#2794);
-        from `_due_ms` a flip may have changed the key at the real clock alone, so the key at the last rebuild's clock is compared first. A pass counts under the cause that first marked it
+        from `_due_ms` a flip may have changed the key at the real clock alone, so the key at the last rebuild's clock is compared first. A pass records a signature and a key
+        of one plan (#2805): the signature it pins is the one read before that plan (a skip pins it as read, a drawing takes only the account numbers the plan kept from the plan), never one read after it, so an
+        input written outside `_ingest` while the pass ran is compared as a change by the next pass and is never recorded as held by a key that lacks it. A pass counts under the cause that first marked it
         (`due` when forced), and one over `request_timing.SLOW_REBUILD_SECONDS` writes
         `console: slow_rebuild <cause> <seconds>`. The derive runs outside `_ingest` from the key's unpickled bytes, or
         from a deep copy of the plan's derive arguments when the key cannot be pickled (ADR-console-126).
@@ -6475,10 +6478,8 @@ class ConsoleService(ActionPermit):
                         self._end_skipped(signature, covered)
                         return
                 self._keep_numbers(plan)
-                with self._planned("signature"):
-                    current = self._input_signature(guests)  # after the numbers the plan kept, which are inputs too
                 with self._planned("copy"):
-                    pinned = self._pin_signature(current)
+                    pinned = self._pin_signature(self._plan_signature(signature, plan))  # the numbers the plan kept are inputs too
                 tailnet, epoch = self._tailnet_addresses, self._guest_epoch
                 derived = snapshot = None
                 if plan.key is None:  # unpicklable: a deep copy under the lock stands in for the key's snapshot
@@ -6714,6 +6715,15 @@ class ConsoleService(ActionPermit):
         """The inputs a pass derives from, read before anything is planned: `guests`, whether a guest server stands, and
         each of `VIEW_INPUTS` as it is now. The clock is not one of them. `_ingest` held; nothing is read from disk (ADR-console-130)."""
         return (guests, self._guest_server is not None, *(getattr(self, name) for name in VIEW_INPUTS))
+
+    @staticmethod
+    def _plan_signature(signature: tuple, plan: "_RebuildPlan") -> tuple:
+        """The signature a drawing records (#2805): the one read before the plan, with the numbers `_keep_numbers` set taken from `plan.numbers` (none: as read).
+        No second read, so a write outside `_ingest` after the plan is compared as a change by the next pass, not recorded as held by the key."""
+        moved = list(signature)
+        for at, kept in zip(NUMBERS_AT, plan.numbers or ()):
+            moved[at] = kept
+        return tuple(moved)
 
     @staticmethod
     def _pin_signature(signature: tuple) -> tuple:
