@@ -6414,7 +6414,7 @@ class ConsoleService(ActionPermit):
         (no derive, no encode, no version bump, no count) when the arguments of its `derive_view` calls equal the last rebuild's.
         Before `_due_ms` its one plan is made at the real clock and its key compared with the last rebuild's, which ends the pass with no draw and no run (#2794);
         from `_due_ms` a flip may have changed the key at the real clock alone, so the key at the last rebuild's clock is compared first. A pass records a signature and a key
-        of one plan (#2805): the signature it pins is the one read before that plan (a skip pins it as read, a drawing re-reads only the account numbers the plan kept), never one read after it, so an
+        of one plan (#2805): the signature it pins is the one read before that plan (a skip pins it as read, a drawing takes only the account numbers the plan kept from the plan), never one read after it, so an
         input written outside `_ingest` while the pass ran is compared as a change by the next pass and is never recorded as held by a key that lacks it. A pass counts under the cause that first marked it
         (`due` when forced), and one over `request_timing.SLOW_REBUILD_SECONDS` writes
         `console: slow_rebuild <cause> <seconds>`. The derive runs outside `_ingest` from the key's unpickled bytes, or
@@ -6478,10 +6478,8 @@ class ConsoleService(ActionPermit):
                         self._end_skipped(signature, covered)
                         return
                 self._keep_numbers(plan)
-                with self._planned("signature"):
-                    current = self._plan_signature(signature, self._input_signature(guests))  # the numbers the plan kept are inputs too
                 with self._planned("copy"):
-                    pinned = self._pin_signature(current)
+                    pinned = self._pin_signature(self._plan_signature(signature, plan))  # the numbers the plan kept are inputs too
                 tailnet, epoch = self._tailnet_addresses, self._guest_epoch
                 derived = snapshot = None
                 if plan.key is None:  # unpicklable: a deep copy under the lock stands in for the key's snapshot
@@ -6719,14 +6717,12 @@ class ConsoleService(ActionPermit):
         return (guests, self._guest_server is not None, *(getattr(self, name) for name in VIEW_INPUTS))
 
     @staticmethod
-    def _plan_signature(signature: tuple, after: tuple) -> tuple:
-        """The signature a drawing records beside its key (#2805): `signature`, read before the plan, with the members `_keep_numbers` set read from
-        `after`, a read taken once the plan's numbers are kept. Every other member stays the one read before the plan, so a write that landed
-        outside `_ingest` between the plan and the record is not recorded as an input the key holds: the next pass compares it as a change, and
-        a key it did not change ends that pass without a draw."""
+    def _plan_signature(signature: tuple, plan: "_RebuildPlan") -> tuple:
+        """The signature a drawing records (#2805): the one read before the plan, with the numbers `_keep_numbers` set taken from `plan.numbers` (none: as read).
+        No second read, so a write outside `_ingest` after the plan is compared as a change by the next pass, not recorded as held by the key."""
         moved = list(signature)
-        for at in NUMBERS_AT:
-            moved[at] = after[at]
+        for at, kept in zip(NUMBERS_AT, plan.numbers or ()):
+            moved[at] = kept
         return tuple(moved)
 
     @staticmethod

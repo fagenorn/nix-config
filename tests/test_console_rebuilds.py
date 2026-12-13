@@ -17,6 +17,7 @@ import sys
 import tempfile
 import threading
 import time
+import types
 import unittest
 from unittest import mock
 
@@ -762,7 +763,7 @@ class PassCountTest(Case):
                 mock.patch.object(service, "derive_view", stepped(service, "derive_view", 1.0)), \
                 mock.patch.object(service, "encode_view", stepped(service, "encode_view", 2.0)):
             svc._publish(cause="poll_sessions")  # skipped: one signature
-            svc._publish(cause="due")  # run: two signatures, one derive, one encode, one publish
+            svc._publish(cause="due")  # run: one signature, one derive, one encode, one publish
             svc._publish(cause="poll_sessions")
             svc._publish(cause="poll_sessions")
             process[0] = 7.25
@@ -771,7 +772,7 @@ class PassCountTest(Case):
             svc.poll_pass_counts()
         lines = [line for line in err.getvalue().splitlines() if line.startswith("console: passes ")]
         self.assertEqual(len(lines), 1)
-        self.assertRegex(lines[0], r" skipped 3 run 1 .* held \d+ cpu process=7\.25 inside=5\.75 plan=2\.50 draw=1\.00 write=2\.00 rest=0\.25 reads=0 at_bound=0 read_cpu=0\.00$")
+        self.assertRegex(lines[0], r" skipped 3 run 1 .* held \d+ cpu process=7\.25 inside=5\.25 plan=2\.00 draw=1\.00 write=2\.00 rest=0\.25 reads=0 at_bound=0 read_cpu=0\.00$")
 
     def test_the_hourly_parts_line_splits_drawing_by_named_part_summing_to_the_draw_figure(self):
         support.write_registry(self.registry, support.entries(2))
@@ -948,15 +949,15 @@ class PassCountTest(Case):
                 mock.patch.object(svc, "_pin_signature", stepped(svc, "_pin_signature", 0.5)), \
                 mock.patch.object(service, "_same_signature", stepped(service, "_same_signature", 0.25)):
             svc._publish(cause="poll_sessions")  # skipped: a signature and its comparison
-            svc._publish(cause="due")  # run: two signatures, one plan, one pin
+            svc._publish(cause="due")  # run: one signature, one plan, one pin
             now[0] = self.START + self.HOUR
             svc.poll_pass_counts()
-        self.assertEqual(calls, {"_input_signature": 3, "_same_signature": 1, "_plan": 1, "_pin_signature": 1})
+        self.assertEqual(calls, {"_input_signature": 2, "_same_signature": 1, "_plan": 1, "_pin_signature": 1})
         lines = [line for line in err.getvalue().splitlines() if line.startswith("console: passes")]
         self.assertEqual(len(lines), 2)
-        self.assertRegex(lines[0], r" skipped 1 run 1 .* cpu process=0\.00 inside=2\.12 plan=2\.12 draw=0\.00 write=0\.00 rest=0\.00 ")
+        self.assertRegex(lines[0], r" skipped 1 run 1 .* cpu process=0\.00 inside=2\.00 plan=2\.00 draw=0\.00 write=0\.00 rest=0\.00 ")
         parts = re.fullmatch(r"console: passes_cpu 2026-12-10T10 draw (\S+) plan (\S+) outside \S+ meter 0\.00 timings [1-9]\d*", lines[1]).group(2)
-        self.assertEqual(parts, "plan=1.00,copy=0.50,signature=0.38,compare=0.25,rest=0.00")
+        self.assertEqual(parts, "plan=1.00,copy=0.50,compare=0.25,signature=0.25,rest=0.00")
 
     def plan_lines(self, err):
         return [line for line in err.getvalue().splitlines() if line.startswith("console: plan_cpu")]
@@ -1780,6 +1781,17 @@ class OnePlanServedTest(Case):
         self.assertEqual(landed, [True])
         self.assertEqual(svc.signature_misses, [])
         self.assertIsNotNone(support.published_view(svc)["spend"], "the spend view that landed during the drawing is drawn by the pass it marked")
+
+    def test_a_plan_without_numbers_records_the_signature_as_read_and_one_with_numbers_sets_only_theirs(self):
+        """The record takes no second read: a plan that kept no numbers leaves every member as read before it (a replacement landed since is not recorded),
+        and one that kept numbers sets the three they are, by name, and no other member (#2805)."""
+        names = service.SIGNATURE_NAMES
+        read = tuple(f"read:{name}" for name in names)
+        kept = ({"work": 1}, {"work": True}, {"gone": 2})
+        self.assertEqual(service.ConsoleService._plan_signature(read, types.SimpleNamespace(numbers=None)), read)
+        recorded = service.ConsoleService._plan_signature(read, types.SimpleNamespace(numbers=kept))
+        self.assertEqual({name: value for name, value in zip(names, recorded) if value != f"read:{name}"},
+                         dict(zip(("account_numbers", "numbers_established", "retired_numbers"), kept)))
 
 
 if __name__ == "__main__":
