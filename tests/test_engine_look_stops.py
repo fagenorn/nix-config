@@ -212,13 +212,17 @@ class LookStopsTest(LedgerMaker, Replayed):
             "answer-fixed.commit": fixed["commit"]}))
 
         self.assertEqual((status, relooked["verdict"]), (0, "first"), relooked)
-        replay = engine_core.replay(LOOK, {**HOLDER, "answered": "look-fix-review"}, events_of([
-            placed, nothing, ("answer-fixed", "committed", fixed),
-            ("answer-review", "pass", {"verdict": "pass", "findings": []}), ("relooked", "first", relooked),
-            ("prepare", "ready", WORKTREE), ("expect", "clean", {"head": h2}), ("push", "ok"), ("pushed", "pushed")]))
-        edges = edges_of(replay)
-        self.assertEqual(edges[-4:], [("prepare", "ready"), ("expect", "clean"), ("push", "ok"), ("pushed", "pushed")])
-        self.assertNotIn("head-moved", {outcome for _, outcome in edges})
+        along = [placed, nothing, ("answer-fixed", "committed", fixed),
+                 ("answer-review", "pass", {"verdict": "pass", "findings": []}), ("relooked", "first", relooked),
+                 ("prepare", "ready", WORKTREE), ("expect", "clean", {"head": h2}), ("push", "ok")]
+        answered = {**HOLDER, "answered": "look-fix-review"}
+        publishing = engine_core.replay(LOOK, answered, events_of(along))
+        self.assertEqual((publishing.action.step, dict(publishing.action.args)["expect.head"]), ("pushed", h2))
+
+        replay = engine_core.replay(LOOK, answered, events_of([*along, ("pushed", "pushed")]))
+
+        self.assertEqual(replay.action.step, "find-pull")
+        self.assertNotIn("head-moved", {outcome for _, outcome in edges_of(replay)})
 
     def test_a_continue_of_a_run_stopped_at_the_gate_or_a_look_with_a_conflicting_pull_request_reaches_sync(self):
         forge = ForgeWorld(self)
