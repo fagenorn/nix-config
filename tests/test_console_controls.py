@@ -1045,7 +1045,8 @@ class ServedPagesTest(unittest.TestCase):
     def test_the_desk_is_served_at_its_own_address_and_nowhere_else(self) -> None:
         class Route:
             def __init__(self, path: str) -> None:
-                self.request, self.given = type("Request", (), {"url": CONSOLE_URL + path})(), {}
+                request_type = type("Request", (), {"url": CONSOLE_URL + path})
+                self.request, self.given = request_type(), {}
 
             def fulfill(self, **given) -> None:
                 self.given = given

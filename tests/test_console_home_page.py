@@ -77,7 +77,8 @@ class HomeCase(unittest.TestCase):
 
     def opened(self, fixture: str, width: int, height: int):
         """The page showing the fixture's frame, with no error so far."""
-        return self.opened_view(FIXTURES[fixture](), width, height)
+        view = FIXTURES[fixture]()
+        return self.opened_view(view, width, height)
 
     def opened_view(self, view: dict, width: int, height: int):
         """The page showing `view` as its first frame, with no error so far."""

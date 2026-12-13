@@ -361,10 +361,11 @@ STATES = ("live-several", "waiting-on-you", "stuck", "held-sprint", "tell-box-op
           "register-draft", "register-reconcile-apply", "register-reconcile-draft", "adoption-merge", "adoption-moved", "adoption-failed", "sharing-panel",
           "sharing-off", "sharing-unreadable", "sharing-reached", "guest-page", "guest-steer", "owner-actors",
           "owner-accounts", "host-alerts-panel")
-# Three runs of the first project, each stopped needing the owner's decision (`stand_ins`: closed, open, unknown issue).
+# Three runs of the first project, each stopped needing the owner's decision (`stand_ins`: closed, open, unknown issue). The stop is
+# `code-unmet`, not `claim-lost`: the seeded runs hold their locks, and a claim lost while the engine lives reads as no stopped work (P18).
 STOPPED_RUNS = {
     issue: [(5, {"event": "step_entered", "stage": "final review", "step": "review", "visit": 1}),
-            (4, {"event": "stop_reached", "need": "owner-decision", "step": "review", "stop": "claim-lost"})]
+            (4, {"event": "stop_reached", "need": "owner-decision", "step": "review", "stop": "code-unmet"})]
     for issue in (stand_ins.CLOSED_ISSUE, stand_ins.OPEN_ISSUE, stand_ins.UNKNOWN_ISSUE)}
 WIDTHS = (1440, 480)
 # The widths in between a row may also name: they take no picture, a row at one is read in the
