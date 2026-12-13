@@ -780,7 +780,7 @@ class PassCountTest(Case):
         log.append([(SHARING_TAILNET, None, {"shared": True}),  # a shared service: a run pass derives a guest's view too
                     (SHARING_COLLEAGUE, None, {"login": COLLEAGUE, "projects": ["owner/p01"]})])
         log.close()
-        status = SHARED_STATUS
+        status = {"Self": {"DNSName": "desk.invented-tailnet.ts.net.", "TailscaleIPs": ["100.64.0.1"]}}
         now, thread = [self.START], [0.0]
         svc = self.start(guest_socket=support.guest_socket_path(self), status_reader=lambda: status, serve_seconds=3600,
                          session_poll_seconds=3600, prober=lambda probe: None, verify_signature=False, clock=lambda: now[0],
@@ -983,8 +983,9 @@ class PassCountTest(Case):
                 self.assertEqual(calls, [(now[0], "second")])
 
     def test_a_pass_past_the_instant_the_last_drawing_named_compares_at_the_last_drawings_clock(self):
-        """Once a clock-held input may have flipped, the key at the last drawing's clock decides, as before: an equal one ends the pass with
-        one plan (at that clock), a changed one plans again at the real clock to draw (#2794)."""
+        """A millisecond before the instant the last drawing named, one plan at the real clock ends a pass whose key is the last drawing's. From
+        that instant a clock-held input may have flipped, so the key at the last drawing's clock decides, as before: an equal one ends the pass
+        with one plan (at that clock), a changed one plans again at the real clock to draw (#2794)."""
         now, thread = [self.START], [0.0]
         svc = self.drawing_service(now, thread)
         original, calls = svc._plan, []
@@ -995,9 +996,15 @@ class PassCountTest(Case):
             return original(guests, at, key=key)
 
         with mock.patch.object(svc, "_plan", plan):
-            now[0] = svc._due_ms / 1000 + 2
+            now[0] = (svc._due_ms - 1) / 1000
             with svc._ingest:
                 svc._account_numbers = {**svc._account_numbers, "unlisted": 1}
+            svc._publish(cause="poll_sessions")
+            self.assertEqual(calls, [(now[0], "second")])
+            calls.clear()
+            now[0] = svc._due_ms / 1000 + 2
+            with svc._ingest:
+                svc._account_numbers = {**svc._account_numbers, "unlisted": 2}
             svc._publish(cause="poll_sessions")
             self.assertEqual(calls, [(last_at, "first")])
             calls.clear()
