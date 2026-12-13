@@ -229,6 +229,16 @@ class HomePlainTextTest(HomeCase):
         (shown,) = of_class(self.featured(snap, PERMISSION_ITEM["key"]), "pre", "cmd")
         self.assertEqual(full(shown), command)
 
+    def test_the_text_a_card_asks_to_type_is_drawn_whole_so_typing_it_approves(self) -> None:
+        """The approval's confirmation is a reference the owner types: Home leaves a number out of a sentence, never out of that text."""
+        paid = check_item("P", "paid-approval", confirm="octo/widgets#10")
+        shown, exact = render_home([HOME_START, {"frame": home_frame([paid])}, {"snapshot": "page"},
+                                    {"type": {"class": "confirm-text", "text": "octo/widgets#10"}}, {"snapshot": True}])
+        card = self.featured(shown, "P")
+        self.assertIn("Type octo/widgets#10 to approve.", full(card))
+        (approve,) = [n for n in nodes(exact["inbox"]) if has_class(n, "ans-approve")]
+        self.assertFalse(approve["disabled"])
+
     def test_a_number_a_title_names_is_left_out_where_it_is_featured_and_where_it_is_queued(self) -> None:
         asked = question(1, "Ship PR #42?", ["Yes", "No"], "Yes")
         queued, featured = render_home([HOME_START, {"frame": home_frame([ANSWERABLE, asked])}, {"snapshot": "page"},

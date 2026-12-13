@@ -6006,7 +6006,7 @@ function draftBox(item, state, box) {
   box.appendChild(row);
 }
 function confirmBox(item, box, approve) {
-  box.appendChild(el("p", "meta", "Type " + item.confirm + " to approve."));
+  box.appendChild(el("p", "meta confirm-prompt", "Type " + item.confirm + " to approve."));
   const input = document.createElement("input");
   input.type = "text";
   input.autocomplete = "off";
@@ -8196,7 +8196,7 @@ function homeDecisions(view, order) {
   // A sign-in the page makes has no age: it goes in after every item that has one.
   return [...items, ...pageSignins(view, view.inbox.open.filter(isSignin))];
 }
-// Home's text stays plain (issue 2801): a commit or an issue or pull request number the console names in a sentence ("Approve release v1.2.0 at 3f9c2ab", "Ship PR #42?") is left out of it; the card keeps no other copy on its face. A command the owner authorizes (`pre`, its summary) is shown exactly as it is sent.
+// Home's text stays plain (issue 2801): a commit or an issue or pull request number the console names in a sentence ("Approve release v1.2.0 at 3f9c2ab", "Ship PR #42?") is left out of it; the card keeps no other copy on its face. A command the owner authorizes (`pre`, its summary) and the text the owner must type to approve (`.confirm-prompt`) are shown exactly as they are sent.
 const HOME_COMMIT = /\s+(?:at|in|from|of)\s+[0-9a-f]{7,40}\b/g;
 const HOME_NUMBER = /\s*(?:\b(?:PR|pull request|issue)\s*)?#\d+/gi;
 function plainText(text) {
@@ -8204,7 +8204,7 @@ function plainText(text) {
 }
 function inCommand(node, card) {
   for (let up = node.parentNode; up !== null && up !== undefined && up !== card; up = up.parentNode) {
-    if (up.matches("pre, .cmd-summary")) return true;
+    if (up.matches("pre, .cmd-summary, .confirm-prompt")) return true;
   }
   return false;
 }
