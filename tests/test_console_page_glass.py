@@ -8,6 +8,7 @@ import unittest
 from pathlib import Path
 
 from .accounts_sandbox import setUpModule, tearDownModule  # noqa: F401 -- module fixtures (#1027)
+from .console_browser import chromium_or_skip
 from .test_console_home_page import HomeCase
 
 TIER = "integration"  # its HomeGlassTest drives Chromium; the rest of the file reads the page's style text
@@ -387,6 +388,12 @@ TAB_STOP = """(controls) => {
 
 
 class HomeGlassTest(HomeCase):
+    @classmethod
+    def setUpClass(cls) -> None:
+        # The gate is called in this file, where the browser tier looks for it; Home's own setup then launches the browser.
+        chromium_or_skip(cls("run"))
+        super().setUpClass()
+
     def read_card(self, page) -> dict:
         page.get_by_text("Details", exact=True).click()  # the card's other parts are read too
         page.get_by_role("button", name="Something else").click()  # and its writing space
