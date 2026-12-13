@@ -11,6 +11,10 @@ from tests.engine_procedure_copies import PROCEDURES
 TIER = "fast"  # reads the shipped procedure files and runs no engine
 
 
+# the steps issue 2828 deleted from the look with its check wait: the gate, the required read and what only they reached
+DELETED = ("gate", "required", "stalled", "unsettled", "pending", "red", "stale", "ci-fix", "ci-fixed", "ci-review")
+
+
 def procedure(name: str) -> dict:
     return json.loads((PROCEDURES / f"{name}.json").read_text("utf-8"))
 
@@ -31,7 +35,7 @@ class LookShapeTest(unittest.TestCase):
         self.assertEqual(steps_of("land")["attempt"]["on"]["awaiting-look"], "release")
         self.assertEqual(land["stops"]["awaiting-look"], {"need": "owner-look", "reenter": "attempt"})
         deliver = steps_of("deliver")
-        # a head land hands back is looked at again by the look run, which verifies it and reads its required checks
+        # a head land hands back is looked at again by the look run, which verifies it and syncs it with no check wait
         # before it stops at awaiting-look, so the owner is never asked about it from land
         self.assertEqual(deliver["landing"]["on"]["awaiting-look"], "looking")
         self.assertEqual((deliver["looking"]["max_visits"], deliver["landing"]["max_visits"]), (3, 3))
@@ -49,8 +53,10 @@ class LookShapeTest(unittest.TestCase):
             with self.subTest(step=step["id"]):
                 self.assertEqual(step["stage"], "awaiting look")
         self.assertEqual(look["stops"]["awaiting-look"], {"need": "owner-look", "reenter": "look-answered"})
-        for name in ("claim", "checks-pending"):
-            self.assertEqual(look["stops"][name]["need"], "retry")
+        self.assertEqual(look["stops"]["claim"]["need"], "retry")
+        # the look waits on no checks (issue 2828): it declares no checks stop and its caller routes none
+        self.assertEqual([name for name in look["stops"] if name.startswith("checks")], [])
+        self.assertEqual([name for name in steps_of("deliver")["looking"]["on"] if name.startswith("checks")], [])
         self.assertEqual(procedure("deliver")["stops"]["awaiting-look"],
                          {"need": "owner-look", "reenter": "looking", "pinned": True})
         self.assertEqual(steps_of("deliver")["looking"]["holds"], "run")
@@ -62,7 +68,7 @@ class LookShapeTest(unittest.TestCase):
 
     def test_only_the_two_owner_answer_fix_checks_are_told_the_integration_branch(self):
         """A clean sync with main is graded `committed` only for an owner answer's fix (issue 2745): merge-fixed,
-        owner-fixed and ci-fixed answer review findings or a red check and keep the one-commit rule."""
+        owner-fixed and the landing's red-check fix answer review findings or a red check and keep the one-commit rule."""
         told, fixed = [], []
         for path in sorted(PROCEDURES.glob("*.json")):
             for step in json.loads(path.read_text("utf-8")).get("steps", []):
@@ -71,7 +77,7 @@ class LookShapeTest(unittest.TestCase):
                     if "answer-placed.integration_branch" in step["in"]:
                         told.append((path.stem, step["id"]))
         self.assertEqual(told, [("land-answer", "answer-fixed"), ("look", "answer-fixed")])
-        self.assertIn(("look", "ci-fixed"), fixed)  # the scan reaches the fixed steps it must leave alone
+        self.assertIn(("look", "owner-fixed"), fixed)  # the scan reaches the fixed steps it must leave alone
 
     def test_the_look_bounds_and_answer_routes_are_the_programs(self):
         steps = steps_of("look")
@@ -106,21 +112,16 @@ class LookShapeTest(unittest.TestCase):
         self.assertEqual(steps["reasked"]["on"]["unanswered"], "standing")
         self.assertEqual((steps["standing"]["on"]["clear"], steps["standing"]["on"]["conflicted"]),
                          ("reshoot-ready", "prepare"))
-        self.assertEqual(steps["gate"]["on"]["green"], "required")
-        self.assertEqual(steps["gate"]["on"]["pending"], "stalled")
-        self.assertEqual(steps["required"]["on"]["pending"], "stalled")
-        self.assertEqual((steps["required"]["on"]["closed"], steps["required"].get("wait")),
-                         ("look-approve", "checks"))
+        # the pull request goes straight to the branch's probe: no check is read before the look (issue 2828)
+        self.assertEqual(steps["opened"]["on"]["open"], "probe")
+        self.assertEqual(sorted(set(DELETED) & set(steps)), [])
         self.assertIn("looked.worktree_path", steps["owner-fixed"]["in"])
         for name in ("push", "create"):
             self.assertEqual(steps[name]["holds"], "run")
-        self.assertEqual((steps["presync"]["max_visits"], steps["ci-fix"]["max_visits"]), (2, 1))
-        self.assertEqual((steps["gate"]["on"]["red"], steps["required"]["on"]["red"]), ("red", "red"))
-        self.assertEqual((steps["stalled"]["on"]["behind"], steps["stalled"]["on"]["conflicted"],
-                          steps["probe"]["on"]["behind"]), ("unsettled", "unsettled", "presync"))
-        # a pending read that found the branch behind counts as a wait before it syncs
-        self.assertEqual((steps["unsettled"]["subcommand"], steps["unsettled"]["on"]["wait"],
-                          steps["unsettled"]["on"]["spent"]), ("pending", "presync", "checks-pending"))
+        self.assertEqual(steps["presync"]["max_visits"], 2)
+        self.assertEqual((steps["probe"]["on"]["behind"], steps["probe"]["on"]["conflicted"]), ("presync", "presync"))
+        # only the answered look's own mergeable reads wait on checks, and none of them is before the look is asked for
+        self.assertEqual(sorted(name for name, step in steps.items() if step.get("wait") == "checks"), ["kept", "standing"])
 
     def test_the_look_shoots_its_pictures_before_it_stops_at_awaiting_look(self):
         look = procedure("look")
@@ -176,10 +177,11 @@ class LookShapeTest(unittest.TestCase):
         deliver_stops = procedure("deliver")["stops"]
         for name in procedure("look")["stops"]:
             with self.subTest(stop=name):
-                # a checks stop of the look is the deliver stop `look-<name>`, whose continue re-enters `looking` (the retry `look-checks-pending` re-enters `look-reverified`)
-                target = f"look-{name}" if name.startswith("checks") else name
-                self.assertEqual(looking["on"][name], target)
-                self.assertIn(target, deliver_stops)
+                self.assertEqual(looking["on"][name], name)
+                self.assertIn(name, deliver_stops)
+        # a run parked at a `look-checks*` stop before issue 2828 can still be continued: the stop declarations stay
+        for name in ("look-checks", "look-checks-fix", "look-checks-fix-review", "look-checks-pending"):
+            self.assertIn(name, deliver_stops)
 
 
 if __name__ == "__main__":
