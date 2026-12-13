@@ -550,7 +550,8 @@ class MigrateTest(LedgerMaker, unittest.TestCase):
         `out-of-date` stop, and the four verification stops and the two refused-merge stops re-enter `verification`. The set still checks."""
         path = directory / "deliver.json"
         document = json.loads(path.read_text(encoding="utf-8"))
-        document["steps"] = [item for item in document["steps"] if item["id"] != "continue-sync"]
+        gone = {"continue-sync", "stack-sync-answer", "sync-answer-round"}  # the answered branch of the sync came with it
+        document["steps"] = [item for item in document["steps"] if item["id"] not in gone]
         del document["stops"]["out-of-date"]
         for stop in ("verify", "verify-unrelated", "verify-fix", "verify-fix-review", "sync-review", "sync-fix"):
             document["stops"][stop]["reenter"] = "verification"  # the last two re-enter the sync since issue 2389
@@ -584,7 +585,8 @@ class MigrateTest(LedgerMaker, unittest.TestCase):
 
         result = engine_migrate.migrate(run, source, self.table)
 
-        self.assertEqual(result, engine_migrate.Migrated(from_digest, sums_digest(source), ("deliver/continue-sync",)))
+        self.assertEqual(result, engine_migrate.Migrated(from_digest, sums_digest(source),
+                                                           ("deliver/continue-sync", "deliver/stack-sync-answer", "deliver/sync-answer-round")))
         self.assertEqual(engine_migrate.digest(run / "procedure"), sums_digest(source))
         self.assertEqual(self.reentry(run).step, "continue-sync")
         migrated = [e for e in engine_ledger.replay(run / "events.jsonl") if e["event"] == "procedure_migrated"]
