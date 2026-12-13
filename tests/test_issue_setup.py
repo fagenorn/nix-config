@@ -1279,7 +1279,8 @@ class OutlineCommandsTest(unittest.TestCase):
         self.assertEqual((code, report["verdict"], report["commit"]), (0, "built", head), report)
 
     def test_outline_together_reads_a_slice_again_whose_recorded_commit_names_no_object(self):
-        # A guard, it passes on main: a recorded commit that is no object is still read again, not counted, whatever the session.
+        # A guard, it passes on main: a recorded commit that is no object is still read again, not counted,
+        # whatever the session.
         git = self.world.git
         head = git(self.worktree, "rev-parse", "HEAD").strip()
         holder = self.together_build([self.together_entry(1, head), self.together_entry(2, "f" * 40)])
@@ -1289,7 +1290,8 @@ class OutlineCommandsTest(unittest.TestCase):
         self.assertEqual((code, report["verdict"], [s["n"] for s in report["slices"]]), (0, "read", [2]), report)
 
     def test_outline_together_reads_a_slice_again_whose_recorded_commit_is_a_moving_name_not_a_commit_id(self):
-        # A guard, it passes on main: a recorded name such as HEAD is still read again, not counted, whatever the session.
+        # A guard, it passes on main: a recorded name such as HEAD is still read again, not counted,
+        # whatever the session.
         git = self.world.git
         head = git(self.worktree, "rev-parse", "HEAD").strip()
         holder = self.together_build([self.together_entry(1, head), self.together_entry(2, "HEAD")])
@@ -1321,14 +1323,23 @@ class OutlineCommandsTest(unittest.TestCase):
         # A guard, not a regression test: it passes without this change, because a live session's entry is never
         # exempt from the ancestry check. It stays to hold that a change letting live entries bypass it fails.
         head = self.world.git(self.worktree, "rev-parse", "HEAD").strip()
-        holder = self.together_build([self.together_entry(1, head), self.together_entry(2, self.foreign_commit())], live=True)
+        foreign = self.foreign_commit()
+        holder = self.together_build([self.together_entry(1, head), self.together_entry(2, foreign)], live=True)
 
         code, report = self.command("outline-together", *self.holder_issue(holder), "--repo-root", str(self.root))
 
         self.assertEqual((code, report["verdict"], [s["n"] for s in report["slices"]]), (0, "read", [2]), report)
+        # the same for a part the live session recorded without its criterion, which the session's entries exempt
+        holder = self.together_build([{**self.together_entry(1, foreign), "acceptance": []},
+                                      self.together_entry(2, head)], live=True)
+
+        code, report = self.command("outline-together", *self.holder_issue(holder), "--repo-root", str(self.root))
+
+        self.assertEqual((code, report["verdict"], [s["n"] for s in report["slices"]]), (0, "read", [1]), report)
 
     def test_outline_together_does_not_count_an_earlier_stopped_session_s_short_entry_for_the_session_that_took_over(self):
-        # A guard, it passes on main: only the session now walking is exempt from the acceptance check, not an earlier one.
+        # A guard, it passes on main: only the session now walking is exempt from the acceptance check,
+        # not an earlier one.
         head = self.world.git(self.worktree, "rev-parse", "HEAD").strip()
         short = [{**self.together_entry(1, head), "acceptance": []}, self.together_entry(2, head)]
         holder = self.together_build([], live=True, stopped=[short])
@@ -1386,8 +1397,24 @@ class OutlineCommandsTest(unittest.TestCase):
 
         self.assertEqual((code, report["verdict"], [s["n"] for s in report["slices"]]), (0, "read", [2]), report)
 
+    def test_outline_together_keeps_the_part_a_live_session_recorded_when_its_next_visit_records_none(self):
+        # An empty reply in the same live session leaves the entry it recorded before (slice 1, short of its
+        # criterion) counted, so only slice 2 is read again (fails on main, which reads slice 1 again).
+        head = self.world.git(self.worktree, "rev-parse", "HEAD").strip()
+        short = {**self.together_entry(1, head), "acceptance": []}
+        for stop in ("engine-updated", "engine-fault"):
+            with self.subTest(stop=stop):
+                holder = self.together_build([short], live=True, walked_on=(stop, [2], []))
+
+                code, report = self.command("outline-together", *self.holder_issue(holder),
+                                            "--repo-root", str(self.root))
+
+                self.assertEqual((code, report["verdict"], [s["n"] for s in report["slices"]]), (0, "read", [2]),
+                                 report)
+
     def test_outline_together_and_outline_built_refuse_a_worktree_on_another_branch_though_it_holds_the_commit(self):
-        # A guard, it passes on main: a worktree on another branch is refused with branch_mismatch whatever the entries record.
+        # A guard, it passes on main: a worktree on another branch is refused with branch_mismatch
+        # whatever the entries record.
         git = self.world.git
         git(self.worktree, "checkout", "--quiet", "-b", "unrelated")
         (self.worktree / "other.txt").write_text("other\n", encoding="utf-8")
