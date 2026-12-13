@@ -23,6 +23,7 @@
   --glass-control: var(--mantle); --glass-control-hover: var(--base); /* the quiet, danger and option buttons' dark glass, and the lighter glass under the pointer: solid here, translucent where the blur is, solid again under reduced transparency */
   --glass-peach-top: #fbc9ac; --glass-peach-bottom: #f2a074; --glass-peach-top-hover: #fdd8c4; --glass-peach-bottom-hover: #f8bb98; /* the main button's peach gradient (#2628), lighter under the pointer; its stops are solid peach and read crust at 4.5:1 or better */
   --glass-well: var(--crust); /* the well of the text boxes and code blocks (#2628), darker than the glass: solid crust here, translucent where the blur is, solid again under reduced transparency */
+  --glass-track-edge: #8087a2; /* the 1px inset edge of a sprint row's progress track (#2628): the --mantle track over the --mantle-based glass read about 1:1; solid, it reads 3:1 or better over the column glass at the lightest and darkest background */
   --glass-peach-lit: rgba(255, 244, 236, .6); --glass-peach-glow: rgba(245, 169, 127, .35); /* its light top highlight and its soft peach glow */
   --glass-blur: blur(20px) saturate(1.4);
   --glass-edge: rgba(202, 211, 245, .14);
@@ -256,7 +257,7 @@ kbd, .btn-option kbd { border-color: var(--glass-edge); } /* the pressed option'
 .lane-tick.lane-now { transform: translateX(-100%); }
 .lane-sentence { margin: 6px 0 0; color: var(--text); }
 .sp-lane { grid-column: 1 / -1; margin-top: 6px; }
-.lane-track { position: relative; height: 16px; border-radius: 4px; background: var(--mantle); overflow: hidden; }
+.lane-track { position: relative; height: 16px; border-radius: 4px; background: var(--mantle); box-shadow: inset 0 0 0 1px var(--glass-track-edge); overflow: hidden; } /* an inset edge, no border: the 16px and 28px tracks keep their inner box */
 .lane-stretch { position: absolute; top: 0; bottom: 0; display: flex; flex-wrap: wrap; align-content: flex-start; align-items: center; padding: 0 4px; overflow: hidden; white-space: nowrap; font-size: .6875rem; line-height: 1; color: var(--crust); cursor: pointer; }
 .lane-big .lane-track { height: 28px; }
 .lane-big .lane-stretch { font-size: .75rem; }

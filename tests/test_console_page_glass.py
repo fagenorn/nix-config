@@ -383,6 +383,39 @@ class GlassContrastTest(unittest.TestCase):
                             failures.append(f"crust on the {state} primary's stop {name} reads {got:.2f}:1")
         self.assertEqual(failures, [], f"under their ratio:\n" + "\n".join(dict.fromkeys(failures)))
 
+    def test_a_sprint_rows_progress_track_shows_at_3_to_1_against_the_glass_at_phone_and_desk_width(self) -> None:
+        # The --mantle track over the --mantle-based column glass read about 1:1 (#2628): the track takes a 1px inset edge from a glass token, a box-shadow and no border so the 16px and 28px tracks keep their inner box;
+        # the edge, laid over the column glass at the darkest and the lightest background point, reads 3:1 or better against that glass, and the dark fill stays apart from the idle grey.
+        tokens = root_tokens(self.blocks, supported=True)
+        layer = "\n".join(body for at, sel, body in self.blocks if sel == "body::before")
+        stops = re.findall(r"radial-gradient\([^,()]*,\s*(var\(--field-[\w-]+\))", layer)
+        base = parse_colour("var(--base)", tokens)
+        lightest = base
+        for stop in reversed(stops):
+            lightest = over(parse_colour(stop, tokens), lightest)
+        points = {"darkest point": base, "lightest point": lightest}
+        failures = []
+        for selector in (".lane-track", ".lane-big .lane-track"):
+            for width in (PHONE, DESK):
+                for supported, reduced in ENVIRONMENTS:
+                    shadow = cascaded(self.blocks, ".lane-track", "box-shadow", supported, reduced, width)
+                    match = re.fullmatch(r"inset 0 0 0 1px (var\(--glass-[\w-]+\))", shadow or "")
+                    self.assertIsNotNone(match, f"the track's box-shadow {shadow} is not a 1px inset edge from a glass token at {width}px")
+                    for prop in ("border", "border-width", "border-style", "border-color", "outline"):
+                        self.assertIsNone(cascaded(self.blocks, selector, prop, supported, reduced, width), f"{selector} takes room with a {prop} at {width}px")
+                    self.assertIsNone(cascaded(self.blocks, ".lane-big .lane-track", "box-shadow", supported, reduced, width), "the big track overrides the edge")
+                    edge = parse_colour(resolved(match.group(1), self.blocks, supported, reduced, width), {})
+                    column = parse_colour(resolved("var(--glass-fill)", self.blocks, supported, reduced, width), {})
+                    for point, background in points.items():
+                        glass = over(column, background)
+                        got = ratio(over(edge, glass), glass)
+                        if got < 3:
+                            failures.append(f"the track's edge over the column glass at the {point} at {width}px (blur {supported}, reduced {reduced}) reads {got:.2f}:1")
+                    fill = parse_colour(resolved(cascaded(self.blocks, ".lane-track", "background", supported, reduced, width), self.blocks, supported, reduced, width), {})
+                    idle = parse_colour(resolved(cascaded(self.blocks, ".lane-idle", "background", supported, reduced, width), self.blocks, supported, reduced, width), {})
+                    self.assertGreaterEqual(ratio(fill, idle), 2, f"the dark track fill is not apart from the idle grey at {width}px")
+        self.assertEqual(failures, [], "under 3:1:\n" + "\n".join(dict.fromkeys(failures)))
+
     def ring(self, width: int, supported: bool, reduced: bool) -> str:
         """The colour of the cascaded focus ring of every control kind (they must agree), as the page names it."""
         colours = set()
