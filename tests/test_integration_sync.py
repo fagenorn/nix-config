@@ -144,14 +144,15 @@ class IntegrationSyncTest(unittest.TestCase):
 
         self.assertEqual((code, answer["verdict"]), (0, "merged"), answer)
 
-    def test_a_holder_with_no_run_is_synced_like_any_other_unstacked_run(self):
+    def test_a_holder_with_no_run_is_an_error_and_nothing_is_fetched(self):
         w = self.w
-        tip = w.advance_main("main.txt", "main")
+        w.advance_main("main.txt", "main")
+        before = w.head()
 
         code, answer = w.sync("host-a/no-such-run")
 
-        self.assertEqual((code, answer["verdict"], answer["behind"]), (0, "merged", 1), answer)
-        self.assertEqual(w.worktree_git("merge-base", "--is-ancestor", tip, "HEAD", check=False).returncode, 0)
+        self.assertEqual((code, answer["verdict"], answer["error"]), (1, "error", "no_run"), answer)
+        self.assertEqual(w.head(), before)
 
     def test_a_failed_fetch_is_an_error(self):
         w = self.w

@@ -79,7 +79,8 @@ aborted, `conflict` with the unmerged `files`. A blocker that was dropped is `dr
 (issue 2301): it takes `origin/<integration>` into the branch when the branch is behind it. It is also the re-entry sync of a refused
 merge review (`sync-review`, `sync-fix`) and refuses no branch for holding that merge (issues 2389, 2759): the look round's
 answer fix applies an answer given at that stop after this sync, and `landing prepare` and `landing head` keep the refusal
-of a head that holds the merge. A stacked run is `stacked`, with its
+of a head that holds the merge. A holder naming no run, or a run whose ledger cannot be read, is `error`, before any fetch
+or merge. A stacked run is `stacked`, with its
 `blocker`, read before any fetch and left to `stack-sync`. A worktree not on `<b>` is `error`, before any fetch. Else the
 integration branch is fetched by an explicit refspec (a failed fetch is `error`, never `current`); HEAD already holding
 `origin/<integration>` is `current`; else `fail_proof.sync_branch` merges it in (`--no-ff --commit`, its result checked):
@@ -281,7 +282,7 @@ from collections.abc import Collection, Mapping, Sequence
 from pathlib import Path
 
 from agent_tools.claims import issue_body
-from agent_tools.delivery import (blocker_reading, branch_renumber, engine_graders, engine_ledger, engine_trials, holding, issue_branch,issue_reads, lane_rule, look_marker, outline_builds, outline_lanes,
+from agent_tools.delivery import (blocker_reading, branch_renumber, engine_graders, engine_ledger, engine_trials, holding, issue_branch,issue_reads, land_tally, lane_rule, look_marker, outline_builds, outline_lanes,
                                   outline_record, planner_reads, rereview_brief, router, session_spend, stacked_branch, stdin_args)
 from agent_tools.delivery import fail_proof as proof  # `fail_proof` is this module's own function
 from agent_tools.project_contract import agent_platform, resolve_project
@@ -555,6 +556,10 @@ def _with_renumber(answer: dict, path: str, base_ref: str) -> dict:
 def integration_sync(args: argparse.Namespace) -> dict:
     """Take `origin/<integration>` into the worktree's branch when it is behind (see `integration-sync`)."""
     path = args.worktree_path
+    try:
+        land_tally.delivery_runs(args.holder)  # no run, or an unreadable ledger: an error before any git
+    except land_tally.TallyError as error:
+        raise Failure(error.code, error.detail) from None
     stack = run_stack(args.holder)
     if stack is not None:
         return {"verdict": "stacked", "blocker": stack.blocker,
