@@ -2170,6 +2170,51 @@ class PageChatChromiumTest(unittest.TestCase):
             finally:
                 browser.close()
 
+    def test_the_ask_button_covers_no_work_row_text_or_control_at_1440_and_390_px_at_the_top_midway_or_the_end(self) -> None:
+        chromium_or_skip(self)
+        from playwright.sync_api import sync_playwright
+        sprints = [signed(running_sprint(mark, turn_text="moving on its own")) for mark in "ab"]
+        frame = view([{**project(0, []), "sprints": sprints}, *[{**project(n, []), "quiet": True} for n in range(1, 25)]])
+        # Every line of text and every control under the Work list's rows (not its heading line or count line), swept down the page 20 px at a time:
+        # the names of those a scroll position puts under the Ask button.
+        covered = """() => {
+          const ask = document.querySelector('button.chat-ask');
+          const out = [];
+          const last = document.documentElement.scrollHeight - window.innerHeight;
+          const drawn = (node) => node.closest('[hidden]') === null && node.closest('.sec-h, .turn-count') === null;
+          for (let y = 0; y <= last + 20; y += 20) {
+            window.scrollTo(0, Math.min(y, last));
+            const a = ask.getBoundingClientRect();
+            const hit = (r) => r.width > 0 && r.height > 0 && r.left < a.right && r.right > a.left && r.top < a.bottom && r.bottom > a.top;
+            const walk = document.createTreeWalker(document.querySelector('#projects'), NodeFilter.SHOW_TEXT);
+            for (let n = walk.nextNode(); n !== null; n = walk.nextNode()) {
+              if (n.textContent.trim() === '' || !drawn(n.parentElement)) continue;
+              const range = document.createRange();
+              range.selectNodeContents(n);
+              if ([...range.getClientRects()].some(hit)) out.push([window.scrollY, 'text', n.textContent.trim()]);
+            }
+            for (const c of document.querySelectorAll('#projects button, #projects a, #projects summary')) {
+              if (drawn(c) && hit(c.getBoundingClientRect())) out.push([window.scrollY, 'control', c.textContent.trim()]);
+            }
+          }
+          return out;
+        }"""
+        with sync_playwright() as pw:
+            browser = pw.chromium.launch(args=["--no-sandbox", "--disable-dev-shm-usage"])
+            try:
+                for width in (1440, 390):
+                    with self.subTest(width=width):
+                        page = self.open_page(browser, width, 844)
+                        page.evaluate("(f) => window.__src.l.view({data: JSON.stringify(f)})", frame)
+                        self.assertEqual(page.locator("#projects li.sprint").count(), 2)
+                        self.assertEqual(page.locator("#projects button.ask-open").count(), 25)  # the quiet projects' lines and the sprints' project's
+                        self.assertGreater(page.evaluate("() => document.documentElement.scrollHeight - innerHeight"), 400)
+                        self.assertTrue(page.is_visible("button.chat-ask"))
+                        self.assertEqual(page.evaluate(covered), [])
+                        page.close()
+            finally:
+                browser.close()
+
 
 class PageReadingTest(unittest.TestCase):
     """An opened question thread reads in the main column (#1226, plan D4, D5, D8, D9)."""

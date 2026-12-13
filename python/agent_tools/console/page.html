@@ -424,6 +424,12 @@ summary { min-height: 24px; }
 .chat-dock > * { pointer-events: auto; }
 @media (min-width: 479.98px) { #projects > .sec-h { margin-bottom: 12px; } }  /* room below the Work heading for the Ask bar that sits at the top right beside it; a phone's Ask button is fixed at the bottom, so its first row keeps the 12 px (#1806: one whole row within the first 900 px) */
 .chat-ask { min-height: 32px; padding: 0 16px; }
+/* The Ask button floats over the page (stuck at the top right beside the rows, fixed at the bottom right on a phone), so the rows' text and controls stop short of it at every scroll position: a gutter on the right of the Work list's rows, as wide as the button reaches over them. The heading and the count line above the rows keep their width, so the lane line on the heading's row (#2635) does not wrap and the first row stays within the first 900 px (#1806). A wide desk has 88 px outside the rows, so there the button sits 40 px out toward them and the gutter is only what is left of its 59 px. */
+#projects > :not(.sec-h):not(.turn-count) { padding-right: var(--ask-gutter, 68px); }
+@media (min-width: 1440px) {
+  #projects { --ask-gutter: 24px; }
+  .chat-ask { margin-right: -40px; }
+}
 .chat { display: none; flex-direction: column; gap: 8px; padding: 12px; overflow: auto; background: var(--glass-fill-bar); border: 1px solid var(--glass-edge); border-radius: var(--glass-radius-sm); }
 .chat[data-open] { display: flex; position: absolute; top: 40px; right: 48px; width: min(420px, calc(100vw - 96px)); max-height: calc(100vh - var(--top-h, 56px) - 64px); box-shadow: var(--glass-shadow); }
 .chat-top { display: flex; align-items: center; justify-content: space-between; gap: 8px; }
@@ -727,8 +733,8 @@ body::before { content: ""; display: none; position: fixed; inset: 0; z-index: -
   .chat-dock { position: static; }
   .chat[data-open] { position: fixed; inset: 0; z-index: 40; width: auto; max-height: none; margin: 0; padding: 16px; background: var(--mantle); border: 0; border-radius: 0; box-shadow: none; }
   html:has(.chat[data-open]) { overflow: hidden; }
-  .chat-ask { position: fixed; right: 16px; bottom: 16px; z-index: 35; display: inline-flex; justify-content: center; align-items: center; box-sizing: border-box; min-width: 44px; min-height: 44px; padding: 0; }
-  #projects > :not(.sec-h) { padding-right: 32px; } /* the rows' text stops short of the fixed Ask button; the heading keeps its width, so the line on its row (#2635) does not wrap */
+  .chat-ask { position: fixed; right: 6px; bottom: 16px; z-index: 35; display: inline-flex; justify-content: center; align-items: center; box-sizing: border-box; min-width: 44px; min-height: 44px; padding: 0; }
+  #projects { --ask-gutter: 34px; } /* the fixed Ask button's 44 px less the 16 px the page's side padding gives it, and its 6 px from the screen's edge: no wider, or the first row's text wraps once more online and its first screen no longer fits (#1806) */
   .chat-close { min-width: 44px; min-height: 44px; }
 }
 @media (prefers-reduced-motion: reduce) {
