@@ -280,7 +280,7 @@ class HoldTest(GitTest):
 class HoldFactsTest(HoldTest):
     def facts(self, merge: str) -> tuple[int, dict]:
         return self.call("hold-facts", "--repo-root", str(self.root), "--repo", SLUG, "--issue", str(ISSUE),
-                         "--pr", "7", "--merge-commit", merge)
+                         "--pr", "7", "--merge-commit", merge, "--asked", "[]")
 
     def test_hold_facts_reads_the_open_criteria_the_posted_fence_and_the_blocked_issues(self):
         forge, merge = self.landing.forge, self.merge()
@@ -335,6 +335,44 @@ class HoldFactsTest(HoldTest):
         self.assertEqual(self.facts(self.merge()), (0, {"verdict": "closes", "closes": True}))
         self.assertEqual(self.landing.forge.argvs("gh"), [ISSUE_READ])
 
+    def open_facts(self, body: str, asked: list) -> dict:
+        forge, merge = self.landing.forge, self.merge()
+        self.respond_body(body)
+        forge.comment_store(SLUG, ISSUE, [], labels=[])
+        forge.respond_json("gh", BLOCKING, [])
+        forge.respond_json("gh", PR_VIEW, {"headRefOid": HEAD, "headRefName": "b", "statusCheckRollup": []})
+        status, facts = self.call("hold-facts", "--repo-root", str(self.root), "--repo", SLUG, "--issue", str(ISSUE),
+                                  "--pr", "7", "--merge-commit", merge, "--asked", json.dumps(asked))
+        self.assertEqual(status, 0)
+        return facts
+
+    def test_hold_facts_keeps_an_evidence_criterion_whose_measure_changed_since_measures_open(self):
+        facts = self.open_facts("## Acceptance criteria\n\n- [ ] [code] The greeting is printed.\n"
+                                "- [ ] [evidence] it is fast, measured: post the latency on the pull request\n",
+                                [{"id": "AC2", "measure": "post the call count on the pull request",
+                                  "text": "it is fast, measured: post the call count on the pull request"}])
+        self.assertEqual((facts["verdict"], facts["met"]), ("open", []))
+        self.assertEqual([item["id"] for item in facts["open"]], ["AC2"])
+
+    def test_hold_facts_keeps_an_evidence_criterion_whose_text_changed_under_the_same_measure_open(self):
+        facts = self.open_facts("## Acceptance criteria\n\n- [ ] [code] The greeting is printed.\n"
+                                "- [ ] [evidence] latency under 50 ms, measured: post the latency\n",
+                                [{"id": "AC2", "measure": "post the latency",
+                                  "text": "latency under 100 ms, measured: post the latency"}])
+        self.assertEqual((facts["verdict"], facts["met"]), ("open", []))
+
+    def test_hold_facts_keeps_an_evidence_criterion_with_an_empty_measure_open_when_nothing_was_asked(self):
+        facts = self.open_facts("## Acceptance criteria\n\n- [ ] [code] The greeting is printed.\n"
+                                "- [ ] [evidence] it is fast, measured:\n", [])
+        self.assertEqual((facts["verdict"], facts["met"]), ("open", []))
+
+    def test_hold_facts_with_a_met_evidence_criterion_and_a_human_one_names_the_met_one(self):
+        text = "it is used, measured: post the call count"
+        facts = self.open_facts(f"## Acceptance criteria\n\n- [ ] [evidence] {text}\n- [ ] [human] the page looks right\n",
+                                [{"id": "AC1", "measure": "post the call count", "text": text}])
+        self.assertEqual((facts["verdict"], facts["met"]), ("open", ["AC1"]))
+        self.assertEqual([item["id"] for item in facts["criteria"]], ["AC2"])
+
     def test_hold_facts_on_an_untagged_criterion_answers_bad_kinds(self):
         self.respond_body("## Acceptance criteria\n\n- [ ] [code] a\n- [ ] not tagged\n")
         self.assertEqual(self.facts(self.merge()), (0, {"verdict": "bad-kinds", "acs": ["AC2"]}))
@@ -350,7 +388,7 @@ class StartCloseOutCriteriaTest(HoldTest):
 
     def facts(self, merge: str) -> tuple[int, dict]:
         return self.call("hold-facts", "--repo-root", str(self.root), "--repo", SLUG, "--issue", str(ISSUE),
-                         "--pr", "7", "--merge-commit", merge)
+                         "--pr", "7", "--merge-commit", merge, "--asked", "[]")
 
     def start(self) -> dict:
         out = StringIO()
@@ -390,9 +428,9 @@ class StartCloseOutCriteriaTest(HoldTest):
 
 
 class HoldLookTest(HoldTest):
-    def look(self, posted: list) -> tuple[int, dict]:
+    def look(self, posted: list, met: list = ()) -> tuple[int, dict]:
         return self.call("hold-look", "--repo", SLUG, "--issue", str(ISSUE), "--pr", "7", "--pr-head", HEAD,
-                         "--merge-commit", self.merge(), "--posted", json.dumps(posted))
+                         "--merge-commit", self.merge(), "--posted", json.dumps(posted), "--met", json.dumps(met))
 
     def approved(self):
         return mock.patch.object(holding, "look_status", return_value={"verdict": "approved"})
@@ -427,6 +465,14 @@ class HoldLookTest(HoldTest):
         with mock.patch.object(holding, "look_status", return_value={"verdict": "needed"}):
             self.assertEqual(self.look([]), (0, {"verdict": "clear", "answered": []}))
 
+    def test_a_met_evidence_criterion_is_answered_like_a_look_approved_one(self):
+        self.respond_body(OPEN_BODY + "- [ ] [human] the page looks right\n")
+        own = {"issue": ISSUE, "merge": self.merge(), "checks": [EVIDENCE], "comment_id": 9, "results": False}
+        self.assertEqual(self.look([own], met=["AC2"]), (0, {"verdict": "clear", "answered": ["AC2"]}))
+        child = {**own, "issue": 50}
+        status, result = self.look([child], met=["AC2"])
+        self.assertEqual((status, result["verdict"], result["answered"]), (0, "stale", ["AC2"]))
+
     def test_a_posted_check_with_an_empty_ac_list_still_answers_a_verdict(self):
         self.respond_body(OPEN_BODY + LOOK_LINE)
         odd = {"issue": 50, "merge": self.merge(), "checks": [{"ac": []}], "comment_id": 9, "results": False}
@@ -435,7 +481,7 @@ class HoldLookTest(HoldTest):
 
     def test_a_posted_that_is_not_json_is_a_usage_error(self):
         usage = self.usage("hold-look", "--repo", SLUG, "--issue", "41", "--pr", "7", "--pr-head", HEAD,
-                           "--merge-commit", SHA, "--posted", "{")
+                           "--merge-commit", SHA, "--posted", "{", "--met", "[]")
         self.assertEqual((usage["verdict"], usage["error"]), ("error", "usage"))
 
 

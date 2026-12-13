@@ -150,7 +150,8 @@ class CloseOutStepsTest(LedgerMaker, CloseOutWalk):
 
         asked = closing.measures(argparse.Namespace(repo=SLUG, issue=ISSUE))
         self.assertEqual(asked, {"verdict": "some", "asked": [
-            {"id": "AC2", "measure": "post the before and after numbers"}]})
+            {"id": "AC2", "measure": "post the before and after numbers",
+             "text": "the greeting is faster, measured: post the before and after numbers"}]})
         missing = closing.measured(argparse.Namespace(repo=SLUG, issue=ISSUE, pr=7, asked=asked["asked"],
                                                       citations=NO_RESULT["citations"]))
         self.assertEqual(missing["named"], [
