@@ -32,7 +32,8 @@ from agent_tools.delivery.touched_tests import (
     budgeted_selection, budgeted_split, online_only_budget, parse_assignments, compare, select, selection, unmatched_globs)
 from agent_tools.delivery.dotnet_format_lint import Refusal, child_env
 from agent_tools.delivery.dotnet_solution import SOLUTION_ROOT
-from agent_tools.delivery.member_reads import changed_names
+from agent_tools.delivery import member_reads
+from agent_tools.delivery.member_reads import changed_names, listing_readers
 from agent_tools.delivery.recipe_changes import parse_recipes, recipe_change, row_change
 from agent_tools.delivery.touched_tests import (
     DotnetSelection, dotnet_relevant, dotnet_selection, exact_changed_paths, tree_files)
@@ -771,6 +772,26 @@ class OnlineOnlyBudgetTest(unittest.TestCase):
         self.assertEqual(full["near"], [])
         run, _ = budgeted_split(full, members, online, {edited}, timings)
         self.assertEqual(run, [edited])
+
+
+class ListingReadersCostTest(unittest.TestCase):
+    def test_a_helper_and_a_member_text_are_parsed_once_however_many_members_and_paths_ask(self):
+        helper = "PROCEDURES = 'python/pkg/procedures'  # parsed-once marker\n"
+        member = "from tests.helper_listing import PROCEDURES\nPROCEDURES.glob('*.json')  # parsed-once marker\n"
+        texts = {"tests/helper_listing.py": helper}
+        members = [f"tests/test_listing_{n}.py" for n in range(5)]
+        texts.update({m: member for m in members})
+        changed = [f"python/pkg/procedures/p{n}.json" for n in range(3)]
+        parsed = []
+        real = member_reads.ast.parse
+
+        def counting(text, *rest, **named):
+            parsed.append(text)
+            return real(text, *rest, **named)
+
+        with mock.patch.object(member_reads.ast, "parse", counting):
+            self.assertEqual(listing_readers(changed, members, reader(texts)), members)
+        self.assertEqual((parsed.count(helper), parsed.count(member)), (1, 1))
 
 
 class RepositoryReadersTest(unittest.TestCase):

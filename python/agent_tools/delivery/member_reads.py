@@ -29,6 +29,7 @@ rewrites the file whole and `compare` does not replay it.
 
 import ast
 import fnmatch
+import functools
 import posixpath
 from collections.abc import Callable, Collection, Iterable, Mapping, Sequence
 
@@ -36,7 +37,9 @@ HELPER_ROOT = "tests"
 _ANY_FILE = "*"
 
 
+@functools.lru_cache(maxsize=4096)
 def _parse(text: str) -> ast.Module | None:
+    """The syntax tree of `text`, kept per text: a selection asks for each member and helper once per changed path, and the trees are only read."""
     try:
         return ast.parse(text)
     except (SyntaxError, ValueError):
@@ -48,8 +51,9 @@ def _holds_directory(value: ast.AST, directory: str) -> bool:
                and node.value.rstrip("/") == directory for node in ast.walk(value))
 
 
-def _bound_names(tree: ast.Module, directory: str) -> set[str]:
-    """The names the module binds to a value holding the directory as a string."""
+@functools.lru_cache(maxsize=4096)
+def _bound_names(tree: ast.Module, directory: str) -> frozenset[str]:
+    """The names the module binds to a value holding the directory as a string, kept per tree and directory."""
     names: set[str] = set()
     for node in ast.walk(tree):
         if isinstance(node, ast.Assign) and _holds_directory(node.value, directory):
@@ -57,7 +61,7 @@ def _bound_names(tree: ast.Module, directory: str) -> set[str]:
         elif (isinstance(node, ast.AnnAssign) and node.value is not None
               and isinstance(node.target, ast.Name) and _holds_directory(node.value, directory)):
             names.add(node.target.id)
-    return names
+    return frozenset(names)
 
 
 def _helper_path(module: str) -> str | None:
@@ -68,7 +72,7 @@ def _helper_path(module: str) -> str | None:
 def _references(tree: ast.Module, directory: str, read: Callable[[str], str]
                 ) -> tuple[set[str], set[tuple[str, str]]]:
     """The names a module can use for the directory: bound in it or imported from a helper, and `(module alias, name)` pairs."""
-    names = _bound_names(tree, directory)
+    names = set(_bound_names(tree, directory))
     qualified: set[tuple[str, str]] = set()
     for node in ast.walk(tree):
         if isinstance(node, ast.ImportFrom) and node.level == 0 and node.module:
