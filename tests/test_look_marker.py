@@ -855,6 +855,55 @@ class MergeCarryTest(unittest.TestCase):
         lined = lm.IssueFacts(1200, BODY, (pics_approval(10), carry_comment(11)))
         self.assertEqual(lm.judge(1300, H, [lined], lm.Carry(B, merges_world([(H, [A, X])]))).admit, True)
 
+    def test_a_pictured_merge_is_clean_only_when_it_takes_each_side_once(self):
+        # Issue 2800 review: a line both parents added is in a clean merge once, so a merge that adds it again was hand edited.
+        no_line = [lm.IssueFacts(1200, BODY, (pics_approval(10),))]
+        base = {**files_world([(H, [A, X])], [PAGE], [PAGE]), **clean_merge_reads()}
+
+        def admit(compares):
+            reads = {**base, **{lm.compare_path(*pair): value for pair, value in compares.items()}}
+            return lm.judge(1300, H, no_line, lm.Carry(B, reads)).admit
+
+        def sides(mine, theirs):
+            return {(A, H): cmp([mine]), (A, X): cmp([mine]), (X, H): cmp([theirs]), (X, A): cmp([theirs])}
+
+        with self.subTest("each side's own edit is taken once"):
+            self.assertIs(admit(sides((DOC, "x"), (DOC, "a"))), True)
+        with self.subTest("the same added line on both sides, taken again by the merge"):
+            self.assertIs(admit(sides((DOC, "same"), (DOC, "same"))), False)
+
+    def test_a_pictured_merge_carries_a_renamed_or_binary_blob_it_did_not_change(self):
+        # Issue 2800 review: main renamed a file or changed a binary; the merge keeps that blob exactly, with no textual patch.
+        no_line = [lm.IssueFacts(1200, BODY, (pics_approval(10),))]
+        moved = {"filename": "docs/new.md", "previous_filename": "docs/old.md", "status": "renamed", "sha": "c" * 40}
+        image = {"filename": "docs/shot.png", "status": "modified", "sha": "d" * 40}
+        for name, entry in (("renamed", moved), ("binary", image)):
+            base = {**files_world([(H, [A, X])], [PAGE], [PAGE]), **clean_merge_reads(files=(entry,))}
+            with self.subTest(name):
+                self.assertIs(lm.judge(1300, H, no_line, lm.Carry(B, base)).admit, True)
+            with self.subTest(name + " with another blob"):
+                other = {**base, lm.compare_path(A, H): cmp([{**entry, "sha": "e" * 40}])}
+                self.assertIs(lm.judge(1300, H, no_line, lm.Carry(B, other)).admit, False)
+            with self.subTest(name + " with no blob sha"):
+                bare = {k: v for k, v in entry.items() if k != "sha"}
+                unsure = {**base, lm.compare_path(A, H): cmp([bare]), lm.compare_path(A, X): cmp([bare])}
+                self.assertIs(lm.judge(1300, H, no_line, lm.Carry(B, unsure)).admit, False)
+
+    def test_a_pictured_approval_is_not_kept_across_a_merge_that_changed_a_screenshot_tool_and_one_that_changed_it_back(self):
+        # Issue 2800 review: `A...H` is net clean, but the first merge brought a screenshot tool in, so no picture is vouched for.
+        no_line = [lm.IssueFacts(1200, BODY, (pics_approval(10),))]
+        tool, x2 = lm.PICTURE_TOOL_FILES[0], "7" * 40
+        reads = {**files_world([(T, [A, X]), (H, [T, x2])], [PAGE], [PAGE]),
+                 lm.compare_path(A, T): cmp([tool]), lm.compare_path(X, T): cmp(), lm.compare_path(A, X): cmp([tool]),
+                 lm.compare_path(X, A): cmp(), lm.compare_path(T, H): cmp([tool]), lm.compare_path(x2, H): cmp(),
+                 lm.compare_path(T, x2): cmp([tool]), lm.compare_path(x2, T): cmp()}
+        self.assertIs(lm.judge(1300, H, no_line, lm.Carry(B, reads)).admit, False)
+        reads[lm.compare_path(A, T)] = cmp([DOC])
+        reads[lm.compare_path(A, X)] = cmp([DOC])
+        reads[lm.compare_path(T, H)] = cmp([DOC])
+        reads[lm.compare_path(T, x2)] = cmp([DOC])
+        self.assertIs(lm.judge(1300, H, no_line, lm.Carry(B, reads)).admit, True)
+
     def test_judge_admits_a_carried_head_only_with_its_line(self):
         carry = lm.Carry(B, merges_world([(H, [A, X])]))
         facts = lm.IssueFacts(1200, BODY, (pics_approval(10), carry_comment(11)))

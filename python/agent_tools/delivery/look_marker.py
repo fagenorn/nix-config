@@ -79,9 +79,10 @@ successful answer the rule cannot read raises `Unreadable`. There is no final-di
 commits after A are walked first-parent from H to A and must be exactly the commits `B...H` has
 and `B...A` lacks, at most `CHAIN_LIMIT`, and no second parent may be a pull request commit. A
 one-parent commit is a look commit when its compare lists a look file. A merge is clean when, for
-every look file f its four compares list, f is neither renamed nor copied, every listing of f
-carries a patch when a side lists f, and each side's added and removed lines of f equal the other side's change
-(`P1...c` equals `P1...P2`, `P2...c` equals `P2...P1`; context lines and hunk bounds are ignored, since an independent edit moves them). An
+every look file f its four compares list, a renamed, copied or patchless f lists the same blob in `P1...c` as in
+`P1...P2` and in `P2...c` as in `P2...P1`, and any other f has each side's added and removed lines equal the other side's change
+(`P1...c` equals `P1...P2`, `P2...c` equals `P2...P1`; context lines and hunk bounds are ignored, since an independent edit moves them),
+with no added line that both parents added and the merge adds again. An
 `approved` candidate is kept at zero look commits, a `fix` at exactly one.
 `settle` drives `kept` for at most `CARRY_RUNS` runs and `READ_LIMIT` reads through a `read`
 callable (the parsed JSON, None for a 404, an exception for anything else), and
@@ -862,21 +863,48 @@ def _changes(compare: Any, name: str) -> tuple[str, ...]:
     return tuple(changed)
 
 
+def _blob_signature(compare: Any, name: str) -> set[tuple[Any, ...]] | None:
+    """What a compare says of a name that a patch cannot: each listing's status, names and blob sha, with its changes.
+
+    None when a listing has no blob sha, so the file's content cannot be compared.
+    """
+    found: set[tuple[Any, ...]] = set()
+    for entry in compare["files"]:
+        if name not in (entry["filename"], entry.get("previous_filename")):
+            continue
+        sha = entry.get("sha")
+        if not isinstance(sha, str) or not sha:
+            return None
+        found.add((entry["status"], entry["filename"], entry.get("previous_filename"), sha,
+                   _changes(compare, entry["filename"])))
+    return found
+
+
 def _clean_merge(parents: tuple[str, ...], commit: str, reads: Mapping[str, Any],
                  look: Callable[[Any], set[str]]) -> bool:
+    """Whether the merge of two parents takes from each side exactly what that side changed, for the names `look` picks.
+
+    A text file is compared by its changed lines. A renamed, copied or patchless (binary) file is compared by its
+    blob: the merge must list the same blob the other parent's side lists. A line both sides changed the same way
+    that the merge changes again is a hand edit, because a clean merge takes it once.
+    """
     p1, p2 = parents
     c1, c2, d12, d21 = (reads[compare_path(a, b)] for a, b in ((p1, commit), (p2, commit), (p1, p2), (p2, p1)))
     for name in look(c1) | look(c2) | look(d12) | look(d21):
         listings = [e for compare in (c1, c2, d12, d21) for e in compare["files"]
                     if name in (e["filename"], e.get("previous_filename"))]
-        if any(e["status"] in ("renamed", "copied") for e in listings):
-            return False
-        lists_name = name in compare_files(c1) or name in compare_files(c2)
-        if not lists_name:
+        renamed = any(e["status"] in ("renamed", "copied") for e in listings)
+        if not renamed and name not in compare_files(c1) and name not in compare_files(c2):
             continue
-        if any("patch" not in e for e in listings):
-            return False
+        if renamed or any("patch" not in e for e in listings):
+            if any(_blob_signature(c, name) is None or _blob_signature(c, name) != _blob_signature(d, name)
+                   for c, d in ((c1, d12), (c2, d21))):
+                return False
+            continue
         if _changes(c1, name) != _changes(d12, name) or _changes(c2, name) != _changes(d21, name):
+            return False
+        added = [{line for line in _changes(c, name) if line[:1] == "+"} for c in (c1, d21, c2, d12)]
+        if added[0] & added[1] or added[2] & added[3]:
             return False
     return True
 
@@ -1090,6 +1118,8 @@ def look_files_unchanged(approved_head: str, head: str, carry: Carry, pictured: 
             raise Unreadable(path)
         if path in steps and any(glob_match(g, n) for g in globs for n in names):
             return Kept(False)
+        if pictured and path in steps and any(n in PICTURE_TOOL_FILES for n in names):
+            return Kept(False)  # a merge that changed a screenshot tool and a later one that changed it back
     if pictured:
         if not all(_clean_merge(own_h[commit], commit, reads, _every_name) for commit in chain):
             return Kept(False)

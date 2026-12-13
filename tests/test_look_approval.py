@@ -598,9 +598,9 @@ class StatusMergeCarryTest(unittest.TestCase):
             f"compare/{B}...{HEAD}": cmp([PAGE], commits=[(A, [FORK]), (HEAD, [A, self.X])]),
             f"contents/.github/look-files.json?ref={B}": CONSOLE,
             # The merge changes what main changed and nothing else: a clean merge over every file, not a hand-resolved one.
-            f"compare/{self.X}...{HEAD}": cmp(),
+            f"compare/{self.X}...{HEAD}": cmp([PAGE]),  # the pull request's own page edit, on both sides of the merge
             f"compare/{A}...{self.X}": cmp(["docs/x.md"]),
-            f"compare/{self.X}...{A}": cmp(),
+            f"compare/{self.X}...{A}": cmp([PAGE]),
         })
         with mock.patch.object(look_shoot, "shoot") as shoot, mock.patch.object(look_shoot, "run_in_checkout") as shot:
             code, out = run(*STATUS)
