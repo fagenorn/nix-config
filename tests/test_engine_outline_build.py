@@ -16,6 +16,7 @@ child that stops is `tests/test_engine_fanout.py`'s. The whole delivery of the o
 
 from __future__ import annotations
 
+import json
 import sys
 import unittest
 
@@ -137,32 +138,44 @@ class OutlineSlicesTest(OutlineBuildWalk):
                                                   ("lite-group", "pass"), ("lite-tally", "clean")])
         self.assertEqual(built.action, Done())
 
-    def test_several_lanes_build_in_parallel_at_most_three_at_once_and_merge_before_the_review(self):
+    def test_several_lanes_build_in_parallel_at_most_three_at_once_and_implement_merges_them_before_the_review(self):
         lanes = {"lanes": [1, 2, 3, 4]}
         asked = self.build(reported("preflight", "clear", SLICES_PREFLIGHT), reported("lanes", "several", lanes))
         ends = [{"end": "done", "item": item, "run": "/r"} for item in (1, 2, 3, 4)]
 
         merged = self.build(reported("preflight", "clear", SLICES_PREFLIGHT), reported("lanes", "several", lanes),
-                            reported("build-lanes", "done", {"items": ends}), reported("merge", "merged", {"merged": [1, 2]}),
-                            reported("implement", "built", BUILT), reported("prove", "unmeasured", UNMEASURED))
+                            reported("build-lanes", "done", {"items": ends}), reported("implement", "built", BUILT),
+                            reported("prove", "unmeasured", UNMEASURED))
 
         self.assertIsInstance(asked.action, RunCall)
         self.assertEqual((asked.action.step, asked.action.procedure, asked.action.items, asked.action.parallel),
                          ("build-lanes", "outline-lane", (1, 2, 3, 4), 3))
-        self.assertEqual(self.edges(merged)[-5:], [("build-lanes", "done"), ("merge", "merged"), ("implement", "built"),
+        self.assertEqual(self.edges(merged)[-4:], [("build-lanes", "done"), ("implement", "built"),
                                                    ("prove", "unmeasured"), ("implemented", "lite")])
 
-    def test_a_merge_that_errors_or_is_refused_stops_the_build_at_task_to_re_enter_the_lanes(self):
+    def test_an_implement_that_errors_or_is_refused_stops_the_build_at_task_to_re_enter_the_lanes(self):
         lanes = {"lanes": [1, 2]}
         ends = [{"end": "done", "item": item, "run": "/r"} for item in (1, 2)]
         for outcome in ("error", "refused"):
             with self.subTest(outcome):
                 stopped = self.build(reported("preflight", "clear", SLICES_PREFLIGHT), reported("lanes", "several", lanes),
-                                     reported("build-lanes", "done", {"items": ends}), reported("merge", outcome))
+                                     reported("build-lanes", "done", {"items": ends}), reported("implement", outcome))
 
                 self.assertEqual(stopped.action, Stop("task", "owner-decision", "preflight"))
-                self.assertEqual(self.edges(stopped)[-1], ("merge", outcome))
-                self.assertNotIn("implement", [step for step, _ in self.edges(stopped)])
+                self.assertEqual(self.edges(stopped)[-1], ("implement", outcome))
+                self.assertNotIn("prove", [step for step, _ in self.edges(stopped)])
+
+    def test_an_implement_that_conflicts_stops_the_build_at_slice_conflict_to_re_enter_the_lanes(self):
+        lanes = {"lanes": [1, 2]}
+        ends = [{"end": "done", "item": item, "run": "/r"} for item in (1, 2)]
+
+        stopped = self.build(reported("preflight", "clear", SLICES_PREFLIGHT), reported("lanes", "several", lanes),
+                             reported("build-lanes", "done", {"items": ends}),
+                             reported("implement", "conflict", {"slice": 2, "lane": [2], "files": ["a.py"]}))
+
+        self.assertEqual(stopped.action, Stop("slice-conflict", "owner-decision", "lanes"))
+        self.assertEqual(self.edges(stopped)[-1], ("implement", "conflict"))
+        self.assertNotIn("prove", [step for step, _ in self.edges(stopped)])
 
     def test_each_slice_implementer_is_asked_in_its_own_run_given_the_outline_facts_and_planner_reads(self):
         first = self.slice_of(1, reported("slice", "read", slice_read(SLICE_ONE)))
@@ -235,6 +248,14 @@ class OutlineSlicesTest(OutlineBuildWalk):
         self.assertEqual(self.edges(built)[-4:], [("implement", "built"), ("prove", "unmeasured"), ("implemented", "lite"),
                                                   ("lite-publish", "done")])
         self.assertEqual(self.sessions(built), ["lite-review"])
+
+    def test_implement_merges_and_so_renews_the_claim_first_and_rechecks_by_asking_the_merge_again(self):
+        document = json.loads((PROCEDURES / "outline-build.json").read_text("utf-8"))
+        implement = next(step for step in document["steps"] if step["id"] == "implement")
+
+        self.assertIn("keep_alive", document)
+        self.assertIs(implement.get("mutates"), True)  # the merges and the removal of the lanes follow a renewed claim
+        self.assertEqual(implement.get("check"), {"command": implement["command"], "subcommand": implement["subcommand"]})
 
     @staticmethod
     def sessions(replay: engine_core.Replay) -> list[str]:
