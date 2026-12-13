@@ -749,3 +749,26 @@ class PassPartsLineTest(unittest.TestCase):
         line = request_timing.pass_parts_line(10, {}, 0.0, {"plan": 1.0}, 1.5, {}, 3.25, 0.0, 0)
         # A dash for the outside group here would hide its 3.25 processor seconds (AC3).
         self.assertEqual(line, "console: passes_cpu 1970-01-01T10 draw - plan plan=1.00,rest=0.50 outside rest=3.25 meter 0.00 timings 0")
+
+
+class PlanCpuLineTest(unittest.TestCase):
+    def test_the_plan_line_names_halves_keys_endings_and_its_cost(self):
+        tally = request_timing.PlanTally()
+        tally.add_plan("first", 1.0, 0.5, meter=0.01, timings=4)
+        tally.add_plan("first", 0.25, 0.25, meter=0.02, timings=4)
+        tally.add_plan("second", 2.0, 1.0, meter=0.03, timings=4)
+        for ending in ("signature", "first_key", "drew"):
+            tally.end(ending)
+        self.assertEqual(request_timing.plan_cpu_line(10, tally),
+                         "console: plan_cpu 1970-01-01T10 gather=3.25 pack=1.75 first=2.00/2 second=3.00/1"
+                         " drew=1 first_key=1 signature=1 meter 0.06 timings 12")
+        # Merging a pass's tally into the hour's adds every figure; the merged-in tally is left as it was.
+        hour = request_timing.PlanTally()
+        hour.merge(tally)
+        hour.merge(tally)
+        self.assertEqual(request_timing.plan_cpu_line(10, hour),
+                         "console: plan_cpu 1970-01-01T10 gather=6.50 pack=3.50 first=4.00/4 second=6.00/2"
+                         " drew=2 first_key=2 signature=2 meter 0.12 timings 24")
+        self.assertEqual(request_timing.plan_cpu_line(10, request_timing.PlanTally()),
+                         "console: plan_cpu 1970-01-01T10 gather=0.00 pack=0.00 first=0.00/0 second=0.00/0"
+                         " drew=0 first_key=0 signature=0 meter 0.00 timings 0")
