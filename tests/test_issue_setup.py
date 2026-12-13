@@ -1221,9 +1221,9 @@ class OutlineCommandsTest(unittest.TestCase):
         self.assertEqual(self.command("outline-together", *self.holder_issue(), "--repo-root", str(self.root)),
                          (0, {"verdict": "built"}))
 
-    def together_build(self, entries, trials=None):
+    def together_build(self, entries, trials=None, live=False):
         """A root run (recording `trials`) holding the approved outline and one `outline-together` child whose read
-        assigned both slices and whose `build-all` reply gave `entries`: the run's holder."""
+        assigned both slices and whose `build-all` reply gave `entries`: the run's holder. The child has ended unless `live`."""
         holder = self.root_run_recording(trials or {"one-builder": True})
         root = self.tree.root / holder.partition("/")[2]
         build = self.tree.run("outline-build", OUTLINE_STEPS, issue=7, inputs={"issue": 7}, parent=root.name)
@@ -1231,7 +1231,8 @@ class OutlineCommandsTest(unittest.TestCase):
         child = self.tree.run("outline-together", TOGETHER_STEPS, issue=7, parent=build.name, inputs={"issue": 7})
         self.tree.result(child, "read", 1, {"verdict": "read", "digest": "d", "slices": [{"n": 1}, {"n": 2}]})
         self.tree.result(child, "build-all", 1, {"status": "done", "notes": "", "slices": entries})
-        self.tree.done(child)
+        if not live:
+            self.tree.done(child)
         self.tree.call(build, "build-together", 1, child, 0, 1)
         return holder
 
@@ -1277,19 +1278,27 @@ class OutlineCommandsTest(unittest.TestCase):
 
         self.assertEqual((code, report["verdict"], [s["n"] for s in report["slices"]]), (0, "read", [2]), report)
 
-    def test_outline_together_counts_every_part_a_reply_records_done_on_the_branch_whether_or_not_it_names_a_criterion(self):
+    def test_outline_together_counts_every_part_the_live_session_records_done_on_the_branch_whether_or_not_it_names_a_criterion(self):
         head = self.world.git(self.worktree, "rev-parse", "HEAD").strip()
-        holder = self.together_build([{**self.together_entry(1, head), "acceptance": []}, self.together_entry(2, head)])
+        holder = self.together_build([{**self.together_entry(1, head), "acceptance": []}, self.together_entry(2, head)], live=True)
 
         code, report = self.command("outline-together", *self.holder_issue(holder), "--repo-root", str(self.root))
 
         self.assertEqual((code, report), (0, {"verdict": "built"}))
 
+    def test_outline_together_reads_again_a_part_whose_ended_session_left_a_criterion_out_so_the_retry_can_repair_it(self):
+        head = self.world.git(self.worktree, "rev-parse", "HEAD").strip()
+        holder = self.together_build([{**self.together_entry(1, head), "acceptance": []}, self.together_entry(2, head)])
+
+        code, report = self.command("outline-together", *self.holder_issue(holder), "--repo-root", str(self.root))
+
+        self.assertEqual((code, report["verdict"], [s["n"] for s in report["slices"]]), (0, "read", [1]), report)
+
     def test_outline_together_reads_again_the_parts_a_reply_left_out_and_all_of_them_when_it_recorded_none(self):
         head = self.world.git(self.worktree, "rev-parse", "HEAD").strip()
         for entries, left in (([{**self.together_entry(1, head), "acceptance": []}], [2]), ([], [1, 2])):
             with self.subTest(recorded=[entry["n"] for entry in entries]):
-                holder = self.together_build(entries)
+                holder = self.together_build(entries, live=True)
 
                 code, report = self.command("outline-together", *self.holder_issue(holder), "--repo-root", str(self.root))
 
