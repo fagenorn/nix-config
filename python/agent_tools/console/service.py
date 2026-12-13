@@ -40,7 +40,8 @@ ago on `monotonic` (`_last_pass_end`, set when a pass ends drawn, skipped or fai
 the pass on the releasing thread, the thread skips the wait and drains every stale mark, and `close` joins it before the log
 closes. A pass is claimed only while the view is stale and a reader is connected (`open_reader` and `close_reader`
 around each owner and guest `/api/stream`) or a call asked for one (`need_view`, used by `GET /api/state`, a guest state read, a
-stream before its first frame and `cancel_registration`, which waits for `_drawn` to reach the marks counted at the ask); with
+stream before its first frame and `cancel_registration`, which waits for `_drawn` to reach the marks counted at the ask; the owner's
+state read and stream wait only for `_owner_marked`, the writes the owner's served bytes do not draw between passes, #2818, ADR-console-143); with
 neither, stored changes, hooks and poll rounds (their forced `due` marks too) only mark the view stale (ADR-console-126). The pass
 plans under `_ingest`, releases it, derives and encodes from the unpickled key, and publishes under `_published`, setting `_drawn`
 to the writes it covers; no derive runs inside `_ingest` (ADR-console-126): a key that cannot be pickled is replaced by a
@@ -2250,8 +2251,15 @@ A running question shows what its session is doing (#2783, ADR-console-142). `_q
 `VIEW_INPUTS` member) is in the console's memory only: never written to the log, lost on a restart. An accepted question gets
 `project_question.START_DOING` in the same ingest section as its asked row, so the doing-line is on the page before the job is
 dispatched. The job gives the `Ask` a `report` callback (`_report_question`): it stores the `Progress` each stream line folds to and
-publishes, guests included, only when the doing-line or `project_question.progress_text` changed. `_record_project_answer` still stores
-`withhold(outcome.answer)[0]`, unchanged, and in the same section as the answered row drops the entry for an answer or keeps it marked
+publishes, guests included, only when the doing-line or `project_question.progress_text` changed.
+Between passes the owner's served bytes carry it already (#2818, ADR-console-143): the accept and each such report draw the project's `questions` member
+again (`_draw_question_live`, `view.question_member` over the inputs a pass reads) and splice it into `_view` as the top-level `question_live` member beside
+`_view_base`, the last pass's bytes, with a version bump, so the owner's stream sends a whole-view frame and `GET /api/state` serves it without a pass. These
+two writes are `_publish(drawn_by_overlay=True)`: they count in `_marked` and leave `_owner_marked`, which every other write sets to `_marked`. A pass whose
+`covered` reaches a member's mark drops it (`_publish_derived`, or a skipped pass, `_settle_question_live`; neither takes `_ingest` while it holds `_published`). The answered, failed and timed-out
+row and a delete draw the member again too, as ordinary writes (`_owner_marked` follows them), so the final answer, or a stopped question's kept lines and `stopped_text`, stay served until a pass covers that row. The guests' snapshot is never touched:
+a guest sees the progress a pass gives them. The overlay is in memory only and a restart loses it. `_record_project_answer` still stores
+`project_question.stored_text(outcome.answer)` (`withhold`'s text, unless that would draw half of a split secret), and in the same section as the answered row drops the entry for an answer or keeps it marked
 stopped for any other outcome (the view then keeps the shown lines and adds `view.ASK_STOPPED_MIDWAY_TEXT`);
 `delete_question_thread` drops the thread's entries.
 
@@ -2332,7 +2340,7 @@ from agent_tools.console.event_log import (
 from agent_tools.console.view import (
     HOST_WEEK_DAYS, INBOX_CHANGED, InboxRecord, ReadState, derive_view, encode_view, fresh_wait, health_change, inbox_changes,
     inbox_past, inbox_records, is_waiting, offers_activate, project_for, project_states, read_states,
-    QuestionProgress, registry_changes, no_progress_shown, sprint_absent_managers, sprint_issue_numbers, sprint_nudge_replies, sprint_progress,
+    QuestionProgress, question_member, registry_changes, no_progress_shown, sprint_absent_managers, sprint_issue_numbers, sprint_nudge_replies, sprint_progress,
     sprint_sessions_of,
     sprint_waiting, tracker_sprint, wait_signals)
 from agent_tools.project_contract import agent_platform
@@ -4586,7 +4594,7 @@ class ConsoleHandler(http.server.BaseHTTPRequestHandler):
                        ("Content-Security-Policy", CSP))
         elif route == STATE_PATH:
             console = self.server.console
-            drawn = console.need_view(console.state_wait)  # drawn from every stored change, within the bound (ADR-console-126)
+            drawn = console.need_view(console.state_wait, owner=True)  # drawn from every stored change, within the bound (ADR-console-126, -143)
             self._send(200, "application/json", console.view_bytes)
             console.note_state_read(console.thread_cpu_clock() - entered, at_bound=not drawn)
         elif route == STREAM_PATH:
@@ -4661,7 +4669,7 @@ class ConsoleHandler(http.server.BaseHTTPRequestHandler):
         seen = -1
         try:
             with charged("outside", self.door_part):
-                console.need_view()  # the first frame is drawn from every stored change
+                console.need_view(owner=delivered is not None)  # the first frame is drawn from every stored change (the owner's stream alone passes `delivered`, ADR-console-143)
             while not console.closing:
                 change = wait(seen)
                 if change is None:
@@ -5225,6 +5233,15 @@ class SignatureMissed(BaseException):
     """`verify_signature`: a pass found its inputs unchanged by signature while its full key had changed (ADR-console-130).
 
     A `BaseException`, so that the pass loop's `except Exception` does not turn it into a `rebuild_failed` line."""
+
+
+def _spliced(base: bytes, live: Mapping[str, tuple[dict | None, int]]) -> bytes:
+    """`base`, the bytes of a pass, with the overlay `live` added as its top-level `question_live` member (ADR-console-143).
+
+    With no overlay the result is `base` itself, so a view no question is live in is exactly what the pass encoded."""
+    if not live or len(base) < 3 or not base.endswith(b"}"):
+        return base
+    return base[:-1] + b',"question_live":' + encode_view({pid: member for pid, (member, _) in live.items()}) + b"}"
 
 
 def _pinned(name: str, value: object) -> object:
@@ -5792,6 +5809,7 @@ class ConsoleService(ActionPermit):
         self._readers = 0  # the owner and guest streams open now (ADR-console-126); set under `_ingest`
         self._page_asked = False  # a call needs the page drawn: a pass is due though no reader is connected; cleared by the plan
         self._marked = 0  # the writes that marked the view stale so far
+        self._owner_marked = 0  # the `_marked` of the last write the owner's served bytes do not draw between passes (#2818, `_publish`)
         self._drawn = 0  # the writes the published view covers (set under `_published`)
         self._rebuild_dispatch = self._on_rebuild_thread if rebuild_dispatch is None else rebuild_dispatch
         self._rebuild_interval = rebuild_interval
@@ -5835,7 +5853,9 @@ class ConsoleService(ActionPermit):
         if self._signin_runs is not None:
             self._signin_runs.named = lambda profile: profile not in self._account_owners
         self._published = threading.Condition()
-        self._view = b""
+        self._view = b""  # the bytes served: `_view_base` with `_question_live` spliced in (under `_published`)
+        self._view_base = b""  # the bytes of the last published pass, as the pass encoded them
+        self._question_live: dict[str, tuple[dict | None, int]] = {}  # project id to its `questions` member and the `_marked` of the write that made it (#2818)
         self._reserved_roots: tuple[str, ...] = ()  # checkouts of registry entries named `project_question.ALL_PROJECTS`
         self._view_at: float | None = None  # the clock of the pass that built `_view` (set under `_published`)
         self._guest_view_at: float | None = None  # the clock of the pass that derived the guests' cached views (an owner-only pass leaves it)
@@ -6260,7 +6280,7 @@ class ConsoleService(ActionPermit):
                 running, profile in self._probe_failed, self._probe_failed.get(profile), due)
         return attempts
 
-    def _publish(self, *, guests: bool = True, cause: str = "write") -> None:
+    def _publish(self, *, guests: bool = True, cause: str = "write", drawn_by_overlay: bool = False) -> None:
         """Mark the views stale; the release of `_ingest` runs one rebuild pass that publishes them (ADR-console-125).
 
         `cause` is `write` for a write, the poll step's own name for a poll step, `hook` for a hook,
@@ -6268,12 +6288,18 @@ class ConsoleService(ActionPermit):
         The mark keeps the first cause since the last plan, ORs the `guests` in and is forced by a `due` cause (a pass
         of a forced mark is never skipped: its change is the clock, which the signature leaves out, ADR-console-131).
         A caller that does not hold `_ingest` is given it for the mark.
+
+        A write `drawn_by_overlay` (a question's accept or a progress report, `_draw_question_live`, #2818) counts in `_marked`, so a
+        guest's read and the pass still wait for their pass, and leaves `_owner_marked` where it was: the owner's served bytes draw it already.
+        Every other write sets `_owner_marked` to `_marked`, and the owner's state read waits for its pass (ADR-console-143).
         """
         if not self._ingest_lock.held_here():
             with self._ingest:
-                self._publish(guests=guests, cause=cause)
+                self._publish(guests=guests, cause=cause, drawn_by_overlay=drawn_by_overlay)
             return
         self._marked += 1
+        if not drawn_by_overlay:
+            self._owner_marked = self._marked
         if cause == "write" and self._readers > 0:
             request_timing.mark(self._marked)  # a write made inside a request is timed from its answer to the view that shows it (#2667)
         forced = cause == "due"
@@ -6312,7 +6338,7 @@ class ConsoleService(ActionPermit):
                 with self._pass_counts_lock:
                     self._pending_writes.clear()  # a write whose desk closed is not timed (#2667)
 
-    def need_view(self, wait: float | None = None) -> bool:
+    def need_view(self, wait: float | None = None, *, owner: bool = False) -> bool:
         """Return once the published view covers every write stored before this call (ADR-console-126).
 
         A stale view asks for a pass, which runs though no reader is connected; the wait holds no lock and ends on
@@ -6320,6 +6346,10 @@ class ConsoleService(ActionPermit):
         The wait is always bounded, by `wait` seconds or else `view_wait`: when the bound passes it writes
         `console: view_wait_expired <seconds>` to stderr and returns False, and the pass goes on. A state read is then
         answered from the published view rather than outlast its caller's timeout.
+
+        The `owner` form (the owner's `GET /api/state` and the owner stream's first frame, #2818, ADR-console-143) still asks for the pass but
+        returns at once when `_drawn` reaches `_owner_marked`: the owner's served bytes draw every write after it between passes (a question's
+        accept and its progress reports, `_draw_question_live`), so for those writes the overlay is the drawing. The guest read keeps `_marked`.
         """
         wait = self.view_wait if wait is None else wait
         if self._stale is None and self._drawn >= self._marked:
@@ -6327,7 +6357,9 @@ class ConsoleService(ActionPermit):
         with self._ingest:
             if self._stale is not None:
                 self._page_asked = True
-            target = self._marked
+            target = self._owner_marked if owner else self._marked
+            if self._drawn >= target:
+                return True
         with self._published:
             drawn = self._published.wait_for(lambda: self._drawn >= target or self._closing, wait)
         if not drawn:
@@ -6461,6 +6493,7 @@ class ConsoleService(ActionPermit):
                         self._count_skipped()
                         self._pass_tally.end("signature")  # ended at the unchanged signature (#2778)
                         with self._published:
+                            self._settle_question_live(covered)
                             self._drawn = covered
                             self._published.notify_all()
                         self._resolve_writes(covered)
@@ -6759,9 +6792,25 @@ class ConsoleService(ActionPermit):
         if ending is not None:
             self._pass_tally.end(ending)
         with self._published:
+            self._settle_question_live(covered)
             self._drawn = covered
             self._published.notify_all()
         self._resolve_writes(covered)
+
+    def _settle_question_live(self, covered: int) -> None:
+        """A pass that is skipped as its inputs are the last drawing's draws the writes it covers in that drawing: drop their members; `_published` held.
+
+        The base is then the pass's drawing of those inputs, so the member whose write the pass covers is served no longer and the
+        served bytes are the base's (ADR-console-143). A pass that failed drops none: its base does not draw the write.
+        """
+        kept = {pid: held for pid, held in self._question_live.items() if held[1] > covered}
+        if len(kept) == len(self._question_live):
+            return
+        self._question_live = kept
+        view = _spliced(self._view_base, kept)
+        if view != self._view:
+            self._view = view
+            self._version += 1
 
     def _check_signature(self, guests: bool, last: tuple[bytes, float]) -> None:
         """`verify_signature`: a signature that says nothing changed must agree with the full key at the last rebuild's clock."""
@@ -6897,10 +6946,14 @@ class ConsoleService(ActionPermit):
     def _publish_derived(self, plan: "_RebuildPlan", derived: tuple[bytes, dict, dict], tailnet: frozenset,
                          epoch: int, guests: bool, covered: int, signature: tuple | None = None) -> None:
         """Publish the derived views under `_published`, mark the writes up to `covered` drawn and remember the plan's key."""
-        view, views, seen_pictures = derived
+        base, views, seen_pictures = derived
         with self._published:
             self._view_at = plan.at
             before_version = self._version
+            # The pass's bytes are the base; a member of the overlay whose write the pass covers is drawn in them and drops out (ADR-console-143).
+            self._view_base = base
+            self._question_live = {pid: held for pid, held in self._question_live.items() if held[1] > covered}
+            view = _spliced(base, self._question_live)
             if not guests:
                 if view != self._view:
                     self._version += 1
@@ -7082,9 +7135,9 @@ class ConsoleService(ActionPermit):
                 self._publish()
             return appended
 
-    def _apply(self, appended: list[Event], *, cause: str = "write") -> None:
+    def _apply(self, appended: list[Event], *, cause: str = "write", drawn_by_overlay: bool = False) -> None:
         self._fold(appended)
-        self._publish(cause=cause)
+        self._publish(cause=cause, drawn_by_overlay=drawn_by_overlay)
 
     def received_ms(self) -> int:
         """The time, in epoch milliseconds, a hook is received; taken before it is answered."""
@@ -7673,11 +7726,18 @@ class ConsoleService(ActionPermit):
                 rows.append((PROJECT_QUESTION_KEYED, project_id,
                              {"request_key": request_key, "question_id": question_id}))
             appended = self.log.append(rows)
-            self._apply(appended)
+            self._apply(appended, drawn_by_overlay=True)  # the owner's served bytes draw the new thread at once, below (ADR-console-143)
             self._project_questions_open += 1
             self._project_questions_running.add(question_id)
             self._question_progress = {**self._question_progress, question_id: QuestionProgress(project_question.Progress())}
+            drawing = None
+            try:
+                self._draw_question_live(project_id)
+            except Exception as error:  # the accepted question is still answered once, below, so its open count falls
+                drawing = error
         try:
+            if drawing is not None:
+                raise drawing
             self._project_question_dispatch(
                 lambda: self._run_project_question(
                     question_id, project_id, root, text, profile, session_id, thread, deep,
@@ -7709,6 +7769,8 @@ class ConsoleService(ActionPermit):
                 item for item in self._project_questions.get(project_id, ()) if item.question_id in ids)
             self._question_progress = {one: held for one, held in self._question_progress.items() if one not in ids}
             self._apply([self.log.delete_question_thread(project_id, thread_id, ids, facts)])
+            if project_id in self._question_live:  # a member the pass has not covered would still draw the deleted thread
+                self._draw_question_live(project_id)
 
     def _run_project_question(self, question_id: str, project_id: str, root: str, text: str,
                               profile: str, session_id: str,
@@ -7809,7 +7871,28 @@ class ConsoleService(ActionPermit):
                            and project_question.progress_text(before) != project_question.progress_text(progress)))
             self._question_progress = {**self._question_progress, question_id: QuestionProgress(progress)}
             if changed:
-                self._publish(guests=True)
+                self._publish(guests=True, drawn_by_overlay=True)
+                project_id = next((pid for pid, items in self._project_questions.items()
+                                   if any(item.question_id == question_id for item in items)), None)
+                if project_id is not None:
+                    self._draw_question_live(project_id)
+
+    def _draw_question_live(self, project_id: str) -> None:
+        """Draw the project's `questions` member again from the progress held now and serve it to the owner at once; `_ingest` held (#2818).
+
+        The member is `view.question_member` over the same inputs a pass reads (`_project_questions`, `_question_progress` and `_spend_shown`),
+        so a pass that draws the write that made it draws the same member. It is kept with the `_marked` of that write, spliced into the
+        served bytes as the top-level `question_live` member beside `_view_base`, and sent as one whole-view frame (the version bumps). Only
+        the owner's bytes carry it: the guests' snapshot is neither read nor changed (ADR-console-143). The member is built under `_ingest`
+        and spliced under `_published`, the order `_narrow_guest_snapshot` takes them in.
+        """
+        member = question_member(
+            self._project_questions.get(project_id, ()), self._spend_shown(), True, self._question_progress)
+        with self._published:
+            self._question_live = {**self._question_live, project_id: (member, self._marked)}
+            self._view = _spliced(self._view_base, self._question_live)
+            self._version += 1
+            self._published.notify_all()
 
     def _scrub_session(self, session_id: str) -> None:
         """Mask what the answer's withholding drops in the files the finished session left (`project_question.scrub_session_files`)."""
@@ -7976,11 +8059,11 @@ class ConsoleService(ActionPermit):
         try:
             payload = {"question_id": question_id, "outcome": outcome.outcome}
             if outcome.outcome == project_question.ANSWERED:
-                payload["answer"] = project_question.withhold(outcome.answer)[0]
+                payload["answer"] = project_question.stored_text(outcome.answer)
             else:
-                # A failure's reason can carry the client's own error text or stderr: it is withheld like an answer
-                # before it is logged, stored or shown.
-                payload["reason"] = project_question.withhold(outcome.reason)[0]
+                # A failure's reason can carry the client's own error text or stderr: `shown_text` (not `stored_text`) drops a
+                # secret split over two lines from the stored bytes and the log line too, not only at draw time.
+                payload["reason"] = project_question.shown_text(outcome.reason)
                 print(f"console: project_question_unanswered {question_id} {payload['reason']}",
                       file=sys.stderr)
             try:
@@ -7993,6 +8076,7 @@ class ConsoleService(ActionPermit):
                             else {**self._question_progress, question_id: held._replace(stopped=True)})
                     self._apply(self.log.append(
                         [(PROJECT_QUESTION_ANSWERED, project_id, payload)]))
+                    self._draw_question_live(project_id)  # the answered row, drawn as a pass draws it, stays served until a pass covers it (ADR-console-143)
             except Exception as error:
                 print(f"console: project_question_unrecorded {question_id} "
                       f"{type(error).__name__}: {error}", file=sys.stderr)
