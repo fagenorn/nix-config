@@ -465,6 +465,7 @@ class GlassControlTest(unittest.TestCase):
                                 self.assertIsNone(cascaded(self.blocks, selector, prop, supported, reduced, width), f"{kind} {state} blurs on its own")
                         self.assertEqual(cascaded(self.blocks, rest, "border-color", supported, reduced, width), "var(--glass-edge)")
                         self.assertEqual(cascaded(self.blocks, rest, "box-shadow", supported, reduced, width), "inset 0 1px 0 var(--glass-edge-top)")
+                        self.assertEqual(cascaded(self.blocks, hover, "border-color", supported, reduced, width), "var(--glass-edge-top)", f"{kind}'s hover edge is not a shared glass edge token")
                         self.assertGreater(luminance(over(fills["hover"], base)), luminance(over(fills["rest"], base)), f"{kind}'s hover fill is not lighter")
 
 

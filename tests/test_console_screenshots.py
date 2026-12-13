@@ -955,7 +955,8 @@ MOVED += (
     *(moved(_HOVER, f".{kind}", "background", BOTH, f"hover-{kind}-background-color-desk",
             f"hover-{kind}-background-color-spend", f"hover-{kind}-background-image")
       for kind in ("btn-quiet", "btn-danger", "btn-option")),
-    *(moved(_HOVER, f".{kind}", "border-color", BOTH, f"hover-{kind}-border-color")
+    *(moved(_HOVER, f".{kind}", "border-color", BOTH, f"hover-{kind}-border-color-desk",
+            f"hover-{kind}-border-color-spend")
       for kind in ("btn-quiet", "btn-danger", "btn-option")),
     moved(_HOVER, ".btn-quiet.btn-bare", "border-color", BOTH, "hover-btn-quiet-bare-border-color"),
     moved(_HOVER, ".btn-primary", "background", BOTH, "hover-btn-primary-background-color-desk",

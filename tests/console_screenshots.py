@@ -1509,8 +1509,8 @@ for _kind in ("btn-quiet", "btn-danger", "btn-option"):
 for _kind in ("field-line", "field-area", "field-code"):
     _KIND_DESK[_kind] = {"background-color": _GLASS_COLOURS["--glass-well"],
                          "border-color": _GLASS_COLOURS["--glass-edge"]}
-# What the desk page's hover of those buttons holds differently from the shared hover (#2628): the lighter glass.
-_HOVER_DESK = {"background-color": _GLASS_COLOURS["--glass-control-hover"]}
+# What the desk page's hover of those buttons holds differently from the shared hover (#2628): the lighter glass and the brighter glass edge.
+_HOVER_DESK = {"background-color": _GLASS_COLOURS["--glass-control-hover"], "border-color": _GLASS_COLOURS["--glass-edge-top"]}
 
 
 def _specimen(classes, attrs="", mark=True):
