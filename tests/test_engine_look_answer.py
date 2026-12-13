@@ -173,8 +173,7 @@ class LookAnswerReplayTest(unittest.TestCase):
 
     def test_a_composite_look_stop_re_enters_the_look_call(self):
         document = json.loads((PROCEDURES / "deliver.json").read_text("utf-8"))
-        for child_end, stop in (("look-fix", "look-fix"), ("checks", "look-checks"),
-                                ("checks-fix-review", "look-checks-fix-review")):
+        for child_end, stop in (("look-fix", "look-fix"), ("look-fix-review", "look-fix-review")):
             with self.subTest(procedure="deliver", stop=stop):
                 events = events_of([*DELIVERED, ("looking", child_end, ended(child_end))])
 
@@ -183,7 +182,8 @@ class LookAnswerReplayTest(unittest.TestCase):
 
                 self.assertEqual(stopped.action, Stop(stop, "owner-decision", "looking"))
                 self.assertEqual(point.step, "looking")
-        for name in ("default", "outline"):
+        # the `look-checks*` declarations stay, though the look raises none (issue 2828): a run parked at one is continued
+        for name in ("deliver", "default", "outline"):
             stops = json.loads((PROCEDURES / f"{name}.json").read_text("utf-8"))["stops"]
             for stop in LOOK_STOPS:
                 with self.subTest(procedure=name, stop=stop):
