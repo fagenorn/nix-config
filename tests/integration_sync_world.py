@@ -78,11 +78,36 @@ class SyncWorld:
         if not other.exists():
             self.git("worktree", "add", "--detach", str(other), "origin/main")
         for index in range(commits):
+            (other / path).parent.mkdir(parents=True, exist_ok=True)
             (other / path).write_text(f"{text}{index}\n" if commits > 1 else text, encoding="utf-8")
             self.world.git(other, "add", path)
             self.world.git(other, "commit", "-m", f"main change {index}")
         self.world.git(other, "push", "origin", "HEAD:refs/heads/main")
         return self.world.git(other, "rev-parse", "HEAD").strip()
+
+    @staticmethod
+    def record(number: int, slug: str, area: str = "console") -> tuple[str, str]:
+        """(path, text) of the ADR `<number>-<slug>` of `area`, its header naming `ADR-<area>-<number>`."""
+        return (f"docs/areas/{area}/adr/{number:03d}-{slug}.md",
+                f"# ADR-{area}-{number:03d} \u2014 {slug}\n\nThe {slug} decision.\n")
+
+    def main_adds_record(self, number: int, slug: str, area: str = "console") -> str:
+        """Publish the record `<number>-<slug>` on `origin/main`; the new tip."""
+        path, text = self.record(number, slug, area)
+        return self.advance_main(path, text)
+
+    def branch_adds_record(self, number: int, slug: str, area: str = "console", cited_in: str = "docs/guides/cite.md",
+                           header: str | None = None) -> str:
+        """Commit the record `<number>-<slug>` on the worktree's branch, with `cited_in` citing it (one commit); the new
+        HEAD. `header` replaces the record's text when given."""
+        path, text = self.record(number, slug, area)
+        files = {path: text if header is None else header, cited_in: f"See ADR-{area}-{number:03d}.\n"}
+        for name, content in files.items():
+            (self.worktree / name).parent.mkdir(parents=True, exist_ok=True)
+            (self.worktree / name).write_text(content, encoding="utf-8")
+            self.worktree_git("add", name)
+        self.worktree_git("commit", "-m", f"add {slug}")
+        return self.head()
 
     def stacked(self) -> str:
         """The holder of a run stacked on a blocker, #41."""

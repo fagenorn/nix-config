@@ -17,7 +17,7 @@ import tempfile
 import unittest
 from pathlib import Path
 
-from agent_tools.delivery import engine_core, engine_ledger, engine_rounds
+from agent_tools.delivery import engine_core, engine_ledger, engine_rounds, engine_runs
 from agent_tools.delivery.engine_core import RunCall, RunCommand, Stop
 from tests.engine_look_support import edges_of, ended, events_of, step_argv
 from tests.engine_procedure_copies import PROCEDURES
@@ -145,6 +145,30 @@ class ContinueSyncTest(LedgerMaker, unittest.TestCase):
             self.assertEqual(world.worktree_git("merge-base", "--is-ancestor", tip, "HEAD", check=False).returncode, 0)
             self.assertCalls(replay, "verification")
             self.assertEqual(edges_of(replay)[-1], ("continue-sync", "merged"))
+
+    def test_a_continue_whose_main_also_numbers_the_branch_record_renumbers_it_in_one_commit_and_the_done_line_names_the_move(self):
+        self.use_home(Path(self.enterContext(tempfile.TemporaryDirectory())))
+        world = SyncWorld(self)
+        world.main_adds_record(134, "a")
+        world.branch_adds_record(134, "b")
+        record = "docs/areas/console/adr"
+
+        for name, procedure, inputs, events, (code, answer) in self.each(world, world.unstacked):
+            replay = self.answered(name, procedure, inputs, events, answer)
+
+            self.assertEqual((code, answer["verdict"]), (0, "merged"))
+            self.assertEqual(world.worktree_git("log", "-1", "--format=%s").stdout.strip(),
+                             "Renumber ADR-console-134 to ADR-console-135 after taking in main")
+            self.assertEqual(sorted(world.worktree_git("show", "--name-only", "--no-renames", "--format=").stdout.split()),
+                             [f"{record}/134-b.md", f"{record}/135-b.md", "docs/guides/cite.md"])
+            self.assertTrue((world.worktree / record / "135-b.md").read_text(encoding="utf-8").startswith("# ADR-console-135 "))
+            self.assertEqual((world.worktree / "docs/guides/cite.md").read_text(encoding="utf-8"), "See ADR-console-135.\n")
+            self.assertCalls(replay, "verification")
+            self.assertEqual(edges_of(replay)[-1], ("continue-sync", "merged"))
+            run = self.run_of("deliver")  # the done line joins the `report` of each result stored in the run's ledger
+            self.visit(run, "continue-sync", 1, answer["verdict"], answer)
+            self.assertEqual(engine_ledger.reports(run, engine_runs.load),
+                             ["Renumbered ADR-console-134 to ADR-console-135 after taking in main."])
 
     def test_a_continue_after_a_refused_merge_review_stops_out_of_date_naming_the_merge_and_never_lands(self):
         world = SyncWorld(self)

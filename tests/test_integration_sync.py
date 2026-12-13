@@ -69,6 +69,90 @@ class IntegrationSyncTest(unittest.TestCase):
         self.assertEqual((w.worktree / "shared.txt").read_text(encoding="utf-8"), "half resolved\n")
         self.assertIn("merge is already in progress", answer["named"][0]["restates"])
 
+    RECORD = "docs/areas/console/adr"
+    MOVE = "Renumbered ADR-console-134 to ADR-console-135 after taking in main."
+
+    def last_commit(self) -> tuple[str, list[str]]:
+        """(subject, sorted paths) of the commit at HEAD."""
+        subject = self.w.worktree_git("log", "-1", "--format=%s").stdout.strip()
+        paths = self.w.worktree_git("show", "--name-only", "--no-renames", "--format=").stdout.split()
+        return subject, sorted(paths)
+
+    def test_a_record_main_now_also_numbers_is_renumbered_in_one_commit_and_reported(self):
+        w = self.w
+        w.main_adds_record(134, "a")
+        w.branch_adds_record(134, "b")
+
+        code, answer = w.sync(w.unstacked)
+
+        self.assertEqual((code, answer["verdict"], answer["head"]), (0, "merged", w.head()), answer)
+        self.assertEqual(self.last_commit(), ("Renumber ADR-console-134 to ADR-console-135 after taking in main",
+                                              [f"{self.RECORD}/134-b.md", f"{self.RECORD}/135-b.md", "docs/guides/cite.md"]))
+        self.assertEqual(w.worktree_git("log", "-2", "--format=%s").stdout.splitlines()[1],
+                         "Merge origin/main into issue-7-the-change")
+        self.assertEqual(answer["renumbered"], [{"from": "ADR-console-134", "to": "ADR-console-135", "commit": w.head(),
+                                                 "record": f"{self.RECORD}/135-b.md"}])
+        self.assertEqual(answer["report"], self.MOVE)
+        self.assertIn(self.MOVE.rstrip("."), answer["detail"])
+        self.assertEqual((w.worktree / "docs/guides/cite.md").read_text(encoding="utf-8"), "See ADR-console-135.\n")
+        self.assertTrue((w.worktree / self.RECORD / "135-b.md").read_text(encoding="utf-8").startswith("# ADR-console-135 "))
+        self.assertEqual(self.porcelain(), "")
+
+    def test_a_branch_already_renumbered_reads_no_collision_on_its_next_sync(self):
+        w = self.w
+        w.main_adds_record(134, "a")
+        w.branch_adds_record(134, "b")
+        w.sync(w.unstacked)
+        before = w.head()
+
+        code, answer = w.sync(w.unstacked)
+
+        self.assertEqual((code, answer["verdict"], w.head()), (0, "current", before), answer)
+        self.assertNotIn("renumbered", answer)
+
+    def test_a_run_cut_after_the_merge_renumbers_on_its_next_current_answer(self):
+        w = self.w
+        w.main_adds_record(134, "a")
+        w.branch_adds_record(134, "b")
+        w.worktree_git("fetch", "origin")
+        w.worktree_git("merge", "--no-ff", "--no-edit", "origin/main")
+
+        code, answer = w.sync(w.unstacked)
+
+        self.assertEqual((code, answer["verdict"], answer["report"]), (0, "current", self.MOVE), answer)
+        self.assertEqual(answer["head"], w.head())
+        self.assertEqual(self.last_commit()[0], "Renumber ADR-console-134 to ADR-console-135 after taking in main")
+
+    def test_a_published_record_and_one_at_the_merge_base_keep_their_numbers(self):
+        w = self.w
+        w.main_adds_record(134, "a")
+        w.branch_adds_record(140, "b")  # a number main does not use
+        before = w.head()
+        w.worktree_git("fetch", "origin")
+
+        code, answer = w.sync(w.unstacked)
+
+        self.assertEqual((code, answer["verdict"]), (0, "merged"), answer)
+        self.assertNotIn("renumbered", answer)
+        self.assertEqual(w.worktree_git("rev-list", "--count", f"{before}..HEAD").stdout.strip(), "2")  # main's and the merge
+        self.assertEqual(self.last_commit()[0], "Merge origin/main into issue-7-the-change")
+        for name in ("134-a.md", "140-b.md"):
+            self.assertTrue((w.worktree / self.RECORD / name).is_file(), name)
+
+    def test_a_conflicting_merge_renumbers_nothing(self):
+        w = self.w
+        w.main_adds_record(134, "a")
+        w.advance_main("shared.txt", "main")
+        w.branch_adds_record(134, "b")
+        before = w.commit("shared.txt", "own\n", "own change")
+
+        code, answer = w.sync(w.unstacked)
+
+        self.assertEqual((code, answer["verdict"], answer["files"]), (0, "behind", ["shared.txt"]), answer)
+        self.assertNotIn("renumbered", answer)
+        self.assertEqual(w.head(), before)
+        self.assertTrue((w.worktree / self.RECORD / "134-b.md").is_file())
+
     def test_a_branch_that_holds_the_integration_tip_answers_current_and_commits_nothing(self):
         w = self.w
         before = w.head()

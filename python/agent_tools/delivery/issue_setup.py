@@ -79,6 +79,12 @@ integration branch is fetched by an explicit refspec (a failed fetch is `error`,
 `merged` with `head`, and `behind`, the commits the branch was behind. A conflict is aborted, leaving HEAD, the index and the
 tree as they were; a merge in progress is left untouched; an ignored local file at a path main adds is never overwritten; each
 is `behind`, with `files` (empty unless a conflict) and one `named` entry (`finding` the gap, `restates` the reason).
+After a `merged` or `current` answer (never after a conflict) the branch's own ADR numbers are made distinct from main's: each
+record HEAD added whose number `origin/<integration>` also uses (`adr_number.taken`, read from git on each visit, never stored, so
+a run cut after the merge renumbers on its next `current`) is renumbered by `adr_number.renumber` in one commit, `Renumber
+<from> to <to> after taking in main`, from a clean tree only. The answer then gains `renumbered` (`{from, to, record, commit}`
+of each), the new `head`, a `report` naming each move and the same sentence in `detail`; a refusal of the tool or a dirty tree
+is `error` `renumber_refused`.
 
 `worktree-check` takes the same flags (the holder changes nothing it judges) and makes the same judgement with no fetch and no
 change: `absent`, `adopted`, `dirty` or `mismatch`. A clean detached HEAD at the branch tip is
@@ -254,7 +260,7 @@ from collections.abc import Mapping, Sequence
 from pathlib import Path
 
 from agent_tools.claims import issue_body
-from agent_tools.delivery import (blocker_reading, engine_graders, engine_ledger, holding, issue_branch,issue_reads, land_tally, lane_rule, look_marker, outline_lanes,
+from agent_tools.delivery import (adr_number, blocker_reading, engine_graders, engine_ledger, holding, issue_branch,issue_reads, land_tally, lane_rule, look_marker, outline_lanes,
                                   outline_record, planner_reads, rereview_brief, router, session_spend, stacked_branch, stdin_args)
 from agent_tools.delivery import fail_proof as proof  # `fail_proof` is this module's own function
 from agent_tools.project_contract import agent_platform, resolve_project
@@ -492,6 +498,39 @@ def stack_landed(args: argparse.Namespace) -> dict:
     return {**out, **_merge_in(path, target, f"Merge {target} into {{here}}", f"{target}, which holds #{stack.blocker}")}
 
 
+def _renumber_taken(path: str, base_ref: str) -> list[dict]:
+    """Renumber each record HEAD added whose number `base_ref` also uses (`adr_number.taken`), one commit per record
+    (`Renumber <from> to <to> after taking in main`); the `{from, to, record, commit}` of each, none when nothing collides.
+    Read from git on each call, never stored; only from a clean tree, because the tool also rewrites uncommitted lines."""
+    root = Path(_git(path, "rev-parse", "--show-toplevel").stdout.strip())
+    try:
+        records = adr_number.taken(root, base_ref)
+        if records and _git(path, "status", "--porcelain").stdout.strip():
+            raise Failure("renumber_refused", f"{path} holds uncommitted changes, which a renumber would rewrite too")
+        moves = []
+        for record in records:
+            done = adr_number.renumber(root, record, base_ref, None)
+            _git(path, "rm", "--quiet", "--cached", "--ignore-unmatch", "--", record.relative_to(root).as_posix())
+            _git(path, "add", "--", done["record"], *done["rewritten"])
+            _git(path, "commit", "-m", f"Renumber {done['from']} to {done['to']} after taking in main")
+            moves.append({"from": done["from"], "to": done["to"], "record": done["record"],
+                          "commit": _git(path, "rev-parse", "HEAD").stdout.strip()})
+    except adr_number.NumberRefusal as refusal:
+        raise Failure("renumber_refused", f"adr-number refused: {refusal.code} ({refusal.detail})") from None
+    return moves
+
+
+def _with_renumber(answer: dict, path: str, base_ref: str) -> dict:
+    """`answer` with the renumber of `_renumber_taken` taken into it: `renumbered`, the new `head`, a `report` naming each
+    move and the same sentence at the end of `detail`; `answer` itself when nothing was renumbered."""
+    moves = _renumber_taken(path, base_ref)
+    if not moves:
+        return answer
+    report = " ".join(f"Renumbered {move['from']} to {move['to']} after taking in main." for move in moves)
+    return {**answer, "head": moves[-1]["commit"], "renumbered": moves, "report": report,
+            "detail": f"{answer['detail']}. {report}"}
+
+
 def integration_sync(args: argparse.Namespace) -> dict:
     """Take `origin/<integration>` into the worktree's branch when it is behind (see `integration-sync`)."""
     path = args.worktree_path
@@ -523,7 +562,7 @@ def integration_sync(args: argparse.Namespace) -> dict:
         raise Failure("git_failed", str(error)) from None
     behind = int(_git(path, "rev-list", "--count", f"HEAD..{target}").stdout.strip())
     if behind == 0:
-        return {"verdict": "current", "behind": 0, "detail": f"HEAD holds {target}"}
+        return _with_renumber({"verdict": "current", "behind": 0, "detail": f"HEAD holds {target}"}, path, target)
     gap = f"the branch is {behind} {'commit' if behind == 1 else 'commits'} behind {target}"
     files: list[str] = []
     try:
@@ -533,7 +572,8 @@ def integration_sync(args: argparse.Namespace) -> dict:
     except proof.ProofError as error:
         reason = str(error)
     else:
-        return {"verdict": "merged", "head": head, "behind": behind, "detail": f"merged {target}"}
+        return _with_renumber({"verdict": "merged", "head": head, "behind": behind, "detail": f"merged {target}"},
+                              path, target)
     return {"verdict": "behind", "behind": behind, "files": files, "detail": f"{gap}; {reason}",
             "named": [{"finding": gap, "restates": reason}]}
 
