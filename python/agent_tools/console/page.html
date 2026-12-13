@@ -5792,8 +5792,9 @@ function approveLine(item, state, lead) {
   nodes.push(approve);
   return nodes;
 }
-function placeBriefCards(section, briefs, later) {
-  const open = new Set([...briefs, ...later].map((item) => item.sprint_id));
+// `queued` holds the briefs Home does not seat: each keeps its card, and the reply typed on it, until its brief leaves.
+function placeBriefCards(section, briefs, later, queued = []) {
+  const open = new Set([...briefs, ...later, ...queued].map((item) => item.sprint_id));
   for (const id of [...briefCards.keys()]) {
     const busy = [...answers.values()].some((s) => s.kind === "brief" && s.sprint_id === id && sending(s));
     if (!open.has(id) && !busy) briefCards.delete(id);
@@ -6536,7 +6537,7 @@ function drawInbox(view, guest = null, only = null) {
   const cardOf = new Map();
   rowSink = cardOf;
   const [typing, typedFrom, typedTo] = typingBrief();
-  const after = placeBriefCards(section, seated(briefs), seated(colleagueBriefs));
+  const after = placeBriefCards(section, seated(briefs), seated(colleagueBriefs), allBriefs);
   for (const item of allBriefs) cardOf.set(stateId(item), briefRecord(item.sprint_id));
   const seat = (item, card) => {
     if (readOnly(item)) card.appendChild(guestWait(item));

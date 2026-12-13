@@ -19,7 +19,7 @@ from . import test_console_pictures as pics
 from .accounts_sandbox import setUpModule, tearDownModule  # noqa: F401 -- module fixtures
 from .test_console_page_held_checks import card as held_card, member as held_member, row_of
 from .test_console_page import (
-    ANSWER, ANSWERABLE, ASK_ANSWERED, GOAL_HEADERS, GOAL_FRAME, PERMISSION_ITEM, PICTURED, QC, Q0, SID, START, TOKEN, WAIT_TEXT, check_item,
+    ANSWER, ANSWERABLE, ASK_ANSWERED, BRIEF, GOAL_HEADERS, GOAL_FRAME, PERMISSION_ITEM, PICTURED, QC, Q0, SID, START, TOKEN, WAIT_TEXT, check_item,
     HARNESS, asking, asks, frame, full, has_class, look_of, nodes, of_class, picture_posts, posted, project, question, sign_in_card,
     thread, view, visible, with_class)
 
@@ -315,6 +315,17 @@ class HomeSigninTest(HomeCase):
         self.assertEqual(self.featured(snap, "signin/work"), sign_in_card(snap))
         self.assertEqual(len(of_class(sign_in_card(snap), "input", "signin-code")), 1)
         self.assertEqual(asks(snap)[0]["url"], "/api/signin-link")
+
+
+class HomeQueuedBriefTest(HomeCase):
+    def test_a_reply_typed_on_a_brief_survives_choosing_another_card_and_coming_back(self) -> None:
+        shown, away, back = render_home([HOME_START, {"frame": home_frame([BRIEF, ANSWERABLE])}, {"snapshot": "page"},
+                                         {"input": {"cls": "reply-text", "value": "drop the second slice"}},
+                                         {"click": "home-next-title"}, {"snapshot": "page"},
+                                         {"click": "home-next-title"}, {"snapshot": True}])
+        self.featured(shown, BRIEF["key"])
+        self.featured(away, ANSWERABLE["key"])
+        self.assertEqual([n["value"] for n in nodes(back["inbox"]) if has_class(n, "reply-text")], ["drop the second slice"])
 
 
 class HomeAskTest(HomeCase):
