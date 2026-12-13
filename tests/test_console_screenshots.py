@@ -835,7 +835,7 @@ _SPEND_FIT = f"{SPEND_PAGE}::SpendStaticTest::test_the_spend_page_fits_480_wide"
 _BTNS = ("btn-primary", "btn-quiet", "btn-danger", "btn-option")
 _FIELDS = ("field-line", "field-area", "field-code")
 _SPLIT = {("btn-primary", "background-color"), ("btn-primary", "border-color"),
-          ("btn-primary", "color"), ("btn-danger", "color"),
+          ("btn-primary", "color"), ("btn-danger", "color"), ("btn-primary", "background-image"),
           *((kind, prop) for kind in ("btn-quiet", "btn-danger", "btn-option")
             for prop in ("background-color", "border-color"))}  # the glass buttons (#2628)
 _LOOK_GROUPS = {
@@ -957,7 +957,8 @@ MOVED += (
       for kind in ("btn-quiet", "btn-danger", "btn-option")),
     moved(_HOVER, ".btn-quiet.btn-bare", "border-color", BOTH, "hover-btn-quiet-bare-border-color"),
     moved(_HOVER, ".btn-primary", "background", BOTH, "hover-btn-primary-background-color-desk",
-          "kind-btn-primary-background-image", via="the desk addendum's primary hover is forced"),
+          "kind-btn-primary-background-image-desk", "kind-btn-primary-background-image-spend",
+          "hover-btn-primary-background-image-desk", via="the desk addendum's primary hover is forced"),
     moved(_HOVER, ".btn-primary", "border-color", BOTH, "hover-btn-primary-border-color-desk",
           via="the desk addendum's primary hover is forced"),
     moved(_HOVER, ":root", "--*", WIDE, "tokens-desk", "tokens-spend",
@@ -1002,7 +1003,8 @@ MOVED += (
     moved(_PRIMARY, ".btn-primary", "color", BOTH, "kind-btn-primary-color-desk",
           "primary-real-color", via="the primary is read as painted on the card"),
     moved(_PRIMARY, ".btn-primary", "background", BOTH, "kind-btn-primary-background-color-desk",
-          "kind-btn-primary-background-image", "primary-real-background-color",
+          "kind-btn-primary-background-image-desk", "kind-btn-primary-background-image-spend",
+          "primary-real-background-color",
           via="the primary is read as painted on the card"),
     moved(_PRIMARY, ".btn-primary", "border-color", BOTH, "kind-btn-primary-border-color-desk",
           "primary-real-border-color", via="the primary is read as painted on the card"),
@@ -1047,6 +1049,21 @@ MOVED += (
     moved(_GLASS_CONTROL, ":root", "--*", WIDE, "tokens-desk",
           via="the glass control tokens are read by the page tokens check"),
 )
+# The main button's tinted glass (#2628) reads what the source-reading test can only name: the computed gradient, highlight and glow of the primary, and its disabled and hover looks.
+_GLASS_PRIMARY = ("tests/test_console_page_glass.py::GlassControlTest::"
+                  "test_the_main_button_keeps_a_peach_glass_gradient_and_glow_and_drops_them_when_disabled")
+MOVED += (
+    moved(_GLASS_PRIMARY, ".btn-primary", "background", BOTH, "kind-btn-primary-background-color-desk",
+          "kind-btn-primary-background-image-desk", "glass-primary-gradient"),
+    moved(_GLASS_PRIMARY, ".btn-primary", "box-shadow", BOTH, "glass-primary-highlight", "glass-primary-glow",
+          via="the glass look is read on the primary buttons in the question cards of card-parts"),
+    moved(_GLASS_PRIMARY, ".btn-primary:hover", "background", BOTH, "hover-btn-primary-background-color-desk",
+          "hover-btn-primary-background-image-desk", via="the hover is forced on a specimen of the primary and its gradient read"),
+    moved(_GLASS_PRIMARY, ".btn-primary:disabled", "background", BOTH, "disabled-btn-primary-background-color-desk",
+          "disabled-btn-primary-background-image-desk", via="the desk addendum's disabled primary is read on a disabled primary"),
+    moved(_GLASS_PRIMARY, ":root", "--*", WIDE, "tokens-desk",
+          via="the glass primary tokens are read by the page tokens check"),
+)
 STRIPPED: frozenset[str] = frozenset({
     f"{PAGE}::PageTest::test_runs_are_never_peach_or_red_and_never_stalled",
     f"{PAGE}::CapacityPageTest::test_every_account_out_reads_out_in_red_and_when_work_resumes",
@@ -1058,7 +1075,7 @@ STRIPPED: frozenset[str] = frozenset({
     "tests/test_console_controls.py::ControlStateTest::test_peach_is_only_on_the_primary_kind",
     _TOP_BAR, _ARROW, _BREAKS, _BLOCKS, _HEADINGS, _DIGEST, _STRIP_THREE,
     _NOW_CLAMP, _PIPS, _WAIT, _PROJECT, _ANSWERED, _VIEWER_ARROWS, _VIEWER_BAR, _PRESSED,
-    _GUEST_HIDE, _GLASS, _GLASS_CONTROL,
+    _GUEST_HIDE, _GLASS, _GLASS_CONTROL, _GLASS_PRIMARY,
 })
 RENAMED: dict[str, str] = {
     f"{PAGE}::PageTest::test_runs_are_never_peach_or_red_and_never_stalled":

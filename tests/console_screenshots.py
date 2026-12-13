@@ -808,6 +808,9 @@ _GLASS_COLOURS = {
     "--glass-fill": "rgba(30, 32, 48, 0.82)", "--glass-fill-bar": "rgba(30, 32, 48, 0.94)", "--glass-edge": "rgba(202, 211, 245, 0.14)",
     "--glass-edge-top": "rgba(202, 211, 245, 0.22)", "--field-peach": "rgba(245, 169, 127, 0.22)",
     "--glass-control": "rgba(30, 32, 48, 0.6)", "--glass-control-hover": "rgba(54, 58, 79, 0.72)",
+    "--glass-peach-top": "rgb(251, 201, 172)", "--glass-peach-bottom": "rgb(242, 160, 116)",
+    "--glass-peach-top-hover": "rgb(253, 216, 196)", "--glass-peach-bottom-hover": "rgb(248, 187, 152)",
+    "--glass-peach-lit": "rgba(255, 244, 236, 0.6)", "--glass-peach-glow": "rgba(245, 169, 127, 0.35)",
     "--field-violet": "rgba(198, 160, 246, 0.16)", "--field-teal": "rgba(139, 213, 202, 0.14)",
     "--field-blue": "rgba(138, 173, 244, 0.16)", "--field-green": "rgba(166, 218, 149, 0.08)",
 }
@@ -1486,9 +1489,14 @@ _KIND_OWN = {
                    "width": ("fills", ""), "min-height": "72px", "resize": "vertical"},
     "field-code": {"font-family": ("starts", "ui-monospace"), "letter-spacing": "0.84px"},
 }
+# The main button's peach glass gradient (#2628) and the lighter one under the pointer, as the page computes them; the spend page's main button has none.
+_PEACH_GRADIENT = (f"linear-gradient({_GLASS_COLOURS['--glass-peach-top']}, "
+                   f"{_GLASS_COLOURS['--glass-peach-bottom']})")
+_PEACH_GRADIENT_HOVER = (f"linear-gradient({_GLASS_COLOURS['--glass-peach-top-hover']}, "
+                         f"{_GLASS_COLOURS['--glass-peach-bottom-hover']})")
 _KIND_DESK = {
     "btn-primary": {"background-color": PALETTE["--peach"], "border-color": PALETTE["--peach"],
-                    "color": PALETTE["--crust"]},
+                    "color": PALETTE["--crust"], "background-image": _PEACH_GRADIENT},
     "btn-danger": {"color": PALETTE["--red"]},
 }
 # The quiet, danger and option buttons take the dark glass fill and the glass edge on the desk page only (#2628); the spend page keeps its own.
@@ -1585,6 +1593,8 @@ def _state_rows():
                                          ("color", "--sub0"))]
             rows.append(_row(f"disabled-{kind}-border-color-spend", _SPEND, f".{kind}",
                              "border-color", "equals", PALETTE["--s1"], _RGB, **both))
+            rows.append(_row(f"disabled-{kind}-background-image-desk", _NOTHING, f".{kind}",
+                             "background-image", "equals", "none", _GRADIENT, **both))
         else:
             rows += [_row(f"disabled-{kind}-{prop}", _PAGES, f".{kind}", prop, "equals", value,
                           _RGB, **both) for prop, value in reads]
@@ -1615,6 +1625,8 @@ def _state_rows():
         *(_row(f"hover-btn-primary-{prop}-desk", _NOTHING, ".btn-primary", prop, "equals",
                "rgb(248, 187, 152)", _RGB, probe=_specimen("btn-primary"), forced=("hover",))
           for prop in ("background-color", "border-color")),
+        _row("hover-btn-primary-background-image-desk", _NOTHING, ".btn-primary", "background-image",
+             "equals", _PEACH_GRADIENT_HOVER, _GRADIENT, probe=_specimen("btn-primary"), forced=("hover",)),
         *(_row(f"hover-disabled-btn-quiet-{prop}", _PAGES, ".btn-quiet", prop, "equals", value,
                bad, probe=_specimen("btn-quiet", "disabled"), forced=("hover",))
           for prop, value, bad in (("background-color", _CLEAR, _RGB),
@@ -1728,6 +1740,20 @@ def _glass_control_rows():
     return rows
 
 
+def _glass_primary_rows():
+    """The main button's tinted glass (#2628), read on the primary buttons of `card-parts`: the peach gradient, the light inset
+    top highlight (the first of its shadows) and the soft peach glow (the whole shadow)."""
+    selector = '.btn-primary:not(:disabled):not([aria-disabled="true"])'
+    return [
+        _row("glass-primary-gradient", CARD_PARTS_STATE, selector, "background-image", "equals",
+             _PEACH_GRADIENT, "none", every=True),
+        _row("glass-primary-highlight", CARD_PARTS_STATE, selector, "box-shadow", "starts",
+             "rgba(255, 244, 236, 0.6) 0px 1px 0px 0px inset", "none", every=True),
+        _row("glass-primary-glow", CARD_PARTS_STATE, selector, "box-shadow", "equals",
+             "rgba(255, 244, 236, 0.6) 0px 1px 0px 0px inset, rgba(245, 169, 127, 0.35) 0px 2px 12px 0px",
+             "none", every=True)]
+
+
 _MOTION_RULE = ".style-motion i, .style-motion i::before, .style-motion i::after"
 _MOTION = ('<span class="style-motion" data-style-probe><style>' + _MOTION_RULE
            + ' { content: ""; transition: opacity 1s; animation: none 1s }</style><i></i></span>')
@@ -1768,6 +1794,7 @@ STYLE_CHECKS += (
     *_placeholder_rows(),
     *_glass_rows(),
     *_glass_control_rows(),
+    *_glass_primary_rows(),
     *_motion_rows(),
     _row("spend-fit-top-wrap", _SPEND, ".top-in", "flex-wrap", "equals", "wrap", "nowrap",
          widths=(480,)),
