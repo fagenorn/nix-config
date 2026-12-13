@@ -83,6 +83,16 @@ class ProjectHealthTest(unittest.TestCase):
         self.assertEqual(everything["text"], "2 on track · 1 waiting for you · 3 waiting for someone else · 2 paused · 1 may be stuck")
         self.assertEqual((everything["state"], everything["sentence"] is not None), ("may_be_stuck", True))
 
+    def test_an_unreadable_listing_counts_on_the_account_the_manager_runs_under_now_not_the_one_it_started_under(self):
+        """After an account move the manager's record names its first profile while its session is listed under the new one (`manager.live_profile`)."""
+        moved = dataclasses.replace(idle_session, profile="other")
+        for account, expected in (("work", "on_track"), ("other", "unable_to_confirm")):
+            with self.subTest(account):
+                shown = derive_view([state("p00", 1)], sprints={A: BASE}, now_ms=EARLY, sessions=[moved], health={"p00": READ},
+                                    console_faults=[{"kind": "listing_unreadable", "account": account, "root": "/srv/p00"}])
+                (got,) = shown["home"]["projects"]["active"]
+                self.assertEqual(got["state"], expected)
+
     def test_a_run_stopped_with_its_manager_past_a_day_reads_may_be_stuck_and_a_younger_one_does_not(self):
         run = bare_state(project="acme/app", issue=41, stage="landing", last_event=LAST_AT,
                          stop={"name": "claim-lost", "need": "owner-decision"})

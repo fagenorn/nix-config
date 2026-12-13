@@ -4043,7 +4043,8 @@ def derive_view(
                  if p.reason is not None and p.project_id in registered),
                 key=lambda p: (p.failed_at, p.sprint_id))],
         "console_faults": _console_fault_entries(console_faults, sprints or {}),
-        **({"home": {"projects": home.projects(entries, console_faults),
+        **({"home": {"projects": home.projects(entries, console_faults, {
+            sprint.sprint_id: live_profile(sprint, in_sprint.get(sprint.sprint_id, ())) for group in drafted.values() for sprint in group}),
                      "decisions": home.decision_order(inbox_open, entries)}} if owner_view else {}),
         "activation": _activation_line(activation, activation_run, now_ms),
         "spend": dict(spend) if spend is not None else None, "spend_state": spend_state,

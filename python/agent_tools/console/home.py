@@ -23,7 +23,7 @@ added there without one fails `tests/test_console_home_state.py`. No manager sen
 - `state` is the first of `ATTENTION` the project holds (the one that most needs a look), `on_track` with nothing running.
 - `sentence` is `STUCK_SENTENCE` naming the project for `may_be_stuck`, else None.
 
-`projects(entries, faults)` is the view's `home.projects`: `{"active": [project_health ...], "quiet": <n>}`, the quiet projects
+`projects(entries, faults, accounts)` is the view's `home.projects`: `{"active": [project_health ...], "quiet": <n>}`, the quiet projects
 counted for All. `derive_view` publishes it on the owner's view only.
 
 `decision_order(items, entries)` is the view's `home.decisions`, `{"order": [<key>, ...], "count": <n>}`: the keys of the
@@ -87,14 +87,19 @@ def _on_account(fault: Mapping, profile: str | None) -> bool:
     return profile is not None and (account == profile or account.startswith(f"{profile} ("))
 
 
-def project_health(project: Mapping, faults: Iterable[Mapping] = ()) -> dict:
-    """The Home state of one project entry of the view, with the console `faults` (the `console_faults` argument)."""
+def project_health(project: Mapping, faults: Iterable[Mapping] = (), accounts: Mapping[str, str | None] | None = None) -> dict:
+    """The Home state of one project entry of the view, with the console `faults` (the `console_faults` argument).
+
+    `accounts` is the account each sprint's manager runs under now (`manager.live_profile`, issue 2539): after a move the
+    record's `manager_profile` still names the first one, so it is the account of a sprint `accounts` does not name."""
+    accounts = accounts or {}
     name = PurePosixPath(project["root"]).name or project["project_id"]
     running = [s for s in project["sprints"] if s.get("turn") is not None]
     read = project.get("tracker_read")
     unreadable = [f for f in faults if f["kind"] == "listing_unreadable"]
     unable = (read is None or not read["ok"]
-              or any(_on_account(f, s.get("manager_profile")) for f in unreadable for s in running))
+              or any(_on_account(f, accounts[s["sprint_id"]] if s.get("sprint_id") in accounts else s.get("manager_profile"))
+                    for f in unreadable for s in running))
     health = {"project_id": project["project_id"], "name": name}
     if unable:
         return {**health, "state": UNABLE_TO_CONFIRM, "text": UNABLE_TEXT, "counts": {}, "sentence": None}
@@ -107,12 +112,12 @@ def project_health(project: Mapping, faults: Iterable[Mapping] = ()) -> dict:
     return {**health, "state": state, "text": text, "counts": counts, "sentence": sentence}
 
 
-def projects(entries: Iterable[Mapping], faults: Iterable[Mapping] = ()) -> dict:
+def projects(entries: Iterable[Mapping], faults: Iterable[Mapping] = (), accounts: Mapping[str, str | None] | None = None) -> dict:
     """`home.projects`: the health of each active project among the view's `entries` (a quiet group's projects too), and
     how many are quiet."""
     faults = list(faults)
     every = [p for entry in entries for p in entry.get("projects", (entry,))]
-    return {"active": [project_health(p, faults) for p in every if not p["quiet"]],
+    return {"active": [project_health(p, faults, accounts) for p in every if not p["quiet"]],
             "quiet": sum(1 for p in every if p["quiet"])}
 
 
