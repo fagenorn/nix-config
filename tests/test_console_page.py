@@ -372,6 +372,13 @@ class PageTest(unittest.TestCase):
         # Nine: the tracker, the sign-in, the spend links, the report's small issue links, and Home's two links, the menu's
         # (to Spend and to today's page at /work) and each project row's, which open today's page (issue 2801).
         self.assertEqual(len(re.findall(r"\.href\s*=", self.text)), 9)
+        # The two Home sinks: the menu's link takes only a string its callers pass, which must be one of two literals,
+        # and each project row's link is the literal /work.
+        self.assertEqual(self.text.count("link.href = choose;"), 1)
+        self.assertEqual(self.text.count('link.href = "/work";'), 1)
+        calls = re.findall(r'homeMenuItem\("[^"]*", ([^,)]*)', self.text)
+        self.assertEqual(len(calls), 6)
+        self.assertEqual([c for c in calls if c.startswith('"')], ['"/spend"', '"/work"'])
         self.assertEqual(
             self.text.count('link.href = "/spend#" + kind + "=" + encodeURIComponent(id);'), 1)
         lines = self.text.splitlines()
