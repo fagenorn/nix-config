@@ -34,11 +34,10 @@ a CI runner job, takes no build slot, so a run that holds one while it waits for
 its CI cannot deadlock against that job. The engine's verify step holds a slot as a heavy step, around its own process only, and a nested
 `--build` run inherits that step's slot, not a whole-walk one. A hand-started trial is wrapped as `verify-slot run --build -- <argv>`.
 
-The memory budget (issue 2638, ADR-delivery-051). On a host whose declaration states `memory_budget_gib`, a long-lane run of any account but a
-`_github-runner-*` one is admitted by the pool of `build_slot`, whether or not `--build` was given: it takes its kind's
-charge through `build_slot.hold` once, then one of its repository's locks as below, and takes no verify slot and no
-`verify_memory` wait, so it is counted in no verify slot count. The run's sampler (`verify_tree.TreePeak`) publishes each tree reading as the `used` of the claim of the
-pool slot the run took (`build_slot.publish_use`), never of an inherited slot, and a run with no pool slot publishes nothing. A `_github-runner-*` run keeps the `verify_slots` count and
+The pool (issue 2787, ADR-delivery-051). On a host whose declaration states `memory_budget_gib`, a long-lane run of any account but a
+`_github-runner-*` one is admitted by the pool of `build_slot`, whether or not `--build` was given: it starts by the
+floor rule through `build_slot.hold` once, then one of its repository's locks as below, and takes no verify slot and no
+`verify_memory` wait, so it is counted in no verify slot count. The run's sampler (`verify_tree.TreePeak`) records the tree peak in the history only; the claim of the pool slot holds the run's label alone. A `_github-runner-*` run keeps the `verify_slots` count and
 the `verify_memory` gate (that count then holds only CI runs, so CI never queues behind a session) and takes no build slot,
 `--build` or not, so a CI job never waits on the sessions that wait for it. The repository lock is shared by both paths, so a
 repository's limit holds across them. The short lane and a host without the member are unchanged.
@@ -1014,8 +1013,7 @@ def _run_child(argv: list[str], run: _Run, bound: int | None = None, directory: 
     if run.received is not None:
         run.handle(run.received, None)
     first, interval = verify_tree.schedule()
-    publish = None if slot is None or slot.inherited else (lambda used: build_slot.publish_use(slot, used))  # the claim of the slot this run took
-    sampler = None if outer else verify_tree.TreePeak(child.pid, verify_tree.footprint_path(), first, interval, on_reading=publish)
+    sampler = None if outer else verify_tree.TreePeak(child.pid, verify_tree.footprint_path(), first, interval)
     if sampler is not None:
         sampler.start()
     try:

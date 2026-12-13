@@ -517,7 +517,7 @@ class DoingTest(SlotHarness, unittest.TestCase):
         slot = os.open(build_directory / slot_ancestry.SLOT_FILE.format(index=0), os.O_RDWR | os.O_CREAT, 0o666)
         self.addCleanup(os.close, slot)
         fcntl.flock(slot, fcntl.LOCK_EX)
-        build_slot._write(slot, build_slot._claim_bytes(build_slot.Claim("example/beta just build", 1, time.time())))
+        build_slot._write(slot, build_slot._claim_bytes(build_slot.Claim("example/beta just build", time.time())))
         marker = build_slot._hold_activation(build_directory)
         self.addCleanup(os.close, marker)
         with mock.patch.dict(os.environ, {"VERIFY_SLOT_MACHINE": str(machine)}), open(lock) as held:

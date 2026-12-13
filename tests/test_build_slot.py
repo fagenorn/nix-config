@@ -341,6 +341,16 @@ class BuildSlotTest(unittest.TestCase):
         with build_slot.hold(1, on_wait=lambda: None, on_waited=lambda: None, wait_limit=0):
             pass
 
+    def test_a_claim_an_older_process_wrote_with_more_fields_is_read_for_its_kind_admission_and_arrival_only(self) -> None:
+        directory = build_slot.slot_dir()
+        taken = [build_slot._take(directory, 2) for _ in range(2)]
+        self.addCleanup(lambda: [os.close(descriptor) for _path, descriptor in taken])
+        older = {"admitted_at": 5.5, "alone": True, "arrived": 7, "charge": 1 << 30, "holder": 99, "kind": "o/r just test",
+                 "orphaned": False, "raises": {"1:ab": 3}, "used": 4, "used_at": 6.0}
+        build_slot._write(taken[0][1], json.dumps(older).encode("utf-8"))
+        build_slot._write(taken[1][1], b"not json")
+        self.assertEqual(build_slot.held_claims(directory, 2), [build_slot.Claim("o/r just test", 5.5, 7), build_slot.Claim(None, None)])
+
     def test_an_activation_waiting_in_line_takes_the_first_freed_slot_ahead_of_two_waiting_deliveries_which_keep_their_order(self) -> None:
         directory = build_slot.slot_dir()
         occupants = [build_slot._take(directory, 2) for _ in range(2)]
@@ -1140,7 +1150,7 @@ class FloorAdmissionTest(unittest.TestCase):
                 ("the same check grown to 19.2 GiB", 19.2, 4.8, False),
                 ("a suite run of 9.2 GiB", 9.2, 6.5, False),
                 ("a held check of 0.3 GiB with 24 GiB free above the floor", 0.3, 24.0, True)):
-            held = build_slot._take(self.directory, build_slot.POOL_SLOTS, {"admitted_at": time.time() - 60, "arrived": 0, "kind": name})
+            held = build_slot._take(self.directory, build_slot.POOL_SLOTS, build_slot.Claim(name, time.time() - 60, 0))
             with self.subTest(name):
                 self.assertEqual(self.starts(free_gib), expected)
             os.close(held[1])
