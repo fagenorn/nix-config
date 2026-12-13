@@ -2002,11 +2002,19 @@ STYLE_READING = r"""((rows) => {
     return found === null ? null : found.split(',').map(Number);
   };
   const backdrop = (node) => {
+    const layers = [];
     for (let at = node; at; at = at.parentElement) {
       const colour = rgbOf(getComputedStyle(at).backgroundColor);
-      if (colour && colour[3] === 1) return colour;
+      if (colour && colour[3] > 0) {
+        layers.push(colour);
+        if (colour[3] === 1) break;
+      }
     }
-    return [255, 255, 255, 1];
+    let under = [255, 255, 255];
+    for (const [red, green, blue, alpha] of layers.reverse()) {
+      under = [red, green, blue].map((channel, at) => alpha * channel + (1 - alpha) * under[at]);
+    }
+    return under;
   };
   const misses = [];
   for (const row of rows) {
