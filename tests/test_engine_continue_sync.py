@@ -17,9 +17,8 @@ import tempfile
 import unittest
 from pathlib import Path
 
-from agent_tools.delivery import engine_core, engine_ledger, engine_rounds, engine_runs
+from agent_tools.delivery import engine_core, engine_ledger, engine_rounds
 from agent_tools.delivery.engine_core import RunCall, RunCommand, Stop
-from agent_tools.delivery.context_map_lint import ADR_HEADER_RE
 from tests.engine_look_support import edges_of, ended, events_of, step_argv
 from tests.engine_procedure_copies import PROCEDURES
 from tests.engine_step_coverage import StepCoverage
@@ -146,48 +145,6 @@ class ContinueSyncTest(LedgerMaker, unittest.TestCase):
             self.assertEqual(world.worktree_git("merge-base", "--is-ancestor", tip, "HEAD", check=False).returncode, 0)
             self.assertCalls(replay, "verification")
             self.assertEqual(edges_of(replay)[-1], ("continue-sync", "merged"))
-
-    def test_a_continue_whose_main_also_numbers_the_branch_record_renumbers_it_in_one_commit_and_the_done_line_names_the_move(self):
-        self.use_home(Path(self.enterContext(tempfile.TemporaryDirectory())))
-        world = SyncWorld(self)
-        world.main_adds_record(134, "a")
-        world.branch_adds_record(134, "b")
-        record = "docs/areas/console/adr"
-
-        for name, procedure, inputs, events, (code, answer) in self.each(world, world.unstacked):
-            replay = self.answered(name, procedure, inputs, events, answer)
-
-            self.assertEqual((code, answer["verdict"]), (0, "merged"))
-            self.assertEqual(world.worktree_git("log", "-1", "--format=%s").stdout.strip(),
-                             "Renumber ADR-console-134 to ADR-console-135 after taking in main")
-            self.assertEqual(sorted(world.worktree_git("show", "--name-only", "--no-renames", "--format=").stdout.split()),
-                             [f"{record}/134-b.md", f"{record}/135-b.md", "docs/guides/cite.md"])
-            header = ADR_HEADER_RE.match(world.worktree_git("show", f"HEAD:{record}/135-b.md").stdout)  # the committed header names the new number
-            self.assertEqual(header and header.groups(), ("console", "135"))
-            self.assertEqual((world.worktree / "docs/guides/cite.md").read_text(encoding="utf-8"), "See ADR-console-135.\n")
-            self.assertCalls(replay, "verification")
-            self.assertEqual(edges_of(replay)[-1], ("continue-sync", "merged"))
-            run = self.run_of("deliver")  # the done line joins the `report` of each result stored in the run's ledger
-            self.visit(run, "continue-sync", 1, answer["verdict"], answer)
-            self.assertEqual(engine_ledger.reports(run, engine_runs.load),
-                             ["Renumbered ADR-console-134 to ADR-console-135 after taking in main."])
-
-    def test_a_continue_whose_renumber_is_refused_stops_out_of_date_naming_the_tool_s_reason(self):
-        self.use_home(Path(self.enterContext(tempfile.TemporaryDirectory())))
-        world = SyncWorld(self)
-        world.main_adds_record(134, "a")
-        world.branch_adds_record(134, "b", header="# ADR-console-999 — b\n\nThe b decision.\n")
-
-        for name, procedure, inputs, events, (code, answer) in self.each(world, world.unstacked):
-            replay = self.answered(name, procedure, inputs, events, answer)
-
-            self.assertEqual((code, answer["verdict"], answer["error"]), (1, "error", "renumber_refused"))
-            self.assertEqual(replay.action, Stop("out-of-date", "owner-decision", "continue-sync"))
-            run = self.run_of("deliver")  # the stop's card is read from the ledger: the stored result and the stop transition
-            self.visit(run, "continue-sync", replay.transitions[-1].visit, answer["verdict"], answer)
-            named = engine_rounds.stop_names(run, engine_ledger.replay(run / "events.jsonl"), replay.transitions[-1])
-            self.assertEqual(named, answer["named"])
-            self.assertIn("adr-number refused: header_mismatch", engine_rounds.named_sentence(named))
 
     def test_a_continue_after_a_refused_merge_review_stops_out_of_date_naming_the_merge_and_never_lands(self):
         world = SyncWorld(self)

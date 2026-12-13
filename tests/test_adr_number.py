@@ -373,26 +373,6 @@ class RenumberTest(unittest.TestCase):
                          "Outside cites ADR-console-013.\n")
 
 
-class TakenTest(unittest.TestCase):
-    def test_taken_names_the_added_record_whose_number_the_base_also_uses_and_never_a_published_one(self):
-        with tempfile.TemporaryDirectory() as tmp:
-            root = init_repo(Path(tmp) / "taken")
-            write(root, f"{RECORDS}/133-old.md", "# ADR-console-133 — Old\n")
-            commit(root, "fork")
-            run_git(root, "checkout", "-q", "-b", "feature")
-            run_git(root, "checkout", "-q", "main")
-            write(root, f"{RECORDS}/134-a.md", "# ADR-console-134 — A\n")
-            commit(root, "main adds 134")
-            run_git(root, "checkout", "-q", "feature")
-            write(root, f"{RECORDS}/134-b.md", "# ADR-console-134 — B\n")
-            write(root, f"{RECORDS}/135-c.md", "# ADR-console-135 — C\n")
-            commit(root, "branch records")
-            run_git(root, "merge", "-q", "--no-edit", "main")
-            before = tree_state(root)
-            self.assertEqual(adr_number.taken(root, "main"), [root / RECORDS / "134-b.md"])
-            self.assertEqual(tree_state(root), before)
-
-
 class RenumberRefusalTest(unittest.TestCase):
     def setUp(self):
         tmp = tempfile.TemporaryDirectory()

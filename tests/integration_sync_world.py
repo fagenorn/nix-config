@@ -96,12 +96,11 @@ class SyncWorld:
         path, text = self.record(number, slug, area)
         return self.advance_main(path, text)
 
-    def branch_adds_record(self, number: int, slug: str, area: str = "console", cited_in: str = "docs/guides/cite.md",
-                           header: str | None = None) -> str:
-        """Commit the record `<number>-<slug>` on the worktree's branch, with `cited_in` citing it (one commit); the new
-        HEAD. `header` replaces the record's text when given."""
+    def branch_adds_record(self, number: int, slug: str, area: str = "console") -> str:
+        """Commit the record `<number>-<slug>` on the worktree's branch, with `docs/guides/cite.md` citing it (one commit);
+        the new HEAD."""
         path, text = self.record(number, slug, area)
-        files = {path: text if header is None else header, cited_in: f"See ADR-{area}-{number:03d}.\n"}
+        files = {path: text, "docs/guides/cite.md": f"See ADR-{area}-{number:03d}.\n"}
         for name, content in files.items():
             (self.worktree / name).parent.mkdir(parents=True, exist_ok=True)
             (self.worktree / name).write_text(content, encoding="utf-8")

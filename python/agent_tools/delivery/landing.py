@@ -193,7 +193,6 @@ merged it, `merge_commit` empty), `moved` (a merge of the integration branch mad
 being an ancestor of `origin/<i>`, but `origin/<i>` is not an ancestor of `HEAD`; `merge_commit` is that merge, the
 newest in `<since>..HEAD` with `--since`, else M), `clean` (`HEAD` is M and a fresh merge of M's parents has M's tree)
 or `review` (a conflicted merge, an evil merge, or commits on top of M); `merge_commit` is M and `head` is `HEAD`.
-Before it reads, when `origin/<i>` is an ancestor of `HEAD`, it renumbers the branch's records whose number `origin/<i>` also uses (`branch_renumber`, issue 2733): one commit each on top of the merge, so the answer is `review` and a reviewer reads them, with `renumbered` and `report` added; a renumber it refuses (a dirty tree, a merge in progress, the tool's refusal) is `error` `renumber_refused` naming the reason, nothing committed.
 `--since <sha>` (also spelled `--head`, the flag the procedure's `expect.head` input makes) limits `moved` to merges
 in `<sha>..HEAD`, so a merge the branch inherited is no move, and widens `clean` and `review` to every first-parent
 commit there: `clean` only when `HEAD` is a merge and each commit there is a merge a fresh merge of its parents
@@ -294,7 +293,7 @@ from collections.abc import Iterator, Mapping
 from pathlib import Path
 
 from agent_tools.claims import issue_body
-from agent_tools.delivery import (branch_renumber, calibration_body, dotnet_format_lint, issue_branch, land_tally, lock_child,
+from agent_tools.delivery import (calibration_body, dotnet_format_lint, issue_branch, land_tally, lock_child,
                                   look_approval, stdin_args, touched_tests, unrelated_red)
 from agent_tools.delivery.lock_child import Failure
 from agent_tools.delivery.rereview_brief import abbreviates
@@ -1292,23 +1291,6 @@ def forced_wait(args: argparse.Namespace) -> dict:
 def merge_of(args: argparse.Namespace) -> dict:
     path = args.worktree_path
     _git(path, "fetch", "origin")  # main may have moved since the resolver's own fetch
-    renumbered = _renumbered(path, args.integration_branch) if _is_ancestor(path, args.integration_branch) else {}
-    return {**_merge_reading(args), **renumbered}
-
-
-def _renumbered(path: str, integration_branch: str) -> dict:
-    """The renumber of the branch's records whose number `origin/<i>`, now in `HEAD`, also uses (`branch_renumber`, issue
-    2733): `renumbered` and `report` when it made commits, which the grading below then reads as commits on top of the merge,
-    so a reviewer reads them; `error` `renumber_refused` when it cannot."""
-    try:
-        answer = branch_renumber.with_renumber({"detail": ""}, path, f"origin/{integration_branch}")
-    except branch_renumber.Refused as refused:
-        raise Failure("renumber_refused", refused.detail) from None
-    return {key: answer[key] for key in ("renumbered", "report") if "renumbered" in answer}
-
-
-def _merge_reading(args: argparse.Namespace) -> dict:
-    path = args.worktree_path
     sha = _git(path, "rev-parse", "HEAD").strip()
     merge = _git(path, "rev-list", "--first-parent", "--min-parents=2", "--max-count=1", "HEAD").strip()
     if not merge:

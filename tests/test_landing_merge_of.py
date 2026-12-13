@@ -122,41 +122,6 @@ class MergeOfTest(SharedLandingWorld, unittest.TestCase):
         head = self.head(land, worktree)
         self.assertEqual(self.merge_of(land, worktree), (0, {"verdict": "clean", "merge_commit": head, "head": head}))
 
-    def test_a_clean_merge_whose_record_main_also_numbers_is_renumbered_on_top_and_answers_review_with_the_move(self):
-        land = self.shared
-        worktree = self.moved(land)
-        publish(land, "docs/areas/console/adr/134-a.md", "# ADR-console-134 \u2014 a\n")
-        commit_text(land, worktree, "docs/areas/console/adr/134-b.md", "# ADR-console-134 \u2014 b\n")
-        land.world.git(worktree, "fetch", "--quiet", "origin")
-        land.world.git(worktree, "merge", "--quiet", "--no-edit", "origin/main")
-        merge = self.head(land, worktree)
-
-        code, answer = self.merge_of(land, worktree)
-
-        head = self.head(land, worktree)
-        self.assertEqual(land.world.git(worktree, "log", "-1", "--format=%s").strip(),
-                         "Renumber ADR-console-134 to ADR-console-135 after taking in main")
-        self.assertEqual((code, answer), (0, {
-            "verdict": "review", "merge_commit": merge, "head": head,
-            "renumbered": [{"from": "ADR-console-134", "to": "ADR-console-135", "commit": head,
-                            "record": "docs/areas/console/adr/135-b.md"}],
-            "report": "Renumbered ADR-console-134 to ADR-console-135 after taking in main."}))
-
-    def test_a_renumber_the_tool_refuses_is_an_error_naming_the_reason_and_commits_nothing(self):
-        land = self.shared
-        worktree = self.moved(land)
-        publish(land, "docs/areas/console/adr/134-a.md", "# ADR-console-134 \u2014 a\n")
-        commit_text(land, worktree, "docs/areas/console/adr/134-b.md", "# ADR-console-999 \u2014 b\n")
-        land.world.git(worktree, "fetch", "--quiet", "origin")
-        land.world.git(worktree, "merge", "--quiet", "--no-edit", "origin/main")
-        head = self.head(land, worktree)
-
-        code, answer = self.merge_of(land, worktree)
-
-        self.assertEqual((code, answer["verdict"], answer["error"]), (1, "error", "renumber_refused"))
-        self.assertIn("adr-number refused: header_mismatch", answer["detail"])
-        self.assertEqual(self.head(land, worktree), head)
-
     def test_a_conflicted_merge_answers_review_with_its_merge_commit(self):
         land, worktree = self.shared, self.shared_worktree
         _, head = self.conflicted_merge(land, worktree)

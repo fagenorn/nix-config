@@ -66,18 +66,14 @@ the `tip`. Which tip the run last took in is read from git ancestry each time, n
 stored, so a run cut between the merge and its result answers `current` on its next visit. A blocker branch that is
 gone, or reset so that it no longer holds the recorded head, while the blocker is unlanded is `dropped`, with the `blocker`,
 its `branch` and a detail that names `#<blocker>` and the reason (`blocker_reading.blocker_state`'s text); a merge git
-refuses for another reason is `error`. Once the blocker has landed, a `merged` or `current` answer also renumbers the branch's
-records against the tip, an `origin/<integration>` commit, as `integration-sync` does (`renumbered`, `report`, `renumber_refused`
-below); a live blocker's head is not main, so nothing is renumbered against it.
+refuses for another reason is `error`.
 
 `stack-landed --holder <h> --issue <n> --worktree-path <p>` is the landing gate of a stacked run (ADR-delivery-040), after
 `git fetch origin`: the run `<h>` names has no `stack.json`: `free`. Its blocker is live and unlanded: `waiting`, with the
 blocker's `tip`. Its blocker has landed (`blocker_reading.blocker_state`) and HEAD already holds `origin/<integration>`:
 `landed`; else `git merge --no-ff origin/<integration>`, which holds the blocker: `merged` with `head`, or, once the merge is
 aborted, `conflict` with the unmerged `files`. A blocker that was dropped is `dropped`, naming `#<blocker>`; a git failure is
-`error`. After `merged` or `landed` the branch's records are renumbered against `origin/<integration>` as `integration-sync` does
-(`renumbered`, `report`, `renumber_refused`); a `landed` answer that renumbered is `merged` with the new `head`, so the run is
-verified again before it lands.
+`error`.
 
 `integration-sync --holder <h> --issue <n> --branch <b> --worktree-path <p>` is the re-entry sync of a continued verification
 (issue 2301): it takes `origin/<integration>` into the branch when the branch is behind it. It is also the re-entry sync of a refused
@@ -100,8 +96,7 @@ of each move made now), the new `head` and the same sentences in `detail`; its `
 branch holds beyond main, so a move whose answer a cut run never stored is still reported. A refusal of the tool, a dirty tree
 or a merge in progress is `error` `renumber_refused` (nothing committed), with one `named` entry (`finding` the record that
 shares its number with main's, `restates` `adr-number refused: <code> (<detail>)`, or the dirty tree) that a procedure's `error`
-route reads into the stop, so continue-sync stops at out-of-date naming the tool's reason. `outline-lanes` renumbers the same
-way after it takes main in, before it makes any lane, and `fail-proof`'s sync of a branch does so before it selects the tests.
+route reads into the stop, so continue-sync stops at out-of-date naming the tool's reason.
 
 `worktree-check` takes the same flags (the holder changes nothing it judges) and makes the same judgement with no fetch and no
 change: `absent`, `adopted`, `dirty` or `mismatch`. A clean detached HEAD at the branch tip is
@@ -164,7 +159,7 @@ head, so a retry never moves the issue branch under it), it checks that the issu
 (else `error` `branch_mismatch`, nothing merged), fetches `origin/<integration>` into its tracking ref and, when the issue worktree's HEAD
 is a strict ancestor of it (the branch holds no commit of its own and is behind), fast-forwards HEAD with
 `git merge --ff-only`, so every lane starts from a head that holds current main. A branch that already contains
-origin/<integration> takes in nothing. Once main is in, the branch's records whose number main also uses are renumbered as `integration-sync` does (`error` `renumber_refused` when it cannot), before any lane forks. A branch that is behind it and has commits of its own takes it in with
+origin/<integration> is left as it is. A branch that is behind it and has commits of its own takes it in with
 `git merge --no-ff` (the message `Merge origin/<integration> into <branch>`). When that merge leaves unmerged paths it is
 aborted (`git merge --abort`), so the issue worktree is clean at its pre-merge head, no lane worktree or branch is made,
 and the step prints `{verdict: "conflict", against: "origin/<integration>", files}`; a merge that fails without an
@@ -498,12 +493,10 @@ def stack_sync(args: argparse.Namespace) -> dict:
     landed = reading.state == "landed"  # the integration commit holds the blocker's work: it is what the run takes in
     what = f"origin/{integration} {tip[:12]}, which holds #{stack.blocker}" if landed else f"the head {tip[:12]} of #{stack.blocker}"
     out = {"blocker": stack.blocker, "branch": stack.branch, "tip": tip}
-    own = (lambda answer: _with_renumber(answer, path, tip)) if landed else (lambda answer: answer)  # a live head is not main
     if _git(path, "merge-base", "--is-ancestor", tip, "HEAD", check=False).returncode == 0:
-        return own({**out, "verdict": "current", "detail": f"HEAD holds {what}"})
+        return {**out, "verdict": "current", "detail": f"HEAD holds {what}"}
     message = f"Merge origin/{integration} into {{here}}" if landed else f"Merge #{stack.blocker} head into {{here}}"
-    merged = {**out, **_merge_in(path, tip, message, what)}
-    return own(merged) if merged["verdict"] == "merged" else merged
+    return {**out, **_merge_in(path, tip, message, what)}
 
 
 def _merge_in(path: str, ref: str, message: str, what: str) -> dict:
@@ -547,11 +540,8 @@ def stack_landed(args: argparse.Namespace) -> dict:
                 "detail": f"#{stack.blocker} has not landed: {reading.detail}"}
     target = f"origin/{integration}"
     if _git(path, "merge-base", "--is-ancestor", target, "HEAD", check=False).returncode == 0:
-        answer = _with_renumber({**out, "verdict": "landed", "detail": f"#{stack.blocker} landed and HEAD holds {target}"}, path, target)
-        # a renumber commit no verification ran must not be landed: the run goes back through `merged`'s route to verification
-        return {**answer, "verdict": "merged"} if "renumbered" in answer else answer
-    merged = {**out, **_merge_in(path, target, f"Merge {target} into {{here}}", f"{target}, which holds #{stack.blocker}")}
-    return _with_renumber(merged, path, target) if merged["verdict"] == "merged" else merged
+        return {**out, "verdict": "landed", "detail": f"#{stack.blocker} landed and HEAD holds {target}"}
+    return {**out, **_merge_in(path, target, f"Merge {target} into {{here}}", f"{target}, which holds #{stack.blocker}")}
 
 
 def _with_renumber(answer: dict, path: str, base_ref: str) -> dict:
@@ -1096,9 +1086,8 @@ def _sync_issue_branch(record: Mapping) -> dict | None:
     """Bring the issue branch up to origin/<integration>: a conflict verdict when the merge of main clashes, else None.
 
     The issue worktree must be on the approved branch (else `error` `branch_mismatch`, nothing merged). A branch that
-    already contains origin/<integration> takes in nothing; one that holds no commit of its own is fast-forwarded to it,
-    and one with commits of its own takes it in with `git merge --no-ff`. Then its records whose number main also uses are
-    renumbered (`branch_renumber`), so the lanes fork from that head; a renumber refused is `error` `renumber_refused`.
+    already contains origin/<integration> is left alone; one that holds no commit of its own is fast-forwarded to it,
+    and one with commits of its own takes it in with `git merge --no-ff`.
     """
     path, integration = record["worktree_path"], record["integration_branch"]
     remote = f"origin/{integration}"
@@ -1107,18 +1096,16 @@ def _sync_issue_branch(record: Mapping) -> dict | None:
         _git(path, "fetch", "--quiet", "origin", f"+refs/heads/{integration}:refs/remotes/{remote}")
     except Failure as failure:
         raise Failure(failure.code, failure.detail, True) from None
-    if _rev(path, remote) is None:
+    if _rev(path, remote) is None or _contains(path, remote):
         return None
-    if not _contains(path, remote):
-        ahead = _git(path, "merge-base", "--is-ancestor", "HEAD", remote, check=False)
-        if ahead.returncode > 1:
-            raise Failure("git_failed", ahead.stderr.strip())
-        if ahead.returncode == 0:
-            _git(path, "merge", "--ff-only", "--quiet", remote)
-        elif conflicting := _merge(path, "-m", f"Merge {remote} into {record['branch']}", remote):
-            return {"verdict": "conflict", "against": remote, "files": conflicting}
-    _with_renumber({"detail": ""}, path, remote)  # the lanes fork from the renumbered head
-    return None
+    ahead = _git(path, "merge-base", "--is-ancestor", "HEAD", remote, check=False)
+    if ahead.returncode > 1:
+        raise Failure("git_failed", ahead.stderr.strip())
+    if ahead.returncode == 0:
+        _git(path, "merge", "--ff-only", "--quiet", remote)
+        return None
+    conflicting = _merge(path, "-m", f"Merge {remote} into {record['branch']}", remote)
+    return {"verdict": "conflict", "against": remote, "files": conflicting} if conflicting else None
 
 
 def outline_lane_worktrees(args: argparse.Namespace) -> dict:

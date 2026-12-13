@@ -46,7 +46,7 @@ step reported is model text, which never rides this command's line.
    paths is aborted and is the `error` verdict, before any checkout, with the conflicting `files`, `named` findings that
    restate each as a file that conflicts with `<ref>`, and a reason naming them; a branch checked out in no worktree, a
    merge already in progress there, a failed fetch and a merge that fails with no unmerged path (its merge state
-   aborted), or whose abort fails (the merge is then still in progress), are each an `error` (issue 2262). After the sync the branch's records whose number the integration branch also uses are renumbered in the same worktree, one commit each (`branch_renumber`, issue 2733); a renumber it refuses, or a worktree it cannot renumber in, is an `error` naming the reason. The fetch is run once more after a pause when it lost a race for the
+   aborted), or whose abort fails (the merge is then still in progress), are each an `error` (issue 2262). The fetch is run once more after a pause when it lost a race for the
    tracking ref to another fetch of the repository or when the network failed it; a fetch that fails again is the `error`.
 3. The work is in one detached throwaway checkout of the head, `<run-dir>/fail-proof/checkout-<head>`,
    made with `git worktree add`, so the proof's runs never touch the project's own worktree: only item 2's sync writes
@@ -124,7 +124,7 @@ import urllib.parse
 from collections.abc import Sequence
 from pathlib import Path, PurePosixPath
 
-from agent_tools.delivery import branch_renumber, host_admission, issue_branch, never_rise, stacked_branch, stdin_args
+from agent_tools.delivery import host_admission, issue_branch, never_rise, stacked_branch, stdin_args
 from agent_tools.hosts import build_slot
 from agent_tools.project_contract import resolve_project
 from agent_tools.verification import suite_record
@@ -325,19 +325,6 @@ def sync_branch(root: Path, branch: str, integration_branch: str) -> str | None:
         raise SyncConflict(f"the branch {branch} conflicts with {ref} in {', '.join(files)}: merge {ref} into it in "
                            f"{worktree}, resolve those files, commit and continue", files, ref, tip)
     raise ProofError(f"git merge: {merged.stderr.strip() or merged.stdout.strip() or merged.returncode}")
-
-
-def renumbered_head(root: Path, branch: str, integration_branch: str, head: str) -> str:
-    """`head` after the branch's records whose number the integration branch also uses are renumbered in the worktree
-    `branch` is checked out in: the last renumber commit, `head` itself when none or when the branch has no worktree."""
-    worktree = worktree_of(root, branch)
-    if worktree is None:
-        return head
-    try:
-        moves = branch_renumber.renumber_taken(str(worktree), tip_of(root, integration_branch))
-    except branch_renumber.Refused as refused:
-        raise ProofError(refused.detail) from None
-    return moves[-1]["commit"] if moves else head
 
 
 def changed_paths(root: Path, base: str, head: str) -> list[tuple[str, str]]:
@@ -604,7 +591,7 @@ def _prove(snapshot: dict, integration_branch: str, head: str | None, run_dir: s
             raise ProofError(str(error)) from None
         synced = None if stacked is not None else sync_branch(root, keep_for, integration_branch)
         if stacked is None:  # the fetch may have moved the integration tip even where nothing was merged
-            head = renumbered_head(root, keep_for, integration_branch, synced or head)
+            head = synced or head
             base = git(root, "merge-base", tip_of(root, integration_branch), head).stdout.strip()
             changed, is_test, test_paths = select_tests(root, base, head, declared["paths"])
             if not test_paths:
