@@ -65,7 +65,7 @@ COVERAGE_MODULES = (
     "tests.test_engine_verify_rounds_stops_on_dotnet",
     "tests.test_engine_verify_retest_on_dotnet", "tests.test_engine_verify_fix_review", "tests.test_engine_verify_fix_answer_on_dotnet",
     "tests.test_engine_outline_on_dotnet",
-    "tests.test_engine_outline_build", "tests.test_engine_outline_parallel_on_dotnet", "tests.test_engine_outline_route_steps",
+    "tests.test_engine_outline_build", "tests.test_engine_one_builder_on_dotnet", "tests.test_engine_outline_parallel_on_dotnet", "tests.test_engine_outline_route_steps",
     "tests.test_engine_outline_refusal_on_dotnet",
     "tests.test_engine_default_entry_on_dotnet", "tests.test_engine_default_entry_continue", "tests.test_engine_slice_split_on_dotnet",
     "tests.test_engine_fail_proof_on_dotnet", "tests.test_engine_fail_proof_stop_on_dotnet", "tests.test_engine_prove_error_answer_on_dotnet",
