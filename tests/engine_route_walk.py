@@ -189,7 +189,7 @@ class CloseOutWalk(Replayed):
         return {"verdict": "open", "closes": False, "criteria": criteria,
                 "open": [item for item in criteria if item["kind"] in holding.OPEN_KINDS],
                 "verification": list(verification), "blocks": list(blocks), "pr_head": HEAD, "pr_branch": BRANCH,
-                "workflows": ["Fixture"], "posted": list(posted)}
+                "workflows": ["Fixture"], "posted": list(posted), "met": []}
 
     @classmethod
     def to_the_draft(cls, criteria: list[dict], draft: dict, **facts) -> list[dict]:

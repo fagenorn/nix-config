@@ -54,7 +54,8 @@ labelled `needs-verification` with its comments; `fail_once` names operations
 that each answer `HTTP 502` once and change nothing (a bare kind is matched first; `add_label:<label>` and
 `remove_label:<label>` fail only that operation on that label, so the claim's own `in-progress` add is left
 alone); a created issue can be closed by number
-and keeps its `state`; the GraphQL comment nodes carry `fullDatabaseId` (a BigInt, so a string) and no `databaseId`,
+and keeps its `state`; with `body` given to `comment_store` the issue's own read (`repos/<slug>/issues/<n>`: number,
+state, state_reason, body) is served too, so the state a close changed is read back; the GraphQL comment nodes carry `fullDatabaseId` (a BigInt, so a string) and no `databaseId`,
 which is a 32-bit Int the forge cannot fill for today's comment ids. The GraphQL issue node carries `comments.totalCount` (every stored comment) and only the last 100
 comment nodes, as the forge does for `comments(last: 100)`, and the issues object carries a `pageInfo` with no next page. `host_clock`
 makes every host-clock read of the named modules return one instant, so a module that reads
@@ -292,7 +293,7 @@ if tool == "gh" and (state / "store.json").exists():
     from urllib.parse import unquote
 
     ISSUE_KINDS = ("graphql", "add_label", "remove_label", "close", "create_issue", "list_issues",
-                   "child_list", "child_post", "list_closed")
+                   "child_list", "child_post", "list_closed", "get_issue")
 
     def st_created(store):
         return [made for made in store["issue_state"]["created"] if "comments" in made]
@@ -301,6 +302,8 @@ if tool == "gh" and (state / "store.json").exists():
         slug, issue = store["slug"], store["issue"]
         issue_url = "repos/" + slug + "/issues/" + str(issue)
         if "issue_state" in store:
+            if "body" in store["issue_state"] and argv == ["api", issue_url]:
+                return "get_issue", None, None
             if (len(argv) == 8 and argv[:3] == ["api", "graphql", "-f"] and argv[3].startswith("query=")
                     and argv[4] == "-f" and argv[5].startswith("owner=") and argv[6] == "-f"
                     and argv[7].startswith("name=") and argv[5][6:] + "/" + argv[7][5:] == slug):
@@ -392,6 +395,9 @@ if tool == "gh" and (state / "store.json").exists():
                       if c["state"] == "open" and "needs-verification" in c["labels"]]
             out = {"data": {"repository": {"issues": {"pageInfo": {"hasNextPage": False, "endCursor": None},
                                                        "nodes": nodes}}}}
+        elif kind == "get_issue":
+            out = {"number": store["issue"], "state": st["state"], "state_reason": st["state_reason"],
+                   "body": st["body"]}
         elif kind == "add_label":
             if target not in st["labels"]:
                 st["labels"].append(target)
@@ -659,19 +665,21 @@ class ForgeWorld:
     def comment_store(self, slug: str, issue: int, comments=(), *, next_id: int = 100,
                       clock: str = "2026-11-06T10:00:00Z", schedule=(), labels=None,
                       next_issue: int = 500, fail_once=(), created=(), lose_reply=(),
-                      default_association: str | None = None) -> None:
+                      default_association: str | None = None, body: str | None = None) -> None:
         """Serve one issue's comments from shared state (see STORE_HANDLER); `labels` (a list)
         also gives the issue its state, labels and issue creation and listing, and `created`
         seeds the issues it already holds (dicts shaped like the ones the fake creates). With
         `default_association` the listing gives each comment that names no `author_association`
         that one, the posted ones included, so a trusted listing reads them; a comment that names
-        its own keeps it."""
+        its own keeps it. With `labels` and `body` the issue's own read is served too (see the module docstring)."""
         store = {"slug": slug, "issue": issue, "comments": list(comments), "next_id": next_id,
                  "clock": clock, "schedule": list(schedule), "cursor": 0, "fail_once": list(fail_once),
                  "lose_reply": list(lose_reply), "default_association": default_association}
         if labels is not None:
             store["issue_state"] = {"state": "open", "state_reason": None, "labels": list(labels),
                                     "created": [dict(c) for c in created], "next_issue": next_issue}
+            if body is not None:
+                store["issue_state"]["body"] = body
         (self.state / "store.json").write_text(json.dumps(store), encoding="utf-8")
 
     def append_comment(self, comment: dict) -> None:

@@ -213,7 +213,7 @@
         "current",
         "merged",
         "behind",
-        "unreviewed",
+        "answered",
         "error"
       ],
       "stack-sync": [
