@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import errno
 import fcntl
 import io
 import json
@@ -520,12 +521,17 @@ class BuildSlotTest(unittest.TestCase):
         self.holders.append(process)
         self.wait_for(ready.exists, "the child never took queue.lock")
         before = sorted(os.listdir(directory))
-        states = build_slot.slots(4)
+        answers: list[list[build_slot.SlotState]] = []
+        reader = threading.Thread(target=lambda: answers.append(build_slot.slots(4)), daemon=True)
+        reader.start()
+        reader.join(10)  # a reader that waited for queue.lock would still be waiting, the child holding it for 120 s
+        self.assertFalse(reader.is_alive(), "the reader waited for queue.lock")
+        self.assertIsNone(process.poll())  # the child still holds queue.lock as the read returns
+        states = answers[0]
         self.assertEqual([state.held for state in states], [True, False, False, False])  # a taken queue.lock stops no read
         self.assertEqual(sorted(os.listdir(directory)), before)
-        directory.chmod(0)
-        self.addCleanup(directory.chmod, 0o700)
-        self.assertEqual(build_slot.slots(2), [])  # a directory it may not read lists no slot held
+        with mock.patch("os.listdir", side_effect=PermissionError(errno.EACCES, "not readable")):  # whatever the reader's privilege
+            self.assertEqual(build_slot.slots(2), [])  # a directory it may not read lists no slot held
 
     def test_the_line_reader_gives_each_waiter_its_place_and_creates_nothing(self) -> None:
         # No slot directory yet: the reader answers None and creates nothing.
@@ -1239,8 +1245,11 @@ class FloorAdmissionTest(unittest.TestCase):
         self.assertEqual([(state.held, state.key, state.kind) for state in states[:3]],
                          [(True, "run-a/build", "build"), (False, None, None), (True, "run-b/verify", "verify")])
         self.assertIsNone(states[1].admitted_at)
-        for state in (states[0], states[2]):
+        persisted = [json.loads(path.read_text(encoding="utf-8"))["admitted_at"] for path, _descriptor in (taken[0], taken[2])]
+        self.assertNotEqual(persisted[0], persisted[1])  # each holder was admitted at a time of its own
+        for state, stamp in ((states[0], persisted[0]), (states[2], persisted[1])):
             self.assertTrue(before <= state.admitted_at <= after)
+            self.assertEqual(state.admitted_at, stamp)  # each slot shows its own holder's admission time
         self.assertEqual([state.held for state in states[3:]], [False] * (build_slot.POOL_SLOTS - 3))
         self.assertEqual(len(build_slot.slots(2)), 2)
 
