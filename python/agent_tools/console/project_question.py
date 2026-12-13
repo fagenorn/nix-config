@@ -603,6 +603,19 @@ def _shape_spans(text: str) -> Iterator[tuple[str, int, int]]:
 
 
 _PLAIN_WORD = re.compile(r"[A-Za-z][a-z]*", re.ASCII)
+_FIRST_WORD = re.compile(r"\s*\S+", re.ASCII)
+
+
+def _ends_in_credential(line: str) -> bool:
+    """Whether a credential shape (not an address) runs to the very end of `line`, nothing but white space after it."""
+    end = len(line.rstrip())
+    return any(name != "email" and span_end >= end > start for name, start, span_end in _shape_spans(line))
+
+
+def _without_first_word(line: str) -> str:
+    """`line` without its first word (the run up to the first white space) and the white space after it; a blank line is as it is."""
+    found = _FIRST_WORD.match(line)
+    return line if found is None else line[found.end():].lstrip()
 
 
 def _split_pair(first: str, second: str) -> bool:
@@ -610,9 +623,10 @@ def _split_pair(first: str, second: str) -> bool:
 
     A shape that starts in `first` where `first` alone holds the same shape is that line's own, only read on into the next, so
     it does not count: a line withheld on its own does not take its neighbour with it. Whatever else crosses the join does, even
-    when `second` holds a shape of the same kind beside it. The exception is a shape read on into `second` by more than a plain
-    word (a word or a capitalised word: the next sentence): its extra digits, capitals or separators are the rest of the
-    secret, as when a token is split after a prefix that already holds the shape.
+    when `second` holds a shape of the same kind beside it. Two exceptions. A credential that runs to the end of `first` is never
+    a pair: `_shown_lines` withholds the first word of `second` instead (ADR-console-142). Any other shape read on into `second`
+    by more than a plain word (a word or a capitalised word: the next sentence) counts: its extra digits, capitals or separators
+    are the rest of the secret.
     """
     if not first.strip() or not second.strip():
         return False
@@ -623,8 +637,12 @@ def _split_pair(first: str, second: str) -> bool:
         for name, start, end in _shape_spans(joined):
             if start < len(first) and end > seam:
                 if own is None:
-                    own = {(found, begin) for found, begin, _ in _shape_spans(first)}
-                if (name, start) not in own or _PLAIN_WORD.fullmatch(joined[seam:end]) is None:
+                    own = {(found, begin): span_end for found, begin, span_end in _shape_spans(first)}
+                if (name, start) not in own:
+                    return True
+                if name != "email" and own[(name, start)] >= len(first.rstrip()):
+                    continue
+                if _PLAIN_WORD.fullmatch(joined[seam:end]) is None:
                     return True
     return False
 
@@ -653,9 +671,17 @@ def _shown_lines(text: str) -> tuple[list[str], bool, bool]:
     for before, after in zip(left, left[1:]):
         if after > before + 1 and not (dropped[before] and dropped[after]) and _split_pair(lines[before], lines[after]):
             dropped[before] = dropped[after] = True
+    # A credential that ends its line cannot be told from the first word of the next line, so that word goes (ADR-console-142).
+    trimmed = False
+    ends = [_ends_in_credential(line) if one else False for line, one in zip(lines, alone)]
+    for index in range(1, len(lines)):
+        if not dropped[index] and lines[index].strip() and ends[index - 1]:
+            lines[index] = _without_first_word(lines[index])
+            trimmed = True
+            dropped[index] = not lines[index]
     shown = [line for line, gone in zip(lines, dropped) if not gone]
     waiting = bool(left) and not dropped[left[-1]]
-    return shown, waiting, noted or any(dropped)
+    return shown, waiting, noted or trimmed or any(dropped)
 
 
 def _with_note(shown: Sequence[str], noted: bool) -> str:
