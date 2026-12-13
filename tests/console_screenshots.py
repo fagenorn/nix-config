@@ -812,6 +812,7 @@ _GLASS_COLOURS = {
     "--glass-peach-top-hover": "rgb(253, 216, 196)", "--glass-peach-bottom-hover": "rgb(248, 187, 152)",
     "--glass-peach-lit": "rgba(255, 244, 236, 0.6)", "--glass-peach-glow": "rgba(245, 169, 127, 0.35)",
     "--glass-well": "rgba(24, 25, 38, 0.7)",
+    "--glass-track-edge": "rgb(128, 135, 162)",
     "--field-violet": "rgba(198, 160, 246, 0.16)", "--field-teal": "rgba(139, 213, 202, 0.14)",
     "--field-blue": "rgba(138, 173, 244, 0.16)", "--field-green": "rgba(166, 218, 149, 0.08)",
 }
@@ -1797,6 +1798,16 @@ def _glass_contrast_rows():
     return rows
 
 
+def _glass_track_rows():
+    """A sprint row's progress track shows at every width (#2628): the --mantle track over the --mantle-based glass read about 1:1,
+    so it takes a 1px inset edge, a box-shadow and no border (the 16px and 28px tracks keep their inner box), read on the tracks
+    of `desk-rows` at the picture widths. The 390 reading is the fast test's: `STYLE_WIDTHS` holds no 390."""
+    selector = ".lane-track"
+    return [
+        _row("glass-lane-track-edge", DESK_ROWS_STATE, selector, "box-shadow", "equals",
+             f"{_GLASS_COLOURS['--glass-track-edge']} 0px 0px 0px 1px inset", "none", every=True)]
+
+
 _MOTION_RULE = ".style-motion i, .style-motion i::before, .style-motion i::after"
 _MOTION = ('<span class="style-motion" data-style-probe><style>' + _MOTION_RULE
            + ' { content: ""; transition: opacity 1s; animation: none 1s }</style><i></i></span>')
@@ -1840,6 +1851,7 @@ STYLE_CHECKS += (
     *_glass_primary_rows(),
     *_glass_well_rows(),
     *_glass_contrast_rows(),
+    *_glass_track_rows(),
     *_motion_rows(),
     _row("spend-fit-top-wrap", _SPEND, ".top-in", "flex-wrap", "equals", "wrap", "nowrap",
          widths=(480,)),

@@ -1128,6 +1128,15 @@ MOVED += (
     moved(_GLASS_CONTRAST, ":root", "--*", WIDE, "tokens-desk",
           via="the glass control tokens are read by the page tokens check"),
 )
+# A sprint row's progress track shows at every width (#2628): the style table reads the computed edge on the tracks of desk-rows; the 390 reading stays the fast test's.
+_GLASS_TRACK = ("tests/test_console_page_glass.py::GlassContrastTest::"
+                "test_a_sprint_rows_progress_track_shows_at_3_to_1_against_the_glass_at_phone_and_desk_width")
+MOVED += (
+    moved(_GLASS_TRACK, ".lane-track", "box-shadow", BOTH, "glass-lane-track-edge",
+          via="the track is read on the sprint rows of desk-rows"),
+    moved(_GLASS_TRACK, ":root", "--*", WIDE, "tokens-desk",
+          via="the track edge token is read by the page tokens check"),
+)
 STRIPPED: frozenset[str] = frozenset({
     f"{PAGE}::PageTest::test_runs_are_never_peach_or_red_and_never_stalled",
     f"{PAGE}::CapacityPageTest::test_every_account_out_reads_out_in_red_and_when_work_resumes",
@@ -1139,7 +1148,7 @@ STRIPPED: frozenset[str] = frozenset({
     "tests/test_console_controls.py::ControlStateTest::test_peach_is_only_on_the_primary_kind",
     _TOP_BAR, _ARROW, _BREAKS, _BLOCKS, _HEADINGS, _DIGEST, _STRIP_THREE,
     _NOW_CLAMP, _PIPS, _WAIT, _PROJECT, _ANSWERED, _VIEWER_ARROWS, _VIEWER_BAR, _PRESSED,
-    _GUEST_HIDE, _GLASS, _GLASS_CONTROL, _GLASS_PRIMARY, _GLASS_WELL, _GLASS_CONTRAST,
+    _GUEST_HIDE, _GLASS, _GLASS_CONTROL, _GLASS_PRIMARY, _GLASS_WELL, _GLASS_CONTRAST, _GLASS_TRACK,
 })
 RENAMED: dict[str, str] = {
     f"{PAGE}::PageTest::test_runs_are_never_peach_or_red_and_never_stalled":
