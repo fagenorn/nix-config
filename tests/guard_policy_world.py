@@ -155,6 +155,9 @@ class GuardPolicyWorld:
         # This repository declares `workflow.tests` and its adapter (issue 2139): a test project starts without them and a test opts in.
         contract["bindings"]["workflow"].pop("tests", None)
         contract["bindings"]["commands"].pop("test-proof", None)
+        # It declares `workflow.screenshot` and its recipe too (issue 2708): a test project shoots nothing until a test opts in.
+        contract["bindings"]["workflow"].pop("screenshot", None)
+        contract["bindings"]["commands"].pop("look-screenshots", None)
         contract["project"] = {"id": project_id, "name": project_id.split("/")[-1]}
         # This checkout configures Codex review; a test project starts without it and a test opts in.
         for capability in ("review.plan", "review.code"):
