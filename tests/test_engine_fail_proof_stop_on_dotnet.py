@@ -31,7 +31,7 @@ TIER = "integration"  # the stubbed delivery builds a repository and runs the en
 
 FIXTURES = AdoptedFixtures()
 JUDGED = ("direct.prove", "direct.prove-gate", "direct.prove-answer", "outline-build.prove", "outline-build.prove-gate",
-          "outline-build.prove-answer")
+          "outline-build.prove-answer", "direct.lite-reprove-gate", "direct.full-reprove-gate")
 STEPS = StepCoverage(PROCEDURES, ("direct", "outline-build"), only=JUDGED)
 
 NEW_TEST = "checks/check_farewell.py"
