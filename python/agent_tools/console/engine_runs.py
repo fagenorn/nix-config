@@ -80,8 +80,9 @@ needs a reading of the process table that a console poll does not take. The rule
   the lock after it (its `started` later than the stop) walks on. The `no-record` stop has no time of its own, so the poll
   dates it: `RunState.gone_ms` is the poll clock at the first poll that read the run so (kept across polls, dropped once it reads
   otherwise), which `helper_wait.unnoticed` reads as the end (#2753). The date is logged as one `engine_run.gone` row
-  (`ENGINE_RUN_GONE`, project column the run's project, payload `{"run_id", "gone_ms"}`) per date, and a restart seeds the poll
-  with the latest of each run (`gone_dates`, `EngineRuns.date_gone`), so a restart keeps the date.
+  (`ENGINE_RUN_GONE`, project column the run's project, payload `{"run_id", "gone_ms"}`) per date, for the issue's older runs too, and a
+  row with `gone_ms` null when the run reads otherwise again; a restart seeds the poll with the latest of each run (`gone_dates`,
+  `EngineRuns.date_gone`), so a restart keeps the date and a run that lived between two deaths is dated afresh.
 
 - P17. The service posts one `sprint.messaged` row with `engine_stop` (`stop_key`, which a housekeeping event such as a
   stray sweep's `process_stopped` does not move, and which carries the ledger position of the last decisive event) and `stop_message`'s text per stop of a
@@ -306,19 +307,23 @@ def ended_changes(states: Iterable[RunState], recorded: Collection[str],
 
 
 def gone_changes(states: Iterable[RunState], recorded: Mapping[str, int]) -> list[tuple[str, str, dict]]:
-    """The `engine_run.gone` rows to append: one per run whose poll date (`RunState.gone_ms`) is not the one `recorded` holds."""
+    """The `engine_run.gone` rows to append: one per run whose poll date (`RunState.gone_ms`) is not the one `recorded` holds.
+
+    A run that reads otherwise again while `recorded` holds a date gets a row with `gone_ms` null, which drops the date."""
     return [(ENGINE_RUN_GONE, state.project, {"run_id": state.run, "gone_ms": state.gone_ms})
-            for state in states if state.gone_ms is not None and recorded.get(state.run) != state.gone_ms]
+            for state in states if recorded.get(state.run) != state.gone_ms]
 
 
 def gone_dates(events: Iterable[Event], known: Mapping[str, int] | None = None) -> dict[str, int]:
-    """The poll date of each run the log holds an `engine_run.gone` row of (the latest row wins), added to `known`."""
+    """The poll date of each run the log holds an `engine_run.gone` row of (the latest row wins, a null one drops it), added to `known`."""
     found = dict(known or {})
     for event in events:
         if event.kind == ENGINE_RUN_GONE and isinstance(event.payload, dict):
             run, at = event.payload.get("run_id"), event.payload.get("gone_ms")
             if isinstance(run, str) and type(at) is int:
                 found[run] = at
+            elif isinstance(run, str) and at is None:
+                found.pop(run, None)
     return found
 
 

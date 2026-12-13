@@ -265,6 +265,39 @@ class HelperEndedUnnoticedTest(unittest.TestCase):
         replied = dataclasses.replace(BASE, messages=(message,))
         self.assertEqual(self.read(self.shown(self.END + 6 * MIN, sprint_state=replied)), self.MOVING)
 
+    def test_a_sweep_after_a_recorded_stop_does_not_hold_the_row_past_the_5_minutes_from_the_stop(self):
+        sweep = {"at": iso(self.END + 3 * MIN), "event": "process_stopped", "step": "build", "visit": 1,
+                 "cause": "stray", "ended": []}
+        with tempfile.TemporaryDirectory() as tmp:
+            run = make_run(tmp, ROOT, "sprint-moving.jsonl", issue=4, project="p00")
+            with (run / "events.jsonl").open("a") as events:
+                events.write(json.dumps({"at": iso(self.END), "event": "stop_reached", "need": "owner-decision",
+                                         "step": "build", "stop": "claim-lost"}) + "\n" + json.dumps(sweep) + "\n")
+            polled = ([EngineRuns(Path(tmp), alive=DEAD).poll().states[0]], [])
+        self.assertEqual(self.read(self.shown(self.END + 4 * MIN, polled=polled)), self.MOVING)
+        self.assertEqual(self.read(self.shown(self.END + 5 * MIN, polled=polled)), self.STUCK)
+
+    def test_a_session_helper_the_registry_poll_removed_reads_from_the_end_it_had_not_from_the_removal(self):
+        end = R + 20 * MIN
+        held = dataclasses.replace(session("h1", "idle"), state_ms=end)
+        removed = Event(1, iso(end + 30 * MIN), sessions_module.GONE, "p00", {"session_id": "h1"})
+        states, ends = sessions_module.session_and_gone_ends([removed], {"h1": held})
+        self.assertEqual((states, ends), ({}, {"h1": end}))
+        for now, expected in ((end + 4 * MIN, self.MOVING), (end + 5 * MIN, self.STUCK), (end + 40 * MIN, self.STUCK)):
+            with self.subTest(minutes=(now - end) // MIN):
+                sprint = typed_wait(BASE, ("session", "h1"), R + 60 * MIN)
+                self.assertEqual(self.read(entry(line(sprint, now, sessions=[idle_session], gone_sessions=ends))), expected)
+
+    def test_a_removed_session_that_was_working_or_a_resumed_one_is_dated_by_the_removal_or_not_at_all(self):
+        def row(seq, kind, minute):
+            return Event(seq, iso(R + minute * MIN), kind, "p00", {"session_id": "h1"})
+        working = dataclasses.replace(session("h1", "working"), state_ms=R)
+        _, ends = sessions_module.session_and_gone_ends([row(1, sessions_module.GONE, 7)], {"h1": working})
+        self.assertEqual(ends, {"h1": R + 7 * MIN})
+        _, ends = sessions_module.session_and_gone_ends(
+            [row(1, sessions_module.GONE, 7), row(2, sessions_module.SEEN, 8)], {"h1": working})
+        self.assertEqual(ends, {})
+
     def test_a_session_writing_or_checking_inside_the_quiet_window_keeps_the_wait_moving_as_the_movement_check_holds(self):
         now = self.END + 6 * MIN
         for kind, output, check in (("output", now - MIN, None), ("check", None, now - MIN)):

@@ -10,7 +10,7 @@ None (not seen, or no helper):
   or an answer), gone when it is `idle`, at its `limit` or `ended`.
 
 A newer run of the same issue moves the awaited one to the poll's `earlier` runs, which the lookup reads as well; a session
-the registry poll confirmed gone (`sessions.gone_ids`) reads gone though the fold dropped it. Engine states are empty until the
+the registry poll confirmed gone (`sessions.session_and_gone_ends`) reads gone though the fold dropped it, and ended when it rested. Engine states are empty until the
 first poll after a restart, so a run it has not seen reads None, and the wait then holds to its `wait_until`. The reading is made fresh on every
 poll and never logged: both sources survive a restart, and a resumed session reads alive again.
 
@@ -28,7 +28,7 @@ changes where `sprints.ago_text`'s does (each minute, hour and day), which `cloc
 
 from __future__ import annotations
 
-from collections.abc import Collection, Iterable, Sequence
+from collections.abc import Collection, Iterable, Mapping, Sequence
 from datetime import datetime, timedelta, timezone
 
 from agent_tools.console import engine_runs, sessions as sessions_module, sprints
@@ -69,8 +69,11 @@ def liveness(helper: tuple[str, str] | None, sessions: Iterable[sessions_module.
 
 
 def _ended_us(helper: tuple[str, str] | None, sessions: Iterable[sessions_module.SessionState],
-              engine_states: Iterable[engine_runs.RunState], now_ms: int | None = None) -> int | None:
+              engine_states: Iterable[engine_runs.RunState], now_ms: int | None = None,
+              gone_sessions: Collection[str] = ()) -> int | None:
     """The instant a gone helper ended, epoch microseconds, None when it names none, is alive, is not seen, or is a session with no time.
+
+    A session the registry poll removed ended at the end `gone_sessions` holds for it when that is a mapping (`sessions.session_and_gone_ends`).
 
     A delivery run ended at its last decisive event (`decided_at`, so a housekeeping `process_stopped` after the stop does not
     move it); one that died with no recorded end (the `no-record` stop) at the later of that and the poll that first read it so
@@ -92,6 +95,8 @@ def _ended_us(helper: tuple[str, str] | None, sessions: Iterable[sessions_module
         for session in sessions:
             if session.session_id == ident:
                 return None if session.state in ALIVE_SESSIONS or session.state_ms is None else session.state_ms * 1000
+        removed = gone_sessions.get(ident) if isinstance(gone_sessions, Mapping) else None
+        return None if removed is None else removed * 1000
     return None
 
 
@@ -119,7 +124,8 @@ def _pickup_us(state: sprints.SprintState, runs: Iterable[engine_runs.RunState],
 
 def unnoticed(state: sprints.SprintState, sessions: Iterable[sessions_module.SessionState],
               engine_states: Sequence[engine_runs.RunState], named: Collection[int],
-              now_ms: int | None = None, activity: Iterable[int | None] = ()) -> tuple[int | None, int | None]:
+              now_ms: int | None = None, activity: Iterable[int | None] = (),
+              gone_sessions: Collection[str] = ()) -> tuple[int | None, int | None]:
     """`(unnoticed_ms, picked_ms)` of a sprint whose typed wait names a gone helper (#2753), epoch milliseconds.
 
     `unnoticed_ms` is the instant the wait starts to read as needing the manager: `UNNOTICED_AFTER_MS` after the end, or the
@@ -131,7 +137,7 @@ def unnoticed(state: sprints.SprintState, sessions: Iterable[sessions_module.Ses
     report = state.report
     if report is None or report.wait_helper is None:
         return None, None
-    end = _ended_us(report.wait_helper, sessions, engine_states, now_ms)
+    end = _ended_us(report.wait_helper, sessions, engine_states, now_ms, gone_sessions)
     if end is None:
         return None, None
     helper_run = report.wait_helper[1] if report.wait_helper[0] == DELIVERY else None

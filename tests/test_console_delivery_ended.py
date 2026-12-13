@@ -152,11 +152,11 @@ class EngineDeliveryEndedTest(unittest.TestCase):
         support.write_registry(self.registry, [{"project_id": "owner/p00", "root": "/srv/p00"}])
         self.runs = self.root / "runs"
 
-    def make_run(self, lines, name=RUN_ID):
+    def make_run(self, lines, name=RUN_ID, sequence=1):
         run_dir = self.runs / name
         run_dir.mkdir(parents=True)
         members = {member: "x" for member in engine_ledger.RUN_MEMBERS}
-        members.update(inputs={}, issue=41, project="owner/p00", run=name, sequence=1,
+        members.update(inputs={}, issue=41, project="owner/p00", run=name, sequence=sequence,
                        started="2026-11-21T16:00:00Z")
         (run_dir / "run.json").write_text(json.dumps(members))
         (run_dir / "events.jsonl").write_text("".join(json.dumps(line) + "\n" for line in lines))
@@ -201,6 +201,43 @@ class EngineDeliveryEndedTest(unittest.TestCase):
         later.poll_engine_runs()
         self.assertEqual(later._engine_states[0].gone_ms, state.gone_ms)
         self.assertEqual(len([r for r in support.log_rows(self.store) if r[2] == "engine_run.gone"]), 1)
+
+    def gone_rows(self):
+        return [json.loads(row[4]) for row in support.log_rows(self.store) if row[2] == "engine_run.gone"]
+
+    def test_an_earlier_run_of_the_issue_with_no_recorded_end_has_its_poll_date_logged_and_kept_across_a_restart(self):
+        newer = "41-20261121T170000Z-cd34"
+        self.make_run(self.lines("moving.jsonl"))
+        self.make_run(self.lines("moving.jsonl"), newer, sequence=2)
+        svc = self.start()
+        svc.poll_engine_runs()
+        (earlier,) = svc._engine_earlier
+        self.assertEqual(earlier.run, RUN_ID)
+        self.assertEqual(sorted(row["run_id"] for row in self.gone_rows()), sorted([RUN_ID, newer]))
+        svc.close()
+        later = support.service(
+            self, self.store, self.registry, engine_runs_root=self.runs, session_poll_seconds=3600,
+            clock=lambda: SERVICE_NOW.timestamp() + 3600, log_clock=lambda: "2026-11-21T17:30:00.000000+00:00")
+        later.poll_engine_runs()
+        self.assertEqual(later._engine_earlier[0].gone_ms, earlier.gone_ms)
+
+    def test_a_run_that_lives_again_has_its_poll_date_dropped_from_the_log_so_a_second_death_is_dated_afresh(self):
+        run_dir = self.make_run(self.lines("moving.jsonl"))
+        svc = self.start()
+        svc.poll_engine_runs()
+        first = svc._engine_states[0].gone_ms
+        lock = engine_ledger.take_run_lock(run_dir, "2026-11-21T16:00:00Z")  # its engine walks on
+        self.addCleanup(lambda: os.close(lock) if lock is not None else None)
+        svc.poll_engine_runs()
+        self.assertIsNone(svc._engine_states[0].gone_ms)
+        os.close(lock)  # and dies again while the console is down
+        lock = None
+        svc.close()
+        later = support.service(
+            self, self.store, self.registry, engine_runs_root=self.runs, session_poll_seconds=3600,
+            clock=lambda: SERVICE_NOW.timestamp() + 3600, log_clock=lambda: "2026-11-21T17:30:00.000000+00:00")
+        later.poll_engine_runs()
+        self.assertEqual(later._engine_states[0].gone_ms, first + 3_600_000)
 
     def test_an_engine_delivery_stopped_with_nothing_needed_says_where_it_stopped(self):
         lines = self.lines("stopped.jsonl")
