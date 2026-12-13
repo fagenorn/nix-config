@@ -1062,7 +1062,7 @@ def outline_lane_worktrees(args: argparse.Namespace) -> dict:
     A root run that recorded the `one-builder` switch on gets `together` first: one session builds every slice in the
     issue worktree, so no lane is made and main is neither fetched nor merged."""
     run = outline_record.root_run(args.holder, args.issue)
-    if engine_trials.recorded(run).get("one-builder"):
+    if engine_trials.recorded(engine_ledger.replay(run / "events.jsonl")).get("one-builder"):
         return {"verdict": "together"}
     record = outline_record.approved(run)
     lanes = outline_lanes.lanes(record["outline"]["slices"])
@@ -1250,7 +1250,7 @@ def outline_built(args: argparse.Namespace) -> dict:
     record = outline_record.approved(run)
     numbers = [s["n"] for s in record["outline"]["slices"]]
     done = outline_record.built(run, record["digest"])
-    if engine_trials.recorded(run).get("one-builder"):  # a reply names its own commit: it must be on the issue branch
+    if engine_trials.recorded(engine_ledger.replay(run / "events.jsonl")).get("one-builder"):  # a reply names its own commit: it must be on the issue branch
         _on_approved_branch(record)
         done = {n: result for n, result in done.items() if _contains(record["worktree_path"], result["commit"])}
     missing = [n for n in numbers if n not in done]

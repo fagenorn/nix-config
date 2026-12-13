@@ -7,19 +7,20 @@ trial declares: a trial adds its name there with the behaviour it switches. A va
 refused (`TrialError`), never read as every switch off, because a typo would otherwise put a run in the wrong arm.
 
 `read` answers `{switch: bool}` for every switch of `SWITCHES`; a run records that answer on its first ledger event
-(`run_started`) and in its history line (`trials`). A child run records its root run's answer. `recorded` reads that record back from a run's store, so a
-switch decides a step from what its run was created under, never from what the host has set since: the one-builder
-switch steers the outline route's `lanes` step (`issue_setup`, `outline-lanes`)."""
+(`run_started`) and in its history line (`trials`). A child run records its root run's answer. This module changes no
+delivery behaviour itself. `recorded` reads that record back from a run's events, so a switch decides a step from what its
+run was created under, never from what the host has set since: the one-builder switch steers the outline route's `lanes`
+step (`issue_setup`, `outline-lanes`). `review-calibration` decides what blocks: with it on, the direct lane's independent review holds
+back its non-fault critical and important findings (`independent_review.calibrate`, `held` in its reply), so only a fault
+starts a fix round. It is off unless the host names it, and only the direct procedure is wired to it: a run of another
+procedure records the switch but its review stores no `calibrated` true, and the landing body and the trial report read that."""
 
 from __future__ import annotations
 
-from pathlib import Path
-from typing import Mapping
-
-from agent_tools.delivery import engine_ledger
+from typing import Mapping, Sequence
 
 ENV = "ENGINE_TRIAL_SWITCH"
-SWITCHES = ("one-builder",)
+SWITCHES = ("one-builder", "review-calibration")
 
 
 class TrialError(Exception):
@@ -34,9 +35,9 @@ def read(environ: Mapping[str, str]) -> dict[str, bool]:
     return {name: name == named for name in SWITCHES}
 
 
-def recorded(run_dir: Path) -> dict[str, bool]:
-    """The switches a run recorded on its first event, or every switch off for a run made before the record."""
-    events = engine_ledger.replay(Path(run_dir) / "events.jsonl")
+def recorded(events: Sequence[Mapping]) -> dict[str, bool]:
+    """The switches a run's ledger recorded on its first event, `run_started` (a child records its root's answer); every
+    switch off when the run was made before the record, whatever the host has set now."""
     if events and events[0]["event"] == "run_started":
         return dict(events[0]["trials"])
     return read({})

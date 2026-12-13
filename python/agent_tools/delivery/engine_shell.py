@@ -356,7 +356,7 @@ def _trials_of(run_dir: Path) -> dict[str, bool]:
     """The trial switches a run recorded on its first event, which a child run records too; every switch off when the
     run was made before the record, as its history line reads (`engine_trials`, `trial_report`), whatever the host has
     set now."""
-    return engine_trials.recorded(run_dir)
+    return engine_trials.recorded(engine_ledger.replay(run_dir / "events.jsonl"))
 
 
 def _validate(directory: Path, table: CommandTable, caps: bool = False, entry: str = ENTRY, supplied: tuple = ()) -> dict:
