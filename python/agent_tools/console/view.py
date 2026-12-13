@@ -90,7 +90,7 @@ Wire format, one object:
                  "last_request": <guest-door reading> | null, "socket": <guest socket path> | null,
                  "other_device_seen": <bool>}}
 
-`home` (issue 2801, ADR-console-143) is on the owner's view only (`owner_view`): `home.projects` is `home.projects` over the entries and
+`home` (issue 2801, ADR-console-144) is on the owner's view only (`owner_view`): `home.projects` is `home.projects` over the entries and
 `console_faults`, each active project's Home state (`home.project_health`, a regrouping of the turn readings, its table in `home.py`) and
 the number of quiet projects, which Home counts for All. `home.decisions` is `home.decision_order` over `inbox.open` and the entries: the keys of the
 cards addressed to the owner (a colleague's are not counted, ADR-console-118), blocked work first, then a stated deadline, then age, and their `count`.

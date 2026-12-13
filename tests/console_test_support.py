@@ -474,7 +474,7 @@ TODAYS_PAGE_READING = """() => {
 
 def open_todays_page(page, base):
     """Open today's page of the service at `base` (`WORK_PAGE_PATH`) in the Playwright `page`; raise when what is served is not
-    the desk layout with the desk's `#projects` drawn, so a test that would load Home fails loudly (ADR-console-142)."""
+    the desk layout with the desk's `#projects` drawn, so a test that would load Home fails loudly (ADR-console-143)."""
     page.goto(base + WORK_PAGE_PATH)
     reading = page.evaluate(TODAYS_PAGE_READING)
     if reading["layout"] != "desk" or not reading["drawn"]:

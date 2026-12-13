@@ -115,7 +115,7 @@ summary { min-height: 24px; }
 
 .desk-grid { max-width: 1360px; margin: 0 auto; padding: 30px 48px 72px; display: grid; grid-template-columns: minmax(0, 1fr) 460px; column-gap: 88px; align-items: start; }
 
-/* home layout (issue 2801, ADR-console-142): the header keeps the brand and gains Ask, New goal and one menu; the desk's grid, the Ask dock and the header's other parts are not drawn */
+/* home layout (issue 2801, ADR-console-143): the header keeps the brand and gains Ask, New goal and one menu; the desk's grid, the Ask dock and the header's other parts are not drawn */
 .home-bar { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; margin-left: auto; }
 .home-bar[hidden] { display: none; }
 .home-menu { position: relative; }
@@ -8059,7 +8059,7 @@ if (guestDoor) {
 } else {
   for (const id of ["spend-link", "goal", "capacity", "sharing-open"]) document.getElementById(id).hidden = false;
 }
-// Home (issue 2801, ADR-console-142): this file with its layout meta set to home, on the owner's door only. The goal box, the offline line and the register leave the desk's grid, which is not drawn.
+// Home (issue 2801, ADR-console-143): this file with its layout meta set to home, on the owner's door only. The goal box, the offline line and the register leave the desk's grid, which is not drawn.
 const homeLayout = !guestDoor && document.getElementById("console-layout").content === "home";
 const homeMenu = document.getElementById("home-menu-list");
 function closeHomeMenu() {

@@ -230,7 +230,7 @@ class Elem {
     this.selectionStart = start;
     this.selectionEnd = end;
   }
-  // Home's layout (ADR-console-142) uses these: the class list, the variadic inserts, matches and the element-scoped queries.
+  // Home's layout (ADR-console-143) uses these: the class list, the variadic inserts, matches and the element-scoped queries.
   get classList() {
     const owner = this;
     const names = () => owner.className.split(/\s+/).filter((k) => k !== "");
@@ -599,7 +599,7 @@ const pageContext = vm.createContext({
   document, window, fetch, EventSource, Date: HarnessDate, JSON, String, Math, Number, Array, Object, console,
   setTimeout, clearTimeout, URL, createImageBitmap, btoa, NodeFilter: { SHOW_TEXT: 4 },
 });
-// A start with {layout: "home"} serves the page as the service serves Home: the layout meta set to home (ADR-console-142).
+// A start with {layout: "home"} serves the page as the service serves Home: the layout meta set to home (ADR-console-143).
 if (state.layout !== undefined) {
   const meta = root.kids.find((n) => n.id === "console-layout");
   if (!meta) throw new Error("the page has no console-layout meta");

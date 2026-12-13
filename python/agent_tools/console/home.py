@@ -1,4 +1,4 @@
-"""A project's state on Home (issue 2801, ADR-console-143): the turn readings the console already gives every running sprint,
+"""A project's state on Home (issue 2801, ADR-console-144): the turn readings the console already gives every running sprint,
 regrouped into six states. Home has no threshold, wait or limit of its own; it reads the ones already decided.
 
 | reading (`turns.READINGS`)  | Home state                | decided in                                                       |
