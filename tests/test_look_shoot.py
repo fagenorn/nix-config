@@ -25,6 +25,8 @@ from tests.engine_fixture import PNG_SOURCE, SCREENSHOTS
 
 TIER = "integration"
 
+REPO_ROOT = Path(__file__).resolve().parent.parent
+
 STUB = PNG_SOURCE + (
     "from pathlib import Path\n"
     "mark = Path('marker.txt').read_text()\n"
@@ -393,6 +395,15 @@ class LookShootTest(unittest.TestCase):
         self.assertEqual(ready(declared, "desk-rows,stopped-runs"), {"verdict": "ready"})
         self.assertEqual(ready(declared, ""), {"verdict": "none"})  # a look with no states line
         self.assertEqual(ready(snapshot(Path("/p"), None), "desk-rows"), {"verdict": "none"})  # a project with no screenshot binding
+
+    def test_this_repositorys_contract_binds_the_look_screenshots_recipe(self):
+        resolved = look_shoot.resolve_project.resolve(str(REPO_ROOT))
+        screenshot = resolved["bindings"]["workflow"].get("screenshot")
+        self.assertEqual(screenshot, {"command": "look-screenshots", "output": ".look-screenshots"})
+        argv = resolved["bindings"]["commands"][screenshot["command"]]["argv"]
+        self.assertEqual(argv, ["just", "look-screenshots", ".look-screenshots"])
+        self.assertEqual(argv[-1], screenshot["output"])
+        self.assertEqual(look_shoot.ready(str(REPO_ROOT), "desk-rows"), {"verdict": "ready"})
 
     def test_a_file_name_that_is_no_state_name_is_no_reported_page_state(self):
         items = [{"kind": "before", "path": "/r/look/h/before/Settings Page-390.png"},

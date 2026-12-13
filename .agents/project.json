@@ -158,6 +158,15 @@
         ],
         "cwd": ".",
         "env": []
+      },
+      "look-screenshots": {
+        "argv": [
+          "just",
+          "look-screenshots",
+          ".look-screenshots"
+        ],
+        "cwd": ".",
+        "env": []
       }
     },
     "workflow": {
@@ -188,6 +197,10 @@
         "results": {
           "file": ".test-proof/results.json"
         }
+      },
+      "screenshot": {
+        "command": "look-screenshots",
+        "output": ".look-screenshots"
       }
     }
   },
