@@ -22,6 +22,7 @@
   --glass-fill-bar: var(--mantle); /* the sticky bar scrolls, and the floating panels (chat, accounts, goal box) float, over any screenshot, so their fill is thicker than the columns' */
   --glass-control: var(--mantle); --glass-control-hover: var(--base); /* the quiet, danger and option buttons' dark glass, and the lighter glass under the pointer: solid here, translucent where the blur is, solid again under reduced transparency */
   --glass-peach-top: #fbc9ac; --glass-peach-bottom: #f2a074; --glass-peach-top-hover: #fdd8c4; --glass-peach-bottom-hover: #f8bb98; /* the main button's peach gradient (#2628), lighter under the pointer; its stops are solid peach and read crust at 4.5:1 or better */
+  --glass-well: var(--crust); /* the well of the text boxes and code blocks (#2628), darker than the glass: solid crust here, translucent where the blur is, solid again under reduced transparency */
   --glass-peach-lit: rgba(255, 244, 236, .6); --glass-peach-glow: rgba(245, 169, 127, .35); /* its light top highlight and its soft peach glow */
   --glass-blur: blur(20px) saturate(1.4);
   --glass-edge: rgba(202, 211, 245, .14);
@@ -84,6 +85,9 @@ summary { min-height: 24px; }
 /* The glass look of the quiet, danger and option buttons (#2628): the dark glass fill, the glass edge and a faint top highlight, with no blur of their own (the column glass behind them blurs). Bare, disabled, busy and pressed buttons are left out and keep their look. */
 .btn-quiet:not(.btn-bare):not(:disabled):not([aria-disabled="true"]):not([aria-busy="true"]):not([aria-pressed="true"]), .btn-danger:not(.btn-bare):not(:disabled):not([aria-disabled="true"]):not([aria-busy="true"]):not([aria-pressed="true"]), .btn-option:not(.btn-bare):not(:disabled):not([aria-disabled="true"]):not([aria-busy="true"]):not([aria-pressed="true"]) { background: var(--glass-control); border-color: var(--glass-edge); box-shadow: inset 0 1px 0 var(--glass-edge-top); }
 .btn-quiet:hover:not(.btn-bare):not(:disabled):not([aria-disabled="true"]):not([aria-busy="true"]):not([aria-pressed="true"]), .btn-danger:hover:not(.btn-bare):not(:disabled):not([aria-disabled="true"]):not([aria-busy="true"]):not([aria-pressed="true"]), .btn-option:hover:not(.btn-bare):not(:disabled):not([aria-disabled="true"]):not([aria-busy="true"]):not([aria-pressed="true"]) { background: var(--glass-control-hover); border-color: var(--s2); }
+/* The text boxes, the code field, and (below, in the markdown block) the code blocks take a darker well and the glass edge (#2628). Bare, disabled and busy fields keep their look: the dashed or dotted --s1 border stays. */
+.field-line:not(.field-bare):not(:disabled):not([aria-disabled="true"]):not([aria-busy="true"]), .field-area:not(.field-bare):not(:disabled):not([aria-disabled="true"]):not([aria-busy="true"]), .field-code:not(.field-bare):not(:disabled):not([aria-disabled="true"]):not([aria-busy="true"]) { background: var(--glass-well); border-color: var(--glass-edge); }
+kbd, .btn-option kbd { border-color: var(--glass-edge); } /* the pressed option's lavender badge and the main button's dark one outrank these */
 /* end controls: desk */
 
 .top { position: sticky; top: 0; z-index: 10; }
@@ -522,9 +526,9 @@ summary { min-height: 24px; }
 .ask-answer ul.md-list { list-style: disc; }
 .ask-answer ol.md-list { list-style: decimal; }
 .ask-answer li + li { margin-top: 4px; }
-.md-pre { max-width: 100%; overflow-x: auto; padding: 10px 14px; background: var(--mantle); border-radius: 8px; font-size: .8125rem; line-height: 1.5; }
+.md-pre { max-width: 100%; overflow-x: auto; padding: 10px 14px; background: var(--glass-well); border: 1px solid var(--glass-edge); border-radius: 8px; font-size: .8125rem; line-height: 1.5; }
 .md-pre code, code.md-code { font-family: ui-monospace, "SF Mono", "Cascadia Mono", Menlo, Consolas, monospace; }
-code.md-code { padding: 0 4px; font-size: .875em; background: var(--mantle); border-radius: 4px; }
+code.md-code { padding: 0 4px; font-size: .875em; background: var(--glass-well); border: 1px solid var(--glass-edge); border-radius: 4px; }
 #reading { margin-top: 40px; max-width: 46rem; }
 .reading-head { display: flex; flex-wrap: wrap; align-items: baseline; gap: 4px 10px; font-size: .8125rem; color: var(--ov2); }
 .reading-project { min-width: 0; overflow-wrap: anywhere; font-weight: 600; color: var(--sub0); }
@@ -662,12 +666,12 @@ body::before { content: ""; display: none; position: fixed; inset: 0; z-index: -
     radial-gradient(55vmax 45vmax at 92% 85%, var(--field-blue), transparent 70%),
     radial-gradient(40vmax 35vmax at 50% 55%, var(--field-green), transparent 70%); }
 @supports ((backdrop-filter: blur(1px)) or (-webkit-backdrop-filter: blur(1px))) {
-  :root { --glass-fill: rgba(30, 32, 48, .82); --glass-fill-bar: rgba(30, 32, 48, .94); --glass-control: rgba(30, 32, 48, .6); --glass-control-hover: rgba(54, 58, 79, .72); }
+  :root { --glass-fill: rgba(30, 32, 48, .82); --glass-fill-bar: rgba(30, 32, 48, .94); --glass-control: rgba(30, 32, 48, .6); --glass-control-hover: rgba(54, 58, 79, .72); --glass-well: rgba(24, 25, 38, .7); }
   body::before { display: block; }
   main::before, aside.side::before, .top { -webkit-backdrop-filter: var(--glass-blur); backdrop-filter: var(--glass-blur); }
 }
 @media (prefers-reduced-transparency: reduce) {
-  :root { --glass-fill: var(--mantle); --glass-fill-bar: var(--mantle); --glass-control: var(--mantle); --glass-control-hover: var(--base); }
+  :root { --glass-fill: var(--mantle); --glass-fill-bar: var(--mantle); --glass-control: var(--mantle); --glass-control-hover: var(--base); --glass-well: var(--crust); }
   main::before, aside.side::before, .top { -webkit-backdrop-filter: none; backdrop-filter: none; }
   body::before { display: none; }
 }

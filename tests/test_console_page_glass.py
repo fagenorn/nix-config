@@ -397,6 +397,39 @@ class GlassControlTest(unittest.TestCase):
                         self.assertIsNone(cascaded(self.blocks, selector, "background-image", supported, reduced, width), f"{selector} keeps a gradient")
                         self.assertEqual(cascaded(self.blocks, selector, "box-shadow", supported, reduced, width), "none", f"{selector} keeps the glow")
 
+    def test_text_boxes_and_code_blocks_take_the_darker_translucent_fill_and_light_edge_from_the_shared_tokens(self) -> None:
+        # A text box, the code field, a code block and inline code sit in a well darker than the glass: the --glass-well token, translucent only where the blur is supported, solid otherwise;
+        # the boxes take the glass edge, the disabled and busy ones keep their dashed or dotted --s1 border, and a badge takes the glass edge unless it is pressed.
+        base = parse_colour("var(--base)", root_tokens(self.blocks, supported=True))
+        kept = ":not(.field-bare):not(:disabled):not([aria-disabled=\"true\"]):not([aria-busy=\"true\"])"
+        wells = [f"{kind}{kept}" for kind in (".field-line", ".field-area", ".field-code")] + [".md-pre", "code.md-code"]
+        for selector in wells:
+            for width in (PHONE, DESK):
+                for supported, reduced in ENVIRONMENTS:
+                    with self.subTest(selector=selector, width=width, supported=supported, reduced=reduced):
+                        raw = cascaded(self.blocks, selector, "background", supported, reduced, width)
+                        self.assertEqual(raw, "var(--glass-well)", f"{selector} background is {raw}, not the well token")
+                        well = parse_colour(resolved(raw, self.blocks, supported, reduced, width), {})
+                        fill = parse_colour(resolved("var(--glass-fill)", self.blocks, supported, reduced, width), {})
+                        self.assertEqual(well[3] < 1, supported and not reduced, f"{selector}'s well {well} is not translucent exactly where the blur is supported")
+                        self.assertLess(luminance(over(well, base)), luminance(over(fill, base)), f"{selector}'s well is not darker than the glass fill")
+                        if selector.startswith(".field-"):
+                            self.assertEqual(cascaded(self.blocks, selector, "border-color", supported, reduced, width), "var(--glass-edge)")
+                        else:
+                            self.assertIn("var(--glass-edge)", cascaded(self.blocks, selector, "border", supported, reduced, width) or "", f"{selector} has no glass edge")
+                        for prop in ("backdrop-filter", "-webkit-backdrop-filter"):
+                            self.assertIsNone(cascaded(self.blocks, selector, prop, supported, reduced, width), f"{selector} blurs on its own")
+        for kind in (".field-line", ".field-area", ".field-code"):
+            for state in (":disabled", "[aria-disabled=\"true\"]"):
+                self.assertEqual(cascaded(self.blocks, f"{kind}{state}", "border-color", True, False), "var(--s1)", f"{kind}{state} lost its --s1 border")
+                self.assertEqual(cascaded(self.blocks, f"{kind}{state}", "border-style", True, False), "dashed")
+            self.assertEqual(cascaded(self.blocks, f"{kind}[aria-busy=\"true\"]", "border-style", True, False), "dotted")
+        for badge in ("kbd", ".btn-option kbd"):
+            self.assertEqual(cascaded(self.blocks, badge, "border-color", True, False), "var(--glass-edge)", f"{badge} has no glass edge")
+        pressed = ".btn-option[aria-pressed=\"true\"] kbd"
+        self.assertEqual(cascaded(self.blocks, pressed, "background", True, False), "var(--lav)")
+        self.assertEqual(cascaded(self.blocks, pressed, "border-color", True, False), "var(--lav)")
+
 
 if __name__ == "__main__":
     unittest.main()
