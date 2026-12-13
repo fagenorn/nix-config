@@ -26,7 +26,7 @@ TIER = "integration"  # every case builds a repository and runs the engine as a 
 
 FIXTURES = AdoptedFixtures()
 
-JUDGED = ("outline-build.lanes", "outline-build.build-lanes", "outline-build.merge", "outline-lane.outline-lane",
+JUDGED = ("outline-build.lanes", "outline-build.build-lanes", "outline-lane.outline-lane",
           "outline-lane.build-slices")
 STEPS = StepCoverage(PROCEDURES, ("outline-build", "outline-lane"), only=JUDGED)
 
@@ -132,8 +132,8 @@ class OutlineParallelTest(OutlineScenario):
         self.assertFalse(os.path.exists(os.path.join(worktree, merge_head)), "a merge is left half-done")
         self.assertEqual(run.world.git(worktree, "log", "-1", "--format=%s").strip(), f"Merge slice 1 of issue {run.issue}")
         build = self.named(run, "outline-build")[0]
-        self.assertIn(("merge", "conflict"), run.transitions(build))
-        self.assertNotIn(("outline-build", "implement"), {(name, step) for name, step in run.visited_steps()})
+        self.assertIn(("implement", "conflict"), run.transitions(build))
+        self.assertNotIn(("implement", "built"), run.transitions(build))
         slices = {int(self.stored(item, "slice")["slice"]["n"]): item for item in self.named(run, "outline-slice")}
         for k in (1, 2):
             lane_branch = run.branch + self.lane_suffix(run, TWO_SLICES, k)
@@ -152,12 +152,12 @@ class OutlineParallelTest(OutlineScenario):
 
         worktree = str(run.worktree_path)
         build = self.named(run, "outline-build")[0]
-        self.assertIn(("merge", "error"), run.transitions(build))
-        self.assertNotIn(("merge", "conflict"), run.transitions(build))
+        self.assertIn(("implement", "error"), run.transitions(build))
+        self.assertNotIn(("implement", "conflict"), run.transitions(build))
         self.assertEqual(run.world.git(worktree, "status", "--porcelain").strip(), "")
         merge_head = run.world.git(worktree, "rev-parse", "--git-path", "MERGE_HEAD").strip()
         self.assertFalse(os.path.exists(os.path.join(worktree, merge_head)), "a merge is left half-done")
-        self.assertNotIn(("outline-build", "implement"), {(name, step) for name, step in run.visited_steps()})
+        self.assertNotIn(("implement", "built"), run.transitions(build))
         head = run.world.git(worktree, "rev-parse", "HEAD").strip()
         slices = {int(self.stored(item, "slice")["slice"]["n"]): item for item in self.named(run, "outline-slice")}
         for k in (1, 2):

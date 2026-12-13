@@ -13,7 +13,8 @@ last; `step` is that step when the source has it and the ledger replays from it 
 earlier entered step of the ledger that does. `engine_core` replays from the latest such event, so a continue re-enters there, and a step that mutates is
 checked first as on any continue. Only a ledger that replays through the source to another pending action stays `Moved`, except that a run at a stop is not held
 to that action: a continue re-enters it where `engine_core.reentry` puts it, so a ledger that reaches the same re-entry (step, visit, stale steps) or the same
-stop (name and need) is migrated."""
+stop (name and need) is migrated; so is a ledger whose pending command is that of a step the source retired (`FOLDED`), when the source's
+pending action is the command of the step that took its work over (the `merge` of an outline-build copy, now in `implement`)."""
 
 from __future__ import annotations
 
@@ -27,6 +28,7 @@ from agent_tools.delivery.engine_commands import CommandTable
 from agent_tools.delivery.engine_runs import load
 
 STAGED = ".procedure-next"
+FOLDED = {("outline-build", "merge"): "implement"}  # a step a procedure retired -> the step that took its work over
 
 
 @dataclass(frozen=True)
@@ -68,6 +70,14 @@ def _same_continue(run_dir: Path, copy: Path, staged: Path, run: dict) -> bool:
     """Whether a continue of the run enters the same step through both procedures, as it does of a run at a stop."""
     return engine_core.reentry(*_walked(run_dir, copy, run)) == engine_core.reentry(
         *_walked(run_dir, staged, run))
+
+
+def _folded(name: str, before: engine_core.Action, reached: engine_core.Action) -> bool:
+    """Whether `before`, the command of a step the source retired, is the command `reached` of the step that took its work over:
+    the same inputs under that step's own command and visit (issue 2811)."""
+    return isinstance(before, engine_core.RunCommand) and isinstance(reached, engine_core.RunCommand) and (
+        FOLDED.get((name, before.step)) == reached.step
+        and replace(before, step=reached.step, visit=reached.visit, subcommand=reached.subcommand) == reached)
 
 
 def lags(copy: Path, source: Path, name: str) -> bool:
@@ -155,7 +165,7 @@ def migrate(run_dir: Path, source: Path, table: CommandTable) -> Kept | Migrated
         except (engine_core.CoreError, KeyError):  # the ledger does not replay through the source: re-enter in it
             reentered = _reentry(run_dir, staged, run, digest(copy), digest(staged))
         else:
-            if before is not None and before != reached and not (isinstance(before, engine_core.Stop) and (  # a stop that re-enters elsewhere is held
+            if before is not None and before != reached and not _folded(name, before, reached) and not (isinstance(before, engine_core.Stop) and (  # a stop that re-enters elsewhere is held
                     replace(before, reenter=getattr(reached, "reenter", None)) == reached or _same_continue(run_dir, copy, staged, run))):
                 raise engine_core.CoreError("the ledger reaches another pending action through the source")
     except BaseException as error:
