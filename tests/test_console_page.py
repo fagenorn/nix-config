@@ -2215,25 +2215,33 @@ class PageChatChromiumTest(unittest.TestCase):
         }"""
         bar_height = ("(shown) => { document.getElementById('chat-ask').style.display = shown ? '' : 'none';"
                       " return document.querySelector('header.top').getBoundingClientRect().height; }")
-        wrap = ("() => { document.querySelector('#spend-note').textContent = 'Today $12.34 of $50 spent';"
-                " for (const id of ['spend-note', 'sharing-open', 'host-alerts-open']) document.getElementById(id).hidden = false;"
-                " return new Promise((done) => requestAnimationFrame(() => requestAnimationFrame(done))); }")
+        # What each state of the bar shows besides the owner's usual one (connected, spend read, no alerts), set on the page the way the
+        # page sets it: the connection state's word, a host name, the spend note's words, the Alerts button, and the spend note with
+        # Sharing and Alerts together, which wraps the owner's bar over three rows.
+        settle = " return new Promise((done) => requestAnimationFrame(() => requestAnimationFrame(done))); }"
+        states = {
+            "usual": "() => {" + settle,
+            "word": "() => { document.getElementById('conn').textContent = 'Reconnecting\u2026';" + settle,
+            "host": "() => { const who = document.getElementById('top-who'); who.textContent = 'anis-desktop'; who.hidden = false;" + settle,
+            "spend": "() => { const note = document.getElementById('spend-note'); note.textContent = 'Spend is being read'; note.hidden = false;" + settle,
+            "alerts": "() => { document.getElementById('host-alerts-open').hidden = false;" + settle,
+            "wrapped": ("() => { document.querySelector('#spend-note').textContent = 'Today $12.34 of $50 spent';"
+                        " for (const id of ['spend-note', 'sharing-open', 'host-alerts-open']) document.getElementById(id).hidden = false;" + settle),
+        }
         with sync_playwright() as pw:
             browser = pw.chromium.launch(args=["--no-sandbox", "--disable-dev-shm-usage"])
             try:
-                for door, width, wrapped in (("owner", 1440, False), ("owner", 390, False), ("owner", 390, True),
-                                             ("guest", 1440, False), ("guest", 390, False)):
-                    with self.subTest(door=door, width=width, wrapped=wrapped):
+                for door, width, state in (("owner", 1440, "usual"), *[("owner", 390, name) for name in states],
+                                           ("guest", 1440, "usual"), ("guest", 390, "usual")):
+                    with self.subTest(door=door, width=width, state=state):
                         page = self.open_page(browser, width, 900, door)
-                        if wrapped:
-                            page.evaluate(wrap)
+                        page.evaluate(states[state])
                         seen = page.evaluate(measured)
                         self.assertEqual(seen["right"], seen["edge"])
                         self.assertEqual(seen["bottom"], seen["lowest"])
-                        if wrapped:
-                            # The owner's bar at 390 px has a second row for the button to share with Sharing, Alerts and the connection
-                            # state: the bar is as tall with the button drawn as with it taken out of the page, as it was before it (#2783).
-                            self.assertEqual(page.evaluate(bar_height, True), page.evaluate(bar_height, False))
+                        # The button adds no row and no height: the bar is as tall with it drawn as with it taken out of the page, as the
+                        # bar was before it (#2783).
+                        self.assertEqual(page.evaluate(bar_height, True), page.evaluate(bar_height, False))
                         page.close()
             finally:
                 browser.close()
