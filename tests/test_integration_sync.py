@@ -167,6 +167,104 @@ class IntegrationSyncTest(unittest.TestCase):
         self.assertEqual(w.head(), before)
         self.assertTrue((w.worktree / self.RECORD / "134-b.md").is_file())
 
+    def test_an_untracked_draft_is_seen_whatever_status_shows_untracked_files_as(self):
+        w = self.w
+        w.main_adds_record(134, "a")
+        w.branch_adds_record(134, "b")
+        w.worktree_git("config", "status.showUntrackedFiles", "no")
+        draft = w.worktree / "docs" / "draft.md"
+        draft.write_text("A draft citing ADR-console-134.\n", encoding="utf-8")
+
+        code, answer = w.sync(w.unstacked)
+
+        self.assertEqual((code, answer["verdict"], answer["error"]), (1, "error", "renumber_refused"), answer)
+        self.assertIn("uncommitted", answer["named"][0]["restates"])
+        self.assertEqual(draft.read_text(encoding="utf-8"), "A draft citing ADR-console-134.\n")
+        self.assertEqual(self.last_commit()[0], "Merge origin/main into issue-7-the-change")  # nothing renumbered
+
+    def test_a_refusal_after_one_record_moved_commits_nothing_and_the_retry_reports_both_moves(self):
+        w = self.w
+        w.main_adds_record(134, "a")
+        w.main_adds_record(135, "c")
+        w.branch_adds_record(134, "b")
+        w.branch_adds_record(135, "d", cited_in="docs/guides/other.md", header="# ADR-console-999 \u2014 d\n\nThe d decision.\n")
+
+        code, answer = w.sync(w.unstacked)
+
+        self.assertEqual((code, answer["error"]), (1, "renumber_refused"), answer)
+        self.assertEqual(self.last_commit()[0], "Merge origin/main into issue-7-the-change")  # the first move is taken back
+        self.assertEqual(self.porcelain(), "")
+        self.assertTrue((w.worktree / self.RECORD / "134-b.md").is_file())
+        (w.worktree / self.RECORD / "135-d.md").write_text("# ADR-console-135 \u2014 d\n\nThe d decision.\n", encoding="utf-8")
+        w.worktree_git("add", "-A")
+        w.worktree_git("commit", "-m", "fix the header")
+
+        code, answer = w.sync(w.unstacked)
+
+        self.assertEqual((code, answer["verdict"]), (0, "current"), answer)
+        self.assertEqual(answer["report"], "Renumbered ADR-console-134 to ADR-console-136 after taking in main. "
+                                           "Renumbered ADR-console-135 to ADR-console-137 after taking in main.")
+
+    def test_a_renumber_commit_a_cut_run_never_reported_is_reported_on_the_next_answer(self):
+        w = self.w
+        w.main_adds_record(134, "a")
+        w.branch_adds_record(134, "b")
+        w.sync(w.unstacked)  # the run is cut here: its answer is never stored
+        before = w.head()
+
+        code, answer = w.sync(w.unstacked)
+
+        self.assertEqual((code, answer["verdict"], answer["report"]), (0, "current", self.MOVE), answer)
+        self.assertNotIn("renumbered", answer)
+        self.assertEqual(w.head(), before)
+
+    def test_a_commit_that_fails_restores_the_tree_and_a_retry_renumbers(self):
+        w = self.w
+        w.main_adds_record(134, "a")
+        w.branch_adds_record(134, "b")
+        hook = Path(w.worktree_git("rev-parse", "--git-common-dir").stdout.strip())
+        hook = (hook if hook.is_absolute() else w.worktree / hook) / "hooks" / "pre-commit"
+        hook.parent.mkdir(exist_ok=True)
+        hook.write_text("#!/bin/sh\necho 'hook says no' >&2\nexit 1\n", encoding="utf-8")
+        hook.chmod(0o755)
+
+        code, answer = w.sync(w.unstacked)
+
+        self.assertEqual((code, answer["error"]), (1, "renumber_refused"), answer)
+        self.assertIn("hook says no", answer["named"][0]["restates"])
+        self.assertEqual(self.last_commit()[0], "Merge origin/main into issue-7-the-change")
+        self.assertEqual(self.porcelain(), "")
+        self.assertTrue((w.worktree / self.RECORD / "134-b.md").is_file())
+        hook.unlink()
+
+        code, answer = w.sync(w.unstacked)
+
+        self.assertEqual((code, answer["verdict"], answer["report"]), (0, "current", self.MOVE), answer)
+
+    def test_a_merge_the_owner_has_in_progress_is_never_concluded_by_a_renumber(self):
+        w = self.w
+        w.main_adds_record(134, "a")
+        w.branch_adds_record(134, "b")
+        w.worktree_git("fetch", "origin")
+        w.worktree_git("merge", "--no-ff", "--no-edit", "origin/main")
+        w.commit("shared.txt", "own\n", "own shared")
+        w.worktree_git("checkout", "-q", "-b", "side", w.base)
+        w.commit("shared.txt", "side\n", "side shared")
+        w.worktree_git("checkout", "-q", w.BRANCH)
+        w.worktree_git("merge", "--no-ff", "--no-edit", "side", check=False)
+        w.worktree_git("checkout", "--ours", "shared.txt")
+        w.worktree_git("add", "shared.txt")
+        self.assertEqual(self.porcelain(), "")
+        self.assertTrue(self.merge_head())
+        before = w.head()
+
+        code, answer = w.sync(w.unstacked)
+
+        self.assertEqual((code, answer["error"]), (1, "renumber_refused"), answer)
+        self.assertIn("has a merge in progress", answer["named"][0]["restates"])
+        self.assertTrue(self.merge_head())
+        self.assertEqual(w.head(), before)
+
     def test_a_branch_that_holds_the_integration_tip_answers_current_and_commits_nothing(self):
         w = self.w
         before = w.head()

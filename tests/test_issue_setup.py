@@ -1171,6 +1171,36 @@ class OutlineCommandsTest(unittest.TestCase):
             git(self.worktree, "merge-base", "--is-ancestor", "origin/main", tip)
             self.assertEqual(tip, head, k)
 
+    def test_outline_lanes_renumbers_a_record_main_also_numbers_before_any_lane_forks_and_refuses_one_it_cannot(self):
+        git = self.world.git
+        self.with_git_identity()
+        slices = [OUTLINE_SLICES[0], {**OUTLINE_SLICES[1], "depends": []}]  # disjoint files: two lanes
+        self.record = {**self.record, "outline": {**REPLY, "slices": slices}}
+        self.store_note()
+        adr = "docs/areas/console/adr/134-{}.md"
+        self.push_main_file(adr.format("a"), "# ADR-console-134 \u2014 a\n")
+        (self.worktree / "docs" / "areas" / "console" / "adr").mkdir(parents=True)
+        (self.worktree / adr.format("b")).write_text("# ADR-console-999 \u2014 b\n", encoding="utf-8")
+        git(self.worktree, "add", ".")
+        git(self.worktree, "commit", "--quiet", "-m", "add b")
+
+        code, report = self.command("outline-lanes", *self.holder_issue())
+
+        self.assertEqual((code, report["verdict"], report["error"]), (1, "error", "renumber_refused"), report)
+        self.assertEqual(git(self.root, "branch", "--list", f"{OUTLINE_BRANCH}-lane-*").strip(), "")
+
+        (self.worktree / adr.format("b")).write_text("# ADR-console-134 \u2014 b\n", encoding="utf-8")
+        git(self.worktree, "commit", "--quiet", "-am", "fix the header")
+
+        code, report = self.command("outline-lanes", *self.holder_issue())
+
+        self.assertEqual((code, report), (0, {"verdict": "several", "lanes": [1, 2]}))
+        head = git(self.worktree, "rev-parse", "HEAD").strip()
+        self.assertEqual(git(self.worktree, "log", "-1", "--format=%s").strip(),
+                         "Renumber ADR-console-134 to ADR-console-135 after taking in main")
+        for k in (1, 2):
+            self.assertEqual(git(self.worktree, "rev-parse", f"{OUTLINE_BRANCH}-lane-d-{k}").strip(), head, k)
+
     def test_outline_slice_of_a_lane_that_took_main_in_gives_only_the_lanes_earlier_slices(self):
         git = self.world.git
         slices = [OUTLINE_SLICES[0], OUTLINE_SLICES[1],

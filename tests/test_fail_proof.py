@@ -301,6 +301,35 @@ class ProveTest(ProveFixture, unittest.TestCase):
                          [f"{main_tip} tests/dep.sh tests/indep.sh"] * 2)
         self.assertTrue(git(self.root, "log", "-1", "--format=%s", "issue").startswith("Merge "))
 
+    def test_a_synced_branch_whose_record_main_also_numbers_is_renumbered_before_the_proof_runs(self):
+        record = "docs/areas/console/adr/134-{}.md"
+        self.move_main(record.format("a"), "# ADR-console-134 \u2014 a\n")
+        self.write(record.format("b"), "# ADR-console-134 \u2014 b\n")
+        self.write("docs/cite.md", "See ADR-console-134.\n")
+        git(self.root, "add", ".")
+        git(self.root, "commit", "-q", "-m", "add b")
+
+        result = self.prove(self.declared(), which=["--branch", "issue"])
+
+        self.assertEqual(result["verdict"], "passing")
+        self.assertEqual(git(self.root, "log", "-1", "--format=%s", "issue"),
+                         "Renumber ADR-console-134 to ADR-console-135 after taking in main")
+        self.assertEqual((self.root / "docs/cite.md").read_text(encoding="utf-8"), "See ADR-console-135.\n")
+        self.assertEqual(git(self.root, "status", "--porcelain"), "")
+
+    def test_a_synced_branch_whose_renumber_is_refused_is_an_error_naming_the_reason_and_runs_nothing(self):
+        record = "docs/areas/console/adr/134-{}.md"
+        self.move_main(record.format("a"), "# ADR-console-134 \u2014 a\n")
+        self.write(record.format("b"), "# ADR-console-999 \u2014 b\n")
+        git(self.root, "add", ".")
+        git(self.root, "commit", "-q", "-m", "add b")
+
+        result = self.prove(self.declared(), which=["--branch", "issue"], expect=1)
+
+        self.assertEqual(result["verdict"], "error")
+        self.assertIn("adr-number refused: header_mismatch", result["reason"])
+        self.assertFalse(self.log.exists())
+
     def test_each_changed_test_gets_its_outcome_without_the_change_and_its_seconds(self):
         before = (git(self.root, "status", "--porcelain"), git(self.root, "rev-parse", "HEAD"))
         result = self.prove(self.declared())

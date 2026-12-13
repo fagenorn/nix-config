@@ -86,11 +86,15 @@ is `behind`, with `files` (empty unless a conflict) and one `named` entry (`find
 After a `merged` or `current` answer (never after a conflict) the branch's own ADR numbers are made distinct from main's: each
 record HEAD added whose number `origin/<integration>` also uses (`adr_number.taken`, read from git on each visit, never stored, so
 a run cut after the merge renumbers on its next `current`) is renumbered by `adr_number.renumber` in one commit, `Renumber
-<from> to <to> after taking in main`, from a clean tree only. The answer then gains `renumbered` (`{from, to, record, commit}`
-of each), the new `head`, a `report` naming each move and the same sentence in `detail`; a refusal of the tool or a dirty tree
-is `error` `renumber_refused` (nothing committed for the refused record), with one `named` entry (`finding` the record that shares its
-number with main's, `restates` `adr-number refused: <code> (<detail>)`, or the dirty tree) that a procedure's `error` route reads
-into the stop, so continue-sync stops at out-of-date naming the tool's reason.
+<from> to <to> after taking in main` (`branch_renumber`). It runs from a clean tree only: no uncommitted change, untracked files
+included whatever `status.showUntrackedFiles` says, and no merge in progress. It is all or nothing: a refusal or a failed
+commit puts the worktree back at the HEAD it started from. The answer then gains `renumbered` (`{from, to, record, commit}`
+of each move made now), the new `head` and the same sentences in `detail`; its `report` names every renumber commit the
+branch holds beyond main, so a move whose answer a cut run never stored is still reported. A refusal of the tool, a dirty tree
+or a merge in progress is `error` `renumber_refused` (nothing committed), with one `named` entry (`finding` the record that
+shares its number with main's, `restates` `adr-number refused: <code> (<detail>)`, or the dirty tree) that a procedure's `error`
+route reads into the stop, so continue-sync stops at out-of-date naming the tool's reason. `outline-lanes` renumbers the same
+way after it takes main in, before it makes any lane, and `fail-proof`'s sync of a branch does so before it selects the tests.
 
 `worktree-check` takes the same flags (the holder changes nothing it judges) and makes the same judgement with no fetch and no
 change: `absent`, `adopted`, `dirty` or `mismatch`. A clean detached HEAD at the branch tip is
@@ -150,7 +154,7 @@ head, so a retry never moves the issue branch under it), it checks that the issu
 (else `error` `branch_mismatch`, nothing merged), fetches `origin/<integration>` into its tracking ref and, when the issue worktree's HEAD
 is a strict ancestor of it (the branch holds no commit of its own and is behind), fast-forwards HEAD with
 `git merge --ff-only`, so every lane starts from a head that holds current main. A branch that already contains
-origin/<integration> is left as it is. A branch that is behind it and has commits of its own takes it in with
+origin/<integration> takes in nothing. Once main is in, the branch's records whose number main also uses are renumbered as `integration-sync` does (`error` `renumber_refused` when it cannot), before any lane forks. A branch that is behind it and has commits of its own takes it in with
 `git merge --no-ff` (the message `Merge origin/<integration> into <branch>`). When that merge leaves unmerged paths it is
 aborted (`git merge --abort`), so the issue worktree is clean at its pre-merge head, no lane worktree or branch is made,
 and the step prints `{verdict: "conflict", against: "origin/<integration>", files}`; a merge that fails without an
@@ -266,7 +270,7 @@ from collections.abc import Mapping, Sequence
 from pathlib import Path
 
 from agent_tools.claims import issue_body
-from agent_tools.delivery import (adr_number, blocker_reading, engine_graders, engine_ledger, holding, issue_branch,issue_reads, land_tally, lane_rule, look_marker, outline_lanes,
+from agent_tools.delivery import (blocker_reading, branch_renumber, engine_graders, engine_ledger, holding, issue_branch,issue_reads, land_tally, lane_rule, look_marker, outline_lanes,
                                   outline_record, planner_reads, rereview_brief, router, session_spend, stacked_branch, stdin_args)
 from agent_tools.delivery import fail_proof as proof  # `fail_proof` is this module's own function
 from agent_tools.project_contract import agent_platform, resolve_project
@@ -511,47 +515,13 @@ def stack_landed(args: argparse.Namespace) -> dict:
     return _with_renumber(merged, path, target) if merged["verdict"] == "merged" else merged
 
 
-def _renumber_taken(path: str, base_ref: str) -> list[dict]:
-    """Renumber each record HEAD added whose number `base_ref` also uses (`adr_number.taken`), one commit per record
-    (`Renumber <from> to <to> after taking in main`); the `{from, to, record, commit}` of each, none when nothing collides.
-    Read from git on each call, never stored; only from a clean tree, because the tool also rewrites uncommitted lines."""
-    root = Path(_git(path, "rev-parse", "--show-toplevel").stdout.strip())
-    current: Path | None = None
-    try:
-        records = adr_number.taken(root, base_ref)
-        if records and _git(path, "status", "--porcelain").stdout.strip():
-            raise Failure("renumber_refused", f"{path} holds uncommitted changes, which a renumber would rewrite too",
-                          named=_refused_names(root, records[0], "the worktree holds uncommitted changes"))
-        moves = []
-        for record in records:
-            current = record
-            done = adr_number.renumber(root, record, base_ref, None)
-            _git(path, "rm", "--quiet", "--cached", "--ignore-unmatch", "--", record.relative_to(root).as_posix())
-            _git(path, "add", "--", done["record"], *done["rewritten"])
-            _git(path, "commit", "-m", f"Renumber {done['from']} to {done['to']} after taking in main")
-            moves.append({"from": done["from"], "to": done["to"], "record": done["record"],
-                          "commit": _git(path, "rev-parse", "HEAD").stdout.strip()})
-    except adr_number.NumberRefusal as refusal:
-        reason = f"adr-number refused: {refusal.code} ({refusal.detail})"
-        raise Failure("renumber_refused", reason, named=_refused_names(root, current, reason)) from None
-    return moves
-
-
-def _refused_names(root: Path, record: Path | None, reason: str) -> list[dict]:
-    """The one `named` entry of a refused renumber: the record that shares its number with main's, and `reason`."""
-    where = record.relative_to(root).as_posix() if record else "a branch record"
-    return [{"finding": f"{where} shares its number with a record main holds", "restates": reason}]
-
-
 def _with_renumber(answer: dict, path: str, base_ref: str) -> dict:
-    """`answer` with the renumber of `_renumber_taken` taken into it: `renumbered`, the new `head`, a `report` naming each
-    move and the same sentence at the end of `detail`; `answer` itself when nothing was renumbered."""
-    moves = _renumber_taken(path, base_ref)
-    if not moves:
-        return answer
-    report = " ".join(f"Renumbered {move['from']} to {move['to']} after taking in main." for move in moves)
-    return {**answer, "head": moves[-1]["commit"], "renumbered": moves, "report": report,
-            "detail": f"{answer['detail']}. {report}"}
+    """`answer` with the renumber of the branch's colliding records taken into it (`branch_renumber.with_renumber`); a
+    renumber that cannot be made is `error` `renumber_refused`, with its `named` entry."""
+    try:
+        return branch_renumber.with_renumber(answer, path, base_ref)
+    except branch_renumber.Refused as refused:
+        raise Failure("renumber_refused", refused.detail, named=refused.named) from None
 
 
 def integration_sync(args: argparse.Namespace) -> dict:
@@ -1116,8 +1086,9 @@ def _sync_issue_branch(record: Mapping) -> dict | None:
     """Bring the issue branch up to origin/<integration>: a conflict verdict when the merge of main clashes, else None.
 
     The issue worktree must be on the approved branch (else `error` `branch_mismatch`, nothing merged). A branch that
-    already contains origin/<integration> is left alone; one that holds no commit of its own is fast-forwarded to it,
-    and one with commits of its own takes it in with `git merge --no-ff`.
+    already contains origin/<integration> takes in nothing; one that holds no commit of its own is fast-forwarded to it,
+    and one with commits of its own takes it in with `git merge --no-ff`. Then its records whose number main also uses are
+    renumbered (`branch_renumber`), so the lanes fork from that head; a renumber refused is `error` `renumber_refused`.
     """
     path, integration = record["worktree_path"], record["integration_branch"]
     remote = f"origin/{integration}"
@@ -1129,16 +1100,18 @@ def _sync_issue_branch(record: Mapping) -> dict | None:
         _git(path, "fetch", "--quiet", "origin", f"+refs/heads/{integration}:refs/remotes/{remote}")
     except Failure as failure:
         raise Failure(failure.code, failure.detail, True) from None
-    if _rev(path, remote) is None or _contains(path, remote):
+    if _rev(path, remote) is None:
         return None
-    ahead = _git(path, "merge-base", "--is-ancestor", "HEAD", remote, check=False)
-    if ahead.returncode > 1:
-        raise Failure("git_failed", ahead.stderr.strip())
-    if ahead.returncode == 0:
-        _git(path, "merge", "--ff-only", "--quiet", remote)
-        return None
-    conflicting = _merge(path, "-m", f"Merge {remote} into {record['branch']}", remote)
-    return {"verdict": "conflict", "against": remote, "files": conflicting} if conflicting else None
+    if not _contains(path, remote):
+        ahead = _git(path, "merge-base", "--is-ancestor", "HEAD", remote, check=False)
+        if ahead.returncode > 1:
+            raise Failure("git_failed", ahead.stderr.strip())
+        if ahead.returncode == 0:
+            _git(path, "merge", "--ff-only", "--quiet", remote)
+        elif conflicting := _merge(path, "-m", f"Merge {remote} into {record['branch']}", remote):
+            return {"verdict": "conflict", "against": remote, "files": conflicting}
+    _with_renumber({"detail": ""}, path, remote)  # the lanes fork from the renumbered head
+    return None
 
 
 def outline_lane_worktrees(args: argparse.Namespace) -> dict:
