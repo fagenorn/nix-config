@@ -102,6 +102,7 @@ START_ROOM_GIB = 8  # the memory a start needs free above the floor
 START_SPACING_SECONDS = 10  # no start comes sooner than this after the last one
 FALLBACK_COUNT = 4  # the holders at a time while the floor record cannot be read
 LAST_START = "last-start"
+CLAIM_BYTES = 4096  # the most a slot file's claim holds: the writer clips its `key` and `kind` to fit, the reader reads this much
 DIR_ENV = "BUILD_SLOT_DIR"
 ENV = slot_ancestry.ENV
 HANDED_ENV = slot_ancestry.HANDED_ENV
@@ -235,8 +236,16 @@ class Claim:
 
 
 def _claim_bytes(claim: Claim) -> bytes:
-    return json.dumps({"admitted_at": claim.admitted_at, "arrived": claim.arrived, "key": claim.key, "kind": claim.kind},
-                      sort_keys=True).encode("utf-8")
+    """The JSON of `claim`, at most `CLAIM_BYTES` long (the reader reads no more): a `key` and `kind` too long for it are cut to
+    their first characters, the cut halved until the record fits, so it still reads whole."""
+    limit = CLAIM_BYTES
+    while True:
+        data = json.dumps({"admitted_at": claim.admitted_at, "arrived": claim.arrived,
+                           "key": None if claim.key is None else claim.key[:limit],
+                           "kind": None if claim.kind is None else claim.kind[:limit]}, sort_keys=True).encode("utf-8")
+        if len(data) <= CLAIM_BYTES:
+            return data
+        limit //= 2
 
 
 def _write(descriptor: int, data: bytes) -> None:
@@ -249,7 +258,7 @@ def _read_claim(descriptor: int) -> Claim:
     (a claim written before `key` existed reads with no key). A record an older process wrote with more fields is read for these four;
     the others are ignored."""
     try:
-        record = json.loads(os.pread(descriptor, 4096, 0))
+        record = json.loads(os.pread(descriptor, CLAIM_BYTES, 0))
         stamp, kind, arrived, key = record.get("admitted_at"), record.get("kind"), record.get("arrived"), record.get("key")
     except (OSError, ValueError, AttributeError):
         return Claim(None, None)

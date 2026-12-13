@@ -366,6 +366,23 @@ class BuildSlotTest(unittest.TestCase):
                     self.assertEqual((state.held, state.key, state.kind), (True, expected, "build"))
                     self.assertTrue(before <= state.admitted_at <= time.time())
 
+    def test_a_claim_is_read_whole_at_the_largest_size_the_reader_takes_and_a_longer_key_and_kind_are_cut_to_fit(self) -> None:
+        directory = build_slot.slot_dir()
+        taken = [build_slot._take(directory, 2) for _ in range(2)]
+        self.addCleanup(lambda: [os.close(descriptor) for _path, descriptor in taken])
+        room = build_slot.CLAIM_BYTES - len(build_slot._claim_bytes(build_slot.Claim("build", 5.5, 1, "")))
+        exact = build_slot.Claim("build", 5.5, 1, "k" * room)
+        build_slot._write(taken[0][1], build_slot._claim_bytes(exact))
+        self.assertEqual(os.fstat(taken[0][1]).st_size, build_slot.CLAIM_BYTES)  # the record is as large as the reader reads
+        long = build_slot.Claim("b" * 1200, 5.5, 1, "k" * 3000)
+        build_slot._write(taken[1][1], build_slot._claim_bytes(long))
+        self.assertLessEqual(os.fstat(taken[1][1]).st_size, build_slot.CLAIM_BYTES)
+        self.assertEqual(build_slot.held_claims(directory, 2)[0], exact)
+        clipped = build_slot.held_claims(directory, 2)[1]
+        self.assertEqual((clipped.admitted_at, clipped.arrived), (5.5, 1))
+        self.assertTrue(clipped.key and "k" * 3000 != clipped.key and "k" * len(clipped.key) == clipped.key)
+        self.assertTrue(clipped.kind and "b" * len(clipped.kind) == clipped.kind)
+
     def test_the_slot_reader_reads_slot_files_it_may_only_read(self) -> None:
         directory = build_slot.slot_dir()
         held = build_slot._take(directory, 2, build_slot.Claim("build", 5.5, 1, "run-a/build"))
