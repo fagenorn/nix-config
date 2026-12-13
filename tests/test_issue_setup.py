@@ -1221,19 +1221,21 @@ class OutlineCommandsTest(unittest.TestCase):
         self.assertEqual(self.command("outline-together", *self.holder_issue(), "--repo-root", str(self.root)),
                          (0, {"verdict": "built"}))
 
-    def together_build(self, entries, trials=None, live=False):
+    def together_build(self, entries, trials=None, live=False, stopped=()):
         """A root run (recording `trials`) holding the approved outline and one `outline-together` child whose read
-        assigned both slices and whose `build-all` reply gave `entries`: the run's holder. The child has ended unless `live`."""
+        assigned both slices and whose `build-all` reply gave `entries`: the run's holder. The child has ended unless `live`.
+        Each of `stopped` is an earlier child, walked again after an engine stop, whose `build-all` reply gave those entries."""
         holder = self.root_run_recording(trials or {"one-builder": True})
         root = self.tree.root / holder.partition("/")[2]
         build = self.tree.run("outline-build", OUTLINE_STEPS, issue=7, inputs={"issue": 7}, parent=root.name)
         self.tree.call(root, "build", 1, build, 0, 1)
-        child = self.tree.run("outline-together", TOGETHER_STEPS, issue=7, parent=build.name, inputs={"issue": 7})
-        self.tree.result(child, "read", 1, {"verdict": "read", "digest": "d", "slices": [{"n": 1}, {"n": 2}]})
-        self.tree.result(child, "build-all", 1, {"status": "done", "notes": "", "slices": entries})
-        if not live:
-            self.tree.done(child)
-        self.tree.call(build, "build-together", 1, child, 0, 1)
+        for visit, (batch, last) in enumerate([(e, False) for e in stopped] + [(entries, True)], 1):
+            child = self.tree.run("outline-together", TOGETHER_STEPS, issue=7, parent=build.name, inputs={"issue": 7})
+            self.tree.result(child, "read", 1, {"verdict": "read", "digest": "d", "slices": [{"n": 1}, {"n": 2}]})
+            self.tree.result(child, "build-all", 1, {"status": "done", "notes": "", "slices": batch})
+            if last and not live:
+                self.tree.done(child)
+            self.tree.call(build, "build-together", visit, child, 0, 1)
         return holder
 
     def together_entry(self, n, commit):
@@ -1241,15 +1243,19 @@ class OutlineCommandsTest(unittest.TestCase):
                 "acceptance": [{"id": "AC1", "text": "one", "kind": "code", "result": "r"}] if n == 1 else [],
                 "sensitive": False, "ineligible": False, "tests": []}
 
-    def test_outline_built_of_a_one_builder_run_refuses_a_slice_whose_commit_is_not_on_the_issue_branch(self):
+    def foreign_commit(self):
+        """The full id of a commit of another branch, not of the issue's."""
         git = self.world.git
-        head = git(self.worktree, "rev-parse", "HEAD").strip()
         elsewhere = self.world.tmp / "elsewhere"
         git(self.root, "worktree", "add", "--no-track", "-b", "elsewhere", str(elsewhere), "origin/main")
         (elsewhere / "else.txt").write_text("else\n", encoding="utf-8")
         git(elsewhere, "add", "else.txt")
         git(elsewhere, "commit", "--quiet", "-m", "else")
-        foreign = git(elsewhere, "rev-parse", "HEAD").strip()  # a commit of another branch, not of the issue's
+        return git(elsewhere, "rev-parse", "HEAD").strip()
+
+    def test_outline_built_of_a_one_builder_run_refuses_a_slice_whose_commit_is_not_on_the_issue_branch(self):
+        head = self.world.git(self.worktree, "rev-parse", "HEAD").strip()
+        foreign = self.foreign_commit()
 
         holder = self.together_build([self.together_entry(1, head), self.together_entry(2, foreign)])
         code, report = self.command("outline-built", *self.holder_issue(holder))
@@ -1292,6 +1298,25 @@ class OutlineCommandsTest(unittest.TestCase):
         # read again, as before the change, while a live session's short entry counts.
         head = self.world.git(self.worktree, "rev-parse", "HEAD").strip()
         holder = self.together_build([{**self.together_entry(1, head), "acceptance": []}, self.together_entry(2, head)])
+
+        code, report = self.command("outline-together", *self.holder_issue(holder), "--repo-root", str(self.root))
+
+        self.assertEqual((code, report["verdict"], [s["n"] for s in report["slices"]]), (0, "read", [1]), report)
+
+    def test_outline_together_reads_again_a_part_the_live_session_gives_a_commit_of_another_branch(self):
+        # A guard, not a regression test: it passes without this change, because a live session's entry is never
+        # exempt from the ancestry check. It stays to hold that a change letting live entries bypass it fails.
+        head = self.world.git(self.worktree, "rev-parse", "HEAD").strip()
+        holder = self.together_build([self.together_entry(1, head), self.together_entry(2, self.foreign_commit())], live=True)
+
+        code, report = self.command("outline-together", *self.holder_issue(holder), "--repo-root", str(self.root))
+
+        self.assertEqual((code, report["verdict"], [s["n"] for s in report["slices"]]), (0, "read", [2]), report)
+
+    def test_outline_together_does_not_count_an_earlier_stopped_session_s_short_entry_for_the_session_that_took_over(self):
+        head = self.world.git(self.worktree, "rev-parse", "HEAD").strip()
+        short = [{**self.together_entry(1, head), "acceptance": []}, self.together_entry(2, head)]
+        holder = self.together_build([], live=True, stopped=[short])
 
         code, report = self.command("outline-together", *self.holder_issue(holder), "--repo-root", str(self.root))
 

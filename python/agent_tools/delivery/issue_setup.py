@@ -1216,7 +1216,7 @@ def outline_together(args: argparse.Namespace) -> dict:
     path, integration = record["worktree_path"], record["integration_branch"]
     _on_approved_branch(record)  # a commit counts as built only on the approved branch, not on another one checked out
     every, live = (outline_record.built(run, record["digest"], live_only=only) for only in (False, True))
-    built = {n: r for n, r in every.items() if _contains(path, r["commit"]) and (n in live or outline_builds.is_built(record, every, n))}
+    built = {n: r for n, r in every.items() if _contains(path, r["commit"]) and (live.get(n) == r or outline_builds.is_built(record, every, n))}
     unbuilt = [s for s in record["outline"]["slices"] if s["n"] not in built]
     if not unbuilt:
         return {"verdict": "built"}

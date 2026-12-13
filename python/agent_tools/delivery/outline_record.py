@@ -216,15 +216,20 @@ def _together_built(child: Path, digest: str) -> dict[int, dict]:
 
 
 def built(run_dir: Path, digest: str, *, live_only: bool = False) -> dict[int, dict]:
-    """The built slices by number; with `live_only`, only those a together run still walking has recorded."""
+    """The built slices by number; with `live_only`, only those the latest together run recorded while it still walks.
+
+    An earlier together run was walked again after an engine stop: its entries are not the session now reading's."""
+    if live_only:
+        together = [child for build_run in _called(Path(run_dir), BUILD_PROCEDURE) for child in _build_children(build_run)
+                    if engine_ledger.read_run(child)["procedure"] == TOGETHER_PROCEDURE]
+        return _together_built(together[-1], digest) if together and engine_resume.ended(together[-1]) is None else {}
     slices: dict[int, dict] = {}
     for build_run in _called(Path(run_dir), BUILD_PROCEDURE):
         for child in _build_children(build_run):
             if engine_ledger.read_run(child)["procedure"] == TOGETHER_PROCEDURE:
-                if not live_only or engine_resume.ended(child) is None:
-                    slices.update(_together_built(child, digest))
+                slices.update(_together_built(child, digest))
                 continue
-            if live_only or engine_resume.ended(child) != engine_resume.DONE:
+            if engine_resume.ended(child) != engine_resume.DONE:
                 continue
             read = latest(child, lambda step: step.get("id") == SLICE_READ)
             stored = latest(child, lambda step: step.get("id") == "build")
