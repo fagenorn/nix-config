@@ -10,8 +10,10 @@ from agent_tools.console.view import encode_view
 
 from .accounts_sandbox import setUpModule, tearDownModule  # noqa: F401 -- module fixtures
 from .console_browser import LAUNCH_ARGS, chromium_or_skip
-from .console_home_fixtures import FIXTURES, HOME_PAGE_TEXT, NOW
+from .console_home_fixtures import (
+    FIXTURES, HOME_PAGE_TEXT, NOW, purchase_question, repeated_look, reviewed_workload, with_cards)
 from .test_console_controls import CONSOLE_URL, PAGE_STUBS, SETTLE
+from .test_console_page import question
 
 TIER = "integration"  # it drives Chromium
 
@@ -69,6 +71,10 @@ class HomeCase(unittest.TestCase):
 
     def opened(self, fixture: str, width: int, height: int):
         """The page showing the fixture's frame, with no error so far."""
+        return self.opened_view(FIXTURES[fixture](), width, height)
+
+    def opened_view(self, view: dict, width: int, height: int):
+        """The page showing `view` as its first frame, with no error so far."""
         page = self.browser.new_page(viewport={"width": width, "height": height})
         self.addCleanup(page.close)
         errors = []
@@ -78,7 +84,7 @@ class HomeCase(unittest.TestCase):
         page.clock.set_fixed_time(NOW / 1000)  # the Python API takes seconds
         page.goto(CONSOLE_URL + "/")
         page.evaluate(SETTLE)
-        page.evaluate("(view) => window.__step({ frame: view })", json.loads(encode_view(FIXTURES[fixture]())))
+        page.evaluate("(view) => window.__step({ frame: view })", json.loads(encode_view(view)))
         page.evaluate(SETTLE)
         self.assertEqual(errors, [])
         page.on("pageerror", lambda err: self.fail(str(err)))
@@ -157,6 +163,57 @@ class HomeDecisionsTest(HomeCase):
                 every = page.evaluate(DECISIONS)
                 self.assertEqual(every["titles"], [headline_of(view, key) for key in queued])
                 self.assertEqual((every["nextForms"], every["focal"]), (0, [order[0]]))
+
+
+# The focal card's writing space with its caret, the focal card's key and the Up next titles, as drawn.
+FIELD = """() => {
+  const area = document.querySelector("#home-left .home-focal textarea.words-text");
+  return area === null ? null : {value: area.value, start: area.selectionStart, end: area.selectionEnd,
+                                 focused: document.activeElement === area, hidden: area.hidden};
+}"""
+FOCAL = "() => Array.from(document.querySelectorAll('#home-left .home-focal')).map((node) => node.dataset.key)"
+TITLES = "() => Array.from(document.querySelectorAll('#home-next .home-next-title')).map((node) => node.textContent.trim())"
+
+
+def later_frame(view: dict, order: list, answered: str | None = None) -> dict:
+    """`view` as a later frame: its cards in the published `order`, without the `answered` card."""
+    cards = [item for item in view["inbox"]["open"] if item["key"] != answered]
+    return json.loads(encode_view({**view, "inbox": {**view["inbox"], "open": cards},
+                                   "home": {**view["home"], "decisions": {"order": order, "count": len(order)}}}))
+
+
+class HomeDraftTest(HomeCase):
+    def test_a_selection_and_a_half_written_answer_survive_a_new_frame_and_an_answer_advances(self):
+        third = question(0, "Which store keeps the checkpoints?", ["sqlite", "files"], "files",
+                         key="question/hhhhhhhhhhhhhhhh/70/0", project_id="p01", sprint_id="h" * 16,
+                         title="Make the importer resumable", issue=70, waiting_since="2026-11-12T08:00:00+00:00")
+        view = with_cards(reviewed_workload(), [purchase_question(), repeated_look(), third])
+        first, second, chosen = view["home"]["decisions"]["order"]
+        self.assertEqual(chosen, third["key"])
+        headline = {item["key"]: item["headline"] for item in view["inbox"]["open"]}
+        page = self.opened_view(view, 1440, 900)
+        self.assertEqual(page.evaluate(FOCAL), [first])
+        page.get_by_role("button", name=headline[chosen]).click()  # the second title of Up next
+        self.assertEqual(page.evaluate(FOCAL), [chosen])
+        page.get_by_role("button", name="Something else").click()
+        page.fill("#home-left .home-focal textarea.words-text", "half written")
+        page.evaluate("() => document.querySelector('#home-left .home-focal textarea.words-text').setSelectionRange(4, 9)")
+
+        # A frame that puts the second card first: the card being read stays, with its words and its caret.
+        page.evaluate("(view) => window.__step({ frame: view })", later_frame(view, [second, first, chosen]))
+        page.evaluate(SETTLE)
+        self.assertEqual(page.evaluate(FOCAL), [chosen])
+        self.assertEqual(page.evaluate(FIELD), {"value": "half written", "start": 4, "end": 9, "focused": True, "hidden": False})
+        self.assertEqual(page.evaluate(TITLES), [headline[second], headline[first]])
+
+        # Answering it clears the selection: the first of the order takes the focal place, before and after the console's frame.
+        page.click("#home-left .home-focal .send")
+        page.clock.install(time=NOW / 1000)
+        page.clock.run_for(6000)  # the undo window, then the answer is sent
+        self.assertEqual(page.evaluate(FOCAL), [second])
+        page.evaluate("(view) => window.__step({ frame: view })", later_frame(view, [second, first], answered=chosen))
+        self.assertEqual(page.evaluate(FOCAL), [second])
+        self.assertEqual(page.evaluate(TITLES), [headline[first]])
 
 
 if __name__ == "__main__":

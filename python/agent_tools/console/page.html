@@ -8130,7 +8130,12 @@ if (homeLayout) {
   });
 }
 // Home's decisions (issue 2801): the published order plus the sign-ins the page makes, the featured one drawn whole by the desk's own card constructors, and the others as titles.
-let homeSelected = null; // the key the owner chose from Up next
+let homeSelected = null; // the key of the card in the focal place: the one the owner chose from Up next, or the first of the order once drawn, kept until it is answered
+// An item whose answer went through stays in the view until the console's next frame: it no longer takes the focal place.
+function homeAnswered(item) {
+  const state = answers.get(stateId(item));
+  return state !== undefined && (state.phase === "sent" || state.phase === "approved");
+}
 let homeViewAll = false;
 const homeWords = new Set(); // the questions whose writing space the owner opened with Something else
 const homeDetailsOpen = new Set();
@@ -8185,8 +8190,10 @@ function renderHome(view) {
     next.hidden = true;
     return;
   }
-  const items = homeDecisions(view, home.decisions.order);
+  const items = homeDecisions(view, home.decisions.order).filter((item) => !homeAnswered(item));
+  // The published order cannot reorder the card being read: the focal key is kept across frames. An answered or gone card clears it, and the first of the order takes the place.
   const featured = items.find((item) => item.key === homeSelected) || items[0];
+  homeSelected = featured === undefined ? null : featured.key;
   // Every item keeps its state; the card of the featured one alone is seated.
   holdPictures(() => drawInbox(view, null, featured === undefined ? {} : featured));
   inbox.hidden = featured === undefined;
