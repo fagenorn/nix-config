@@ -69,7 +69,8 @@ usage error (exit 2) naming the option and path for a file that is missing or no
 members that run only within a time budget (the rest runs in the full suite, `just test`, and CI's `Agent Workflow Tests`). A
 selected online-only member runs when the change edits it (a changed path that is a suite member, or a member a retry
 carries in `VERIFIED_TREE_MEMBERS`), its seconds counting first against `ONLINE_ONLY_BUDGET_SECONDS`; the other selected
-online-only members are taken fastest first (ties by path) while the total stays within the budget, from the
+online-only members come next, the ones in the selection's `near` list first (members listing a changed file's directory with a
+pattern matching it, as `agent_tools.delivery.member_reads` reads them), each group taken fastest first (ties by path) while the total stays within the budget, from the
 timings in `--timings PATH` (default `suite_runner.TIMINGS_FILE`, read by `suite_runner.load_timings`; `PATH` resolved against the
 root, a usage error, exit 2, when it is missing or not a JSON object); a member with no row counts 0 s. A full selection (a build
 input or the whole tier) keeps leaving every online-only member out but the ones the change edits. The budget is applied once, after every
@@ -219,6 +220,7 @@ from agent_tools.delivery.dotnet_format_lint import (
     Refusal, child_env, listed_projects, solution, sources, tools_directory)
 from agent_tools.delivery.dotnet_solution import SOLUTION_ROOT
 from agent_tools.delivery.local_suite import load_online_only
+from agent_tools.delivery.member_reads import listing_readers
 from agent_tools.delivery.new_test_judges import added_files, judges, nightly_files
 from agent_tools.delivery.new_test_judges import parse as parse_judges
 from agent_tools.delivery.recipe_changes import TableChange, recipe_change, row_change, table_members
@@ -447,6 +449,7 @@ def select(changed: Sequence[str], members: Sequence[str], read: Callable[[str],
     stems = [Path(p).stem for p in changed
              if p.endswith(".py") and not Path(p).name.startswith("test_")]
     table_globs = _table_globs(exact or changed, cover_table)  # git quotes a non-ASCII name in `changed`
+    listed = set(listing_readers(changed, members, read))
     selected: list[str] = []
     for member in members:
         name = Path(member).name
@@ -460,6 +463,7 @@ def select(changed: Sequence[str], members: Sequence[str], read: Callable[[str],
                        for g in globs)
                 or any(fnmatch.fnmatchcase(member, g) for g in table_globs)
                 or member in judges
+                or member in listed
                 or any(p in text or (Path(p).parent == Path(member).parent
                                      and Path(p).name in text) for p in changed)):
             selected.append(member)
@@ -495,8 +499,10 @@ def selection(changed: Sequence[str], members: Sequence[str], read: Callable[[st
         extra = set().union(*(table_members(t, members, read) for t in scoped))
         selected = [m for m in members if m in extra or m in found]
         selected += [m for m in found if m not in members]
+    near = [] if full_because or whole_because else [
+        m for m in listing_readers(rest, members, read) if m in selected]
     result = {"changed": list(changed), "full": bool(full_because or whole_because),
-              "full_because": full_because, "selected": selected}
+              "full_because": full_because, "near": near, "selected": selected}
     matched = [m for t in scoped for m in t.matches] if not whole_because else []
     if matched:
         result["matched"] = matched
@@ -507,12 +513,14 @@ def selection(changed: Sequence[str], members: Sequence[str], read: Callable[[st
 
 def online_only_budget(selected: Sequence[str], members: Sequence[str], online_only: Sequence[str],
                        edited: Collection[str], timings: Mapping[str, float],
-                       budget: float = ONLINE_ONLY_BUDGET_SECONDS) -> tuple[list[str], list[tuple[str, float]]]:
+                       budget: float = ONLINE_ONLY_BUDGET_SECONDS,
+                       near: Collection[str] = ()) -> tuple[list[str], list[tuple[str, float]]]:
     """Split `selected` into the members that run, in selection order, and the left-out online-only members.
 
     A path outside the suite `members` (a `--pair` target) and a member no `online_only` glob (`fnmatch`) names always
-    run. A selected online-only member in `edited` runs too, and its seconds count first against `budget`; the other
-    selected online-only members are taken fastest first (ties by path) while the total stays within `budget`.
+    run. A selected online-only member in `edited` runs too, and its seconds count first against `budget`; the ones in
+    `near` (`member_reads`) come next and then the other selected online-only members, each group taken fastest first
+    (ties by path) while the total stays within `budget`.
     The rest are left out, each as `(path, seconds)`, in selection order. A member with no row in `timings` counts
     0 s, as `local_suite.recorded_total` does.
     """
@@ -522,11 +530,14 @@ def online_only_budget(selected: Sequence[str], members: Sequence[str], online_o
     edited_set = set(edited)
     total = sum(timings.get(m, 0.0) for m in online if m in edited_set)
     kept = {m for m in online if m in edited_set}
-    for m in sorted((m for m in online if m not in edited_set), key=lambda m: (timings.get(m, 0.0), m)):
-        if total + timings.get(m, 0.0) > budget:
-            break
-        total += timings.get(m, 0.0)
-        kept.add(m)
+    near_set = set(near)
+    for group in ([m for m in online if m not in edited_set and m in near_set],
+                  [m for m in online if m not in edited_set and m not in near_set]):
+        for m in sorted(group, key=lambda m: (timings.get(m, 0.0), m)):
+            if total + timings.get(m, 0.0) > budget:
+                break
+            total += timings.get(m, 0.0)
+            kept.add(m)
     online_set = set(online)
     run = [m for m in selected if m not in online_set or m in kept]
     left_out = [(m, timings.get(m, 0.0)) for m in online if m not in kept]
@@ -545,7 +556,8 @@ def budgeted_split(chosen: Mapping[str, object], members: Sequence[str], online_
         suite, edited_set = set(members), set(edited)
         selected = [m for m in selected if m in edited_set or m not in suite
                     or not any(fnmatch.fnmatchcase(m, g) for g in online_only)]
-    return online_only_budget(selected, members, online_only, edited, timings)
+    return online_only_budget(selected, members, online_only, edited, timings,
+                              near=chosen.get("near", ()))  # type: ignore[arg-type]
 
 
 def budgeted_selection(chosen: Mapping[str, object], members: Sequence[str], online_only: Sequence[str],

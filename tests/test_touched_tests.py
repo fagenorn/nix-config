@@ -29,7 +29,7 @@ from agent_tools.delivery.never_rise import Snapshot
 from agent_tools.delivery.suite_runner import REPORT_ENV, TIMINGS_FILE, load_timings, suite_members
 from agent_tools.delivery.touched_tests import (
     BASE_ENV, MEMBERS_ENV, SELECTION_ENV, build_trigger, default_capture, default_execute, main,
-    budgeted_selection, online_only_budget, parse_assignments, compare, select, selection, unmatched_globs)
+    budgeted_selection, budgeted_split, online_only_budget, parse_assignments, compare, select, selection, unmatched_globs)
 from agent_tools.delivery.dotnet_format_lint import Refusal, child_env
 from agent_tools.delivery.dotnet_solution import SOLUTION_ROOT
 from agent_tools.delivery.recipe_changes import parse_recipes, recipe_change, row_change
@@ -754,6 +754,43 @@ class OnlineOnlyBudgetTest(unittest.TestCase):
         self.assertEqual(run, [edited, "tests/test_a30.py", "tests/test_plain.py",
                                "tests/test_unlisted.py", "tests/test_pair_target.py"])
         self.assertEqual(left_out, [("tests/test_b30.py", 30.0), ("tests/test_c40.py", 40.0)])
+
+
+    def test_near_readers_come_after_edited_members_within_the_budget_and_not_in_a_full_selection(self):
+        edited, near, far, other = ("tests/test_edited.py", "tests/test_near.py", "tests/test_far.py",
+                                    "tests/test_other.py")
+        members = [edited, near, far, other]
+        timings = {edited: 300.0, near: 200.0, far: 250.0, other: 10.0}
+        online = ["tests/test_*.py"]
+        chosen = {"selected": members, "full": False, "near": [near, far]}
+        run, left_out = budgeted_split(chosen, members, online, {edited}, timings)
+        self.assertEqual(run, [edited, near, other])
+        self.assertEqual(left_out, [(far, 250.0)])
+        full = selection(["hosts/m.nix"], members, reader({}), build_globs=["*.nix"])
+        self.assertEqual(full["near"], [])
+        run, _ = budgeted_split(full, members, online, {edited}, timings)
+        self.assertEqual(run, [edited])
+
+
+class RepositoryReadersTest(unittest.TestCase):
+    DELIVERED = f"{DELIVERY}/procedures/deliver.json"
+    LISTING_READERS = ("tests/test_procedure_answer_readers.py", "tests/test_engine_answer_stops_on_dotnet.py")
+
+    def test_a_change_to_the_shipped_deliver_procedure_runs_the_procedure_listing_tests(self):
+        recipe = RecipeTest("test_the_recipe_runs_the_dotnet_tests_a_change_touches")
+        recipe.setUp()
+        chosen, members = recipe.chosen_by_the_recipe([self.DELIVERED])
+        online, timings = recipe.recipe_online_only(), load_timings(TIMINGS_FILE)
+        for member in self.LISTING_READERS:
+            self.assertIn(member, chosen["near"])
+        run, _ = budgeted_split(chosen, members, online, set(), timings)
+        for member in self.LISTING_READERS:
+            self.assertIn(member, run)
+        kept = [m for m in run if m in members and any(fnmatch.fnmatchcase(m, g) for g in online)]
+        self.assertLessEqual(sum(timings.get(m, 0.0) for m in kept), 600)
+        before, left_out = budgeted_split({**chosen, "near": []}, members, online, set(), timings)
+        self.assertNotIn(self.LISTING_READERS[1], before)
+        self.assertIn(self.LISTING_READERS[1], [name for name, _ in left_out])
 
 
 class OnlineOnlyTest(FixtureRepoCase):
@@ -2223,8 +2260,8 @@ class RecipeTest(unittest.TestCase):
     def recipe_table_path(self) -> Path:
         return REPO_ROOT / DELIVERY / "step_covers.json"
 
-    def selected_by_the_recipe(self, changed: list[str], online_only: bool = False) -> list[str]:
-        """The members the recipe's rules pick for `changed`; `online_only` keeps the ones the local run leaves out."""
+    def chosen_by_the_recipe(self, changed: list[str]) -> tuple[dict, list[str]]:
+        """The `selection` result the recipe's rules give `changed`, and the suite's members."""
         pairs, covers = {}, {}
         for flag, table in (("--pair", pairs), ("--cover", covers)):
             for value in self.recipe_values(flag):
@@ -2238,6 +2275,11 @@ class RecipeTest(unittest.TestCase):
             lambda path: (REPO_ROOT / path).read_text(encoding="utf-8"),
             source_roots=self.recipe_values("--source-root"), pairs=pairs, covers=covers,
             cover_table=cover_table, build_globs=self.recipe_values("--build-when"))
+        return chosen, members
+
+    def selected_by_the_recipe(self, changed: list[str], online_only: bool = False) -> list[str]:
+        """The members the recipe's rules pick for `changed`; `online_only` keeps the ones the local run leaves out."""
+        chosen, members = self.chosen_by_the_recipe(changed)
         if online_only:
             return chosen["selected"]
         return budgeted_selection(chosen, members, self.recipe_online_only(), set(changed) & set(members),
