@@ -35,7 +35,7 @@ besides. `result_stored` carries the visit's graded `outcome`. `transition_taken
 dropped findings: the `<step>:<place>` of each and the criteria it named. `transition_taken` and `stop_reached` carry `named` when the transition's grader named restated
 findings (a re-review finding that restates an earlier one, `engine_graders.restated`): each is `{finding, restates, file, summary}`, and a stop reached through a call carries
 those of its child runs' stops. `stop_reached` may also carry `look` (issue 2169), the pictures or the reason a look stop shows: `{head, pictures}` (a non-empty list of
-`{kind, path}`) or `{head, reason}`, `head` a 40-hex commit id; the fold puts it on `RunState.stop`. It may carry `repeated` too, the integer `REPEAT_ENTRIES`, when the stop is
+`{kind, path}`, each with the `id` of the shoot that took it, and optionally `before_ran`, the states the before run took a picture of, issue 2707) or `{head, reason}`, `head` a 40-hex commit id; the fold puts it on `RunState.stop`. It may carry `repeated` too, the integer `REPEAT_ENTRIES`, when the stop is
 the third build entry in a row to reach the same owner-decision stop naming nothing new (`engine_rounds.repeated_stop`); no other value is accepted. `fault` is the one line of
 the error that ended the walk, on the stop `engine-fault` (`record_fault`; the fold puts it on `RunState.stop`). `answerable: false` is carried when the procedure declares the stop not answerable (issue 2331); no other value is accepted. `retired` (issue 2607) is the reason (`closed`, `superseded` or `abandoned`) a run was retired by `run-retire`, on its `superseded` stop (need `nothing`); the fold puts it on `RunState.stop`. `echoes` (issue 2529) is the run id of the child run whose stop a call step's stop repeats (`engine_shell._walk`: the first child run of the call visit that did not end `done`); a stop reached alone carries none, and `owner_stops` counts an echo not at all.
 `review_round` records the `findings` (a list of objects) of the round stop `stop` that the engine continued itself (`engine_rounds`). `run_continued` names the `step` a
@@ -101,6 +101,7 @@ GRANTERS = ("lead", "owner")  # who may give a landing grant (`run_continued.gra
 REPEAT_ENTRIES = 3  # the build entries in a row at one stop that make it repeated (`stop_reached.repeated`)
 HEAD_RE = re.compile(r"^(?:[0-9a-f]{40}|[0-9a-f]{64})$")
 LOOK_HEAD_RE = re.compile(r"^[0-9a-f]{40}$")
+PICTURE_ID_RE = re.compile(r"^[0-9a-f]{64}$")
 DIGEST_RE = re.compile(r"^[0-9a-f]{16}$")
 DROPPED_FINDING_RE = re.compile(r"^[a-z][a-z0-9-]*:[1-9][0-9]*$")
 
@@ -466,9 +467,11 @@ def _is_named(one: object) -> bool:
 
 
 def _is_picture(one: object) -> bool:
-    """A look picture: `{kind, path}` non-empty strings, and an optional `unchanged: true` (issue 2546)."""
-    return (isinstance(one, dict) and {"kind", "path"} <= set(one) <= {"kind", "path", "unchanged"}
-            and all(isinstance(one[k], str) and one[k] for k in ("kind", "path")) and one.get("unchanged", True) is True)
+    """A look picture: `{kind, path}` non-empty strings, an optional `unchanged: true` (issue 2546) and an optional `id`,
+    the 64-hex sha256 of its bytes the shoot recorded (issue 2707)."""
+    return (isinstance(one, dict) and {"kind", "path"} <= set(one) <= {"kind", "path", "unchanged", "id"}
+            and all(isinstance(one[k], str) and one[k] for k in ("kind", "path")) and one.get("unchanged", True) is True
+            and ("id" not in one or (isinstance(one["id"], str) and bool(PICTURE_ID_RE.fullmatch(one["id"])))))
 
 
 def _is_repeat(value: object) -> bool:
@@ -486,8 +489,9 @@ def _is_look(value: object) -> bool:
         return False
     if set(value) == {"head", "reason"}:
         return isinstance(value["reason"], str) and bool(value["reason"])
-    return ({"head", "pictures"} <= set(value) <= {"head", "pictures", "repeat"}
+    return ({"head", "pictures"} <= set(value) <= {"head", "pictures", "repeat", "before_ran"}
             and isinstance(value["pictures"], list) and bool(value["pictures"])
+            and isinstance(ran := value.get("before_ran", []), list) and all(isinstance(one, str) and one for one in ran)
             and all(_is_picture(one) for one in value["pictures"])
             and ("repeat" not in value or _is_repeat(value["repeat"])))
 

@@ -20,7 +20,7 @@ import sys
 import unittest
 
 from agent_tools.delivery.engine_core import Stop
-from tests.engine_look_support import DELIVERED, FIRST_READ, HEAD, PLACED, Replayed, edges_of, ended
+from tests.engine_look_support import DELIVERED, FIRST_READ, HEAD, PICTURELESS, PLACED, Replayed, edges_of, ended
 from tests.engine_procedure_copies import PROCEDURES
 from tests.engine_step_coverage import StepCoverage
 
@@ -38,7 +38,7 @@ FIXED = ("owner-fix", "done", {"status": "done", "start_head": HEAD, "commit": "
                                "tests": ["checks/check_greet.py"], "notes": "greeted in French"})
 FINDING = {"severity": "important", "file": "a.py:1", "failing_input": "f('')", "summary": "s", "kind": "other"}
 CHANGES = ("reread", "needed", {"answer": "changes", "words": WORDS})
-REKEEP = ("rekeep", "needed")
+REKEEP = ("rekeep", "needed", PICTURELESS)
 
 
 def tearDownModule() -> None:
