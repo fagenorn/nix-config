@@ -16,6 +16,7 @@ from agent_tools.delivery.engine_graders import GRADERS, dropped
 from tests.engine_round_fixtures import F, G, H
 from tests.engine_route_walk import BRIEF_FILLED, UNMEASURED, preflighted
 from tests.test_engine_check import PROCEDURES, REPO_ROOT, SHIPPED_INPUTS, UNNAMED, load, save, step
+from tests.test_engine_outline_route_steps import BUILD_INPUTS, BUILT as BUILT_SLICE, to_the_implement
 
 TIER = "fast"
 
@@ -145,7 +146,8 @@ class DirectProcedureTest(unittest.TestCase):
         self.assertEqual(direct, {"answer-apply": named, "implement": named, "prove-fix": named, "prove-answer": named, "lite-fix": named,
                                   "escalated-fix": named, "full-fix": named})
         outline = {"outline-build.json": {name: named for name in ("answer-apply", "prove-answer", "prove-fix", "prove-resolve", "lite-fix", "escalated-fix", "full-fix")},
-                   "outline-slice.json": {"build": {"path": "slice.worktree_path", "branch": "slice.branch"}}}
+                   "outline-slice.json": {"build": {"path": "slice.worktree_path", "branch": "slice.branch"}},
+                   "outline-together.json": {"build-all": {"path": "read.worktree_path", "branch": "read.branch"}}}
         for path in sorted(PROCEDURES.glob("*.json")):
             if path.name in ("direct.json", "command_verdicts.json"):
                 continue
@@ -322,6 +324,7 @@ class DirectProcedureTest(unittest.TestCase):
             "setup": {"need": "owner-decision", "reenter": "preflight", "answerable": False},
             "claim-lost": {"need": "owner-decision", "reenter": "preflight", "answerable": False},
             "ineligible": {"need": "owner-decision", "reenter": "preflight", "answerable": False},
+            "gone": {"need": "owner-decision", "reenter": "implement", "again": ["implement"]},
             "task": {"need": "owner-decision", "reenter": "implement"},
             "test-passes": {"need": "owner-decision", "reenter": "prove-answer"},
             "prove-unresolved": {"need": "owner-decision", "reenter": "preflight"},
@@ -606,10 +609,15 @@ class DirectProcedureTest(unittest.TestCase):
                         "id": f"{route}-mark", "stage": "final review", "kind": "command", "command": "issue-setup",
                         "subcommand": "branch-head", "holds": "run",
                         "in": ["preflight.worktree_path", "preflight.branch"],
-                        "on": {"read": f"{route}-fix", "error": "direct-fix", "refused": "direct-fix"}})
+                        "on": {"read": f"{route}-fix", "error": "direct-fix", "refused": "direct-fix",
+                               "exhausted": "prove-unresolved"}})
                     self.assertEqual(steps[f"{route}-fixed"]["in"], [f"{route}-fix.status"])
                     self.assertEqual(steps[f"{route}-fixed"]["on"]["done"], f"{route}-repush")
                     self.assertEqual(steps[f"{route}-reprove"]["on"]["unmeasured"], f"{route}-brief")
+                    self.assertEqual(steps[f"{route}-reprove"]["on"]["passing"], f"{route}-reprove-gate")
+                    self.assertEqual(steps[f"{route}-reprove-gate"]["grader"], "prove-gate")
+                    self.assertEqual(steps[f"{route}-reprove-gate"]["in"],
+                                     [path.replace("prove.named", f"{route}-reprove.named") for path in steps["prove-gate"]["in"]])
                     self.assertEqual(steps[f"{route}-brief"], {
                         "id": f"{route}-brief", "stage": "final review", "kind": "command", "command": "issue-setup",
                         "subcommand": "rereview-brief", "holds": "run",
@@ -669,6 +677,56 @@ class DirectProcedureTest(unittest.TestCase):
         steps = [(t.step, t.outcome) for t in blocked.transitions]
         self.assertIn(("lite-fixed", "not-done"), steps)
         self.assertNotIn("lite-brief", [name for name, _ in steps])
+
+
+EDITED_TEST = "checks/check_farewell.py"
+# what fail-proof reports for a build whose tests all fail without the change: it carries `named`, empty
+PROVED_BUILD = {"verdict": "proved", "measured": True, "reason": "", "passing": [], "named": [],
+                "tests": [{"name": EDITED_TEST, "passes_with_change": True, "fails_without_change": True, "seconds": 0.5}]}
+# what a re-prove of the fixed head reports when the lite fix edited a documented test and it passes again
+REPROVE_NAMING = {"verdict": "passing", "measured": True, "reason": "", "passing": [EDITED_TEST],
+                  "named": [{"finding": EDITED_TEST, "restates": "a test that passes without the change"}],
+                  "tests": [{"name": EDITED_TEST, "passes_with_change": True, "fails_without_change": False, "seconds": 0.5}]}
+DOCUMENTING_ANSWER = {"status": "done", "start_head": SHA, "commit": SHA, "notes": "n", "tests": [],
+                      "documents": [{"test": EDITED_TEST, "behaviour": "farewell() already said goodbye"}]}
+# what the proof after that answer reports: the test still passes without the change and carries what the answer documented
+PROVED_DOCUMENTED = {"verdict": "proved", "measured": True, "reason": "", "passing": [], "named": [], "tests": [
+    {"name": EDITED_TEST, "passes_with_change": True, "fails_without_change": False, "seconds": 0.5,
+     "documents": DOCUMENTING_ANSWER["documents"][0]["behaviour"]}]}
+FOUND = {"severity": "important", "file": "a.py:1", "failing_input": "f('')", "summary": "s", "kind": "other"}
+
+
+class ReproveNamingTest(unittest.TestCase):
+    def walk(self, procedure: str, stopped: str | None, *later: list[dict]) -> engine_core.Replay:
+        """`procedure` replayed from its start to the implementer's reply, as a run continued from `stopped`, then over `later`."""
+        if procedure == "direct":
+            inputs = {**SHIPPED_INPUTS, "rounds": [], "answers": [], "stopped": stopped}
+            events = preflighted(PREFLIGHT) + reported("implement", "done", IMPLEMENTED)
+        else:
+            inputs = {**BUILD_INPUTS, "stopped": stopped}
+            events = to_the_implement() + reported("implement", "built", BUILT_SLICE)
+        return engine_core.replay(load(PROCEDURES, procedure), inputs, events + [e for one in later for e in one])
+
+    def test_a_reprove_naming_an_edited_documented_test_reaches_prove_gate_and_one_documenting_answer_goes_on_to_review(self):
+        for procedure in ("direct", "outline-build"):
+            to_the_reprove = (reported("prove", "proved", PROVED_BUILD), lite_round(lite_review("findings", [FOUND])),
+                              fixed_by(fix(1)), called("lite-repush"), reported("lite-reprove", "passing", REPROVE_NAMING))
+            with self.subTest(procedure=procedure, walk="first"):
+                stopped = self.walk(procedure, None, *to_the_reprove)
+                self.assertEqual(stopped.action, Stop("test-passes", "owner-decision", "prove-answer"))
+                self.assertEqual([(t.step, t.outcome) for t in stopped.transitions][-2:],
+                                 [("lite-reprove", "passing"), ("lite-reprove-gate", "stop")])
+                self.assertEqual(stopped.transitions[-1].named, tuple(REPROVE_NAMING["named"]))
+            with self.subTest(procedure=procedure, walk="continued"):
+                continued = self.walk(
+                    procedure, "test-passes", *to_the_reprove, reported("prove-answer", "done", DOCUMENTING_ANSWER),
+                    reported("prove", "proved", PROVED_DOCUMENTED), called("lite-publish"))
+                self.assertEqual([(t.step, t.outcome) for t in continued.transitions][-6:],
+                                 [("lite-reprove", "passing"), ("lite-reprove-gate", "answer"), ("prove-answer", "done"),
+                                  ("prove", "proved"), ("implemented", "lite"), ("lite-publish", "done")])
+                reads = {path: value for member in continued.action.members for path, value in member.args}
+                self.assertEqual(continued.action.step, "lite-group")
+                self.assertEqual(reads["prove.tests"], PROVED_DOCUMENTED["tests"])
 
 
 class VerifyProcedureTest(unittest.TestCase):
