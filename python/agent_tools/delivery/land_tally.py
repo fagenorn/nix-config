@@ -69,10 +69,11 @@ Rules, each with the program line it ports:
   `expect`'s predecessor. `landing prepare --holder` answers `synced` for a clean worktree on that head when
   `unreviewed(holder)` is false; the gate's required checks on that head are its verification. None when there is none.
 - `unpassed_merges(holder)` (issue 2389): the `merge_commit` of every `merge-of` result graded `review`, in `counting`
-  order, that no `merge-review` or `merge-rereview` pass settled (a refused merge review, or a route that left it at
+  order (a `land-answer` round a later attempt made stale is read too), that no `merge-review` or `merge-rereview` pass settled (a refused merge review, or a route that left it at
   `land`); a pass settles only the merge its own run's latest `merge-of` review read, so a later refusal never hides an
-  earlier one; an `answer-graded` `clear` of a `land-answer` round (the owner's answer, its fix reviewed) settles the latest one
-  still named, never an earlier one (issue 2759). A `review` result with no merge commit is `ledger_unreadable`. `held_refusal(holder, git, target)` is the
+  earlier one; an `answer-graded` `clear` of a `land-answer` round (the owner's answer, its fix reviewed) settles only the
+  merge the round's latest `answer-placed` result named while it is still pending, and that holds past the next land attempt
+  (issue 2823: the round is read though a later attempt makes it stale; `live` is unchanged). A `review` result with no merge commit is `ledger_unreadable`. `held_refusal(holder, git, target)` is the
   first of them that `target` holds (`git` runs one git command and answers its exit status and text): a merge missing from
   the object store is held by nothing, and any exit other than 0 or 1 of the ancestry check is `git_failed`.
   `landing prepare` and `landing head` refuse a head that holds one.
@@ -574,10 +575,12 @@ def synced_head(holder: str, root: Path | None = None) -> str | None:
 
 def unpassed_merges(holder: str, root: Path | None = None) -> list[str]:
     """The `merge_commit` of each `merge-of` result graded `review` that no `merge-review` or `merge-rereview` pass of its
-    run followed, across the delivery's counting runs in order; empty when there is none (see the module docstring)."""
+    run followed, across the delivery's `COUNTING` runs in order, a round a later attempt made stale included (it settles
+    only the merge its placement named); empty when there is none (see the module docstring)."""
     pending: list[str] = []
-    for run in counting(holder, root):
+    for run in (run for run in delivery_runs(holder, root) if _procedure(run) in COUNTING):
         read = None  # the merge this run's latest `merge-of` review read: the one a pass of its run settles
+        placed = None  # the merge this round's latest graded `answer-placed` result named: the one its clear settles
         answering = _procedure(run) == ROUND
         for step, visit, outcome in _graded(run):
             if (step, outcome) == (MERGE_OF, "review"):
@@ -588,8 +591,10 @@ def unpassed_merges(holder: str, root: Path | None = None) -> list[str]:
                     pending.append(read)
             elif (step, outcome) in (("merge-review", "pass"), ("merge-rereview", "pass")) and read in pending:
                 pending.remove(read)
-            elif (step, outcome) == ("answer-graded", "clear") and pending and answering:
-                pending.pop()  # the owner's answer to the latest refusal, its fix reviewed and passed
+            elif (step, outcome) == ("answer-placed", "placed") and answering:
+                placed = stored(run, step, visit).get("merge")
+            elif (step, outcome) == ("answer-graded", "clear") and answering and placed in pending:
+                pending.remove(placed)  # the owner's answer, its fix and the merge its placement named reviewed and passed
     return pending
 
 
