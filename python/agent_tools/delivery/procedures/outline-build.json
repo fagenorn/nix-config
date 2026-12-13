@@ -47,6 +47,7 @@
      "on": {"done": "implement", "setup": "setup", "task": "task", "split-slice": "split-slice",
             "claim-lost": "claim-lost"}},
     {"id": "implement", "stage": "building", "kind": "command", "command": "issue-setup", "subcommand": "outline-built", "holds": "run",
+     "mutates": true, "check": {"command": "issue-setup", "subcommand": "outline-built"},
      "in": ["run.holder", "run.issue"],
      "on": {"built": "prove", "conflict": "slice-conflict", "error": "task", "refused": "task"}},
     {"id": "prove", "stage": "building", "kind": "command", "heavy": true, "command": "fail-proof", "subcommand": "prove", "holds": "run", "max_visits": 3,

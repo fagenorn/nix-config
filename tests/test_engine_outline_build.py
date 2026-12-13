@@ -16,6 +16,7 @@ child that stops is `tests/test_engine_fanout.py`'s. The whole delivery of the o
 
 from __future__ import annotations
 
+import json
 import sys
 import unittest
 
@@ -247,6 +248,14 @@ class OutlineSlicesTest(OutlineBuildWalk):
         self.assertEqual(self.edges(built)[-4:], [("implement", "built"), ("prove", "unmeasured"), ("implemented", "lite"),
                                                   ("lite-publish", "done")])
         self.assertEqual(self.sessions(built), ["lite-review"])
+
+    def test_implement_merges_and_so_renews_the_claim_first_and_rechecks_by_asking_the_merge_again(self):
+        document = json.loads((PROCEDURES / "outline-build.json").read_text("utf-8"))
+        implement = next(step for step in document["steps"] if step["id"] == "implement")
+
+        self.assertIn("keep_alive", document)
+        self.assertIs(implement.get("mutates"), True)  # the merges and the removal of the lanes follow a renewed claim
+        self.assertEqual(implement.get("check"), {"command": implement["command"], "subcommand": implement["subcommand"]})
 
     @staticmethod
     def sessions(replay: engine_core.Replay) -> list[str]:
