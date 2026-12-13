@@ -60,6 +60,19 @@ class LookShapeTest(unittest.TestCase):
         self.assertEqual(procedure("deliver")["stops"]["look-checks-pending"],
                          {"need": "retry", "reenter": "look-reverified"})
 
+    def test_only_the_two_owner_answer_fix_checks_are_told_the_integration_branch(self):
+        """A clean sync with main is graded `committed` only for an owner answer's fix (issue 2745): merge-fixed,
+        owner-fixed and ci-fixed answer review findings or a red check and keep the one-commit rule."""
+        told, fixed = [], []
+        for path in sorted(PROCEDURES.glob("*.json")):
+            for step in json.loads(path.read_text("utf-8")).get("steps", []):
+                if step.get("command") == "landing" and step.get("subcommand") == "fixed":
+                    fixed.append((path.stem, step["id"]))
+                    if "answer-placed.integration_branch" in step["in"]:
+                        told.append((path.stem, step["id"]))
+        self.assertEqual(told, [("land-answer", "answer-fixed"), ("look", "answer-fixed")])
+        self.assertIn(("look", "ci-fixed"), fixed)  # the scan reaches the fixed steps it must leave alone
+
     def test_the_look_bounds_and_answer_routes_are_the_programs(self):
         steps = steps_of("look")
         for name in ("owner-fix", "owner-fixed", "owner-review", "owner-graded", "answer-fix", "answer-fixed",
