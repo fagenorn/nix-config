@@ -1955,7 +1955,7 @@ def _closed_ms(state: SprintState) -> int | None:
 
 
 def sprint_quiet_for(state: SprintState, now_ms: int | None, listed: Collection[str],
-                     waits: WaitSignals = NO_WAITS) -> int | None:
+                     waits: WaitSignals = NO_WAITS, unnoticed_ms: int | None = None) -> int | None:
     """The one movement reading of a running sprint (#1109): None while it moves, else the
     milliseconds since it last moved, never negative. The state's quiet, the ball's nobody and the
     now-sentence's `last seen` prefix all follow it, so they cannot disagree. It moves with no
@@ -1967,7 +1967,8 @@ def sprint_quiet_for(state: SprintState, now_ms: int | None, listed: Collection[
     is no sign of life); a run, a report, an approval or a wait signal inside the window still
     moves the sprint whatever its order against the failure. With no signal left, the sprint reads
     quiet at once, for the time since the goal was stated. A moving engine run of its issues moves it
-    at once whatever its age."""
+    at once whatever its age. From `unnoticed_ms` (#2753, `helper_wait.unnoticed_at`: a typed wait whose helper ended and
+    nobody picked up) the sprint reads quiet though the signals are under `QUIET_AFTER_MS` old."""
     if now_ms is None or WORKING in listed or waits.engine.moves:
         return None
     brief, report = state.brief, state.report
@@ -1987,6 +1988,10 @@ def sprint_quiet_for(state: SprintState, now_ms: int | None, listed: Collection[
         return max(0, now_ms - _millis(state.stated_at))
     elapsed = max(0, now_ms - max(signals))
     clock_due.flips_at(now_ms, max(signals) + QUIET_AFTER_MS)  # the sprint reads quiet from then (#2590)
+    if unnoticed_ms is not None:
+        clock_due.flips_at(now_ms, unnoticed_ms)  # the ended helper's wait reads as unnoticed from then (#2753)
+        if now_ms >= unnoticed_ms:
+            return elapsed
     return elapsed if elapsed >= QUIET_AFTER_MS else None
 
 
@@ -2073,11 +2078,11 @@ def run_sprint(run: DeliveryState, sprints: Iterable[SprintState],
 
 def sprint_state(state: SprintState, now_ms: int | None, waiting: int,
                  quota: Wait | None = None, listed: Collection[str] = (),
-                 waits: WaitSignals = NO_WAITS) -> tuple[str, str]:
+                 waits: WaitSignals = NO_WAITS, unnoticed_ms: int | None = None) -> tuple[str, str]:
     """The sprint's one shown state and its text; with `now_ms` None the sprint is never quiet.
     A `quota` (its manager's profile is out, #929) replaces every state but waiting on the owner,
     closing and the ones before them. `listed` is the `state` of each of the sprint's own listed
-    sessions and `waits` the sprint's wait signals, which `sprint_quiet_for` reads."""
+    sessions and `waits` the sprint's wait signals, which `sprint_quiet_for` reads, with `unnoticed_ms`."""
     brief, report = state.brief, state.report
     if state.stopped_at is not None:
         return STOPPED, STOPPED_TEXT
@@ -2094,7 +2099,7 @@ def sprint_state(state: SprintState, now_ms: int | None, waiting: int,
         return WAITING, WAITING_TEXT.format(n=waiting)
     if quota is not None and (report is None or report.phase != CLOSING):
         return QUOTA, account_out_text(quota.until)
-    quiet_for = sprint_quiet_for(state, now_ms, listed, waits)
+    quiet_for = sprint_quiet_for(state, now_ms, listed, waits, unnoticed_ms)
     if quiet_for is not None:
         clock_due.counts(now_ms, now_ms - quiet_for, clock_due.MINUTE_MS)  # the text counts whole minutes (#2590)
         return QUIET, QUIET_TEXT.format(minutes=quiet_for // 60_000)
@@ -2192,7 +2197,8 @@ def sprint_ball(state: SprintState, now_ms: int | None, waiting: int,
                 listed: Collection[str], waits: WaitSignals = NO_WAITS,
                 failed_start: bool = False, deaf: bool = False,
                 prompted: bool = False, account_out: bool = False,
-                signals: tuple[int | None, int | None] = NO_SIGNALS, helper_gone: bool = False) -> str | None:
+                signals: tuple[int | None, int | None] = NO_SIGNALS, helper_gone: bool = False,
+                unnoticed_ms: int | None = None) -> str | None:
     """Who holds a running sprint's ball (#1086), or None once it has ended. `listed` is the
     `state` of each of the sprint's own listed sessions. The owner when anything waits on them: an
     open item (`waiting`), a brief awaiting a decision, a stall, no progress, an open permission
@@ -2207,7 +2213,8 @@ def sprint_ball(state: SprintState, now_ms: int | None, waiting: int,
     time has passed with nothing running. `waits` are the sprint's wait signals. A `deaf` manager (its transcript
     shows a held, undelivered peer message, #1229) waits on the owner too. `account_out` (`waits_on_reset`, issue 2400): the
     no-progress mark alone is not the owner's ball while the manager waits on its account's reset. `helper_gone` (#2490)
-    releases a typed wait whose helper `helper_wait.liveness` reads gone."""
+    releases a typed wait whose helper `helper_wait.liveness` reads gone; `unnoticed_ms` (#2753) is the instant that ended
+    helper's wait reads as needing the manager, which `sprint_quiet_for` takes."""
     if ended_at(state) is not None:
         return None
     if (waiting or deaf or prompted or brief_pending(state) or state.stalled is not None
@@ -2217,7 +2224,7 @@ def sprint_ball(state: SprintState, now_ms: int | None, waiting: int,
     hold = stated_hold(state, now_ms, helper_gone)
     if hold is not None:
         return BALL_PAUSED if hold[0] == PAUSED else BALL_WAITING
-    quiet_for = sprint_quiet_for(state, now_ms, listed, waits)
+    quiet_for = sprint_quiet_for(state, now_ms, listed, waits, unnoticed_ms)
     return BALL_MANAGER if quiet_for is None else BALL_NOBODY
 
 
@@ -2820,6 +2827,45 @@ def host_time(sprints: Iterable[SprintState], records: Iterable[InboxRecord], ru
     return {"legend": [{"bucket": b, "words": LANE_WORDS[b]} for b in sprint_time.BUCKETS], **spans}
 
 
+def _pickup_ms(state: SprintState, runs: Iterable[engine_runs_module.RunState], helper_run: str | None) -> int | None:
+    """The manager's latest pickup of a gone helper's wait (#2753): the later of the report's time, a stored reply's time
+    (`Message.replies`) and the `process.started` of a run of the sprint other than the helper, a run of its issues or one
+    its manager session started. None when it holds none; a time that does not read is left out."""
+    named = sprint_issue_numbers(state)
+    times: list[str] = []
+    if state.report is not None:
+        times.append(state.report.at)
+    times += [at for message in state.messages for _, at in message.replies]
+    times += [run.process["started"] for run in runs
+              if run.run != helper_run and run.process is not None and run.project == state.project_id
+              and (run.issue in named or (run.starter is not None and is_manager_session(state, run.starter)))]
+    found = []
+    for text in times:
+        try:
+            found.append(_millis(text))
+        except (TypeError, ValueError):
+            continue
+    return max(found, default=None)
+
+
+def _unnoticed_ms(state: SprintState, sessions: Iterable[SessionState],
+                  runs: Sequence[engine_runs_module.RunState]) -> int | None:
+    """The instant a gone helper's wait reads as needing the manager (#2753, `helper_wait.unnoticed_at`), else None."""
+    report = state.report
+    if report is None or report.wait_helper is None:
+        return None
+    ended = helper_wait.ended_ms(report.wait_helper, sessions, runs)
+    if ended is None:
+        return None
+    try:
+        since = None if report.helper_since is None else _millis(report.helper_since)
+        until = None if report.wait_until is None else _millis(report.wait_until)
+    except ValueError:
+        return None
+    helper_run = report.wait_helper[1] if report.wait_helper[0] == helper_wait.DELIVERY else None
+    return helper_wait.unnoticed_at(ended, since, until, _pickup_ms(state, runs, helper_run))
+
+
 def _sprint_entry(state: SprintState, now_ms: int | None, managers: bool, sessions: Sequence[SessionState],
                   deliveries: Mapping[str, Sequence[DeliveryState]], records: Sequence[InboxRecord] = (),
                   capacity: Mapping = EMPTY, nudges: bool = True, looked: str | None = None,
@@ -2870,7 +2916,8 @@ def _sprint_entry(state: SprintState, now_ms: int | None, managers: bool, sessio
     # The helper a typed wait names (#2490): read from every session and engine run the console holds, fresh on each derive.
     alive = helper_wait.liveness(None if report is None else report.wait_helper, registry, runs, gone_sessions)
     helper_gone = alive is False
-    name, text = sprint_state(state, now_ms, waiting, quota, listed=listed, waits=waits)
+    unnoticed = (_unnoticed_ms(state, registry, runs) if helper_gone else None)
+    name, text = sprint_state(state, now_ms, waiting, quota, listed=listed, waits=waits, unnoticed_ms=unnoticed)
     ended = ended_at(state)
     failed = failed_start(state, bool(sessions), managers)
     own = sorted((m for m in (() if movement is None else movement.sessions)
@@ -2887,9 +2934,10 @@ def _sprint_entry(state: SprintState, now_ms: int | None, managers: bool, sessio
     if self_moved and name == QUOTA:
         text = MOVING_TO_ROOM_TEXT
     ball = sprint_ball(state, now_ms, waiting, listed, waits, failed_start=failed, deaf=deaf,
-                       prompted=prompted, account_out=reset_wait, signals=signals, helper_gone=helper_gone)
+                       prompted=prompted, account_out=reset_wait, signals=signals, helper_gone=helper_gone,
+                       unnoticed_ms=unnoticed)
     wait = sprint_wait(state, now_ms, listed, waits)
-    quiet = sprint_quiet_for(state, now_ms, [*listed, *associated], waits)
+    quiet = sprint_quiet_for(state, now_ms, [*listed, *associated], waits, unnoticed)
     closed = _closed_ms(state)
     if quiet is not None and closed is not None:
         quiet = min(quiet, max(0, now_ms - closed))

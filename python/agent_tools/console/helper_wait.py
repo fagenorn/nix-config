@@ -22,6 +22,7 @@ from __future__ import annotations
 
 from collections.abc import Collection, Iterable
 
+from agent_tools.canonical import parse_rfc3339_utc
 from agent_tools.console import engine_runs, sessions as sessions_module
 
 DELIVERY = "delivery"
@@ -30,6 +31,7 @@ ALIVE_RUNS = ("moving", "waiting")
 ALIVE_SESSIONS = (sessions_module.WORKING, sessions_module.WAITING_ANSWER, sessions_module.WAITING_PERMISSION)
 
 _MINUTE_MS = 60_000
+UNNOTICED_AFTER_MS = 5 * _MINUTE_MS  # how long a gone helper's wait stands unnoticed before it reads as needing the manager (#2753)
 _HOUR_MS = 60 * _MINUTE_MS
 _DAY_MS = 24 * _HOUR_MS
 
@@ -54,6 +56,44 @@ def liveness(helper: tuple[str, str] | None, sessions: Iterable[sessions_module.
                 return session.state in ALIVE_SESSIONS
         return False if ident in gone_sessions else None
     return None
+
+
+def ended_ms(helper: tuple[str, str] | None, sessions: Iterable[sessions_module.SessionState],
+             engine_states: Iterable[engine_runs.RunState]) -> int | None:
+    """The instant a gone `helper` ended (#2753), epoch milliseconds: a delivery run's `last_event`, a session's `state_ms`.
+
+    None when the helper names none, is alive, is not seen, or is a session with no time (one the registry poll confirmed
+    gone that the fold no longer lists)."""
+    if helper is None:
+        return None
+    kind, ident = helper
+    if kind == DELIVERY:
+        for run in engine_states:
+            if run.run == ident:
+                if engine_runs.reading(run) in ALIVE_RUNS or run.last_event is None:
+                    return None
+                return int(parse_rfc3339_utc(run.last_event).timestamp() * 1000)
+        return None
+    if kind == SESSION:
+        for session in sessions:
+            if session.session_id == ident:
+                return None if session.state in ALIVE_SESSIONS else session.state_ms
+    return None
+
+
+def unnoticed_at(ended_ms: int | None, since_ms: int | None, until_ms: int | None, acted_ms: int | None) -> int | None:
+    """The instant a gone helper's wait starts to read as needing the manager (#2753), epoch milliseconds, else None.
+
+    The end counts from `max(ended_ms, since_ms)`: the report that stated the wait is never a pickup, and a run that ended
+    before the wait counts from the wait. The instant is `UNNOTICED_AFTER_MS` after it, or the wait's `until_ms` when that
+    is earlier. None when the end is not known, or when `acted_ms` (the manager's latest pickup) is after the end."""
+    if ended_ms is None:
+        return None
+    end = ended_ms if since_ms is None else max(ended_ms, since_ms)
+    if acted_ms is not None and acted_ms > end:
+        return None
+    instant = end + UNNOTICED_AFTER_MS
+    return instant if until_ms is None else min(instant, until_ms)
 
 
 def waited_text(elapsed_ms: int) -> str:

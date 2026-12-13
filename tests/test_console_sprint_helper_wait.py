@@ -5,6 +5,7 @@ Run: just agent-workflow-tests
 import dataclasses
 import json
 import shutil
+from pathlib import Path
 import tempfile
 import unittest
 from datetime import datetime, timedelta, timezone
@@ -14,6 +15,7 @@ from fractions import Fraction
 from agent_tools.console import nudge, revive, sessions as sessions_module, sprints
 from agent_tools.console.engine_runs import EngineRuns
 from agent_tools.console.event_log import Event
+from agent_tools.console.sprints import Message
 
 from . import test_console_idle_service as idle_service
 from . import test_console_sprint_command as commands
@@ -135,6 +137,58 @@ class HelperWaitStateTest(unittest.TestCase):
         run = ("delivery", ROOT)
         got = self.shown(run, engine_earlier=[engine_state("sprint-moving.jsonl", DEAD)])
         self.assertEqual((got["helper"]["alive"], got["now_text"] == "waiting until"), (False, False))
+
+
+class HelperEndedUnnoticedTest(unittest.TestCase):
+    """The run `sprint-moving.jsonl` ends at R + 2 s (its last event); the wait is stated at R and ends at R + 25 min."""
+    END = R + 2_000
+
+    def shown(self, now, until_ms=R + 25 * MIN, sprint_state=BASE, polled=None):
+        states, earlier = ([engine_state("sprint-moving.jsonl", DEAD)], []) if polled is None else polled
+        return entry(line(typed_wait(sprint_state, ("delivery", ROOT), until_ms), now, sessions=[idle_session],
+                          engine_runs=states, engine_earlier=earlier))
+
+    def read(self, got):
+        return (got["turn_text"], got["sign"], got["ball"], got["state"])
+
+    def another_run(self, started_ms):
+        """The ended run and a second run of the sprint's issue 4 whose process started at `started_ms`."""
+        with tempfile.TemporaryDirectory() as tmp:
+            make_run(tmp, ROOT, "sprint-moving.jsonl", issue=4, project="p00")
+            other = make_run(tmp, "4-20261112T100500Z-cd34", None, issue=4, project="p00", sequence=2)
+            (other / "events.jsonl").write_text(
+                json.dumps({"at": iso(started_ms), "event": "step_entered", "stage": "building", "step": "build",
+                            "visit": 1}) + "\n"
+                + json.dumps({"at": iso(started_ms), "event": "process_started", "pid": 4343, "started": iso(started_ms),
+                              "step": "build", "visit": 1}) + "\n")
+            polled = EngineRuns(Path(tmp), alive=DEAD).poll()
+            return list(polled.states), list(polled.earlier)
+
+    def test_an_ended_run_reads_as_needing_its_manager_from_5_minutes_or_its_stated_time_unless_picked_up(self):
+        moving = ("moving on its own", "moving", "manager", "on_track")
+        stuck = ("may be stuck", "nobody", "nobody", "quiet")
+        with self.subTest("4 minutes after the end"):
+            self.assertEqual(self.read(self.shown(self.END + 4 * MIN)), moving)
+        with self.subTest("5 minutes after the end"):
+            self.assertEqual(self.read(self.shown(self.END + 5 * MIN)), stuck)
+        with self.subTest("the wait's stated time is 3 minutes after the end"):
+            until = self.END + 3 * MIN
+            self.assertEqual(self.read(self.shown(self.END + 2 * MIN, until)), moving)
+            self.assertEqual(self.read(self.shown(self.END + 3 * MIN, until)), stuck)
+        with self.subTest("a later report"):
+            report = dataclasses.replace(BASE.report, at=iso(self.END + MIN))
+            later = dataclasses.replace(BASE, report=report)
+            self.assertEqual(self.read(self.shown(self.END + 6 * MIN, sprint_state=later)), moving)
+        with self.subTest("a stored reply"):
+            message = Message(9, "text", iso(R), None, "hi", replies=(("on it", iso(self.END + MIN)),))
+            replied = dataclasses.replace(BASE, messages=(message,))
+            self.assertEqual(self.read(self.shown(self.END + 6 * MIN, sprint_state=replied)), moving)
+        with self.subTest("another run of the sprint whose process started after the end"):
+            runs = self.another_run(self.END + MIN)
+            self.assertEqual(self.read(self.shown(self.END + 6 * MIN, polled=runs)), moving)
+        with self.subTest("another run whose process started before the end is no pickup"):
+            runs = self.another_run(R + 1_000)
+            self.assertEqual(self.read(self.shown(self.END + 6 * MIN, polled=runs)), stuck)
 
 
 class GoneSessionsTest(unittest.TestCase):
