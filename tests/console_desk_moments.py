@@ -172,5 +172,5 @@ def moment_9(**extra) -> dict:
 
 
 def moment_10(**extra) -> dict:
-    """The same wait after the run ended: the helper reads gone, and the wait no longer holds."""
+    """The same wait after the run ended at R + 2 s that nobody acted on: the helper reads gone, the wait no longer holds, and 12 minutes on the row reads as needing its manager (#2753)."""
     return _helper_wait(DEAD, **extra)
