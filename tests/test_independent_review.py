@@ -36,7 +36,7 @@ SKILL = REPO_ROOT / "home/common/claude-code/skills/codex-collaboration/SKILL.md
 SLUG = "example/review"
 ACCEPTANCE = '[{"id": "AC1", "text": "t", "kind": "code"}]'
 COMPANION = ["codex-companion", "task", "--fresh", "--reviewer", "diff-review"]
-RUNTIME = {"model": "gpt-6.2-astra", "reasoningEffort": EFFORT}
+RUNTIME = {"model": independent_review.MODEL, "reasoningEffort": EFFORT}
 FINDING = "I1 src/a.py:3 add() drops the carry. confidence: high; unknowns: none"
 CLEAN = "## Critical\nNone.\n## Important\nNone.\n## Minor\nNone.\n"
 
@@ -290,7 +290,7 @@ class ReviewTest(ReviewCase):
                                               "severity": "important", "summary": FINDING,
                                               "class": "fault", "rule": ""}])
         (call,) = self.calls()
-        self.assertEqual(call["argv"][-7:], ["--model", "gpt-6.2-astra", "--effort", EFFORT,
+        self.assertEqual(call["argv"][-7:], ["--model", independent_review.MODEL, "--effort", EFFORT,
                                              "--cwd", str(self.root), "--json"])
         for text in (self.base, self.head, "AC1", "diff-review"):
             self.assertIn(text, call["stdin"])
