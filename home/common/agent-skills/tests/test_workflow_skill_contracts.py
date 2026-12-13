@@ -76,7 +76,7 @@ SHARED_SKILL_MACHINE_TEXT = {
 # JSON fields DIFF-REVIEW.md reads. No guidance sentence is pinned.
 CODEX_COLLABORATION_MACHINE_TEXT = {
     COLLABORATION: (
-        "bindings.commands[review_id].argv", "--model gpt-6.2-astra", f"--effort {codex_review_effort.EFFORT}",
+        "bindings.commands[review_id].argv", "--model gpt-6.3-astra", f"--effort {codex_review_effort.EFFORT}",
         "--cwd <absolute-worktree> --json", "`error`",
     ),
     DIFF_REVIEW: (
@@ -520,7 +520,7 @@ class ProjectPolicySurfaceTest(unittest.TestCase):
             self.assertNotIn(forbidden, corpus)
         for required in (
             "ResolvedProject", "bindings.workflow.review.code",
-            "bindings.commands", "gpt-6.2-astra", f"--effort {codex_review_effort.EFFORT}",
+            "bindings.commands", "gpt-6.3-astra", f"--effort {codex_review_effort.EFFORT}",
             "runtime.reasoningEffort", "rawOutput",
         ):
             self.assertIn(required, corpus)
@@ -724,14 +724,14 @@ class WorkflowSkillContractsTest(unittest.TestCase):
         blocks = re.findall(r"```text\n(.*?)```", self.collaboration, re.S)
         self.assertEqual(blocks, [
             "bindings.commands[review_id].argv \\\n"
-            f"  --model gpt-6.2-astra --effort {codex_review_effort.EFFORT} \\\n"
+            f"  --model gpt-6.3-astra --effort {codex_review_effort.EFFORT} \\\n"
             "  --cwd <absolute-worktree> --json\n",
         ])
 
     def test_codex_collaboration_validation_pins_the_runtime_model(self):
         text = normalized(self.collaboration)
         self.assertIn(
-            f"`runtime.model` `gpt-6.2-astra`, `runtime.reasoningEffort` `{codex_review_effort.EFFORT}`", text,
+            f"`runtime.model` `gpt-6.3-astra`, `runtime.reasoningEffort` `{codex_review_effort.EFFORT}`", text,
         )
         evals = json.loads((
             REPO_ROOT / "home/common/claude-code/skills/codex-collaboration/evals/evals.json"
@@ -741,9 +741,16 @@ class WorkflowSkillContractsTest(unittest.TestCase):
         for item in reviewing:
             with self.subTest(eval=item["name"]):
                 self.assertIn(
-                    f"runtime.model gpt-6.2-astra, runtime.reasoningEffort {codex_review_effort.EFFORT}",
+                    f"runtime.model gpt-6.3-astra, runtime.reasoningEffort {codex_review_effort.EFFORT}",
                     item["expected_output"],
                 )
+
+    def test_no_astra_6_2_pin_remains(self):
+        skill_dir = REPO_ROOT / "home/common/claude-code/skills/codex-collaboration"
+        for path in (skill_dir / "SKILL.md", skill_dir / "evals/evals.json",
+                     REPO_ROOT / "python/agent_tools/delivery/independent_review.py"):
+            with self.subTest(path=path.name):
+                self.assertNotIn("gpt-6.2-astra", path.read_text(encoding="utf-8"))
 
     def test_the_patched_plugin_files_name_only_the_astra_6_3_reviewer(self):
         # A zero-context patch has no file attribution per line, so split it at
