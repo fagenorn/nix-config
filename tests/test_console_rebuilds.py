@@ -5,6 +5,7 @@ Run: just agent-workflow-tests
 import contextlib
 import dataclasses
 import datetime
+import hashlib
 import http.client
 import io
 import json
@@ -21,7 +22,7 @@ from unittest import mock
 
 from agent_tools.console import card_entries, engine_runs, guest, held_checks, hours_keep, peer, service, signin, spend, suite_time, view
 from agent_tools.console.event_log import (
-    PROJECT_QUESTION_ANSWERED, PROJECT_QUESTION_ASKED, SHARING_COLLEAGUE, SHARING_TAILNET, EventLog)
+    GOAL_STATED, PROJECT_QUESTION_ANSWERED, PROJECT_QUESTION_ASKED, SHARING_COLLEAGUE, SHARING_TAILNET, EventLog)
 
 from . import console_test_support as support
 from . import test_console_engine_runs as engine_runs_test
@@ -1519,6 +1520,120 @@ class RebuildTest(Case):
 
 def rebuilt_writes(svc):
     return svc._rebuild_tally.get("write", [0, 0.0])[0]
+
+
+class OnePlanServedTest(Case):
+    """What a shared service serves over a run of passes is what the commit before #2794 served: the owner's and a colleague's view bytes
+    after each pass, recorded from that commit in `tests/fixtures/console-one-plan-served.json` (#2794).
+
+    A change that alters the served view on purpose re-records the file on its own unchanged base:
+    `CONSOLE_RECORD_ONE_PLAN_SERVED=1 just test-files tests/test_console_rebuilds.py::OnePlanServedTest`."""
+
+    START = 1_796_898_000.0  # 2026-12-10T10:20:00Z
+    FIXTURE = pathlib.Path(__file__).parent / "fixtures" / "console-one-plan-served.json"
+    SUITE_TIMES = {"p00": ("owner/p00", suite_time.SuiteTime((111.0,), "Suite time 2 min")),
+                   "p01": ("owner/p01", suite_time.SuiteTime((222.0,), "Suite time 4 min")),
+                   "p00 again": ("owner/p00", suite_time.SuiteTime((333.0,), "Suite time 6 min"))}
+    # (name, seconds after `START` the clock is set to, the changes made before the pass, the pass's cause: account `numbers` and the `SUITE_TIMES` read). A `due` pass takes the clock to the
+    # instant the last drawing named (`_due_ms`: the goals' ages flip each minute) and is run by the poll round that marks it. Every other pass stays
+    # before that instant: the plan reads its clock-held inputs at the real clock, and a pass past it is the case where the real clock's key can
+    # differ from the last drawing's, which the run leaves to a `due` pass.
+    RUN = (
+        ("unchanged", 5, (), "poll_sessions"),
+        ("account numbers", 15, ("numbers",), "poll_sessions"),  # a changed signature and an equal key
+        ("suite time p00", 25, ("p00",), "poll_sessions"),  # a changed signature and a changed key
+        ("unchanged again", 28, (), "poll_deliveries"),
+        ("due", None, (), "due"),  # the goals' ages move a minute
+        ("account numbers after the due pass", 40, ("numbers",), "poll_sessions"),
+        ("suite time p01 with numbers", 50, ("p01", "numbers"), "poll_sessions"),  # a colleague's project: the guest view changes too
+        ("unchanged after drawing", 55, (), "poll_engine_runs"),
+        ("account numbers again", 58, ("numbers",), "poll_sessions"),
+        ("due again", None, (), "due"),
+        ("unchanged after the second due pass", 95, (), "poll_sessions"),
+        ("suite time p00 again", 100, ("p00 again",), "poll_sessions"),
+        ("account numbers last", 120, ("numbers",), "poll_sessions"),
+        ("the same suite time", 125, ("p00 again",), "poll_sessions"),  # a reading equal to the last: an unchanged signature
+        ("due last", None, (), "due"),
+    )
+
+    def shared_service(self, now):
+        """A shared service on the fake clock `now` (a one-item list) with `COLLEAGUE` listed for owner/p01 and two answered threads there in its log.
+
+        Nothing the view holds comes from the machine: the log stamps its rows from a counter, and the guest door's path is shown as a fixed one."""
+        support.write_registry(self.registry, support.entries(2))
+        self.store.parent.mkdir(parents=True, exist_ok=True)
+        stamps = iter(f"2026-12-10T10:19:{second:02d}.000000+00:00" for second in range(30, 60))  # seconds before `START`: the goals' ages move with the clock
+        log = EventLog(self.store, clock=lambda: next(stamps))
+        rows = [(SHARING_TAILNET, None, {"shared": True}),  # a shared service, so the plan builds its guests' members
+                (SHARING_COLLEAGUE, None, {"login": COLLEAGUE, "projects": ["owner/p01"]})]
+        for question_id, by in (("q-owner", None), ("q-guest", COLLEAGUE)):
+            rows += [(PROJECT_QUESTION_ASKED, "owner/p01", {
+                         "question_id": question_id, "question": f"what does {question_id} ask?", "session_id": "s-" + question_id,
+                         **({"by": by} if by else {})}),
+                     (PROJECT_QUESTION_ANSWERED, "owner/p01", {
+                         "question_id": question_id, "outcome": "answered", "answer": f"Answer: {question_id} says it builds."})]
+        rows += [(GOAL_STATED, "owner/p00", {"sprint_id": "0123456789abcdef", "goal": "make the importer resumable"}),
+                 (GOAL_STATED, "owner/p01", {"sprint_id": "fedcba9876543210", "goal": "make the exporter resumable", "by": COLLEAGUE})]
+        log.append(rows)
+        log.close()
+        status = {"Self": {"DNSName": "desk.invented-tailnet.ts.net.", "TailscaleIPs": ["100.64.0.1"]}}
+        shown = property(lambda svc: None if svc._guest_server is None else "/run/console/guest.sock")
+        patch = mock.patch.object(service.ConsoleService, "guest_socket", new=shown)
+        patch.start()
+        self.addCleanup(patch.stop)
+        stamps = iter(f"2026-12-10T10:20:{second:02d}.000000+00:00" for second in range(60))
+        svc = self.start(guest_socket=support.guest_socket_path(self), status_reader=lambda: status, clock=lambda: now[0],
+                         serve_seconds=3600, session_poll_seconds=3600, prober=lambda probe: None, verify_signature=False,
+                         log_clock=lambda: next(stamps))
+        svc.poll_serve()
+        return svc
+
+    def run_once(self, root):
+        """The (step, owner digest, colleague digest) of each pass of `RUN` on a service built over fresh files under `root`."""
+        self.store, self.registry = root / "state/console/events.sqlite3", root / "state/fleet/registry.json"
+        now = [self.START]
+        svc = self.shared_service(now)
+        svc.open_reader()
+        for _ in range(2):
+            for step in IDLE_STEPS:
+                getattr(svc, step)()
+        digests = lambda name: (name, *(hashlib.sha256(served).hexdigest() for served in (svc.view_bytes, svc.guest_view_bytes(COLLEAGUE))))  # noqa: E731
+        served = [digests("set up")]
+        numbers = 0
+        for name, offset, changes, cause in self.RUN:
+            if cause == "due":
+                now[0] = svc._due_ms / 1000
+            else:
+                now[0] = self.START + offset
+                self.assertLess(int(now[0] * 1000), svc._due_ms, f"{name}: a pass that is not due stays before the instant the last drawing named")
+            with svc._ingest:
+                if "numbers" in changes:
+                    numbers += 1
+                    svc._account_numbers = {**svc._account_numbers, "work": numbers}
+                for read in changes:
+                    if read in self.SUITE_TIMES:
+                        project, reading = self.SUITE_TIMES[read]
+                        svc._suite_time[project] = reading  # as `poll_suite_time` does: a key of the same dict
+            if cause == "due":
+                svc.poll_due()
+            else:
+                svc._publish(cause=cause)
+            served.append(digests(name))
+        return served
+
+    def test_the_owner_and_a_guest_are_served_the_starting_commits_bytes_over_a_run_of_changing_inputs_and_clocks(self):
+        runs = []
+        for _ in range(2):
+            with tempfile.TemporaryDirectory() as root:
+                runs.append(self.run_once(pathlib.Path(root)))
+        self.assertEqual(runs[0], runs[1], "the run serves different bytes when it is replayed: a value in the view is not pinned")
+        served = [{"pass": name, "owner": owner, "guest": guest} for name, owner, guest in runs[0]]
+        if os.environ.get("CONSOLE_RECORD_ONE_PLAN_SERVED"):
+            self.FIXTURE.write_text(json.dumps(served, indent=2) + "\n")
+        recorded = json.loads(self.FIXTURE.read_text())
+        self.assertEqual(served, recorded, "a pass served other bytes than the starting commit's; when the change to the served view is on "
+                         "purpose, re-record on its unchanged base: CONSOLE_RECORD_ONE_PLAN_SERVED=1 just test-files "
+                         "tests/test_console_rebuilds.py::OnePlanServedTest")
 
 
 if __name__ == "__main__":
