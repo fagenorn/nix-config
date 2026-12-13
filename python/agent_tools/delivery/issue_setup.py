@@ -77,9 +77,9 @@ aborted, `conflict` with the unmerged `files`. A blocker that was dropped is `dr
 
 `integration-sync --holder <h> --issue <n> --branch <b> --worktree-path <p>` is the re-entry sync of a continued verification
 (issue 2301): it takes `origin/<integration>` into the branch when the branch is behind it. It is also the re-entry sync of a refused
-merge review (`sync-review`, `sync-fix`): first, before the stacked read and any fetch, a branch that holds the merge
-`land_tally.held_refusal` names is `unreviewed` with `merge_commit` and one `named` entry, merging and fetching nothing
-(issue 2389); a ledger it cannot read, or a holder naming no run, is `error`. A stacked run is `stacked`, with its
+merge review (`sync-review`, `sync-fix`) and refuses no branch for holding that merge (issues 2389, 2759): the look round's
+answer fix applies an answer given at that stop after this sync, and `landing prepare` and `landing head` keep the refusal
+of a head that holds the merge. A stacked run is `stacked`, with its
 `blocker`, read before any fetch and left to `stack-sync`. A worktree not on `<b>` is `error`, before any fetch. Else the
 integration branch is fetched by an explicit refspec (a failed fetch is `error`, never `current`); HEAD already holding
 `origin/<integration>` is `current`; else `fail_proof.sync_branch` merges it in (`--no-ff --commit`, its result checked):
@@ -281,7 +281,7 @@ from collections.abc import Collection, Mapping, Sequence
 from pathlib import Path
 
 from agent_tools.claims import issue_body
-from agent_tools.delivery import (blocker_reading, branch_renumber, engine_graders, engine_ledger, engine_trials, holding, issue_branch,issue_reads, land_tally, lane_rule, look_marker, outline_builds, outline_lanes,
+from agent_tools.delivery import (blocker_reading, branch_renumber, engine_graders, engine_ledger, engine_trials, holding, issue_branch,issue_reads, lane_rule, look_marker, outline_builds, outline_lanes,
                                   outline_record, planner_reads, rereview_brief, router, session_spend, stacked_branch, stdin_args)
 from agent_tools.delivery import fail_proof as proof  # `fail_proof` is this module's own function
 from agent_tools.project_contract import agent_platform, resolve_project
@@ -555,20 +555,6 @@ def _with_renumber(answer: dict, path: str, base_ref: str) -> dict:
 def integration_sync(args: argparse.Namespace) -> dict:
     """Take `origin/<integration>` into the worktree's branch when it is behind (see `integration-sync`)."""
     path = args.worktree_path
-
-    def git(*git_args: str) -> tuple[int, str]:
-        done = _git(path, *git_args, check=False)
-        return done.returncode, done.stderr.strip()
-
-    try:
-        merge = land_tally.held_refusal(args.holder, git, f"refs/heads/{args.branch}")
-    except land_tally.TallyError as error:
-        raise Failure(error.code, error.detail) from None
-    if merge is not None:
-        named = land_tally.refusal_named(merge)
-        return {"verdict": "unreviewed", "merge_commit": merge,
-                "detail": f"{named[0]['finding']}; reset the branch off it or resolve the merge again, then continue",
-                "named": named}
     stack = run_stack(args.holder)
     if stack is not None:
         return {"verdict": "stacked", "blocker": stack.blocker,

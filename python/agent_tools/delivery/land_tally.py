@@ -74,7 +74,7 @@ Rules, each with the program line it ports:
   earlier one. A `review` result with no merge commit is `ledger_unreadable`. `held_refusal(holder, git, target)` is the
   first of them that `target` holds (`git` runs one git command and answers its exit status and text): a merge missing from
   the object store is held by nothing, and any exit other than 0 or 1 of the ancestry check is `git_failed`.
-  `issue-setup integration-sync`, `landing prepare` and `landing head` refuse a head that holds one.
+  `landing prepare` and `landing head` refuse a head that holds one.
 - `answer_read(holder)`: whether the owner answer standing on the delivery's root run was read by a step (true when
   none stands), as `engine_rounds.unread_standing` reads it.
 - `answer_apply_pending(holder)`: whether a build's `answer-apply` step was entered and no transition left it since (a
