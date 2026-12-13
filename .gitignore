@@ -23,3 +23,6 @@ dotnet/**/obj/
 
 # The fail proof's results file (issue 2139), written by `just test-proof` in the engine's throwaway checkout
 .test-proof/
+
+# The look recipe's pictures (issue 2708), written by `just look-screenshots`
+.look-screenshots/

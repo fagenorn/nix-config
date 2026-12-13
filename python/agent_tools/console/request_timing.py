@@ -140,8 +140,8 @@ class PlanTally:
     """The processor seconds of the rebuild plans, by half and by key, and how the passes ended (#2778); pure, nothing read from a clock.
 
     `add_plan` charges one timed plan: `gather` and `pack` are its two halves, `key` is `first` (a plan at the last redraw's clock,
-    made to compare) or `second` (the plan at the real clock), whose seconds and count it adds to; `meter` is what the measuring
-    cost and `timings` the clock reads it took. `end` counts one pass by its ending: `drew`, `first_key` or `signature`. `merge`
+    which a pass from the instant the last drawing named makes, and `verify_signature`, so it reads 0 in a clean hour) or `second` (a pass's plan at the real clock, its only one before that instant, #2794), whose seconds and count it adds to; `meter` is what the measuring
+    cost and `timings` the clock reads it took. `end` counts one pass by its ending: `drew`, `first_key` (a pass from that instant only) or `signature`; a pass that ends at the real-clock plan's key ends under none. `merge`
     adds another tally into this one, so a pass's tally commits to the hour's."""
     gather: float = 0.0
     pack: float = 0.0
@@ -184,7 +184,7 @@ def plan_cpu_line(hour: int, tally: PlanTally) -> str:
     first=<s>/<n> second=<s>/<n> drew=<n> first_key=<n> signature=<n> meter <s> timings <n>`, `hour` as there, seconds with two decimals.
 
     `gather` and `pack` are the processor seconds of the plans' two halves; `first` and `second` the seconds and count of the plans
-    at each key. `drew`, `first_key` and `signature` count the passes by how they ended. It starts `console: plan_cpu`, not
+    at each key. `drew`, `first_key` and `signature` count the passes by how they ended; `first=` and `first_key=` read 0 in a clean hour, and a pass that ends at its one plan's key is in `second=` and under no ending (#2794). It starts `console: plan_cpu`, not
     `console: passes`, so a filter on the latter still sees two lines an hour."""
     stamp = datetime.fromtimestamp(hour * 3600, timezone.utc).strftime("%Y-%m-%dT%H")
     return (f"console: plan_cpu {stamp} gather={tally.gather:.2f} pack={tally.pack:.2f} first={tally.first:.2f}/{tally.first_count}"
