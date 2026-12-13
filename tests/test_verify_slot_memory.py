@@ -305,6 +305,7 @@ class BudgetLaneTest(SlotHarness, unittest.TestCase):
         self.assertEqual(code, verify_slot.NO_SLOT_EXIT)
         self.assertIn(verify_slot.NO_ROOM_LINE.format(limit=1), err.splitlines())
         self.assertNotIn("no verify slot", err)
+        self.assertNotIn("memory budget", err)  # the host admits by the memory floor
         self.assertFalse(self.mark("session", "start").exists())
 
     def locked_pool_files(self):

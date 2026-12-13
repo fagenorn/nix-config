@@ -285,7 +285,7 @@ from agent_tools.project_contract.derived_values import normalize_remote_url
 from agent_tools.verification import verified_tree
 
 CREDENTIALS = re.compile(r"^([A-Za-z][A-Za-z0-9+.-]*://)[^/@]*@")
-NO_ROOM_LINE = "verify-slot: no room in the memory budget of this host came free within {limit}s; nothing ran"
+NO_ROOM_LINE = "verify-slot: no room above the memory floor of this host came free within {limit}s; nothing ran"
 NO_SLOT_LINE ="verify-slot: no verify slot came free within {limit}s; nothing ran"
 BUILD_WAITING_LINE = "verify-slot: all {count} build slots of this host are taken; waiting"
 WAITING_LINE = "verify-slot: all {count} verify slots of this host are taken; waiting"

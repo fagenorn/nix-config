@@ -52,17 +52,18 @@ polls first, and an older ordinary waiter can take one ahead of the line.
 
 The start rule of a pool host (issue 2787, ADR-delivery-051). On a host whose declaration states `memory_budget_gib`, which is only the
 switch that makes the host a pool host (nothing reads its figure), `count` is `POOL_SLOTS`, the pool `slot-0..11.lock`, and `try_admit` applies one
-rule under `queue.lock` (`_admit_by_floor`): only the first waiter in service order may start, and only when
+rule under `queue.lock` (`_admit_by_floor`): only the first waiter in service order may start (an activation, then a live-fault run, then ordinary jobs by arrival: the line is first come first served within those classes, ADR-delivery-042), and only when
 - fewer than `POOL_SLOTS` slot files are locked;
 - the `last-start` stamp is at least `START_SPACING_SECONDS` old, or ahead of now (a clock that stepped back blocks no one);
 - `verify_slot.memory_wait(MemoryRule(floor_record, START_ROOM_GIB), now)` answers None: a floor record at most 60 s old shows `START_ROOM_GIB`
   free above the floor (`verify_memory.floor_record` of the declaration).
 The taker writes the JSON `kind`, `admitted_at` and ticket `arrived` stamp of its claim into the slot file it took (a count-only taker leaves it
 empty) and rewrites the `last-start` stamp, the epoch second of this start, in the same pass; `kind` is a report label that admission never reads.
-`last-start` is a file of the slot directory opened as the other pool files are (`verify_queue.open_shared`); it is never removed.
+`last-start` is a file of the slot directory opened as the other pool files are (`verify_queue.open_shared`); it is never removed. A stamp that cannot be written
+frees the slot just taken and raises its `OSError`: no start is admitted without its stamp.
 A nested start (`inherited`) never waits and changes nothing in its holder's claim.
-When the floor record cannot be read (missing, unreadable, malformed, stamped ahead of the clock or stale) or the declaration cannot be read as a
-start begins, admission falls back to `FALLBACK_COUNT` holders at a time (those of every file of the pool counted, a new one taking one of the first
+When the floor record cannot be read (missing, unreadable, malformed, stamped ahead of the clock or stale) or the declaration cannot be read at a later poll of a
+wait (a caller that cannot read it as it begins, `build-slot run`, runs with no bound: `build_slot_run`), admission falls back to `FALLBACK_COUNT` holders at a time (those of every file of the pool counted, a new one taking one of the first
 four files), still `START_SPACING_SECONDS` apart, and the process prints one stderr line naming what cannot be read (`FALLBACK_LINE`, once per
 process: `_fallback_said` lives as long as the process).
 A waiter that is refused says what blocks it in one line (`WAITING_LINE`): the room free above the floor against `START_ROOM_GIB`, the seconds since
@@ -112,6 +113,11 @@ WAITING_LINE = "waiting to start on this host: {blocked}"
 STILL_WAITING_LINE = "still waiting to start on this host: waited {seconds:.1f}s"
 FALLBACK_LINE = "build-slot: the floor record is {why}; admitting four at a time, 10 s apart, until it can be read"
 UNREAD_WHY = {"future": "stamped ahead of the clock"}
+BLOCKED_WHY = {  # what a pool waiter says when it is refused before the start rule is read
+    "queue": "another job holds the line's lock; trying again",
+    "activation": "another activation holds the line",
+    "announced": "a job that arrived earlier is still joining the line",
+    "live": "a live-fault run waits ahead of it"}
 _fallback_said = False
 # No compiler server (VBCSCompiler), no MSBuild server and no reused MSBuild node: each would outlive a .NET build and keep
 # the slot's descriptor, and with it the slot (leftover VBCSCompiler servers held slots four times on 9 Dec, #2511).
@@ -250,11 +256,9 @@ def _read_claim(descriptor: int) -> Claim:
     return Claim(kind if isinstance(kind, str) else None, stamp, arrived)
 
 
-def held_claims(directory: Path, count: int) -> list[Claim]:
-    """The claim of each of the first `count` slot files that is locked now; a file nobody locks holds no claim, whatever it says.
-
-    A file that cannot be opened counts as held, a file that does not exist as free."""
-    claims = []
+def _held_files(directory: Path, count: int) -> Iterator[int | None]:
+    """The open descriptor of each of the first `count` slot files that is locked now, None for one that cannot be opened (it counts
+    as held); a file that does not exist is free. The descriptor is closed when the caller asks for the next."""
     for index in range(count):
         path = directory / slot_ancestry.SLOT_FILE.format(index=index)
         try:
@@ -262,16 +266,26 @@ def held_claims(directory: Path, count: int) -> list[Claim]:
         except FileNotFoundError:
             continue
         except OSError:
-            claims.append(Claim(None, None))
+            yield None
             continue
         try:
             try:
                 fcntl.flock(descriptor, fcntl.LOCK_SH | fcntl.LOCK_NB)
             except BlockingIOError:
-                claims.append(_read_claim(descriptor))
+                yield descriptor
         finally:
             os.close(descriptor)
-    return claims
+
+
+def held_count(directory: Path, count: int) -> int:
+    """How many of the first `count` slot files are locked now; no claim is read, so no file's content can stop an admission."""
+    return sum(1 for _ in _held_files(directory, count))
+
+
+def held_claims(directory: Path, count: int) -> list[Claim]:
+    """The claim of each of the first `count` slot files that is locked now (a report's reading); a file nobody locks holds no claim,
+    whatever it says. A file that cannot be opened counts as held."""
+    return [Claim(None, None) if descriptor is None else _read_claim(descriptor) for descriptor in _held_files(directory, count)]
 
 
 def _take(directory: Path, count: int, claim: Claim | None = None) -> tuple[Path, int] | None:
@@ -343,13 +357,12 @@ def _since_last_start(directory: Path, now: float) -> float | None:
 
 
 def _stamp_start(directory: Path, now: float) -> None:
-    """Rewrite the `last-start` stamp to `now`; the caller holds `queue.lock`. A stamp that cannot be written never refuses a start."""
-    with contextlib.suppress(OSError):
-        descriptor = verify_queue.open_shared(directory / LAST_START)
-        try:
-            _write(descriptor, repr(now).encode("utf-8"))
-        finally:
-            os.close(descriptor)
+    """Rewrite the `last-start` stamp to `now`; the caller holds `queue.lock`. Raises `OSError` when it cannot be written."""
+    descriptor = verify_queue.open_shared(directory / LAST_START)
+    try:
+        _write(descriptor, repr(now).encode("utf-8"))
+    finally:
+        os.close(descriptor)
 
 
 def pooled() -> bool:
@@ -564,11 +577,13 @@ def try_admit(directory: Path, count: int, waiting: Waiting, rule: Pool | None =
         waiting.marker = _register(directory)
     with _queue(directory) as locked:
         if not locked:
+            waiting.blocked = BLOCKED_WHY["queue"]
             return None
         holding = None
         if ticket.activation:
             holding = _hold_activation(directory)
             if holding is None:
+                waiting.blocked = BLOCKED_WHY["activation"]
                 return None
             activations = True
         else:
@@ -579,8 +594,11 @@ def try_admit(directory: Path, count: int, waiting: Waiting, rule: Pool | None =
             if not activations:
                 queue = [waiter for waiter in queue if not waiter.activation]
             if rule is not None:
-                if _announced_ahead(directory, ticket, activations) or (
-                        not ticket.live and not ticket.activation and _live_waiting(directory)):
+                if _announced_ahead(directory, ticket, activations):
+                    waiting.blocked = BLOCKED_WHY["announced"]
+                    return None
+                if not ticket.live and not ticket.activation and _live_waiting(directory):
+                    waiting.blocked = BLOCKED_WHY["live"]
                     return None
                 taken = _admit_by_floor(directory, count, waiting, queue, rule, now)
             else:
@@ -602,7 +620,8 @@ def _admit_by_floor(directory: Path, count: int, waiting: Waiting, queue: Sequen
                     rule: Pool, now: float) -> tuple[Path, int] | None:
     """The slot file this waiter takes when the start rule lets it start now, else None; the caller holds `queue.lock`.
 
-    `waiting.blocked` says what refused it, in words. A start writes the claim label and the `last-start` stamp."""
+    `waiting.blocked` says what refused it, in words. A start writes the claim label and the `last-start` stamp,
+    and a stamp that cannot be written frees the slot and raises its `OSError` rather than admit the start."""
     from agent_tools.delivery import verify_slot  # imported here: `verify_slot` imports this module
 
     ticket = waiting.ticket
@@ -619,7 +638,7 @@ def _admit_by_floor(directory: Path, count: int, waiting: Waiting, queue: Sequen
     if fallback:
         _say_fallback(why)
     limit = FALLBACK_COUNT if fallback else POOL_SLOTS
-    held = len(held_claims(directory, count))  # every file of the pool: a start of either mode may have left holders in any of them
+    held = held_count(directory, count)  # every file of the pool: a start of either mode may have left holders in any of them
     since = _since_last_start(directory, now)
     if short is not None:
         blocked = f"only {max(short[1] - short[2], 0):.1f} GiB is free above the floor, and a start needs {START_ROOM_GIB} GiB"
@@ -637,7 +656,13 @@ def _admit_by_floor(directory: Path, count: int, waiting: Waiting, queue: Sequen
         return None
     taken = _take(directory, min(count, FALLBACK_COUNT) if fallback else count, Claim(waiting.kind, now, ticket.arrived))
     if taken is not None:
-        _stamp_start(directory, now)
+        try:
+            _stamp_start(directory, now)
+        except BaseException:  # no start is admitted without its stamp, or the next waiter would start with no spacing
+            with contextlib.suppress(OSError):
+                os.ftruncate(taken[1], 0)
+            os.close(taken[1])  # closing the only descriptor of the description frees the lock
+            raise
     return taken
 
 

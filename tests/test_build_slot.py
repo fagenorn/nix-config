@@ -1093,8 +1093,8 @@ class FloorAdmissionTest(unittest.TestCase):
         """The `last-start` stamp as a start `seconds_ago` before now left it (a negative figure is a stamp ahead of now)."""
         (self.directory / build_slot.LAST_START).write_text(repr(time.time() - seconds_ago), encoding="utf-8")
 
-    def waiter(self, key: str, arrived: int) -> build_slot.Waiting:
-        waiting = build_slot.join(self.directory, key, False, arrived, None, key)
+    def waiter(self, key: str, arrived: int, live: bool = False, activation: bool = False) -> build_slot.Waiting:
+        waiting = build_slot.join(self.directory, key, live, arrived, None, key, activation)
         self.addCleanup(build_slot.leave, waiting)
         return waiting
 
@@ -1179,6 +1179,87 @@ class FloorAdmissionTest(unittest.TestCase):
         os.close(held.pop()[1])
         self.last_start(11)
         self.assertIsNotNone(self.admit(capped))
+
+    def test_a_start_is_admitted_at_exactly_8_gib_and_10_s_and_refused_one_byte_or_one_millisecond_short(self) -> None:
+        now = 1_800_000_000.0  # a whole second, so the record's stamp and the clock compare exactly
+        stamp = datetime.fromtimestamp(now - 5, timezone.utc).isoformat()
+
+        def starts(available_bytes: int, since: float) -> bool:
+            self.record.write_text(json.dumps({"floor_bytes": self.FLOOR * self.GIB, "available_bytes": available_bytes,
+                                               "available_at": stamp}), encoding="utf-8")
+            (self.directory / build_slot.LAST_START).write_text(repr(now - since), encoding="utf-8")
+            with mock.patch.object(build_slot.time, "time", return_value=now):
+                waiting = build_slot.join(self.directory, "lone", False, None, None, "lone")
+                try:
+                    taken = build_slot.try_admit(self.directory, build_slot.POOL_SLOTS, waiting, self.pool)
+                finally:
+                    build_slot.leave(waiting)
+            if taken is not None:
+                os.close(taken[1])
+            return taken is not None
+
+        edge = (self.FLOOR + build_slot.START_ROOM_GIB) * self.GIB
+        self.assertTrue(starts(edge, 10.0))
+        self.assertFalse(starts(edge - 1, 10.0))
+        self.assertFalse(starts(edge, 10.0 - 0.001))
+
+    def test_a_mixed_line_serves_an_activation_then_a_live_run_then_the_ordinary_job_that_arrived_first(self) -> None:
+        self.read_floor(30)
+        ordinary = self.waiter("ordinary", 1)
+        live = self.waiter("live", 2, live=True)
+        activation = self.waiter("activation", 3, activation=True)
+        self.last_start(11)
+        self.assertIsNone(self.admit(ordinary))
+        self.assertIsNone(self.admit(live))
+        taken = self.admit(activation)
+        self.assertIsNotNone(taken)
+        self.addCleanup(os.close, activation.holding)
+        for name, waiting in (("live", live), ("ordinary", ordinary)):
+            self.last_start(11)
+            if name == "live":
+                self.assertIsNone(self.admit(ordinary))  # the live run was asked first: the earlier ordinary job still waits
+            self.assertIsNotNone(self.admit(waiting), name)
+
+    def test_a_slot_file_with_a_claim_nested_past_the_recursion_limit_stops_no_start(self) -> None:
+        self.read_floor(30)
+        self.last_start(11)
+        held = build_slot._take(self.directory, build_slot.POOL_SLOTS)
+        self.addCleanup(os.close, held[1])
+        os.pwrite(held[1], b"[" * 4096, 0)
+        self.assertEqual(build_slot.held_count(self.directory, build_slot.POOL_SLOTS), 1)
+        self.assertIsNotNone(self.admit(self.waiter("next", 1)))
+
+    def test_a_last_start_stamp_that_cannot_be_written_frees_the_slot_and_raises_rather_than_admit(self) -> None:
+        self.read_floor(30)
+        self.last_start(11)
+        stamp = self.directory / build_slot.LAST_START
+        stamp.unlink()
+        stamp.symlink_to(self.tmp / "elsewhere")  # a link is never written through
+        waiting = self.waiter("next", 1)
+        with self.assertRaises(OSError):
+            build_slot.try_admit(self.directory, build_slot.POOL_SLOTS, waiting, self.pool)
+        self.assertEqual(build_slot.held_count(self.directory, build_slot.POOL_SLOTS), 0)
+        self.assertEqual((self.directory / "slot-0.lock").read_bytes(), b"")
+        self.assertFalse((self.tmp / "elsewhere").exists())
+
+    def test_a_waiter_refused_before_the_start_rule_is_read_still_says_why(self) -> None:
+        self.read_floor(30)
+        self.last_start(11)
+        waiting = self.waiter("next", 1)
+        lock = build_slot.verify_queue.lock_queue(self.directory)
+        self.assertIsNone(self.admit(waiting))
+        os.close(lock)
+        self.assertTrue(waiting.blocked)
+        announced = build_slot.announce(self.directory, 0, False)  # an arrival ahead of it that has no ticket yet
+        self.addCleanup(build_slot.withdraw, announced)
+        waiting.blocked = ""
+        self.assertIsNone(self.admit(waiting))
+        self.assertTrue(waiting.blocked)
+        activation = self.waiter("activation", 2, activation=True)
+        marker = build_slot._hold_activation(self.directory)  # another activation holds the line
+        self.addCleanup(os.close, marker)
+        self.assertIsNone(self.admit(activation))
+        self.assertTrue(activation.blocked)
 
 
 class EnginePackageTest(unittest.TestCase):
