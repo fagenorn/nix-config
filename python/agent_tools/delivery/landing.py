@@ -34,7 +34,7 @@ nothing is added, and when they cannot be read it ends `Size findings unavailabl
 `bindings.workflow.tests.record` (issue 2140), `Suite time: ...` follows (`suite_record.suite_line` of the declared timings file
 at the merge base with `refs/remotes/origin/<integration>`, read by `git show`, and in the worktree, the changed paths being
 those of `git diff` between them, made guard-safe; `Suite time unavailable: <reason>` when it cannot be read). The body ends in ` Accepted head: <head>`, the worktree's `HEAD`. Findings and the
-suite line inform and never gate: the verdict is that of the worktree and the tree alone.
+suite line inform and never gate: the verdict is that of the worktree and the tree alone (a `Review calibration` sentence, `calibration_body`, follows the fallback sentence).
 
 `body --repo <o/n> --pr <n> --body <text> [--head <sha>]` refreshes the findings and the head of a pull request already
 open for a pushed head: with `--head`, `<text>` is first made to end in `Accepted head: <sha>` (an earlier such closing
@@ -290,8 +290,8 @@ from collections.abc import Iterator, Mapping
 from pathlib import Path
 
 from agent_tools.claims import issue_body
-from agent_tools.delivery import (dotnet_format_lint, issue_branch, land_tally, lock_child, look_approval, stdin_args,
-                                  touched_tests, unrelated_red)
+from agent_tools.delivery import (calibration_body, dotnet_format_lint, issue_branch, land_tally, lock_child,
+                                  look_approval, stdin_args, touched_tests, unrelated_red)
 from agent_tools.delivery.lock_child import Failure
 from agent_tools.delivery.rereview_brief import abbreviates
 from agent_tools.project_contract import resolve_project, size_findings
@@ -314,7 +314,6 @@ UNSETTLED_STATES = ("PENDING", "EXPECTED")
 # GitHub's `YYYY-MM-DDTHH:MM:SSZ`, a year from 1970 on (the guard's `ROLLUP_STARTED_AT_PATTERN`).
 TREE_ID = re.compile(r"^[0-9a-f]{40}$")
 STARTED_AT = re.compile(r"^(19[7-9][0-9]|[2-9][0-9]{3})-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}Z$")
-LOCK_HELD = ("already_held", "moved")
 STATUS_HELD = ("held_by", "stale")  # the `land status` verdicts of a lock that exists, with its `lock_sha`
 # `mergeStateStatus` readings that let a branch behind `main` merge as it is, and the rule a `BEHIND` one names.
 DISJOINT_STATES = ("CLEAN", "UNSTABLE", "HAS_HOOKS")
@@ -546,6 +545,7 @@ def prepare(args: argparse.Namespace) -> dict:
             "body": with_head(" ".join(filter(None, (
                 f"{keyword} #{args.issue}. Delivered by the engine.",
                 fallback_text(getattr(args, "holder", None)),
+                calibration_body.sentence(getattr(args, "holder", None), FINDINGS_BYTES, guard_safe),
                 findings_text(args.repo_root, path),
                 suite_text(args.repo_root, path)))), head),
             "detail": detail}

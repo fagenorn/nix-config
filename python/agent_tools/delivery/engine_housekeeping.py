@@ -7,7 +7,9 @@ Layout, under `~/.agents/state/engine/` (mode 0700):
 
 A line has exactly `format`, `run`, `project`, `issue`, `end`, `need`, `ended` and `steps`, and `trials` when the run recorded
 which trial switches were on (`engine_trials`; every run created since the record has it, a line of an older run has none and the
-trial report reads it as every switch off): `trials` maps each switch to whether it was on. The trial report also reads an
+trial report reads it as every switch off): `trials` maps each switch to whether it was on, and `calibrated` when the run stored
+independent review results (`held_findings.reached`): whether one of them says the `review-calibration` switch reached its
+review (the results are swept with the run directory, the line is kept). The trial report also reads an
 optional member `trial_arm`, `{"switch": <a switch of engine_trials.SWITCHES>, "arm": "trial" or "control"}`, which a run of
 a trial's concurrent control would record (nothing here writes it yet, issue 2485): an issue whose lines record it is placed
 by the record, whatever its `trials` say, and a line with another shape refuses the report. `end` is `done`, `fault` (the
@@ -62,7 +64,7 @@ from typing import Mapping
 from urllib.parse import urlsplit
 
 from agent_tools.canonical import parse_rfc3339_utc
-from agent_tools.delivery import engine_ledger, engine_session, engine_stop
+from agent_tools.delivery import engine_ledger, engine_session, engine_stop, held_findings
 from agent_tools.system import forge_api
 
 HISTORY_FORMAT = 1
@@ -98,9 +100,11 @@ def _bounds_of(role: str | None) -> dict | None:
                                        "spend_usd": found.spend_usd}
 
 
-def history_line(state: engine_ledger.RunState, ended: datetime, *, fault: bool = False) -> dict:
+def history_line(state: engine_ledger.RunState, ended: datetime, *, fault: bool = False,
+                 calibrated: bool | None = None) -> dict:
     """The history line of a run that is done, or with `fault` of one that ended in a fault (its `engine-fault` stop
-    included), or stopped; `ValueError` for any other run. Each step also records the bounds of its role."""
+    included), or stopped; `ValueError` for any other run. Each step also records the bounds of its role. `calibrated`
+    (`held_findings.reached`) is the line's `calibrated` member unless it is None."""
     if state.done:
         end, need = "done", None
     elif fault:
@@ -115,6 +119,8 @@ def history_line(state: engine_ledger.RunState, ended: datetime, *, fault: bool 
             "steps": [{**step, "bounds": _bounds_of(step["role"])} for step in state.steps]}
     if state.trials is not None:
         line["trials"] = dict(state.trials)
+    if calibrated is not None:
+        line["calibrated"] = calibrated
     return line
 
 
@@ -124,7 +130,8 @@ def record_history(run_dir: Path, clock: Callable[[], datetime], *, fault: bool 
         state = engine_ledger.fold(engine_ledger.read_run(run_dir),
                                    engine_ledger.replay(run_dir / "events.jsonl"),
                                    lambda pid, started: False)
-        append_history(history_line(state, clock(), fault=fault), history_path())
+        append_history(history_line(state, clock(), fault=fault, calibrated=held_findings.reached(run_dir)),
+                       history_path())
     except Exception as error:
         sys.stderr.write(f"engine: the history line of run {run_dir.name} was not recorded: "
                          f"{type(error).__name__}: {' '.join(str(error).split())}\n")
@@ -172,7 +179,7 @@ def _recorded(run: str, path: Path) -> bool:
         data = Path(path).read_bytes()
     except FileNotFoundError:
         return False
-    return any(isinstance(loaded, dict) and set(HISTORY_MEMBERS) <= set(loaded) <= set(HISTORY_MEMBERS) | {"trials"}
+    return any(isinstance(loaded, dict) and set(HISTORY_MEMBERS) <= set(loaded) <= set(HISTORY_MEMBERS) | {"trials", "calibrated"}
                and loaded["run"] == run for loaded in map(_load, data.split(b"\n")))
 
 
@@ -431,7 +438,7 @@ def _record_end(run: Path, history: Path, now: datetime) -> None:
              if event["event"] in ends][-1]
     when = parse_rfc3339_utc(ended)
     if when >= now - timedelta(days=HISTORY_DAYS):
-        append_history(history_line(state, when), history)
+        append_history(history_line(state, when, calibrated=held_findings.reached(run)), history)
 
 
 def _delete(root: Path, issue: int, run: Path, history: Path, now: datetime,
