@@ -99,7 +99,7 @@ class SprintEngineMovementTest(unittest.TestCase):
 
     def test_a_faulted_or_crashed_run_holds_its_sprint_for_the_manager_like_any_stop(self):
         reading = ("state", "ball", "ball_text", "now_text", "turn", "turn_text", "waiting", "messages", "held_since")
-        reference = shown(engine_runs=[engine_state("stopped.jsonl", LIVE)], now=R + 120 * MIN)
+        reference = shown(engine_runs=[engine_state("stopped.jsonl", DEAD)], now=R + 120 * MIN)
         self.assertIsNone(reference["held_since"])
         for fixture in ("faulted.jsonl", "crashed.jsonl"):
             with self.subTest(fixture=fixture):
@@ -221,7 +221,7 @@ if __name__ == "__main__":
 
 class GuestSprintEngineTest(unittest.TestCase):
     def test_a_guests_sprint_reads_its_engine_run_and_the_guest_sees_no_run_line(self):
-        stopped = engine_state("stopped.jsonl", LIVE, issue=5)
+        stopped = engine_state("stopped.jsonl", DEAD, issue=5)
         inputs = {"states": [state("p00", 1)], "sprints": {A: BASE}, "sessions": [idle_session],
                   "now_ms": NOW, "engine_runs": [engine_state("sprint-moving.jsonl", LIVE), stopped]}
         owner = view.derive_view(**inputs)

@@ -1159,6 +1159,14 @@ class ScreenshotsTest(unittest.TestCase):
                     self.assertIn(CHOSEN_ROW_KEY, shot.style[0])
 
 
+class DeskAddressTest(unittest.TestCase):
+    def test_the_desk_address_is_read_from_the_service_that_is_loaded_so_a_before_image_of_the_older_service_shoots(self):
+        # The before-image workflow puts the base checkout first on the path: its service has no second address and serves the desk at `/`.
+        self.assertEqual(support.work_page_path(SimpleNamespace()), "/")
+        self.assertEqual(support.work_page_path(SimpleNamespace(WORK_PAGE_PATH="/work")), "/work")
+        self.assertEqual(support.WORK_PAGE_PATH, support.work_page_path(service))
+
+
 class ScreenshotFixtureTest(unittest.TestCase):
     def test_the_set_is_eighty_states_at_two_widths(self) -> None:
         self.assertEqual(len(shots.STATES), 89)
@@ -1204,6 +1212,23 @@ class ScreenshotFixtureTest(unittest.TestCase):
         self.assertEqual(shots.STATES.index("spend-page"), shots.STATES.index(DESK_PAUSED_DELIVERY_STATE) + 1)
         self.assertEqual(shots.STATES[shots.STATES.index("spend-page"):][:3], ("spend-page", DESK_MANY_ROWS_STATE, DESK_MANY_ROWS_OPEN_STATE))
         self.assertEqual(shots.WIDTHS, (1440, 480))
+
+    def test_the_home_set_is_five_states_and_todays_page_before_at_two_widths(self) -> None:
+        # Home's pictures (issue 2801): kept apart from STATES, so the state count and the desk style checks over it are unchanged.
+        self.assertEqual(shots.HOME_STATES, ("home-caught-up", "home-one", "home-four", "home-stuck", "home-phone", "work-before"))
+        self.assertFalse(set(shots.HOME_STATES) & set(shots.STATES))
+        self.assertEqual(shots.HOME_WIDTHS, (1440, 390))
+        listed = shots.shoot_list()
+        for state in shots.HOME_STATES:
+            for width in (1440, 390):
+                path = "/work" if state == "work-before" else "/"
+                with self.subTest(state=state, width=width):
+                    self.assertEqual(listed.count((state, width, path)), 1)
+        self.assertEqual(len([entry for entry in listed if entry[0] in shots.HOME_STATES]), 12)
+        # The desk states stay what they were: each at its own widths, at today's page, the guest's and Spend at theirs.
+        self.assertIn(("live-several", 1440, "/work"), listed)
+        self.assertIn(("guest-page", 480, "/"), listed)
+        self.assertIn(("spend-page", 1440, "/spend"), listed)
 
     def test_the_spend_reading_state_seeds_a_console_whose_first_read_has_not_landed(self) -> None:
         # One seeded fixture, listed twice: the desk and the /spend page both draw the reading state (#2606).
@@ -1798,7 +1823,7 @@ class ScreenshotFixtureTest(unittest.TestCase):
 
     def test_the_recipe_help_counts_the_files_a_full_run_writes(self) -> None:
         justfile = (Path(__file__).resolve().parent.parent / "justfile").read_text()
-        count = len(shots.STATES) * len(shots.WIDTHS)
+        count = len(shots.STATES) * len(shots.WIDTHS) + len(shots.HOME_STATES) * len(shots.HOME_WIDTHS)
         self.assertIn(f"sprint states against a fixture console, {count} PNGs into out", justfile)
 
     def test_a_shot_with_jargon_or_a_clamped_sentence_fails_the_command(self) -> None:
@@ -4469,7 +4494,7 @@ class ScreenshotCaptureTest(unittest.TestCase):
             self.assertEqual(shots.main(["--out", str(out)]), 0)
             names = sorted(p.name for p in out.iterdir())
             self.assertEqual(
-                names, sorted(f"{s}-{w}.png" for s in shots.STATES for w in shots.state_widths(s)))
+                names, sorted(f"{s}-{w}.png" for s in (*shots.STATES, *shots.HOME_STATES) for w in shots.state_widths(s)))
             for path in out.iterdir():
                 self.assertEqual(path.read_bytes()[:8], b"\x89PNG\r\n\x1a\n")
 
