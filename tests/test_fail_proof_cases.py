@@ -406,7 +406,7 @@ class FailProofCasesTests(unittest.TestCase):
         return first, carried
 
     def test_an_entry_names_only_the_test_it_adds_after_an_earlier_entry_documented_two(self):
-        first, documents = self.two_entries(lambda text: text + "\n    def test_three(self):\n"
+        _, documents = self.two_entries(lambda text: text + "\n    def test_three(self):\n"
                                             "        self.assertTrue(feature.old() == 0)\n")
 
         self.assertEqual(documents, [{"test": name, "behaviour": f"B{number}"}
