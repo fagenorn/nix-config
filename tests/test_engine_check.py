@@ -1590,7 +1590,7 @@ SHIPPED_MEMBERS = {
 CONTINUE_ENTERED = (*((step, outcome) for step in ("reverified", "look-reverified")
                       for outcome in ("current", "moved", "none", "error", "refused", "out-of-bounds", "exhausted")),
                     *(("continue-sync", outcome)
-                      for outcome in ("stacked", "current", "merged", "behind", "unreviewed", "error", "refused",
+                      for outcome in ("stacked", "current", "merged", "behind", "error", "refused",
                                     "exhausted")))
 # `answer-round` is entered only by a granted continue (`grant`, issue 2573) from a landing stop, which no walk from the start
 # is; `tests/test_engine_land_answer.py` replays it from a granted continue to each of its outcomes.
