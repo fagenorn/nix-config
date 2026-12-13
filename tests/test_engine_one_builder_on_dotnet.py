@@ -27,7 +27,11 @@ FIXTURES = AdoptedFixtures()
 JUDGED = ("outline-build.build-together", "outline-together.read", "outline-together.build-all")
 STEPS = StepCoverage(PROCEDURES, ("outline-build", "outline-together"), only=JUDGED)
 
-THREE_IN_ORDER = dict(OUTLINE, slices=[SLICE_ONE, dict(SLICE_TWO, depends=[1]), dict(SLICE_THREE, depends=[2])])
+SLICE_FILES = {1: "fixture/farewell.py", 2: "checks/check_farewell.py", 3: "fixture/slice-3.txt"}  # what the session commits
+
+THREE_IN_ORDER = dict(OUTLINE, slices=[dict(SLICE_ONE, files=[SLICE_FILES[1]]),
+                                       dict(SLICE_TWO, files=[SLICE_FILES[2]], depends=[1]),
+                                       dict(SLICE_THREE, files=[SLICE_FILES[3]], depends=[2])])
 
 
 def setUpModule() -> None:
@@ -41,9 +45,6 @@ def tearDownModule() -> None:
 
 def part_finished() -> None:
     STEPS.finish_part(sys.modules[__name__], OutlineScenario)
-
-
-SLICE_FILES = {1: "fixture/farewell.py", 2: "checks/check_farewell.py", 3: "fixture/slice-3.txt"}
 
 
 def one_session_entry() -> dict:
@@ -73,6 +74,12 @@ class OneBuilderTest(OutlineScenario):
 
         self.assertEqual(len(self.launched(on, "build-all")), 1)
         self.assertEqual(self.launched(on, "build"), [])
+        (session,) = self.launched(on, "build-all")
+        prompt = session["prompt"]
+        for kind, texts in (("change", [x["change"] for x in THREE_IN_ORDER["slices"]]),
+                            ("files", [SLICE_FILES[n] for n in (1, 2, 3)])):
+            positions = [prompt.index(text) for text in texts]  # the first mention is in the slices assigned to the session
+            self.assertEqual(positions, sorted(positions), f"the {kind} of the three slices are not assigned in outline order")
         (together,) = self.named(on, "outline-together")
         self.assertEqual(self.named(on, "outline-slice"), [])
         digest = issue_setup.plan_digest(outline_record.render(on.issue, THREE_IN_ORDER))
