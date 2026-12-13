@@ -19,8 +19,9 @@ from . import test_console_pictures as pics
 from .accounts_sandbox import setUpModule, tearDownModule  # noqa: F401 -- module fixtures
 from .test_console_page_held_checks import card as held_card, member as held_member, row_of
 from .test_console_page import (
-    ANSWER, ANSWERABLE, GOAL_HEADERS, GOAL_FRAME, PERMISSION_ITEM, PICTURED, QC, Q0, SID, START, TOKEN, WAIT_TEXT, check_item,
-    HARNESS, asks, frame, full, has_class, look_of, nodes, of_class, picture_posts, posted, question, sign_in_card, visible, with_class)
+    ANSWER, ANSWERABLE, ASK_ANSWERED, GOAL_HEADERS, GOAL_FRAME, PERMISSION_ITEM, PICTURED, QC, Q0, SID, START, TOKEN, WAIT_TEXT, check_item,
+    HARNESS, asking, asks, frame, full, has_class, look_of, nodes, of_class, picture_posts, posted, project, question, sign_in_card,
+    thread, view, visible, with_class)
 
 TIER = "fast"  # the page harness under node and the standard library
 
@@ -314,6 +315,21 @@ class HomeSigninTest(HomeCase):
         self.assertEqual(self.featured(snap, "signin/work"), sign_in_card(snap))
         self.assertEqual(len(of_class(sign_in_card(snap), "input", "signin-code")), 1)
         self.assertEqual(asks(snap)[0]["url"], "/api/signin-link")
+
+
+class HomeAskTest(HomeCase):
+    def test_a_past_thread_chosen_in_homes_ask_menu_opens_with_its_replies(self) -> None:
+        asked = {**view([asking(project(0, []), thread(ASK_ANSWERED))]),
+                 "home": {"projects": {"active": [], "quiet": 0}, "decisions": {"order": [], "count": 0}}}
+        shown, opened = render_home([HOME_START, {"frame": asked}, {"click": "ask-open"}, {"snapshot": "page"},
+                                     {"click": "chat-thread"}, {"snapshot": "page"}])
+        (home,) = [n for n in shown["page"]["children"] if has_class(n, "home")]  # Home's own element is the page shown
+        self.assertFalse(home["hidden"])
+        (chat,) = [n for n in opened["page"]["children"] if n["label"] == "Chat"]
+        (conversation,) = [n for n in nodes(chat) if has_class(n, "chat-conversation")]
+        self.assertIs(conversation["hidden"], False)
+        self.assertIn(ASK_ANSWERED["answer"], full(conversation))
+        self.assertEqual(full([n for n in nodes(chat) if has_class(n, "chat-for")][0]), "Following up in owner/p00")
 
 
 if __name__ == "__main__":

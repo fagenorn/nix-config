@@ -6833,31 +6833,8 @@ function overlapLine(overlap) {
   return item;
 }
 
-function drawProjects(view) {
-  const section = document.getElementById("projects");
-  const heading = el("h2", "sec-h", "Work");
-  const worked = workCount(view);
-  if (worked !== "") heading.appendChild(el("span", "", worked));
-  const active = document.activeElement;
-  const heldTell = active && active.tagName === "TEXTAREA" && active.dataset
-    && active.dataset.tell !== undefined
-    ? { id: active.dataset.tell, start: active.selectionStart, end: active.selectionEnd }
-    : null;
-  const heldNotice = active && active.tagName === "INPUT" && active.dataset
-    && active.dataset.noticeDraft !== undefined
-    ? { id: active.dataset.noticeDraft, start: active.selectionStart, end: active.selectionEnd }
-    : null;
-  const heldAsk = active && active.tagName === "TEXTAREA" && active.dataset
-    && active.dataset.askDraft !== undefined
-    ? { id: active.dataset.askDraft, start: active.selectionStart, end: active.selectionEnd }
-    : null;
-  const heldFollow = active && active.tagName === "TEXTAREA" && active.dataset
-    && active.dataset.followDraft !== undefined
-    ? { id: active.dataset.followDraft, start: active.selectionStart, end: active.selectionEnd }
-    : null;
-  section.replaceChildren(heading);
-  const activation = guestDoor ? null : activationLine(view);
-  if (activation !== null) section.appendChild(activation);
+// The threads and notices of the frame, kept beside what the owner has begun: the Work section reads them on the desk and Home's Ask menu reads them on Home, so each frame goes through here before the chat box is drawn.
+function syncAsks(view) {
   const offering = new Set();
   const listed = new Set();
   const asked = new Set();
@@ -6920,6 +6897,33 @@ function drawProjects(view) {
       if (settleBroken) dropBroken(followSent.get(key));
     } else followSent.delete(key);
   }
+}
+function drawProjects(view) {
+  const section = document.getElementById("projects");
+  const heading = el("h2", "sec-h", "Work");
+  const worked = workCount(view);
+  if (worked !== "") heading.appendChild(el("span", "", worked));
+  const active = document.activeElement;
+  const heldTell = active && active.tagName === "TEXTAREA" && active.dataset
+    && active.dataset.tell !== undefined
+    ? { id: active.dataset.tell, start: active.selectionStart, end: active.selectionEnd }
+    : null;
+  const heldNotice = active && active.tagName === "INPUT" && active.dataset
+    && active.dataset.noticeDraft !== undefined
+    ? { id: active.dataset.noticeDraft, start: active.selectionStart, end: active.selectionEnd }
+    : null;
+  const heldAsk = active && active.tagName === "TEXTAREA" && active.dataset
+    && active.dataset.askDraft !== undefined
+    ? { id: active.dataset.askDraft, start: active.selectionStart, end: active.selectionEnd }
+    : null;
+  const heldFollow = active && active.tagName === "TEXTAREA" && active.dataset
+    && active.dataset.followDraft !== undefined
+    ? { id: active.dataset.followDraft, start: active.selectionStart, end: active.selectionEnd }
+    : null;
+  section.replaceChildren(heading);
+  const activation = guestDoor ? null : activationLine(view);
+  if (activation !== null) section.appendChild(activation);
+  syncAsks(view);
   renderReading(view);
   if (view.project_count === 0) {
     section.appendChild(el("p", "empty", "No project is registered yet."));
@@ -8036,6 +8040,7 @@ function render(view) {
       renderDigest(view);
       renderProjects(view);
     }
+    if (homeLayout) syncAsks(view);
     renderChat(view);
     if (!homeLayout) renderUnmanaged(view);
     renderRegister(view);
