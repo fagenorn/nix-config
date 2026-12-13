@@ -2,14 +2,19 @@
 
 Run: just console-browser-tests
 """
+import contextlib
 import hashlib
 import os
+import shutil
 import subprocess
 import sys
 import tempfile
+import types
 import unittest
 from pathlib import Path
+from unittest import mock
 
+from . import console_screenshots as shots
 from .console_browser import chromium_or_skip
 
 TIER = "integration"  # a real Chromium shoots a fixture console in a child process
@@ -48,6 +53,38 @@ class LookScreenshotsTest(unittest.TestCase):
                 self.assertEqual(done.returncode, 2, done.stderr)
                 self.assertEqual(len(done.stderr.strip().splitlines()), 1)
                 self.assertFalse(out.exists())
+
+    def test_the_recipe_hands_the_module_an_output_path_with_shell_characters_unchanged(self) -> None:
+        just = shutil.which("just")
+        self.assertIsNotNone(just, "just is not on PATH")
+        path = 'out $HOME/"q" \'s'
+        dry = subprocess.run([just, "--dry-run", "look-screenshots", path], cwd=REPO_ROOT, capture_output=True, text=True)
+        self.assertEqual(dry.returncode, 0, dry.stderr)
+        line = next(line for line in dry.stderr.splitlines() if "tests.console_look_screenshots" in line)
+        words = subprocess.run(["bash", "-c", "printf '%s\\n' " + line.split(" --out ", 1)[1]],
+                               capture_output=True, text=True)
+        self.assertEqual(words.stdout, path + "\n", words.stderr)
+
+    def test_a_failed_chromium_launch_leaves_no_output_folder(self) -> None:
+        class Fault(Exception):
+            pass
+
+        class Chromium:
+            def launch(self, **_):
+                raise Fault("no browser here")
+
+        @contextlib.contextmanager
+        def sync_playwright():
+            yield types.SimpleNamespace(chromium=Chromium())
+
+        fake = types.ModuleType("playwright.sync_api")
+        fake.Error, fake.sync_playwright = Fault, sync_playwright
+        with tempfile.TemporaryDirectory() as tmp, \
+                mock.patch.dict(sys.modules, {"playwright": types.ModuleType("playwright"), "playwright.sync_api": fake}):
+            out = Path(tmp) / "out"
+            with self.assertRaises(shots.Unavailable):
+                shots.capture(out, states=["desk-rows"], widths=(390,), home=Path(tmp) / "home")
+            self.assertFalse(out.exists())
 
 
 if __name__ == "__main__":

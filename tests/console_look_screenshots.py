@@ -13,7 +13,7 @@ import os
 import sys
 from pathlib import Path
 
-from . import console_screenshots as shots
+from . import console_screenshot_clock as shot_clock, console_screenshots as shots
 
 WIDTHS = (1440, 390)
 
@@ -37,7 +37,7 @@ def main(argv: list[str] | None = None) -> int:
     if not states:
         return 0
     try:
-        with shots.sandboxed_environ():
+        with shot_clock.sandboxed_environ():
             taken = shots.capture(Path(args.out), states=states, widths=WIDTHS)
     except shots.Unavailable as error:
         print(f"console-look-screenshots: {error}", file=sys.stderr)
