@@ -10,8 +10,8 @@ import unittest
 from . import test_console_pictures as pics
 from .accounts_sandbox import setUpModule, tearDownModule  # noqa: F401 -- module fixtures
 from .test_console_page import (
-    ANSWERABLE, GOAL_HEADERS, GOAL_FRAME, PERMISSION_ITEM, PICTURED, QC, Q0, SID, START, TOKEN, WAIT_TEXT, check_item,
-    frame, full, has_class, look_of, nodes, picture_posts, posted, question, render, with_class)
+    ANSWER, ANSWERABLE, GOAL_HEADERS, GOAL_FRAME, PERMISSION_ITEM, PICTURED, QC, Q0, SID, START, TOKEN, WAIT_TEXT, check_item,
+    asks, frame, full, has_class, look_of, nodes, of_class, picture_posts, posted, question, render, sign_in_card, with_class)
 
 TIER = "fast"  # the page harness under node and the standard library
 
@@ -145,6 +145,39 @@ class HomeAnswerParityTest(unittest.TestCase):
         self.assertEqual((post["method"], post["headers"]), ("POST", GOAL_HEADERS))
         body = json.loads(post["body"])
         self.assertEqual((body["goal"], body["pictures"]), ("make it resumable", [png["data"]]))
+
+
+class HomeReopenedTest(unittest.TestCase):
+    def test_a_frame_that_shows_a_sent_question_open_again_puts_it_back_in_the_focal_card(self) -> None:
+        """The desk's rule (test_an_item_the_tracker_shows_open_again_after_a_send_is_answerable_again): the console's frame supersedes the page's own sent."""
+        reopened = {**ANSWERABLE, "questions": [{**ANSWERABLE["questions"][0], "recommended": None}]}
+        sent, again, resent = render([
+            HOME_START, {"frame": home_frame([ANSWERABLE])}, {"key": "Enter"}, {"clock": 5000}, {"snapshot": True},
+            {"frame": home_frame([reopened])}, {"snapshot": True},
+            {"key": "1"}, {"key": "Enter"}, {"clock": 10000}, {"snapshot": True}])
+        self.assertEqual(with_class(sent["inbox"], "send"), [])
+        self.assertEqual(len(with_class(again["inbox"], "send")), 1)
+        self.assertEqual([posted(p)["choices"] for p in resent["posts"] if p["url"] == "/api/answer"], [[1], [0]])
+
+
+class HomeSigninTest(unittest.TestCase):
+    """A sign-in the page rebuilds from `signin_runs` (no open item names it) is a card Home seats and answers, as today's page does."""
+    RUN = {"work": {"state": "running", "at": None, "attempt": 7}}
+
+    def test_a_recovered_sign_in_is_the_focal_card_and_sends_its_code(self) -> None:
+        (snap, after) = render([HOME_START, {"respond": {"status": 200, "text": ANSWER}},
+                                {"frame": {**home_frame([]), "signin_runs": self.RUN}}, {"snapshot": True},
+                                {"type": {"class": "signin-code", "text": "ab#C"}}, {"click": "signin-send"}, {"snapshot": True}])
+        card = sign_in_card(snap)
+        self.assertEqual(len(of_class(card, "input", "signin-code")), 1)
+        self.assertEqual(json.loads(after["posts"][-1]["body"]), {"profile": "work", "code": "ab#C"})
+
+    def test_a_recovered_sign_in_chosen_from_up_next_is_drawn_whole(self) -> None:
+        (snap,) = render([HOME_START, {"respond": {"status": 200, "text": ANSWER}},
+                          {"frame": {**home_frame([check_item("A", "manual-check")]), "signin_runs": self.RUN}},
+                          {"click": "home-next-title"}, {"snapshot": True}])
+        self.assertEqual(len(of_class(sign_in_card(snap), "input", "signin-code")), 1)
+        self.assertEqual(asks(snap)[0]["url"], "/api/signin-link")
 
 
 if __name__ == "__main__":

@@ -6409,10 +6409,10 @@ function pageSignins(view, named) {
   return made;
 }
 // `guest` is null on the owner's door; on the guest's it is { fresh }, the guest's own cards only: renderGuest alone assigns lastView, to the whole frame.
-// `only` is the one item Home seats (issue 2801): every item still holds its state, but nothing else is drawn, and the key hint, the answered lines and the Coming up lines are left out.
+// `only` is the key of the one item Home seats (issue 2801; "" seats none): every item still holds its state, but nothing else is drawn, and the key hint, the answered lines and the Coming up lines are left out. An item is matched by its key, as the sign-ins `pageSignins` makes anew on each call have no identity to match.
 function drawInbox(view, guest = null, only = null) {
   const fresh = guest === null ? view !== lastView : guest.fresh;
-  const seated = (items) => only === null ? items : items.filter((item) => item === only);
+  const seated = (items) => only === null ? items : items.filter((item) => item.key === only);
   if (guest === null) lastView = view;
   const section = document.getElementById("inbox");
   const active = document.activeElement;
@@ -8178,10 +8178,12 @@ if (homeLayout) {
 // Home's decisions (issue 2801): the published order plus the sign-ins the page makes, the featured one drawn whole by the desk's own card constructors, and the others as titles.
 let homeFeatured = null; // the item whose card is in the focal place, the one the answer keys act on
 let homeSelected = null; // the key of the card in the focal place: the one the owner chose from Up next, or the first of the order once drawn, kept until it is answered
-// An item whose answer went through stays in the view until the console's next frame: it no longer takes the focal place.
-function homeAnswered(item) {
+// An item whose answer went through stays in the view until the console's next frame: it no longer takes the focal place. A frame that shows a sent question open again supersedes the page's own "sent" (`drawInbox`'s `reopened`), so it takes the place again.
+function homeAnswered(item, fresh) {
   const state = answers.get(stateId(item));
-  return state !== undefined && (state.phase === "sent" || state.phase === "approved");
+  if (state === undefined) return false;
+  if (fresh && state.phase === "sent" && (answerable(item) || (item.reason === "held_checks" && item.accept_all != null))) return false;
+  return state.phase === "sent" || state.phase === "approved";
 }
 let homeViewAll = false;
 let homeQueueOpen = false; // a phone's "N more decisions" line is open
@@ -8239,7 +8241,8 @@ function dressHomeCard(card, item) {
   }
 }
 function renderHome(view) {
-  lastView = view;
+  // `drawInbox` assigns lastView and reads whether this frame is new: a redraw of the same view (a click, a draft) is not.
+  const fresh = view !== lastView;
   const lines = document.getElementById("home-lines");
   const inbox = document.getElementById("inbox");
   const next = document.getElementById("home-next");
@@ -8249,15 +8252,16 @@ function renderHome(view) {
     lines.replaceChildren();
     rows.replaceChildren();
     next.hidden = true;
+    lastView = view;
     return;
   }
-  const items = homeDecisions(view, home.decisions.order).filter((item) => !homeAnswered(item));
+  const items = homeDecisions(view, home.decisions.order).filter((item) => !homeAnswered(item, fresh));
   // The published order cannot reorder the card being read: the focal key is kept across frames. An answered or gone card clears it, and the first of the order takes the place.
   const featured = items.find((item) => item.key === homeSelected) || items[0];
   homeSelected = featured === undefined ? null : featured.key;
   homeFeatured = featured === undefined ? null : featured;
   // Every item keeps its state; the card of the featured one alone is seated.
-  holdPictures(() => drawInbox(view, null, featured === undefined ? {} : featured));
+  holdPictures(() => drawInbox(view, null, featured === undefined ? "" : featured.key));
   inbox.hidden = featured === undefined;
   if (featured !== undefined && inbox.firstElementChild !== null) dressHomeCard(inbox.firstElementChild, featured);
   const queue = items.filter((item) => item !== featured);
