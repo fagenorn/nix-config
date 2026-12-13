@@ -1,7 +1,8 @@
 """The approved outline's slices as the build steps read them: which are built, what a build owes, and where a lane lives.
 
-Every function is pure: it reads the approved record (`outline_record.approved`) and the built slices
-(`outline_record.built`) it is given and nothing else. `issue_setup` raises the failures and runs the git reads.
+Every function but `unbuilt_together` is pure: it reads the approved record (`outline_record.approved`) and the built
+slices (`outline_record.built_by`) it is given and nothing else; `unbuilt_together` also calls the `on_branch` it is
+given, which `issue_setup` backs with a git read. `issue_setup` raises the failures and runs the git reads.
 
 - `acceptance(record, item, result)` is `(entries, absent ids)`: the entries of a slice's build for the criteria the
   outline assigns to slice `item`, and the ids of those it returned none for.

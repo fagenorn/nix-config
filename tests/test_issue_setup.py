@@ -1340,8 +1340,8 @@ class OutlineCommandsTest(unittest.TestCase):
         short = {**self.together_entry(1, head), "acceptance": []}
         for stop in ("engine-updated", "engine-fault"):
             with self.subTest(stop=stop):
-                # the next read assigned slice 2 only, because slice 1 counted; the stop keeps that assignment
-                holder = self.together_build([short, self.together_entry(2, head)], live=True,
+                # the first reply recorded slice 1 only; the resumed reply records slice 2, in the read that assigned it
+                holder = self.together_build([short], live=True,
                                              walked_on=(stop, [2], [self.together_entry(2, head)]))
 
                 code, report = self.command("outline-together", *self.holder_issue(holder),
@@ -1373,6 +1373,16 @@ class OutlineCommandsTest(unittest.TestCase):
                 code, report = self.command("outline-together", *self.holder_issue(holder), "--repo-root", str(self.root))
 
                 self.assertEqual((code, report["verdict"], [s["n"] for s in report["slices"]]), (0, "read", left), report)
+
+    def test_outline_together_keeps_the_parts_an_earlier_visit_recorded_when_the_next_reply_records_none(self):
+        # A guard, it passes on main: a reply that records nothing leaves the progress an earlier visit recorded
+        # (slice 1, with its criterion) as it was, so only slice 2 is read again.
+        head = self.world.git(self.worktree, "rev-parse", "HEAD").strip()
+        holder = self.together_build([], live=True, stopped=[[self.together_entry(1, head)]])
+
+        code, report = self.command("outline-together", *self.holder_issue(holder), "--repo-root", str(self.root))
+
+        self.assertEqual((code, report["verdict"], [s["n"] for s in report["slices"]]), (0, "read", [2]), report)
 
     def test_outline_together_and_outline_built_refuse_a_worktree_on_another_branch_though_it_holds_the_commit(self):
         git = self.world.git
