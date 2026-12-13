@@ -223,13 +223,12 @@ class ReviewFixesTest(DirectWalk):
         refused = {"status": "blocked", "start_head": SHA, "commit": SHA, "notes": "n", "acceptance": [],
                    "sensitive": False, "ineligible": True, "tests": []}
 
-        replay = self.direct(preflighted(PREFLIGHT), reported("implement", "blocked", refused),
-                             reported("prove", "unmeasured", UNMEASURED))
+        replay = self.direct(preflighted(PREFLIGHT), reported("implement", "blocked", refused))
 
         self.assertEqual(replay.action, Stop("ineligible", "owner-decision", "preflight"))
         steps = {step for step, _ in edges_of(replay)}
-        self.assertEqual(steps, {"preflight", "answer-located", "answer-pending", "implement", "prove", "implemented"})
-        self.assertIn(("implemented", "ineligible"), edges_of(replay))
+        self.assertEqual(steps, {"preflight", "answer-located", "answer-pending", "implement", "implement-blocked"})
+        self.assertIn(("implement-blocked", "ineligible"), edges_of(replay))
 
 
 class BlockedFixTest(Scenario):
