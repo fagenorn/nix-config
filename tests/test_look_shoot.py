@@ -397,13 +397,16 @@ class LookShootTest(unittest.TestCase):
         self.assertEqual(ready(snapshot(Path("/p"), None), "desk-rows"), {"verdict": "none"})  # a project with no screenshot binding
 
     def test_this_repositorys_contract_binds_the_look_screenshots_recipe(self):
-        resolved = look_shoot.resolve_project.resolve(str(REPO_ROOT))
+        # The platform manifest is the checkout's own: a hosted run activates no installed platform.
+        with mock.patch.dict(os.environ, {"AGENT_PLATFORM_ROOT": str(REPO_ROOT / "home/common/agent-skills")}):
+            resolved = look_shoot.resolve_project.resolve(str(REPO_ROOT))
+            verdict = look_shoot.ready(str(REPO_ROOT), "desk-rows")
         screenshot = resolved["bindings"]["workflow"].get("screenshot")
         self.assertEqual(screenshot, {"command": "look-screenshots", "output": ".look-screenshots"})
         argv = resolved["bindings"]["commands"][screenshot["command"]]["argv"]
         self.assertEqual(argv, ["just", "look-screenshots", ".look-screenshots"])
         self.assertEqual(argv[-1], screenshot["output"])
-        self.assertEqual(look_shoot.ready(str(REPO_ROOT), "desk-rows"), {"verdict": "ready"})
+        self.assertEqual(verdict, {"verdict": "ready"})
 
     def test_a_file_name_that_is_no_state_name_is_no_reported_page_state(self):
         items = [{"kind": "before", "path": "/r/look/h/before/Settings Page-390.png"},
