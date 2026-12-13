@@ -8148,6 +8148,7 @@ if (homeLayout) {
   });
 }
 // Home's decisions (issue 2801): the published order plus the sign-ins the page makes, the featured one drawn whole by the desk's own card constructors, and the others as titles.
+let homeFeatured = null; // the item whose card is in the focal place, the one the answer keys act on
 let homeSelected = null; // the key of the card in the focal place: the one the owner chose from Up next, or the first of the order once drawn, kept until it is answered
 // An item whose answer went through stays in the view until the console's next frame: it no longer takes the focal place.
 function homeAnswered(item) {
@@ -8226,6 +8227,7 @@ function renderHome(view) {
   // The published order cannot reorder the card being read: the focal key is kept across frames. An answered or gone card clears it, and the first of the order takes the place.
   const featured = items.find((item) => item.key === homeSelected) || items[0];
   homeSelected = featured === undefined ? null : featured.key;
+  homeFeatured = featured === undefined ? null : featured;
   // Every item keeps its state; the card of the featured one alone is seated.
   holdPictures(() => drawInbox(view, null, featured === undefined ? {} : featured));
   inbox.hidden = featured === undefined;
@@ -8801,10 +8803,10 @@ document.addEventListener("keydown", (event) => {
     event.preventDefault();
     return;
   }
-  if (homeLayout) return; // Home draws no card yet, so the answer keys below have none to act on
   // The reading panel's heading takes focus when a thread opens: its keys are not the inbox's answer keys, so Enter there never approves an unrelated brief.
   if (inReadingPanel(event.target)) return;
-  const current = currentEntry(lastView.inbox.open);
+  // On Home the answer keys act on the one card in the focal place, never on another card of the view.
+  const current = homeLayout ? (homeFeatured === null ? null : currentEntry([homeFeatured])) : currentEntry(lastView.inbox.open);
   if (current === null) return;
   const { item, state } = current;
   if (event.key === "Enter") {
