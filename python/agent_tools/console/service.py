@@ -6451,15 +6451,9 @@ class ConsoleService(ActionPermit):
                     with self._planned("compare"):
                         same = key is not None and hashlib.sha256(key).digest() == last[0]
                     if same:
-                        with self._planned("copy"):
-                            self._last_signature = self._pin_signature(signature)
-                        self._count_skipped()
-                        self._pass_tally.end("first_key")  # ended at the same key (#2778)
-                        with self._published:
-                            self._drawn = covered
-                            self._published.notify_all()
-                        self._resolve_writes(covered)
+                        self._end_skipped(signature, covered, "first_key")  # ended at the same key (#2778)
                         return
+                    real = self._real_clock()  # the first plan and its hash took time: the draw's plan reads the clock after them
                 reason = self._pass_reason(signature)
                 started = time.monotonic()
                 with self._planned("plan"):
@@ -6470,13 +6464,8 @@ class ConsoleService(ActionPermit):
                     plan = dataclasses.replace(plan, digest=digest)
                     if digest == last[0]:  # the one plan's key is the last drawing's: nothing to draw, and the pass is not a run or timed (#2794)
                         started = reason = None
-                        with self._planned("copy"):
-                            self._last_signature = self._pin_signature(signature)
-                        self._count_skipped()
-                        with self._published:
-                            self._drawn = covered
-                            self._published.notify_all()
-                        self._resolve_writes(covered)
+                        self._last_rebuild = (digest, real)  # the pinned signature's key is the last drawing's at this clock, not the last drawing's own
+                        self._end_skipped(signature, covered)
                         return
                 self._keep_numbers(plan)
                 with self._planned("signature"):
@@ -6731,6 +6720,18 @@ class ConsoleService(ActionPermit):
         for at in QUIET_AT:
             moved[at] = _pinned("_" + SIGNATURE_NAMES[at], signature[at])
         return tuple(moved)
+
+    def _end_skipped(self, signature: tuple, covered: int, ending: str | None = None) -> None:
+        """End a pass whose key is the last drawing's: pin `signature`, count it skipped (and under `ending` when given), and let the writes it covers be drawn."""
+        with self._planned("copy"):
+            self._last_signature = self._pin_signature(signature)
+        self._count_skipped()
+        if ending is not None:
+            self._pass_tally.end(ending)
+        with self._published:
+            self._drawn = covered
+            self._published.notify_all()
+        self._resolve_writes(covered)
 
     def _check_signature(self, guests: bool, last: tuple[bytes, float]) -> None:
         """`verify_signature`: a signature that says nothing changed must agree with the full key at the last rebuild's clock."""

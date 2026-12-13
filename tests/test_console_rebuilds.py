@@ -981,6 +981,7 @@ class PassCountTest(Case):
                 calls.clear()
                 svc._publish(cause="poll_sessions")
                 self.assertEqual(calls, [(now[0], "second")])
+                self.assertEqual(svc._last_rebuild[1], now[0], "the key the pass pinned the signature against is the real clock's")
 
     def test_a_pass_past_the_instant_the_last_drawing_named_compares_at_the_last_drawings_clock(self):
         """A millisecond before the instant the last drawing named, one plan at the real clock ends a pass whose key is the last drawing's. From
@@ -988,12 +989,14 @@ class PassCountTest(Case):
         with one plan (at that clock), a changed one plans again at the real clock to draw (#2794)."""
         now, thread = [self.START], [0.0]
         svc = self.drawing_service(now, thread)
-        original, calls = svc._plan, []
-        last_at = svc._last_rebuild[1]
+        original, calls, drift = svc._plan, [], [0.0]
 
         def plan(guests, at, key=None):
             calls.append((at, key))
-            return original(guests, at, key=key)
+            made = original(guests, at, key=key)
+            if key == "first":
+                now[0] += drift[0]  # the clock moves on while the first plan is made
+            return made
 
         with mock.patch.object(svc, "_plan", plan):
             now[0] = (svc._due_ms - 1) / 1000
@@ -1001,6 +1004,8 @@ class PassCountTest(Case):
                 svc._account_numbers = {**svc._account_numbers, "unlisted": 1}
             svc._publish(cause="poll_sessions")
             self.assertEqual(calls, [(now[0], "second")])
+            last_at = svc._last_rebuild[1]  # the one plan's clock: its key is the last drawing's, so the pair is moved to it
+            self.assertEqual(last_at, now[0])
             calls.clear()
             now[0] = svc._due_ms / 1000 + 2
             with svc._ingest:
@@ -1010,8 +1015,9 @@ class PassCountTest(Case):
             calls.clear()
             with svc._ingest:
                 svc._suite_time["owner/p00"] = suite_time.SuiteTime((111.0,), "Suite time 2 min")
+            drift[0] = 0.5
             svc._publish(cause="poll_sessions")
-            self.assertEqual(calls, [(last_at, "first"), (now[0], "second")])
+            self.assertEqual(calls, [(last_at, "first"), (now[0], "second")], "the draw's plan reads the clock after the first plan")
 
     def test_a_redraw_hashes_its_key_once(self):
         now, thread = [self.START], [0.0]
