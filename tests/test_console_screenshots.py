@@ -1023,9 +1023,6 @@ GUEST_PAGE = "tests/test_console_guest_page.py"
 _GUEST_HIDE = (f"{GUEST_PAGE}::GuestPageTest::"
                "test_the_guest_bytes_hide_the_owner_header_before_the_script")
 MOVED += (moved(_GUEST_HIDE, ".top-in > [hidden]", "display", BOTH, "guest-top-hidden-display"), *(moved(*a) for a in shots.COMING_UP_MOVED))
-# The glass rows (#2627) read what the source-reading glass test (tests/test_console_page_glass.py) can only name: the computed fill, edge, shadow and blur of each surface.
-_GLASS = "tests/test_console_page_glass.py::GlassStyleTest::test_the_served_page_blurs_its_panels_only_where_supported_and_turns_solid_under_reduced_transparency"
-MOVED += tuple(moved(_GLASS, row.selector, row.prop, row.widths, row.name) for row in shots._glass_rows())
 STRIPPED: frozenset[str] = frozenset({
     f"{PAGE}::PageTest::test_runs_are_never_peach_or_red_and_never_stalled",
     f"{PAGE}::CapacityPageTest::test_every_account_out_reads_out_in_red_and_when_work_resumes",
@@ -1037,7 +1034,7 @@ STRIPPED: frozenset[str] = frozenset({
     "tests/test_console_controls.py::ControlStateTest::test_peach_is_only_on_the_primary_kind",
     _TOP_BAR, _ARROW, _BREAKS, _BLOCKS, _HEADINGS, _DIGEST, _STRIP_THREE,
     _NOW_CLAMP, _PIPS, _WAIT, _PROJECT, _ANSWERED, _VIEWER_ARROWS, _VIEWER_BAR, _PRESSED,
-    _GUEST_HIDE, _GLASS,
+    _GUEST_HIDE,
 })
 RENAMED: dict[str, str] = {
     f"{PAGE}::PageTest::test_runs_are_never_peach_or_red_and_never_stalled":
@@ -3683,32 +3680,6 @@ class ScreenshotStyleTableTest(unittest.TestCase):
         missing = uncovered(MOVED, shots.STYLE_CHECKS)
         self.assertEqual(missing, [], "\n".join(missing))
 
-    def test_the_glass_rows_name_the_surfaces_and_fills_the_issue_requires_whatever_the_builder_yields(self) -> None:
-        # Written out here, not derived from _glass_rows(): dropping a row from the builder must fail this, not drop its own expectation (#2627).
-        thin, thick = "rgba(30, 32, 48, 0.82)", "rgba(30, 32, 48, 0.94)"
-        solid = shots.PALETTE["--mantle"]
-        fills = {
-            "glass-top-fill": (".top", thick), "glass-report-panel-fill": (".sprint-detail[open]", solid),
-            "glass-accounts-fill": ("#accounts", thick), "glass-sharing-fill": ("#sharing", thick),
-            "glass-alerts-fill": ("#host-alerts", thick), "glass-goal-box-fill": (".goal-box", thick),
-            "glass-goal-field-fill": (".goal-bar.open .goal-in", thin), "glass-goal-field-closed-fill": (".goal-in", thin),
-            "glass-chat-fill": (".chat[data-open]", thick),
-        }
-        rows = {row.name: row for row in shots.STYLE_CHECKS}
-        for name, (selector, value) in fills.items():
-            with self.subTest(name=name):
-                self.assertIn(name, rows)
-                self.assertEqual((rows[name].selector, rows[name].prop, rows[name].want, rows[name].value),
-                                 (selector, "background-color", "equals", value))
-        for name in ("glass-sprint-fill-clear", "glass-sprint-edge", "glass-sprint-shadow", "glass-lead-fill-clear",
-                     "glass-lead-edge", "glass-lead-shadow", "glass-report-panel-edge", "glass-report-panel-no-blur",
-                     "glass-accounts-no-blur", "glass-sharing-no-blur", "glass-alerts-no-blur", "glass-goal-box-no-blur",
-                     "glass-goal-field-no-blur", "glass-chat-no-blur"):
-            with self.subTest(name=name):
-                self.assertIn(name, rows)
-        moved_names = {name for entry in MOVED for name in entry.rows}
-        self.assertTrue({*fills, "glass-sprint-edge", "glass-lead-edge"} <= moved_names)
-
     def test_the_coverage_check_names_a_property_or_width_no_row_reads(self) -> None:
         entry = Moved("t", ".held.blocks", "white-space", (1440, 480), ("h",))
         both = style_row("h", prop="text-overflow", widths=(1440, 480))
@@ -4054,8 +4025,7 @@ class ScreenshotStyleTest(unittest.TestCase):
 
     def test_tokens_read_each_token_and_name_a_wrong_one(self) -> None:
         lists = shots.STYLE_LISTS["tokens"]["desk"]
-        values = {**lists["colours"], "--ui": "sans-serif", "--display": "serif",
-                  **{name: "1px" for name in ("--glass-blur", "--glass-shadow", "--glass-radius", "--glass-radius-sm", "--row-shadow")}}
+        values = {**lists["colours"], "--ui": "sans-serif", "--display": "serif"}
         declared = lambda **extra: "<style>:root{" + "".join(
             f"{name}:{value};" for name, value in {**values, **extra}.items()) + "}</style>"
         row = style_row("r", selector=":root", prop="--*", want="tokens", value="desk")
@@ -4068,10 +4038,7 @@ class ScreenshotStyleTest(unittest.TestCase):
         spend = style_row("s", selector=":root", prop="--*", want="tokens", value="spend")
         self.assertEqual(self.styled(declared(), [spend]),
                          tuple(f"s: :root declares {n}" for n in sorted(
-                             ("--green", "--peach", "--red", "--yellow",
-                              "--glass-fill", "--glass-fill-bar", "--glass-edge", "--glass-edge-top",
-                              "--field-peach", "--field-violet", "--field-teal", "--field-blue", "--field-green",
-                              "--glass-blur", "--glass-shadow", "--glass-radius", "--glass-radius-sm", "--row-shadow"))))
+                             ("--green", "--peach", "--red", "--yellow"))))
 
     def test_distinct_names_two_marks_that_differ_only_in_colour(self) -> None:
         html = ("<style>i{display:block;width:9px;height:9px}"
@@ -4258,57 +4225,6 @@ class ScreenshotStyleTest(unittest.TestCase):
                  ' #1e2030"><input class="f" placeholder="x" style="background: none"></div>')
         self.assertEqual(self.styled(faint, [row("4.5", selector=".f", pseudo="::placeholder")]),
                          ("c: .f::placeholder contrast is 1.94",))
-
-    def test_contrast_counts_each_columns_glass_layer_over_the_lightest_and_darkest_background(self) -> None:
-        # The column glass is a ::before layer, not an ancestor's fill, so the reading must take it as the surface under the text (#2627).
-        # Expected ratios are worked by hand from the WCAG formula: rgba(30, 32, 48, .82) over white is rgb(70, 72, 85), over black rgb(25, 26, 39).
-        glass = ('<style>.col { position: relative } .col::before { content: ""; position: absolute; inset: 0; z-index: -1;'
-                 ' background: rgba(30, 32, 48, 0.82) }</style>')
-
-        def row(value):
-            return style_row("c", **{"selector": ".t", "prop": "color", "want": "contrast", "value": value})
-
-        for column in ("main", "aside"):
-            with self.subTest(column=column):
-                def page(fg, inner="{}"):
-                    return f'{glass}<{column} class="col side">{inner.format(f"<p class=t style=color:{fg}>x</p>")}</{column}>'
-                self.assertEqual(self.styled(page("#cad3f5"), [row("99")]), ("c: .t contrast is 6.08",))
-                self.assertEqual(self.styled(page("#939ab7"), [row("4.5")]), ("c: .t contrast is 3.24",))
-                self.assertEqual(self.styled(page("#cad3f5"), [row("4.5")]), ())
-                solid = '<div style="background: #1e2030">{}</div>'  # an opaque fill under the glass layer hides it
-                self.assertEqual(self.styled(page("#939ab7", solid), [row("99")]), ("c: .t contrast is 5.79",))
-
-    def test_contrast_over_the_page_background_takes_the_worse_of_the_body_alone_and_the_body_with_every_colour_field_at_its_peak(self) -> None:
-        # On the real page the body is opaque, so the reading stops there unless it also counts body::before's colour fields (#2627).
-        # Expected ratios are worked by hand from the WCAG formula: a black body under a white field at .5 reads rgb(127.5, 127.5, 127.5) at its lightest.
-        fields = ('<style>body { margin: 0; background: #000 } body::before { content: ""; display: block; position: fixed; inset: 0; z-index: -1;'
-                  ' background: radial-gradient(100vmax 100vmax at 50% 50%, rgba(255, 255, 255, .5), rgba(0, 0, 0, 0) 70%) }'
-                  ' .col { position: relative } .col::before { content: ""; position: absolute; inset: 0; z-index: -1; background: rgba(30, 32, 48, 0.82) }</style>')
-
-        def row():
-            return style_row("c", **{"selector": ".t", "prop": "color", "want": "contrast", "value": "99"})
-
-        def page(fg, column=False):
-            text = f"<p class=t style=color:{fg}>x</p>"
-            return f'{fields}<main class="col">{text}</main>' if column else f"{fields}{text}"
-
-        # Dark text: the darkest point (the body alone) is the worse one; a reading that drops it would say 4.38.
-        self.assertEqual(self.styled(page("#181926"), [row()]), ("c: .t contrast is 1.21",))
-        # Light text: the lightest point (the body with the field at its peak) is the worse one; a reading that stops at the body would say 14.15.
-        self.assertEqual(self.styled(page("#cad3f5"), [row()]), ("c: .t contrast is 2.68",))
-        # Under a column's glass layer each backdrop is taken under that layer: light text reads 8.65 over the lightest point, dark text 1.01 over the darkest.
-        self.assertEqual(self.styled(page("#cad3f5", column=True), [row()]), ("c: .t contrast is 8.65",))
-        self.assertEqual(self.styled(page("#181926", column=True), [row()]), ("c: .t contrast is 1.01",))
-
-    def test_contrast_on_the_real_page_reads_the_text_over_the_colour_fields_under_the_column_glass(self) -> None:
-        # The page's five fields at their peak, all overlapping, lighten --base (#24273a) to rgb(125.8, 117.5, 130.1); the main glass (rgba(30, 32, 48, .82)) is laid over each.
-        # Worked by hand: --ov2 reads 5.70 over the body alone and 4.70 over the lightest point; --crust reads 1.10 over the body alone and 1.33 over the lightest point.
-        row = style_row("c", selector=".t", prop="color", want="contrast", value="99")
-        for colour, shown in (("var(--ov2)", "4.70"), ("var(--crust)", "1.10")):
-            with self.subTest(colour=colour):
-                body = f'<main><p class="t" style="color: {colour}">x</p></main>'
-                style = self.page_style()
-                self.assertEqual(self.styled(f"<style>{style}</style>{body}", [row]), (f"c: .t contrast is {shown}",))
 
     def page_style(self):
         """The text of the console page's own style block."""
