@@ -349,7 +349,7 @@ class BuildSlotTest(unittest.TestCase):
                  "orphaned": False, "raises": {"1:ab": 3}, "used": 4, "used_at": 6.0}
         build_slot._write(taken[0][1], json.dumps(older).encode("utf-8"))
         build_slot._write(taken[1][1], b"not json")
-        self.assertEqual(build_slot.held_claims(directory, 2), [build_slot.Claim("o/r just test", 5.5, 7), build_slot.Claim(None, None)])
+        self.assertEqual(build_slot.held_claims(directory, 2), [build_slot.Claim("o/r just test", 5.5, 7, None), build_slot.Claim(None, None)])  # no key in an old claim
 
     def test_an_activation_waiting_in_line_takes_the_first_freed_slot_ahead_of_two_waiting_deliveries_which_keep_their_order(self) -> None:
         directory = build_slot.slot_dir()
@@ -1130,8 +1130,9 @@ class FloorAdmissionTest(unittest.TestCase):
         taken = self.admit(waiting)
         self.assertIsNotNone(taken)
         claim = json.loads(taken[0].read_text(encoding="utf-8"))  # the claim is a label: kind, admission time and arrival
-        self.assertEqual(sorted(claim), ["admitted_at", "arrived", "kind"])
+        self.assertEqual(sorted(claim), ["admitted_at", "arrived", "key", "kind"])
         self.assertEqual(claim["kind"], "lone")
+        self.assertEqual(claim["key"], "lone")  # the waiter's ticket key (`take` makes it the pid when the caller gives none)
         self.assertGreaterEqual(claim["admitted_at"], before)
         self.assertGreaterEqual(float((self.directory / build_slot.LAST_START).read_text(encoding="utf-8")), before)  # the taker stamped the start
 
@@ -1302,7 +1303,7 @@ class SlotReadingTest(unittest.TestCase):
     def test_each_declared_slot_is_taken_with_its_recorded_holder_or_free_and_the_line_is_in_order_with_ages(self) -> None:
         self.declare(2)
         directory = build_slot.slot_dir()
-        taken = build_slot._take(directory, 1, build_slot.Claim("owner/p01 session", 1800000000.0, None))
+        taken = build_slot._take(directory, 1, build_slot.Claim("owner/p01 session", 1800000000.0, None, "p01-key"))
         self.addCleanup(os.close, taken[1])
         (directory / "slot-1.lock").write_text('{"kind": "left by a kill", "admitted_at": 1.0}', encoding="utf-8")  # unlocked: free
         second = build_slot.join(directory, "second", False, 2_000_000_000)
@@ -1314,7 +1315,7 @@ class SlotReadingTest(unittest.TestCase):
 
         reading = build_slot.read_slots(10_000_000_000)
 
-        self.assertEqual(reading.slots, (build_slot.SlotState(0, True, "owner/p01 session", 1800000000.0),
+        self.assertEqual(reading.slots, (build_slot.SlotState(0, True, "owner/p01 session", 1800000000.0, "p01-key"),
                                          build_slot.SlotState(1, False)))
         self.assertEqual(reading.waiting, (build_slot.LineState("other", "owner/p02", 9.0),
                                            build_slot.LineState("second", None, 8.0),
