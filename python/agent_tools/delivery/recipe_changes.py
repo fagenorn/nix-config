@@ -16,16 +16,21 @@ header after the colon names it, when a body line (backslash continuations joine
 `just_executable()` and names it, or when it uses a variable whose value, through the variables
 that value names, runs just and names it; a blank line before an indented line stays in the
 body, and the graph is the union of both revisions, so a renamed or removed recipe still reaches the callers
-that name it; a variable that adds a runner variable to a value naming no recipe (another variable, a function
-call) may call any recipe, so a change reaching one of its users selects the whole tier. `matched` states each caller as `<path>: <caller>
+that name it. `matched` states each caller as `<path>: <caller>
 (calls <changed>)`. A recipe added or removed, or a row added, removed or changed in its value,
 also selects the members whose text holds the table's path, the readers of the table. The
 suite recipe is the exception: a member added to its list (the others unmoved) selects only the
 added members. The whole tier is selected, as `whole_because` with the reason, when a justfile
-line outside any recipe changes (a variable, an import or a setting), the suite recipe's header
-or runner line changes or a member leaves or moves, a Nix line outside the commands table
-changes, the table is missing at either revision, or the file was added or deleted. A change
-that only moves comments or blank lines leaves the file to the ordinary rules. A whole-tier
+line outside any recipe changes (a variable, an import or a setting), an alias is added, removed
+or changed, a changed recipe or one it reaches has an alias (a call through an alias is not
+followed), a change reaches a recipe that an unchanged recipe may call in a way the scan cannot
+follow, the suite recipe's header or runner line changes or a member leaves or moves, a Nix line
+outside the commands table changes, the table is missing at either revision, or the file was
+added or deleted. The calls the scan cannot follow are: a variable whose value only runs just;
+a variable that adds a runner variable to a value naming no recipe (another variable, a function
+call), which may call any recipe; a parameter default that names a variable that runs just; and a
+just with no recipe name after it in its command, the recipe being named in a parameter default or
+on another line, where the reason says which. A change that only moves comments or blank lines leaves the file to the ordinary rules. A whole-tier
 selection from a table builds only when a `--build-when` glob matches a changed path outside a
 narrowed table: a recipe or row change alone never builds, because `just conformance` builds the
 platform package. The selection file gains `matched` (`<path>: <name>` per recipe or row, and
@@ -200,8 +205,8 @@ def _recipe_calls(name: str, definitions: Sequence[Sequence[str]], recipes: Sequ
     """The recipes one recipe calls: by a dependency, by a body line that runs just, or by a variable that does.
 
     A recipe that runs just in a way this scan cannot follow, through a variable that only runs just, on a
-    command that names no recipe after it (the recipe may be on another line) or through a variable a parameter
-    default names, is also returned with the recipes it may call (every recipe, for a variable in `unresolved`).
+    command that names no recipe after it (the recipe may be named in a parameter default or on another line) or through
+    a variable a parameter default names, is also returned with the recipes it may call (every recipe, for a variable in `unresolved`).
     """
     calls: set[str] = set()
     unfollowed: list[_Unfollowed] = []
@@ -243,8 +248,13 @@ def _recipe_calls(name: str, definitions: Sequence[Sequence[str]], recipes: Sequ
                     name, named | anything | frozenset(variables[variable]),
                     f"{name} has a parameter default that names {variable}, a variable that runs just"))
         if any(_runs_just_without_recipe(line, recipes) for line in logical):
+            places = [place for place, found in (
+                ("in a parameter default", any(_mentions(r, parameters) for r in named)),
+                ("on another line", any(_mentions(r, line) for r in named for line in logical
+                                        if not _RUNS_JUST.search(line)))) if found]
             unfollowed.append(_Unfollowed(
-                name, named, f"{name} runs just where no recipe name follows it, and a recipe on another line is not followed"))
+                name, named, f"{name} runs just where no recipe name follows it, and a recipe named "
+                             f"{' and '.join(places) or 'on another line'} is not followed"))
     return calls, unfollowed
 
 
