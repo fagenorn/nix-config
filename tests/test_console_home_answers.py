@@ -19,7 +19,7 @@ from . import test_console_pictures as pics
 from .accounts_sandbox import setUpModule, tearDownModule  # noqa: F401 -- module fixtures
 from .test_console_page_held_checks import card as held_card, member as held_member, row_of
 from .test_console_page import (
-    ANSWER, ANSWERABLE, ASK_ANSWERED, BRIEF, GOAL_HEADERS, GOAL_FRAME, PERMISSION_ITEM, PICTURED, QC, Q0, SID, START, TOKEN, WAIT_TEXT, check_item,
+    ANSWER, ANSWERABLE, ASK_ANSWERED, BRIEF, GOAL_HEADERS, GOAL_FRAME, PERMISSION_ITEM, PICTURED, RELEASE_ITEM, QC, Q0, SID, START, TOKEN, WAIT_TEXT, check_item,
     HARNESS, asking, asks, frame, full, has_class, look_of, nodes, of_class, picture_posts, posted, project, question, sign_in_card,
     thread, view, visible, with_class)
 
@@ -315,6 +315,36 @@ class HomeSigninTest(HomeCase):
         self.assertEqual(self.featured(snap, "signin/work"), sign_in_card(snap))
         self.assertEqual(len(of_class(sign_in_card(snap), "input", "signin-code")), 1)
         self.assertEqual(asks(snap)[0]["url"], "/api/signin-link")
+
+
+class HomeAnsweredCardTest(HomeCase):
+    def test_a_permission_or_release_answer_the_console_took_gives_the_focal_place_to_the_next_card(self) -> None:
+        for card, button in ((PERMISSION_ITEM, "permission-allow"), (RELEASE_ITEM, "release-approve")):
+            with self.subTest(button):
+                shown, after = render_home([HOME_START, {"respond": {"status": 204, "text": ""}},
+                                            {"frame": home_frame([card, ANSWERABLE])}, {"snapshot": "page"},
+                                            {"click": button}, {"snapshot": "page"}])
+                self.featured(shown, card["key"])
+                self.featured(after, ANSWERABLE["key"])  # before the console's next frame, with no answered card drawn
+                self.assertEqual([n for n in nodes(after["inbox"]) if has_class(n, button)], [])
+
+    def test_a_frame_that_still_holds_an_answered_permission_prompt_brings_it_back_to_up_next(self) -> None:
+        held = home_frame([PERMISSION_ITEM, ANSWERABLE])
+        taken, after = render_home([HOME_START, {"respond": {"status": 204, "text": ""}}, {"frame": held},
+                                    {"click": "permission-allow"}, {"snapshot": "page"}, {"frame": held}, {"snapshot": "page"}])
+        self.featured(taken, ANSWERABLE["key"])
+        self.assertEqual([n for n in nodes(taken["page"]) if has_class(n, "home-next-title")], [])
+        self.featured(after, ANSWERABLE["key"])  # the card being read keeps its place, the prompt the console still holds is queued
+        self.assertEqual([full(n) for n in nodes(after["page"]) if has_class(n, "home-next-title")], [PERMISSION_ITEM["headline"]])
+
+
+class HomeReleaseTextTest(HomeCase):
+    def test_a_release_card_draws_no_commit_hash_even_behind_details(self) -> None:
+        (snap,) = render_home([HOME_START, {"frame": home_frame([RELEASE_ITEM])}, {"snapshot": "page"}])
+        card = self.featured(snap, RELEASE_ITEM["key"])
+        self.assertNotIn(RELEASE_ITEM["commit"][:7], full(card))
+        self.assertIn("v1.2.0", full(card))
+        self.assertNotIn("\u00b7 \u00b7", full(card))
 
 
 class HomeQueuedBriefTest(HomeCase):

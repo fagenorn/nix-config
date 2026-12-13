@@ -2101,8 +2101,10 @@ async function answerRelease(item, answer) {
     reason = "the console did not answer";
   }
   if (releaseAnswers.get(item.key) !== state) return;
-  if (reason === null) releaseAnswers.delete(item.key);
-  else {
+  if (reason === null) {
+    releaseAnswers.delete(item.key);
+    homeTaken.add(item.key);
+  } else {
     state.phase = "failed";
     state.reason = reason;
   }
@@ -2143,7 +2145,7 @@ async function answerPermission(item, answer) {
     if (response.status !== 204) { reason = (await response.text()).trim() || "the console did not answer"; }
   } catch (error) { console.error(error); reason = "the console did not answer"; }
   if (permissionAnswers.get(item.key) !== state) return;
-  if (reason === null) permissionAnswers.delete(item.key); else Object.assign(state, { phase: "failed", reason });
+  if (reason === null) { permissionAnswers.delete(item.key); homeTaken.add(item.key); } else Object.assign(state, { phase: "failed", reason });
   redraw();
 }
 const summaryList = (xs) => xs.slice(0, 8).join(", ") + (xs.length > 8 ? ", and " + (xs.length - 8) + " more" : "");
@@ -8186,11 +8188,14 @@ let homeFeatured = null; // the item whose card is in the focal place, the one t
 let homeSelected = null; // the key of the card in the focal place: the one the owner chose from Up next, or the first of the order once drawn, kept until it is answered
 // An item whose answer went through stays in the view until the console's next frame: it no longer takes the focal place. A frame that shows a sent question open again supersedes the page's own "sent" (`drawInbox`'s `reopened`), so it takes the place again.
 function homeAnswered(item, fresh) {
+  // A permission prompt or a release the console took (HTTP 204) leaves its own map at once, so Home notes it here until the console's next frame, which shows it gone or still open.
+  if (homeTaken.has(item.key)) return true;
   const state = answers.get(stateId(item));
   if (state === undefined) return false;
   if (fresh && state.phase === "sent" && (answerable(item) || (item.reason === "held_checks" && item.accept_all != null))) return false;
   return state.phase === "sent" || state.phase === "approved";
 }
+const homeTaken = new Set(); // the keys of the permission prompts and releases whose answer the console took, until its next frame
 let homeViewAll = false;
 let homeQueueOpen = false; // a phone's "N more decisions" line is open
 const homeWords = new Set(); // the questions whose writing space the owner opened with Something else
@@ -8215,10 +8220,22 @@ function inCommand(node, card) {
   }
   return false;
 }
+// A text that is a commit hash alone (a release card's "version · commit · waiting"), with the dot that set it off: seven to forty hex digits holding a digit, or twelve or more of any (no word is that long and all a to f).
+const HOME_HASH = /^\s*(?:(?=[0-9a-f]*\d)[0-9a-f]{7,40}|[0-9a-f]{12,40})\s*$/;
 function plainCardText(card) {
   const walker = document.createTreeWalker(card, NodeFilter.SHOW_TEXT);
-  for (let node = walker.nextNode(); node !== null; node = walker.nextNode()) {
+  const texts = [];
+  for (let node = walker.nextNode(); node !== null; node = walker.nextNode()) texts.push(node);
+  for (const node of texts) {
     if (inCommand(node, card)) continue;
+    if (HOME_HASH.test(node.textContent)) {
+      const part = node.parentNode !== card && node.parentNode.textContent === node.textContent ? node.parentNode : node;
+      const siblings = part.parentNode === null ? [] : Array.from(part.parentNode.children);
+      const dot = siblings[siblings.indexOf(part) - 1];
+      if (dot !== undefined && /^\s*\u00b7\s*$/.test(dot.textContent)) dot.remove();
+      part.remove();
+      continue;
+    }
     const plain = plainText(node.textContent);
     if (plain !== node.textContent) node.textContent = plain;
   }
@@ -8298,6 +8315,7 @@ function renderHome(view) {
     lastView = view;
     return;
   }
+  if (fresh) homeTaken.clear();
   const items = homeDecisions(view, home.decisions.order).filter((item) => !homeAnswered(item, fresh));
   // The published order cannot reorder the card being read: the focal key is kept across frames. An answered or gone card clears it, and the first of the order takes the place.
   const featured = items.find((item) => item.key === homeSelected) || items[0];
