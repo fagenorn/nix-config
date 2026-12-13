@@ -88,7 +88,7 @@ summary { min-height: 24px; }
 .conn { color: var(--ov2); font-size: .8125rem; }
 .nav { color: var(--sub0); font-size: .8125rem; text-decoration: none; white-space: nowrap; display: inline-flex; align-items: center; min-height: 24px; }
 .nav:hover { color: var(--text); }
-.cap { display: flex; flex: 0 0 auto; flex-wrap: nowrap; white-space: nowrap; overflow: hidden; align-items: center; gap: 0; margin-left: auto; min-width: 0; max-width: 100%; padding: 0; background: none; font: inherit; font-size: .8125rem; color: var(--sub0); text-align: left; cursor: pointer; }
+.cap { display: flex; flex: 0 0 auto; flex-wrap: nowrap; white-space: nowrap; overflow: hidden; align-items: center; gap: 0; min-width: 0; max-width: 100%; padding: 0; background: none; font: inherit; font-size: .8125rem; color: var(--sub0); text-align: left; cursor: pointer; }
 .cap > * { flex: none; }
 .cap-state { display: inline-flex; align-items: center; gap: 7px; font-weight: 600; }
 .cap-fine { color: var(--green); }
@@ -422,8 +422,8 @@ summary { min-height: 24px; }
 /* The chat's Ask button sits in the page's top bar, which stays in place and is no row's neighbour, so it lies over no row; the box it opens hangs from a dock that is no height itself, so it adds none above the project rows (the desk's four whole rows fit the first screen) and covers rows only while it is open (#2625, #2783). */
 .chat-dock { position: sticky; top: calc(var(--top-h, 56px) + 8px); z-index: 9; max-width: 1360px; height: 0; margin: 0 auto; padding: 0 48px; display: flex; justify-content: flex-end; align-items: flex-start; pointer-events: none; }
 .chat-dock > * { pointer-events: auto; }
-@media (min-width: 479.98px) { #projects > .sec-h { margin-bottom: 12px; } }  /* a gap below the Work heading, kept where it was when the Ask bar sat beside it; a phone's first row keeps its 12 px (#1806: one whole row within the first 900 px) */
-.chat-ask { flex: 0 0 auto; min-height: 32px; padding: 0 16px; }
+@media (min-width: 479.98px) { #projects > .sec-h { margin-bottom: 12px; } }  /* a gap below the Work heading, kept where it was when the Ask button sat beside it; a phone's first row keeps its 12 px (#1806: one whole row within the first 900 px) */
+.chat-ask { flex: 0 0 auto; margin-left: auto; min-height: 32px; padding: 0 16px; } /* the right end of the bar's last row, for the owner and a guest, at every width: its own margin takes the row's spare room */
 .chat { display: none; flex-direction: column; gap: 8px; padding: 12px; overflow: auto; background: var(--glass-fill-bar); border: 1px solid var(--glass-edge); border-radius: var(--glass-radius-sm); }
 .chat[data-open] { display: flex; position: absolute; top: 0; right: 48px; width: min(420px, calc(100vw - 96px)); max-height: calc(100vh - var(--top-h, 56px) - 64px); box-shadow: var(--glass-shadow); }
 .chat-top { display: flex; align-items: center; justify-content: space-between; gap: 8px; }
@@ -712,7 +712,7 @@ body::before { content: ""; display: none; position: fixed; inset: 0; z-index: -
   .statement h1 { font-size: 2rem; }
   .top-in { flex-wrap: wrap; }
   .spend-note { flex-basis: 100%; }
-  .cap { margin-left: 0; } .done-item.coming summary { flex-wrap: wrap; } .done-item.coming summary > * { flex: 1 0 100%; white-space: normal; overflow: visible; text-overflow: clip; overflow-wrap: anywhere; }
+  .done-item.coming summary { flex-wrap: wrap; } .done-item.coming summary > * { flex: 1 0 100%; white-space: normal; overflow: visible; text-overflow: clip; overflow-wrap: anywhere; }
   .sprint-check { display: flex; align-items: flex-start; min-height: 44px; }
   .sprint-checks .wait { min-height: 44px; }
   .report-task { min-height: 44px; }
@@ -3223,7 +3223,7 @@ async function postChatFollowUp(projectId, thread) {
   }
   redrawNotices();
 }
-// The box is closed behind the Ask bar and opens over the page; below 480 px it opens as a full-page overlay, and the page's scroll position before opening is kept here while it is open and handed back on close.
+// The box is closed behind the Ask button in the top bar and opens over the page; below 480 px it opens as a full-page overlay, and the page's scroll position before opening is kept here while it is open and handed back on close.
 let chatScroll = null;
 function chatOverlaid() {
   return typeof window.matchMedia === "function" && window.matchMedia("(max-width: 479.98px)").matches;

@@ -1924,16 +1924,16 @@ class PageChatTest(unittest.TestCase):
 
 
 class PageChatChromiumTest(unittest.TestCase):
-    """The chat box's slim Ask bar, narrow and phone layouts, which only a real browser computes (#2625, ADR-console-136)."""
+    """The chat box's Ask button in the top bar, narrow and phone layouts, which only a real browser computes (#2625, ADR-console-136)."""
 
     @staticmethod
-    def open_page(browser, width: int, height: int):
+    def open_page(browser, width: int, height: int, door: str = "owner"):
         frame = view([project(n, []) for n in range(12)])
         fakes = (
             "window.EventSource = class { constructor() { window.__src = this; this.l = {}; }"
             " addEventListener(name, fn) { this.l[name] = fn; } close() {} };"
             "window.fetch = () => Promise.resolve(new Response(null, {status: 204}));")
-        html = PAGE.read_text(encoding="utf-8").replace("__CONSOLE_TOKEN__", "t")
+        html = PAGE.read_text(encoding="utf-8").replace("__CONSOLE_TOKEN__", "t").replace('id="console-door" content="owner"', f'id="console-door" content="{door}"')
         page = browser.new_page(viewport={"width": width, "height": height})
         page.add_init_script(fakes)
         page.route("http://console.test/", lambda route: route.fulfill(body=html, content_type="text/html"))
@@ -1941,7 +1941,7 @@ class PageChatChromiumTest(unittest.TestCase):
         page.evaluate("(f) => window.__src.l.view({data: JSON.stringify(f)})", frame)
         return page
 
-    def test_on_a_wide_screen_the_chat_is_a_slim_ask_bar_that_opens_the_box_over_the_page(self) -> None:
+    def test_on_a_wide_screen_the_chat_is_an_ask_button_in_the_top_bar_that_opens_the_box_over_the_page(self) -> None:
         chromium_or_skip(self)
         from playwright.sync_api import sync_playwright
         box = "(sel) => document.querySelector(sel).getBoundingClientRect().toJSON()"
@@ -2179,6 +2179,37 @@ class PageChatChromiumTest(unittest.TestCase):
                         self.assertGreaterEqual(ask_box["height"], 44 if width == 390 else 32)  # the control's size, unchanged
                         for opened in (False, True):
                             self.assertEqual(page.evaluate(reached, opened), [], (width, opened))
+                        page.close()
+            finally:
+                browser.close()
+
+    def test_the_ask_button_ends_the_top_bars_last_row_for_the_owner_and_a_guest_at_1440_and_390_px(self) -> None:
+        chromium_or_skip(self)
+        from playwright.sync_api import sync_playwright
+        # The button's right edge against the bar's content edge (its inner box's right edge less its right padding), and the bar's
+        # last row: the button's bottom is the lowest of any drawn item's in the bar.
+        measured = """() => {
+          const inner = document.querySelector('header.top .top-in');
+          const ask = document.querySelector('button.chat-ask').getBoundingClientRect();
+          const edge = inner.getBoundingClientRect().right - parseFloat(getComputedStyle(inner).paddingRight);
+          const lowest = Math.max(...[...inner.children].filter((n) => n.getClientRects().length > 0).map((n) => n.getBoundingClientRect().bottom));
+          return {right: ask.right, edge, bottom: ask.bottom, lowest};
+        }"""
+        wrap = ("() => { document.querySelector('#spend-note').textContent = 'Today $12.34 of $50 spent';"
+                " for (const id of ['spend-note', 'sharing-open', 'host-alerts-open']) document.getElementById(id).hidden = false;"
+                " return new Promise((done) => requestAnimationFrame(() => requestAnimationFrame(done))); }")
+        with sync_playwright() as pw:
+            browser = pw.chromium.launch(args=["--no-sandbox", "--disable-dev-shm-usage"])
+            try:
+                for door, width, wrapped in (("owner", 1440, False), ("owner", 390, False), ("owner", 390, True),
+                                             ("guest", 1440, False), ("guest", 390, False)):
+                    with self.subTest(door=door, width=width, wrapped=wrapped):
+                        page = self.open_page(browser, width, 900, door)
+                        if wrapped:
+                            page.evaluate(wrap)
+                        seen = page.evaluate(measured)
+                        self.assertEqual(seen["right"], seen["edge"])
+                        self.assertEqual(seen["bottom"], seen["lowest"])
                         page.close()
             finally:
                 browser.close()
