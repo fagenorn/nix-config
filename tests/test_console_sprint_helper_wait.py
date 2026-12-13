@@ -15,6 +15,7 @@ from fractions import Fraction
 from agent_tools.console import nudge, revive, sessions as sessions_module, sprints
 from agent_tools.console.engine_runs import EngineRuns
 from agent_tools.console.event_log import Event
+from agent_tools.console.movement import ProjectMovement
 from agent_tools.console.sprints import Message
 
 from . import test_console_idle_service as idle_service
@@ -189,6 +190,93 @@ class HelperEndedUnnoticedTest(unittest.TestCase):
         with self.subTest("another run whose process started before the end is no pickup"):
             runs = self.another_run(R + 1_000)
             self.assertEqual(self.read(self.shown(self.END + 6 * MIN, polled=runs)), stuck)
+
+
+class HelperEndedPickupTest(unittest.TestCase):
+    """A session helper that went idle at R + 20 min, long after every other signal of the sprint (all at or before R)."""
+    END = R + 20 * MIN
+    UNTIL = R + 60 * MIN
+    moving = ("moving on its own", "moving", "manager", "on_track")
+    stuck = ("may be stuck", "nobody", "nobody", "quiet")
+
+    def shown(self, now, sprint_state=BASE, until=None, **extra):
+        helper = dataclasses.replace(session("h1", "idle"), state_ms=self.END)
+        sprint = typed_wait(sprint_state, ("session", "h1"), self.UNTIL)
+        if until is not None:
+            sprint = dataclasses.replace(sprint, report=dataclasses.replace(sprint.report, wait_until=until))
+        return entry(line(sprint, now, sessions=[idle_session, helper], **extra))
+
+    def read(self, got):
+        return (got["turn_text"], got["sign"], got["ball"], got["state"])
+
+    def replied(self, at_ms):
+        message = Message(9, "text", iso(R), None, "hi", replies=(("on it", iso(at_ms)),))
+        return dataclasses.replace(BASE, messages=(message,))
+
+    def ended_run(self, tmp, extra_lines=()):
+        run = make_run(tmp, ROOT, "sprint-moving.jsonl", issue=4, project="p00")
+        with (run / "events.jsonl").open("a") as events:
+            events.writelines(json.dumps(event) + "\n" for event in extra_lines)
+        return run
+
+    def test_a_wait_picked_up_long_after_every_other_signal_moves_for_the_quiet_window_from_the_pickup(self):
+        with self.subTest("nobody picked it up: moving for the 5 minutes whatever the age of the other signals"):
+            self.assertEqual(self.read(self.shown(self.END + 4 * MIN)), self.moving)
+            self.assertEqual(self.read(self.shown(self.END + 5 * MIN)), self.stuck)
+        with self.subTest("a stored reply moves it for the quiet window, then it goes quiet"):
+            replied = self.replied(self.END + MIN)
+            self.assertEqual(self.read(self.shown(self.END + 6 * MIN, replied)), self.moving)
+            self.assertEqual(self.read(self.shown(self.END + MIN + 15 * MIN, replied)), self.stuck)
+
+    def test_a_run_started_after_the_end_is_read_from_its_recorded_start_though_its_result_is_stored(self):
+        stored = [{"at": iso(self.END + MIN), "event": "step_entered", "stage": "building", "step": "build", "visit": 1},
+                  {"at": iso(self.END + MIN), "event": "process_started", "pid": 4343, "started": iso(self.END + MIN),
+                   "step": "build", "visit": 1},
+                  {"at": iso(self.END + 2 * MIN), "event": "result_stored", "step": "build", "visit": 1,
+                   "result": "results/build.1.json", "wall_seconds": 1, "turns": 0, "spend_usd": 0,
+                   "tokens": {"input": 0, "cache_write": 0, "cache_read": 0, "output": 0}}]
+        with tempfile.TemporaryDirectory() as tmp:
+            make_run(tmp, "4-20261112T100500Z-cd34", None, issue=4, project="p00", sequence=2)
+            other = Path(tmp) / "4-20261112T100500Z-cd34"
+            (other / "events.jsonl").write_text("".join(json.dumps(event) + "\n" for event in stored))
+            polled = EngineRuns(Path(tmp), alive=DEAD).poll()
+            self.assertIsNone(polled.states[0].process)
+            session_helper = dataclasses.replace(session("h1", "idle"), state_ms=self.END - MIN)
+            got = entry(line(typed_wait(BASE, ("session", "h1"), self.UNTIL), self.END + 6 * MIN,
+                             sessions=[idle_session, session_helper], engine_runs=list(polled.states),
+                             engine_earlier=list(polled.earlier)))
+        self.assertEqual(self.read(got), self.moving)
+
+    def test_a_housekeeping_event_after_the_stop_does_not_move_the_end_past_a_pickup(self):
+        sweep = {"at": iso(R + 2_000 + 3 * MIN), "event": "process_stopped", "step": "build", "visit": 1,
+                 "cause": "stray", "ended": []}
+        with tempfile.TemporaryDirectory() as tmp:
+            self.ended_run(tmp, [sweep])
+            other = make_run(tmp, "4-20261112T100500Z-cd34", None, issue=4, project="p00", sequence=2)
+            started = iso(R + 2_000 + MIN)
+            (other / "events.jsonl").write_text(
+                json.dumps({"at": started, "event": "step_entered", "stage": "building", "step": "build", "visit": 1})
+                + "\n" + json.dumps({"at": started, "event": "process_started", "pid": 4343, "started": started,
+                                     "step": "build", "visit": 1}) + "\n")
+            polled = EngineRuns(Path(tmp), alive=DEAD).poll()
+            runs = list(polled.states)
+            got = entry(line(typed_wait(BASE, ("delivery", ROOT), R + 25 * MIN), R + 2_000 + 9 * MIN,
+                             sessions=[idle_session], engine_runs=runs, engine_earlier=list(polled.earlier)))
+        self.assertEqual(self.read(got), self.moving)
+
+    def test_a_stated_time_with_a_fractional_millisecond_holds_to_the_first_whole_millisecond_not_under_it(self):
+        until = datetime.fromtimestamp((self.END + 3 * MIN) / 1000, timezone.utc) + timedelta(microseconds=500)
+        for now, expected in ((self.END + 3 * MIN, self.moving), (self.END + 3 * MIN + 1, self.stuck)):
+            with self.subTest(now=now - self.END):
+                self.assertEqual(self.read(self.shown(now, until=until.isoformat())), expected)
+
+    def test_an_unnoticed_ended_helper_wait_does_not_also_name_the_wait_fresh_activity_would(self):
+        now = self.END + 6 * MIN
+        got = self.shown(now, movement={"p00": ProjectMovement(release_ms=now - MIN)})
+        self.assertEqual((got["ball"], got["now_text"]), ("nobody", "nothing is running"))
+        with self.subTest("a pickup moves it"):
+            got = self.shown(now, self.replied(self.END + MIN), movement={"p00": ProjectMovement(release_ms=now - MIN)})
+            self.assertEqual(got["ball"], "manager")
 
 
 class GoneSessionsTest(unittest.TestCase):

@@ -14,11 +14,12 @@ the registry poll confirmed gone (`sessions.gone_ids`) reads gone though the fol
 first poll after a restart, so a run it has not seen reads None, and the wait then holds to its `wait_until`. The reading is made fresh on every
 poll and never logged: both sources survive a restart, and a resumed session reads alive again.
 
-`ended_ms` gives the instant a gone helper ended (a delivery run's `last_event`, a session's `state_ms`) and `unnoticed_at`
-(#2753) the instant its wait starts to read as needing the manager: `UNNOTICED_AFTER_MS` (5 minutes) after `max(end, the wait's
-helper_since)`, or the wait's `wait_until` when that is earlier, and None when the manager picked it up after the end (a later
-report, a stored reply, a start of another run of the sprint). `view.sprint_quiet_for` reads from that instant as an idle manager;
-`stated_hold` is unchanged, so the nudge and the revival still release the wait at once.
+`ended_ms` gives the instant a gone helper ended (a delivery run's last decisive event, a session's `state_ms`) and `unnoticed`
+(#2753) the sprint's `(unnoticed_ms, picked_ms)`: the instant its wait starts to read as needing the manager (`UNNOTICED_AFTER_MS`,
+5 minutes, after `max(end, the wait's helper_since)`, or the wait's `wait_until` when that is earlier), or, when the manager
+picked it up after the end (a later report, a stored reply, the recorded start of another run of the sprint), that pickup,
+which moves the sprint as any signal does. `view.sprint_quiet_for` reads both from `WaitSignals`; `stated_hold` is unchanged,
+so the nudge and the revival still release the wait at once.
 
 `waited_text(elapsed_ms)` is the wait's age in plain words as the published `helper` carries it, `waited 12 min`; its text
 changes where `sprints.ago_text`'s does (each minute, hour and day), which `clock_due.ago` names.
@@ -26,10 +27,12 @@ changes where `sprints.ago_text`'s does (each minute, hour and day), which `cloc
 
 from __future__ import annotations
 
-from collections.abc import Collection, Iterable
+from collections.abc import Collection, Iterable, Sequence
+from datetime import datetime
 
 from agent_tools.canonical import parse_rfc3339_utc
-from agent_tools.console import engine_runs, sessions as sessions_module
+from agent_tools.console import engine_runs, sessions as sessions_module, sprints
+from agent_tools.console.manager import is_manager_session
 
 DELIVERY = "delivery"
 SESSION = "session"
@@ -66,7 +69,8 @@ def liveness(helper: tuple[str, str] | None, sessions: Iterable[sessions_module.
 
 def ended_ms(helper: tuple[str, str] | None, sessions: Iterable[sessions_module.SessionState],
              engine_states: Iterable[engine_runs.RunState]) -> int | None:
-    """The instant a gone `helper` ended (#2753), epoch milliseconds: a delivery run's `last_event`, a session's `state_ms`.
+    """The instant a gone `helper` ended (#2753), epoch milliseconds: a delivery run's last decisive event (`decided_at`, so
+    a housekeeping `process_stopped` after the stop does not move it), a session's `state_ms`.
 
     None when the helper names none, is alive, is not seen, or is a session with no time (one the registry poll confirmed
     gone that the fold no longer lists)."""
@@ -76,9 +80,10 @@ def ended_ms(helper: tuple[str, str] | None, sessions: Iterable[sessions_module.
     if kind == DELIVERY:
         for run in engine_states:
             if run.run == ident:
-                if engine_runs.reading(run) in ALIVE_RUNS or run.last_event is None:
+                at = run.decided_at or run.last_event
+                if engine_runs.reading(run) in ALIVE_RUNS or at is None:
                     return None
-                return int(parse_rfc3339_utc(run.last_event).timestamp() * 1000)
+                return int(parse_rfc3339_utc(at).timestamp() * 1000)
         return None
     if kind == SESSION:
         for session in sessions:
@@ -87,19 +92,50 @@ def ended_ms(helper: tuple[str, str] | None, sessions: Iterable[sessions_module.
     return None
 
 
-def unnoticed_at(ended_ms: int | None, since_ms: int | None, until_ms: int | None, acted_ms: int | None) -> int | None:
-    """The instant a gone helper's wait starts to read as needing the manager (#2753), epoch milliseconds, else None.
+def _ms(text: object) -> int | None:
+    try:
+        return int(datetime.fromisoformat(text).timestamp() * 1000)  # type: ignore[arg-type]
+    except (TypeError, ValueError):
+        return None
 
-    The end counts from `max(ended_ms, since_ms)`: the report that stated the wait is never a pickup, and a run that ended
-    before the wait counts from the wait. The instant is `UNNOTICED_AFTER_MS` after it, or the wait's `until_ms` when that
-    is earlier. None when the end is not known, or when `acted_ms` (the manager's latest pickup) is after the end."""
-    if ended_ms is None:
-        return None
-    end = ended_ms if since_ms is None else max(ended_ms, since_ms)
-    if acted_ms is not None and acted_ms > end:
-        return None
+
+def _pickup_ms(state: sprints.SprintState, runs: Iterable[engine_runs.RunState], helper_run: str | None,
+               named: Collection[int]) -> int | None:
+    """The manager's latest pickup of a gone helper's wait: the later of the report's time, a stored reply's time
+    (`Message.replies`) and the recorded start (`RunState.started_at`, kept after the result is stored) of a run of the sprint
+    other than the helper: one of its issues (`named`) or one its manager session started. A time that does not read is left out."""
+    times = [] if state.report is None else [state.report.at]
+    times += [at for message in state.messages for _, at in message.replies]
+    times += [run.started_at for run in runs
+              if run.run != helper_run and run.started_at is not None and run.project == state.project_id
+              and (run.issue in named or (run.starter is not None and is_manager_session(state, run.starter)))]
+    return max((ms for ms in map(_ms, times) if ms is not None), default=None)
+
+
+def unnoticed(state: sprints.SprintState, sessions: Iterable[sessions_module.SessionState],
+              engine_states: Sequence[engine_runs.RunState], named: Collection[int]) -> tuple[int | None, int | None]:
+    """`(unnoticed_ms, picked_ms)` of a sprint whose typed wait names a gone helper (#2753), epoch milliseconds.
+
+    The end counts from `max(ended_ms, helper_since)`: the report that stated the wait is never a pickup, and a run that ended
+    before the wait counts from the wait. `unnoticed_ms` is the instant the wait starts to read as needing the manager:
+    `UNNOTICED_AFTER_MS` after the end, or the wait's `wait_until` (the first whole millisecond not under it, as
+    `sprints.stated_hold` releases it) when that is earlier. When the manager picked the wait up after the end, `picked_ms`
+    is that pickup, which moves the sprint like any signal, and `unnoticed_ms` is None. Both None when the end is unknown."""
+    report = state.report
+    if report is None or report.wait_helper is None:
+        return None, None
+    end = ended_ms(report.wait_helper, sessions, engine_states)
+    if end is None:
+        return None, None
+    since = None if report.helper_since is None else _ms(report.helper_since)
+    end = end if since is None else max(end, since)
+    helper_run = report.wait_helper[1] if report.wait_helper[0] == DELIVERY else None
+    picked = _pickup_ms(state, engine_states, helper_run, named)
+    if picked is not None and picked > end:
+        return None, picked
+    until = None if report.wait_until is None else sprints._wait_us(report.wait_until)
     instant = end + UNNOTICED_AFTER_MS
-    return instant if until_ms is None else min(instant, until_ms)
+    return (instant if until is None else min(instant, -(-until // 1000))), None
 
 
 def waited_text(elapsed_ms: int) -> str:

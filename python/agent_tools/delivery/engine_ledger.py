@@ -948,6 +948,8 @@ class RunState:
     tests_measured: bool | None = None  # the console's reading of the run's latest `prove` result (issue 2139); not in `as_json`
     tests_reason: str | None = None  # why it measured nothing, when `tests_measured` is false; not in `as_json`
     tracker: str | None = None  # the tracker identity of the run's issue, set by the console poll; not in `as_json`
+    started_at: str | None = None  # the `started` of the run's latest `process_started`, kept once its result is stored; not in `as_json`
+    decided_at: str | None = None  # the `at` of the run's last decisive event (not `NOT_DECISIVE`, not a host build wait); not in `as_json`
 
     def as_json(self) -> dict:
         return {"run": self.run, "project": self.project, "issue": self.issue,
@@ -966,7 +968,7 @@ def fold(run: Mapping[str, object], events: Sequence[Mapping[str, object]],
     `steps` is one per visit; `engine` is the `lock`'s deliver process (`holder`); `sessions` are in first-seen order;
     `answer_unread` is the stop of an `answer_unread` that no later answered `run_continued` follows, else None.
     """
-    stage = step = last_event = fanout = None
+    stage = step = last_event = fanout = started_at = decided_at = None
     wait = stop = None
     open_processes: dict[tuple[str, int], dict] = {}
     done = False
@@ -993,8 +995,10 @@ def fold(run: Mapping[str, object], events: Sequence[Mapping[str, object]],
     for event in events:
         kind = event["event"]
         last_event = event["at"]
-        if kind not in NOT_DECISIVE and event.get("wait") != BUILD_WAIT and stop and stop["name"] == ENGINE_FAULT:
-            stop = None  # an engine fault is walked on: the next decisive event ends it
+        if kind not in NOT_DECISIVE and event.get("wait") != BUILD_WAIT:
+            decided_at = event["at"]
+            if stop and stop["name"] == ENGINE_FAULT:
+                stop = None  # an engine fault is walked on: the next decisive event ends it
         visit = (event["step"], event["visit"]) if "visit" in event else None
         if kind in ("step_entered", "transition_taken") and visit not in entries:
             entries[visit] = {"step": visit[0], "visit": visit[1], "outcome": None,
@@ -1050,6 +1054,7 @@ def fold(run: Mapping[str, object], events: Sequence[Mapping[str, object]],
             trials = dict(event["trials"])
         elif kind == "process_started":
             key = (event["step"], event["visit"])
+            started_at = event["started"]
             open_processes.pop(key, None)
             open_processes[key] = {"pid": event["pid"], "started": event["started"],
                                    "step": event["step"], "visit": event["visit"]}
@@ -1070,7 +1075,8 @@ def fold(run: Mapping[str, object], events: Sequence[Mapping[str, object]],
                     steps=tuple(entries.values()), engine=engine,
                     engine_alive=engine_running, fanout=fanout,
                     sessions=tuple(sessions), answer_unread=answer_unread, grants=tuple(grants),
-                    starter=run.get(STARTER_MEMBER), trials=trials)  # type: ignore[arg-type]
+                    starter=run.get(STARTER_MEMBER), trials=trials,  # type: ignore[arg-type]
+                    started_at=started_at, decided_at=decided_at)
 
 
 def read_state(state: RunState, events: Sequence[Mapping], locked: bool = True) -> RunState:
