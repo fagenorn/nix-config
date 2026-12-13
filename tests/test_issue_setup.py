@@ -1287,6 +1287,9 @@ class OutlineCommandsTest(unittest.TestCase):
         self.assertEqual((code, report), (0, {"verdict": "built"}))
 
     def test_outline_together_reads_again_a_part_whose_ended_session_left_a_criterion_out_so_the_retry_can_repair_it(self):
+        # A guard, not a regression test: it passes without this change, because before it every entry short of a
+        # criterion was read again. It stays to hold that a part whose ended session left a criterion out is still
+        # read again, as before the change, while a live session's short entry counts.
         head = self.world.git(self.worktree, "rev-parse", "HEAD").strip()
         holder = self.together_build([{**self.together_entry(1, head), "acceptance": []}, self.together_entry(2, head)])
 

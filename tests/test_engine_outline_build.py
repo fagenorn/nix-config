@@ -204,6 +204,9 @@ class OutlineSlicesTest(OutlineBuildWalk):
         self.assertIn("diff --git a/fixture/one.txt", prompts[1])
 
     def test_a_one_builder_session_whose_reply_records_every_part_is_read_as_built_and_the_route_leaves_the_build(self):
+        # A guard, not a regression test: it passes without this change, because the walk takes the `read` step's
+        # reported `built` as given and the change is in the command that reads it. It stays to hold the route:
+        # `built` after `build-all` ends the build.
         both = [dict(SLICE_ONE), dict(SLICE_TWO)]
         reply = {"status": "done", "notes": "n", "slices": [slice_reply(n=1), slice_reply(n=2)]}
 
