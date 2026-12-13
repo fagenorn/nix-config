@@ -18,8 +18,10 @@ from agent_tools.delivery import engine_ledger, engine_trials, mechanical_fix, v
 
 from .engine_procedure_copies import PROCEDURES
 from .engine_step_coverage import StepCoverage
-from .engine_verify_replay import (FIRST, PASSED_REVIEW, START, VERIFY_ROUND, Verification, fix_reply,
-                                   replayed_case)
+from agent_tools.delivery.engine_core import Done, Stop
+
+from .engine_verify_replay import (FIRST, PASSED_REVIEW, SECOND, START, VERIFY_ROUND, Verification, fix_reply,
+                                   prompt_of, replayed_case)
 from .land_ledger_support import AT
 from .never_rise_world import commit_all, git, mark_base, repo, write
 from .test_verify_rounds import document
@@ -31,6 +33,9 @@ Replayed = replayed_case(STEPS)
 ON = {**engine_trials.read({}), "mechanical-fix": True}
 OFF = engine_trials.read({})
 HELD = {"verdict": "held", "findings": []}
+SKIP = {"severity": "important", "file": "tests/test_a.py", "failing_input": "B23",
+        "summary": "the fix adds a skipped test at tests/test_a.py:7; make it run or delete it"}
+ROSE = {"verdict": "rose", "findings": [SKIP]}
 
 
 def tearDownModule() -> None:
@@ -93,11 +98,14 @@ class Switched:
 
 class VerifyWalk(Switched, Verification, Replayed):
     def failed_fix(self, commit: str = FIRST) -> dict:
-        """A verify run's failed read, the round that sends it to a fix, and a fix that records no test, whose
-        range the real `verify-rounds fix-range` reads: the answer of `ws-check`."""
+        """A verify run's failed read, the round that sends it to a fix, and that fix."""
         self.failed_verification()
         self.read_round()
-        self.report("fix", "done", fix_reply(START, commit, tests=[]))
+        return self.fix_checked(START, commit)
+
+    def fix_checked(self, start: str, commit: str) -> dict:
+        """A fix that records no test, whose range the real `verify-rounds fix-range` reads: the answer of `ws-check`."""
+        self.report("fix", "done", fix_reply(start, commit, tests=[]))
         self.report("fixed", "done")
         check = verify_rounds.fix_range(str(self.repo), START, self.holder)
         return self.report("ws-check", check["verdict"], check)
@@ -124,6 +132,36 @@ class VerifyRoundTest(VerifyWalk):
                           ("rerun", "passed"), ("round", "passed")])
         self.assertEqual(self.sessions(*self.walked), [("fix", 1)])
         self.assertEqual(self.halts(), [VERIFY_ROUND])
+
+    def test_with_the_switch_on_a_fix_that_adds_a_skipped_test_fails_the_round_and_the_run_does_not_land(self):
+        self.failed_fix()
+        self.report("fix-lint", "rose", ROSE)
+        self.report("lint-narrowing", "findings")
+        self.continued("round")
+
+        again = self.read_round()
+
+        problem = {"id": "skipped-test-lint", "status": "finding", "summary": SKIP["summary"], "file": SKIP["file"],
+                   "failing_input": "B23", "kind": "", "reran": False}
+        self.assertEqual((again["verdict"], again["problems"][-1]), ("fix", problem))
+        second = self.replay(*self.walked).action
+        self.assertEqual((second.step, second.visit), ("fix", 2))
+        self.assertIn(SKIP["summary"], prompt_of(second))
+        self.fix_checked(FIRST, SECOND)
+        self.report("fix-lint", "rose", ROSE)
+        self.report("lint-narrowing", "findings")
+        self.continued("round")
+
+        spent = self.read_round()
+
+        self.assertEqual(spent["verdict"], "review-spent")
+        self.assertEqual(spent["named"], [{"finding": f"review: {SKIP['file']}", "restates": "round 2"}])
+        result = self.replay(*self.walked)
+        self.assertEqual(result.action, Stop("verify-fix-review", "owner-decision", "checks"))
+        self.assertNotEqual(result.action, Done())
+        self.assertEqual(self.halts(), [VERIFY_ROUND, VERIFY_ROUND])
+        self.assertEqual([step for step, _ in self.sessions(*self.walked)], ["fix", "fix"])
+        self.assertEqual(self.history()[-2:], [("lint-narrowing", "findings"), ("round", "review-spent")])
 
 
 class VerifyRoundOffTest(VerifyWalk):

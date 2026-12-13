@@ -87,6 +87,13 @@ to a fix review. `round-reviewed` then answers `passed` where it would answer `r
 retest's review of an untested fix. The switch is read from the run's `run_started` event on each call and with it off
 nothing here changes.
 
+A lint rise fails the round as a review's finding does: `lint-narrowing` counts as a narrowing and `fix-lint` as a review, so
+a `lint-narrowing` that graded `findings`, with no later `fix-lint` or fix review graded, makes `round-reviewed` answer `fix`
+with each finding of that `fix-lint` result added to `problems` as `{id: skipped-test-lint, status: finding, summary, file,
+failing_input, kind, reran: false}` (the check's failure is the one the fix addressed and no rerun graded). A finding keyed
+`(review, file, failing_input)` like a review finding, repeated by a later fix, is `review-spent`, so a skip the fixes keep
+adding stops the run at `verify-fix-review` and never reaches `done`. Nothing is stored: the keys are re-derived on each call.
+
 `retested` (`deliver-standard.js:2942-2944`): `untested` unless the latest `retest` reply is `done`, names the
 latest `round` result's head as its start and commit, the worktree's HEAD is that head and its `tests` hold a
 non-blank string; then `dirty` unless the reply says `clean` and `git status --porcelain --untracked-files=all`
@@ -156,7 +163,10 @@ WS_CHECK = "ws-check"
 RETEST = "retest"
 RETESTED = "retested"
 REVIEWS = ("fix-review", "fix-review-again")
-NARROWINGS = ("narrowing", "narrowing-again")
+NARROWINGS = ("narrowing", "narrowing-again", "lint-narrowing")
+LINT = "fix-lint"
+LINT_NARROWING = "lint-narrowing"
+LINT_ID = "skipped-test-lint"
 DIRTY = "the worktree has uncommitted changes, so the verified tree is not the pushed head"
 MOVED = "the head moved while the verification ran, so no result speaks for one commit"
 UNTESTED = "the fix report records no test command, so its commit is not pushed"
@@ -297,20 +307,33 @@ def _problems(read: Mapping) -> list[dict]:
 
 def _findings(run: Path) -> list[dict] | None:
     """The blocking findings of the fix review that a narrowing took to `round` and no later review has
-    graded: a continue's preflight and checks between them never hide the finding. None when there are none."""
-    outstanding = False
+    graded: a continue's preflight and checks between them never hide the finding. None when there are none.
+
+    `lint-narrowing` is a narrowing and `fix-lint` a review: the findings of a lint rise a `lint-narrowing` took to
+    `round` and no later `fix-lint` or review has graded are the round's, each `{id: skipped-test-lint, status:
+    finding, ...}` of the lint's own findings, keyed per file and input as a review finding is."""
+    outstanding: str | None = None
     for event in _events(run):
         if event["event"] == "transition_taken" and event["step"] in NARROWINGS:
-            outstanding = event["outcome"] == "findings"
-        elif event["event"] == "outcome_graded" and event["step"] in REVIEWS:
-            outstanding = False
-    if not outstanding:
+            outstanding = event["step"] if event["outcome"] == "findings" else None
+        elif event["event"] == "outcome_graded" and event["step"] in (*REVIEWS, LINT):
+            outstanding = None
+    if outstanding is None:
         return None
+    if outstanding == LINT_NARROWING:
+        return _lint_findings(land_tally.latest_result(run, (LINT,)) or {})
     review = land_tally.latest_result(run, REVIEWS) or {}
     found = review.get("findings")
     return [{"id": "review", "status": "finding", "summary": f.get("summary", ""), "file": f.get("file", ""),
              "failing_input": f.get("failing_input", ""), "kind": f.get("kind", ""), "reran": False}
             for f in found if isinstance(f, dict) and f.get("severity") != "minor"] if isinstance(found, list) else []
+
+
+def _lint_findings(lint: Mapping) -> list[dict]:
+    found = lint.get("findings")
+    return [{"id": LINT_ID, "status": "finding", "summary": f.get("summary", ""), "file": f.get("file", ""),
+             "failing_input": f.get("failing_input", ""), "kind": f.get("kind", ""), "reran": False}
+            for f in found if isinstance(f, dict)] if isinstance(found, list) else []
 
 
 def _keys(results: Sequence, problems: Sequence) -> list[tuple[str, ...]]:
@@ -453,9 +476,10 @@ def _committed_since(root: Path, start_head: str) -> bool:
 
 def _mechanical(run: Path) -> bool:
     """Whether the run recorded the `mechanical-fix` switch on and its latest round holds no review finding."""
+    if not mechanical_fix.switched_on(run):
+        return False
     problems = (land_tally.latest_result(run, (ROUND,)) or {}).get("problems")
-    return mechanical_fix.switched_on(run) and not (
-        isinstance(problems, list) and any(isinstance(p, dict) and p.get("id") == "review" for p in problems))
+    return not (isinstance(problems, list) and any(isinstance(p, dict) and p.get("id") == "review" for p in problems))
 
 
 def fix_range(worktree: str, start_head: str, holder: str | None = None, root: Path | None = None) -> dict:
