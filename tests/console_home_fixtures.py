@@ -3,12 +3,12 @@ what the console derives; the cards of the decision frames are the page tests' o
 view tests' own items, and their published order is `home.decision_order` over them. Each fixture is added by the first test
 that draws it.
 
-`HOME_PAGE_TEXT` is the page the service serves at `/`: `page.html` with its layout meta set to home and the token slot filled,
+`home_page_text()` is the page the service serves at `/`: `page.html` with its layout meta set to home and the token slot filled,
 which a test serves from a route-fulfilled `http://console.test/` (the page the browser tier loads without a service).
 """
 import dataclasses
 
-from agent_tools.console import home, service
+from agent_tools.console import service
 from agent_tools.console.sprints import Manager
 from agent_tools.console.view import ReadState, derive_view
 
@@ -18,7 +18,12 @@ from .test_console_view import (
     ADOPTION_ITEM, APPLY_ITEM, ASK_A, MIN, R, RELEASE_ITEM, RETRY_ITEM, T0, first_screen_view, iso, open_item,
     permission_item, register_item, reported, session, started, state)
 
-HOME_PAGE_TEXT = service.HOME_PAGE.replace(b"__CONSOLE_TOKEN__", b"test-token").decode("utf-8")
+
+def home_page_text() -> str:
+    """The page served at `/` (read when a test serves it, so a tree with no Home fails that test, not the collection)."""
+    return service.HOME_PAGE.replace(b"__CONSOLE_TOKEN__", b"test-token").decode("utf-8")
+
+
 NOW = R + 10 * MIN  # under ADR-console-042's fifteen minutes, so every sprint below moved a moment ago
 READ = ReadState(True, "2026-11-12T10:19:00.000000+00:00")
 # Three projects with work, each held by one sprint whose manager moved a moment ago: (project id, folder name, sprint id).
@@ -81,6 +86,7 @@ def reviewed_workload() -> dict:
 
 def with_cards(view: dict, cards: list) -> dict:
     """`view` holding `cards` as its open decisions, with the order the console publishes for them."""
+    from agent_tools.console import home  # imported here: a tree with no `home` module fails the test that draws Home, not the collection
     return {**view, "inbox": {**view["inbox"], "open": cards},
             "home": {**view["home"], "decisions": home.decision_order(cards, view["entries"])}}
 

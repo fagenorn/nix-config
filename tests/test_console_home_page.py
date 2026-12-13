@@ -12,7 +12,7 @@ from agent_tools.console.view import encode_view
 from .accounts_sandbox import setUpModule, tearDownModule  # noqa: F401 -- module fixtures
 from .console_browser import LAUNCH_ARGS, chromium_or_skip
 from .console_home_fixtures import (
-    FIXTURES, HOME_PAGE_TEXT, NOW, held_checks, home_stuck, purchase_question, repeated_look, reviewed_workload, with_cards)
+    FIXTURES, NOW, held_checks, home_page_text, home_stuck, purchase_question, repeated_look, reviewed_workload, with_cards)
 from .test_console_controls import CONSOLE_URL, PAGE_STUBS, SETTLE
 from .test_console_page import question
 
@@ -50,7 +50,7 @@ def served(route) -> None:
     """Home at `/`: the page the service serves there, with the test's token."""
     path = route.request.url.removeprefix(CONSOLE_URL) or "/"
     if path == "/":
-        route.fulfill(status=200, content_type="text/html", body=HOME_PAGE_TEXT)
+        route.fulfill(status=200, content_type="text/html", body=home_page_text())
     else:
         route.fulfill(status=204, body="")
 
