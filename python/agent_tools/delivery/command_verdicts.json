@@ -124,6 +124,7 @@
       ],
       "outline-built": [
         "built",
+        "conflict",
         "error"
       ],
       "outline-lane": [
@@ -135,11 +136,6 @@
         "several",
         "conflict",
         "together",
-        "error"
-      ],
-      "outline-merge": [
-        "merged",
-        "conflict",
         "error"
       ],
       "outline-note": [
