@@ -1,5 +1,5 @@
 """A project's state on Home is derived from its sprints' turn readings, its runs, its tracker read and the console's faults,
-never from a manager's sentence (issue 2801, ADR-console-142)."""
+never from a manager's sentence (issue 2801, ADR-console-143)."""
 
 import copy
 import dataclasses

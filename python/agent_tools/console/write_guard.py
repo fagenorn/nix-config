@@ -22,9 +22,10 @@ that is not `http://<Host>`, is `403` `origin refused`; any `Sec-Fetch-Site` tha
 (constant time) is required, else `403` `token refused`. The token is what proves the caller is
 the page; the origin checks only turn away a foreign page that has the token by no means.
 
-A page read of the console's own pages (`GET /`, Home, and `GET /work`, today's page, ADR-console-141) meets neither: a navigation
-sends no header, so these two addresses answer under the loopback `Host` check alone and carry the token in their slot, for the
-reads and writes above to send.
+A page read of the console's own pages (`GET /`, Home, and `GET /work`, today's page, ADR-console-142) meets neither of these
+checks, because a navigation sends no `X-Console-Token` header (the page is what hands the token out). Both are admitted only after
+the loopback `Host` check, the owner handler's check of the connecting peer, and its refusal of a forwarded identity header
+(`owner_port_refusal`), and they carry the token in their slot, for the reads and writes above to send.
 
 The token is `secrets.token_urlsafe(32)`: 43 characters of `[A-Za-z0-9_-]`. `load_token` creates
 it once, in `page-token` beside the event log (`~/.agents/state/console/page-token`), with

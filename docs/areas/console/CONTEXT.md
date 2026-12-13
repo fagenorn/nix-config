@@ -14,11 +14,11 @@ The per-host loopback service and its two pages: the desk page, which says wheth
 _Avoid_: dashboard, lead console
 
 **Home**:
-The console's page at `/` for the owner (ADR-console-141): `page.html` with its layout meta set to `home`. It is one file with today's page, so every answer mechanism of the desk's cards is Home's too (issue 2801). A colleague's page keeps today's layout.
+The console's page at `/` for the owner (ADR-console-142): `page.html` with its layout meta set to `home`. It is one file with today's page, so every answer mechanism of the desk's cards is Home's too (issue 2801). A colleague's page keeps today's layout.
 _Avoid_: dashboard, start page
 
 **Today's page**:
-The desk page, whole and unchanged, at `/work` (ADR-console-141): `page.html` with its layout meta set to `desk`, the layout a colleague's page also has. Its tests load it there.
+The desk page, whole and unchanged, at `/work` (ADR-console-142): `page.html` with its layout meta set to `desk`, the layout a colleague's page also has. Its tests load it there.
 _Avoid_: old page, classic page
 
 **Inbox item**:

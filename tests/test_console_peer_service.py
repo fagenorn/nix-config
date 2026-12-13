@@ -365,7 +365,7 @@ class SecondTryTest(Case):
                 svc = self.start(reader)
                 errors = io.StringIO()
                 with contextlib.redirect_stderr(errors):
-                    got = self.raw(svc, "GET", "/")
+                    got = self.raw(svc, "GET", service.WORK_PAGE_PATH)
                 self.assertEqual(got[0], status)
                 if body is not None:
                     self.assertEqual(got[2], body)
