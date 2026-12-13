@@ -3924,7 +3924,10 @@ class QuestionReplayServiceTest(QuestionCase):
         self.assertEqual(len(reads), len(raw) + 1)
         self.assertNotIn("view_wait_expired", errors.getvalue())
         self.assertEqual((reads[0]["doing_text"], reads[0]["shown_answer"]), (project_question.START_DOING, None))
-        shown = [r["shown_answer"] for r in reads if r["shown_answer"] is not None]
+        every = [r["shown_answer"] for r in reads]
+        first = next(index for index, text in enumerate(every) if text is not None)
+        self.assertNotIn(None, every[first:])  # an answer that has shown never disappears between two growths
+        shown = every[first:]
         growths = [(before, after) for before, after in zip(shown, shown[1:]) if after != before]
         self.assertGreaterEqual(len(growths), 3)
         for before, after in growths:
