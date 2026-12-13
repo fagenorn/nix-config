@@ -488,7 +488,7 @@ class AnswerReadersTest(unittest.TestCase):
                                    or (name, stop_name) in LAND_ANSWER_STOPS)
                                   and spec["need"] == "owner-decision")
                 declared += spec.get("answerable") is False
-        self.assertEqual(declared, 115)  # 107 and the eight landing-round stops (issue 2573): LAND_ANSWER_STOPS and the child's claim-lost and unreleased-lock
+        self.assertEqual(declared, 117)  # 107, the eight landing-round stops (issue 2573): LAND_ANSWER_STOPS and the child's claim-lost and unreleased-lock, and outline-together's setup and claim-lost (issue 2483)
 
     def test_an_answer_at_a_composite_verify_stop_is_read_by_the_spent_round(self):
         steps = {each["id"]: each for each in _load(PROCEDURES)["verify"]["steps"]}
@@ -512,6 +512,18 @@ class AnswerReadersTest(unittest.TestCase):
         new = sorted(key for key, route in routes.items() if route.unread and key not in ALLOWED)
         lines = [f"{key}: exits {sorted(routes[key].exits)}, readers {sorted(routes[key].readers)}" for key in new]
         self.assertEqual(new, [], "a stop whose answer can go unread before a reader:\n" + "\n".join(lines))
+
+    def test_the_stop_after_each_no_longer_applies_note_is_answerable_read_and_without_an_exit(self):
+        routes = inventory(PROCEDURES)
+        for name, document in _load(PROCEDURES).items():
+            for step in document["steps"]:
+                if step["id"] != "gone-note":
+                    continue
+                with self.subTest(procedure=name):
+                    target = step["on"]["posted"]
+                    self.assertTrue(_answerable(document["stops"][target]))
+                    self.assertNotEqual(routes[name, target].readers, frozenset())
+                    self.assertEqual(routes[name, target].exits, frozenset())
 
     def test_the_allowlist_only_shrinks(self):
         routes = inventory(PROCEDURES)

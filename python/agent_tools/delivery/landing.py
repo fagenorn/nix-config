@@ -227,6 +227,11 @@ With the optional `--worktree-path W`, a C that is not H must also be `W`'s `HEA
 commit, a merge or another tip is `not-done`), so a fix review sees, and a push publishes, exactly one commit on H.
 A C that is `W`'s `HEAD` cut to a prefix of at least 7 digits and filled out with zeros is read as that `HEAD` (issue 2470),
 by the flag form as by `fixed --holder`, which prints it as `commit`; no other value is padded or truncated.
+With `--integration-branch I` and `--worktree-path W` (issue 2745; only the two owner-answer `answer-fixed` steps pass it), a done
+reply with start head H whose C is `W`'s `HEAD`, a merge with H as its first parent and a second parent that is an ancestor of
+`origin/I` as it is now (no fetch), and whose tree a fresh merge of its parents reproduces (`merge-of`'s clean rule), is `committed`
+whether or not it names a test: a clean sync with main, which carries no change of its own. Any other merge, and every call
+without the flag, keeps the rules above.
 
 `answer-place --repo-root <path> --issue <n> --holder <h>` places an owner answer's fix: `placed` with `worktree_path`,
 `branch`, `integration_branch`, `head` (the worktree's `HEAD`), `base` (the head the delivery published, else `head`) and
@@ -1348,10 +1353,27 @@ def _read_commit(worktree: str | None, commit: str) -> str:
     return tip if abbreviates(commit, tip) else commit
 
 
+def _syncs_main(worktree: str, commit: str, head: str, integration_branch: str) -> bool:
+    """Whether `commit` is the worktree's `HEAD` and a merge of `origin/<integration_branch>`, as it is now, onto
+    `head`, with the tree a fresh merge of its parents has: a clean sync that carries no change of its own."""
+    try:
+        tip = _git(worktree, "rev-parse", "HEAD").strip()
+        parents = _git(worktree, "rev-list", "--parents", "--max-count=1", commit).split()
+        if tip != commit or len(parents) != 3 or parents[1] != head:
+            return False
+        status, _ = _git_exit(worktree, "merge-base", "--is-ancestor", parents[2], f"origin/{integration_branch}")
+        return status == 0 and _reproduces(worktree, commit)
+    except Failure:
+        return False
+
+
 def _fix_verdict(status: str, start_head: str, commit: str, tests: object, notes: str, head: str,
-                 worktree: str | None) -> str:
+                 worktree: str | None, integration_branch: str | None = None) -> str:
     """The verdict for a fix reply's members against `head`, by the rules `fixed` documents; `commit` is the one
     `_read_commit` returned."""
+    if (integration_branch and worktree and status == "done" and start_head == head and commit and commit != head
+            and _syncs_main(worktree, commit, head, integration_branch)):
+        return "committed"
     tested = isinstance(tests, list) and any(isinstance(test, str) and test.strip() for test in tests)
     if commit and commit != head and not tested:
         return "untested"
@@ -1395,7 +1417,7 @@ def _holder_fixed(args: argparse.Namespace) -> dict:
     start_head, commit, notes = (_text(reply.get(name)) for name in ("start_head", "commit", "notes"))
     commit = _read_commit(args.worktree_path, commit)
     verdict = _fix_verdict(_text(reply.get("status")), start_head, commit, reply.get("tests"), notes, args.head,
-                           args.worktree_path)
+                           args.worktree_path, args.integration_branch)
     if (verdict == "unchanged" and args.base and args.base != args.head
             and _tally(land_tally.answer_unreviewed, args.holder)):
         verdict = "committed"  # the answer changed nothing, and an earlier answer commit in base..head awaits its review
@@ -1415,7 +1437,7 @@ def fixed(args: argparse.Namespace) -> dict:
         tests = None
     commit = _read_commit(args.worktree_path, args.commit)
     return {"verdict": _fix_verdict(args.status, args.start_head, commit, tests, args.notes, args.head,
-                                    args.worktree_path)}
+                                    args.worktree_path, args.integration_branch)}
 
 
 def merge_state(args: argparse.Namespace) -> dict:
@@ -1574,6 +1596,7 @@ def build_parser() -> argparse.ArgumentParser:
     sub.add_argument("--worktree-path")
     sub.add_argument("--holder")
     sub.add_argument("--base")
+    sub.add_argument("--integration-branch")
     sub = commands.add_parser("merge-state")
     sub.add_argument("--repo", required=True)
     sub.add_argument("--pr", required=True, type=number)
