@@ -9,6 +9,9 @@ Every function is pure: it reads the approved record (`outline_record.approved`)
   the outline assigns it to, in the outline's order (none when any is absent), and the ids a build returned no entry for.
 - `is_built(record, built, item)` is whether slice `item` has a done build that left no assigned criterion without an
   entry; a build that did is built again, for keeping it would fail every build.
+- `unbuilt_together(record, built, walking, on_branch)` is the approved slices the one session of the one-builder switch
+  still owes, in outline order: a slice counts as built when its commit is `on_branch` and its entry is one the session
+  now walking recorded (`walking`, whichever criteria it names: `outline-built` owes the acceptance) or `is_built`.
 - `lane_names(record, k)` is `(worktree path, branch)` of lane `k`: those of the issue, suffixed by the outline's digest
   and `k`. `lane_of(lanes, item)` is the number of the lane holding slice `item`.
 - `facts(record, path, branch, diff, commits, fail_proof)` is the `read` verdict a build step is given: the members
@@ -17,7 +20,7 @@ Every function is pure: it reads the approved record (`outline_record.approved`)
 
 from __future__ import annotations
 
-from collections.abc import Mapping, Sequence
+from collections.abc import Callable, Mapping, Sequence
 
 
 def acceptance(record: Mapping, item: int, result: Mapping) -> tuple[list, list]:
@@ -45,6 +48,13 @@ def criteria(record: Mapping, built: Mapping[int, Mapping]) -> tuple[list, list]
 
 def is_built(record: Mapping, built: Mapping[int, Mapping], item: int) -> bool:
     return item in built and not acceptance(record, item, built[item])[1]
+
+
+def unbuilt_together(record: Mapping, built: Mapping[int, Mapping], walking: set[int],
+                     on_branch: Callable[[str], bool]) -> list[Mapping]:
+    return [s for s in record["outline"]["slices"]
+            if not (s["n"] in built and on_branch(built[s["n"]]["commit"])
+                    and (s["n"] in walking or is_built(record, built, s["n"])))]
 
 
 def lane_names(record: Mapping, k: int) -> tuple[str, str]:

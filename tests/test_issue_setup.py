@@ -1221,11 +1221,13 @@ class OutlineCommandsTest(unittest.TestCase):
         self.assertEqual(self.command("outline-together", *self.holder_issue(), "--repo-root", str(self.root)),
                          (0, {"verdict": "built"}))
 
-    def together_build(self, entries, trials=None, live=False, stopped=(), engine_stop=False):
+    def together_build(self, entries, trials=None, live=False, stopped=(), walked_on=None):
         """A root run (recording `trials`) holding the approved outline and one `outline-together` child whose read
-        assigned both slices and whose `build-all` reply gave `entries`: the run's holder. The child has ended unless `live`.
-        Each of `stopped` is an earlier child, walked again after an engine stop, whose `build-all` reply gave those entries.
-        With `engine_stop` the last child stopped at an engine stop (a denied tool call) after that reply, and is walked on in place."""
+        assigned both slices and whose `build-all` reply gave `entries`: the run's holder. The child has ended
+        unless `live`. Each of `stopped` is an earlier child, walked again after an engine stop, whose `build-all`
+        reply gave those entries. `walked_on` is `(stop, assigned, entries)`: the last child's next read assigned the
+        slices numbered `assigned`, an engine stop `stop` interrupted it, and the child, walked on in place, then
+        stored a `build-all` reply giving `entries`."""
         holder = self.root_run_recording(trials or {"one-builder": True})
         root = self.tree.root / holder.partition("/")[2]
         build = self.tree.run("outline-build", OUTLINE_STEPS, issue=7, inputs={"issue": 7}, parent=root.name)
@@ -1234,8 +1236,12 @@ class OutlineCommandsTest(unittest.TestCase):
             child = self.tree.run("outline-together", TOGETHER_STEPS, issue=7, parent=build.name, inputs={"issue": 7})
             self.tree.result(child, "read", 1, {"verdict": "read", "digest": "d", "slices": [{"n": 1}, {"n": 2}]})
             self.tree.result(child, "build-all", 1, {"status": "done", "notes": "", "slices": batch})
-            if last and engine_stop:
-                self.tree.stopped(child, "build-all", "tool-denied")
+            if last and walked_on:
+                stop, assigned, resumed = walked_on
+                again = {"verdict": "read", "digest": "d", "slices": [{"n": n} for n in assigned]}
+                self.tree.result(child, "read", 2, again)
+                self.tree.stopped(child, "build-all", stop)
+                self.tree.result(child, "build-all", 2, {"status": "done", "notes": "", "slices": resumed})
             if last and not live:
                 self.tree.done(child)
             self.tree.call(build, "build-together", visit, child, 0, 1)
@@ -1320,9 +1326,8 @@ class OutlineCommandsTest(unittest.TestCase):
         self.assertEqual((code, report["verdict"], [s["n"] for s in report["slices"]]), (0, "read", [2]), report)
 
     def test_outline_together_does_not_count_an_earlier_stopped_session_s_short_entry_for_the_session_that_took_over(self):
-        # A guard, not a regression test: it passes on main, which never counted a short entry (the fix round that
-        # exempted every session's entries failed it, this change does not). It stays to hold that only the latest
-        # live session's entries are exempt from the acceptance check, not an earlier stopped session's.
+        # A guard, not a regression test: it passes on main, which never counted a short entry. It stays to hold that
+        # only the latest live session's entries are exempt from the acceptance check, not an earlier session's.
         head = self.world.git(self.worktree, "rev-parse", "HEAD").strip()
         short = [{**self.together_entry(1, head), "acceptance": []}, self.together_entry(2, head)]
         holder = self.together_build([], live=True, stopped=[short])
@@ -1331,15 +1336,34 @@ class OutlineCommandsTest(unittest.TestCase):
 
         self.assertEqual((code, report["verdict"], [s["n"] for s in report["slices"]]), (0, "read", [1]), report)
 
-    def test_outline_together_does_not_count_a_short_entry_stored_before_an_engine_stop_of_the_session_walked_on_in_place(self):
-        # The same child is walked on after the stop: its earlier reply is not the walk now reading's, so its short entry is read again.
+    def test_outline_together_counts_a_short_entry_stored_before_an_engine_update_or_fault_walks_the_session_on(self):
         head = self.world.git(self.worktree, "rev-parse", "HEAD").strip()
-        holder = self.together_build([{**self.together_entry(1, head), "acceptance": []}, self.together_entry(2, head)],
-                                     live=True, engine_stop=True)
+        short = {**self.together_entry(1, head), "acceptance": []}
+        for stop in ("engine-updated", "engine-fault"):
+            with self.subTest(stop=stop):
+                # the next read assigned slice 2 only, because slice 1 counted; the stop keeps that assignment
+                holder = self.together_build([short, self.together_entry(2, head)], live=True,
+                                             walked_on=(stop, [2], [self.together_entry(2, head)]))
 
-        code, report = self.command("outline-together", *self.holder_issue(holder), "--repo-root", str(self.root))
+                code, report = self.command("outline-together", *self.holder_issue(holder),
+                                            "--repo-root", str(self.root))
 
-        self.assertEqual((code, report["verdict"], [s["n"] for s in report["slices"]]), (0, "read", [1]), report)
+                self.assertEqual((code, report), (0, {"verdict": "built"}))
+
+    def test_outline_together_counts_a_short_entry_stored_after_an_engine_update_or_fault_walked_the_session_on(self):
+        # A guard, not a regression test: it passes without the fix to the stop, which never rejected an entry stored
+        # after one. It stays to hold that a short entry recorded once the session is walked on counts.
+        head = self.world.git(self.worktree, "rev-parse", "HEAD").strip()
+        short = {**self.together_entry(1, head), "acceptance": []}
+        for stop in ("engine-updated", "engine-fault"):
+            with self.subTest(stop=stop):
+                holder = self.together_build([], live=True,
+                                             walked_on=(stop, [1, 2], [short, self.together_entry(2, head)]))
+
+                code, report = self.command("outline-together", *self.holder_issue(holder),
+                                            "--repo-root", str(self.root))
+
+                self.assertEqual((code, report), (0, {"verdict": "built"}))
 
     def test_outline_together_reads_again_the_parts_a_reply_left_out_and_all_of_them_when_it_recorded_none(self):
         head = self.world.git(self.worktree, "rev-parse", "HEAD").strip()

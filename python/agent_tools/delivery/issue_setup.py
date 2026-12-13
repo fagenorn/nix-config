@@ -191,7 +191,7 @@ of the lane's own non-merge commits.
 
 `outline-together --holder <h> --issue <n> [--repo-root <path>]` is the read of the one session the `one-builder` switch
 gives the build: `{verdict: "built"}` when every approved slice is in `outline_record.built_by` under the approved digest
-and its commit is in the issue branch (an entry short of a criterion counts when the session now walking recorded it since its last stop), else `{verdict: "read", digest,
+and its commit is in the issue branch (an entry short of a criterion counts when the session now walking recorded it), else `{verdict: "read", digest,
 worktree_path, branch, integration_branch, slices, outline, merged_refs, routed, route_detail, reads, diff, commits,
 fail_proof}`: `slices` the unbuilt approved slices in outline order, the rest as `outline-slice`'s single-lane read of the
 issue worktree.
@@ -1209,16 +1209,14 @@ def _issue_view(args: argparse.Namespace, path: str, integration: str) -> tuple[
 def outline_together(args: argparse.Namespace) -> dict:
     """The approved slices not yet on the issue branch, in outline order, for the one session of the one-builder switch.
 
-    A slice counts only once its commit is in the issue branch. An entry the session now walking recorded since its last
-    stop counts whichever criteria it names (`outline-built` owes the acceptance); any other entry short of a criterion
-    is built again."""
+    A slice counts only once its commit is in the issue branch. An entry the session now walking recorded counts
+    whichever criteria it names (`outline-built` owes the acceptance); any other entry short of one is built again."""
     run = outline_record.root_run(args.holder, args.issue)
     record = outline_record.approved(run)
     path, integration = record["worktree_path"], record["integration_branch"]
     _on_approved_branch(record)  # a commit counts as built only on the approved branch, not on another one checked out
     every, walking = outline_record.built_by(run, record["digest"])
-    built = {n: r for n, r in every.items() if _contains(path, r["commit"]) and (n in walking or outline_builds.is_built(record, every, n))}
-    unbuilt = [s for s in record["outline"]["slices"] if s["n"] not in built]
+    unbuilt = outline_builds.unbuilt_together(record, every, walking, lambda commit: _contains(path, commit))
     if not unbuilt:
         return {"verdict": "built"}
     diff, commits = _issue_view(args, path, integration)
