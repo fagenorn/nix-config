@@ -12,7 +12,8 @@ from agent_tools.console.view import encode_view
 from .accounts_sandbox import setUpModule, tearDownModule  # noqa: F401 -- module fixtures
 from .console_browser import LAUNCH_ARGS, chromium_or_skip
 from .console_home_fixtures import (
-    FIXTURES, NOW, held_checks, home_page_text, home_stuck, purchase_question, repeated_look, reviewed_workload, with_cards)
+    FIXTURES, NOW, held_checks, home_caught_up, home_page_text, home_stuck, purchase_question, repeated_look,
+    reviewed_workload, with_cards)
 from .test_console_controls import CONSOLE_URL, PAGE_STUBS, SETTLE
 from .test_console_page import question
 
@@ -70,6 +71,10 @@ class HomeCase(unittest.TestCase):
         """Load Home at `width` x `height`, push the fixture's frame and read what is drawn."""
         return self.opened(fixture, width, height).evaluate(DRAWN)
 
+    def draw_view(self, view: dict, width: int, height: int) -> dict:
+        """Load Home at `width` x `height` over `view` and read what is drawn."""
+        return self.opened_view(view, width, height).evaluate(DRAWN)
+
     def opened(self, fixture: str, width: int, height: int):
         """The page showing the fixture's frame, with no error so far."""
         return self.opened_view(FIXTURES[fixture](), width, height)
@@ -125,6 +130,17 @@ class HomeCaughtUpTest(HomeCase):
                                                  for name in ("nodo", "jarbird", "nix-config")])
                 self.assertEqual(drawn["others"], [])  # the desk's sections, the Ask dock, the boxes and the menu are not drawn
                 self.assertLess(len(drawn["words"]), 40, drawn["words"])
+
+    def test_a_sprint_waiting_on_someone_else_leaves_home_caught_up_with_no_second_line(self):
+        view = home_caught_up()
+        first = view["home"]["projects"]["active"][0]
+        first.update(state="waiting_for_someone_else", text="1 waiting for someone else", counts={"waiting_for_someone_else": 1})
+        self.assertEqual(view["home"]["decisions"]["order"], [])  # no card is addressed to the owner
+        for width, height in WIDTHS:
+            with self.subTest(width=width):
+                drawn = self.draw_view(view, width, height)
+                self.assertEqual(drawn["lines"], ["You're caught up."])
+                self.assertIn(f"{first['name']} 1 waiting for someone else", [row["text"] for row in drawn["rows"]])
 
 
 def headline_of(view: dict, key: str) -> str:

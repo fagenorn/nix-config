@@ -8339,7 +8339,8 @@ function renderHome(view) {
   const total = active.length + home.projects.quiet;
   // A project that may be stuck is named in the console's one sentence: it takes the reassuring second line's place when caught up, and is the line above the card otherwise. Paused and unable to confirm have no sentence; their rows say so.
   const stuck = active.filter((project) => project.state === "may_be_stuck" && project.sentence);
-  const caughtUp = items.length === 0 && !kept && active.every((project) => !project.state.startsWith("waiting_for"));
+  // A wait on a colleague or on the lead is not the reader's decision (issue 2801): only a sprint that waits on the reader, with no card of the order to show for it, keeps Home from reading caught up.
+  const caughtUp = items.length === 0 && !kept && active.every((project) => project.state !== "waiting_for_you");
   const sentences = [];
   if (caughtUp) {
     sentences.push(el("p", "home-line", "You're caught up."));
