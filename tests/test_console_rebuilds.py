@@ -1750,6 +1750,37 @@ class OnePlanServedTest(Case):
                          "purpose, re-record on its unchanged base: CONSOLE_RECORD_ONE_PLAN_SERVED=1 just test-files "
                          "tests/test_console_rebuilds.py::OnePlanServedTest")
 
+    def test_a_spend_read_landing_between_a_plan_and_its_record_leaves_the_signature_and_key_of_one_plan(self):
+        """A drawing plans with no spend view; a spend read lands (written outside `_ingest`, as a test's fixture does) after that plan and before
+        the pass records its signature. The pass pins the signature it read before the plan, so the next pass sees the spend view as a change and
+        draws it, and the verifying check finds no miss and the page shows it (#2805)."""
+        support.write_registry(self.registry, support.entries(2))
+        now = [self.START]
+        svc = self.start(clock=lambda: now[0], session_poll_seconds=3600)  # verifying: a pass the signature skips is compared with the full key
+        svc.open_reader()
+        for _ in range(2):
+            for step in IDLE_STEPS:
+                getattr(svc, step)()
+        self.assertIsNone(svc._spend_view)
+        self.assertIsNone(support.published_view(svc)["spend"])
+        kept, landed = svc._keep_numbers, []
+
+        def landing(plan):
+            if not landed:
+                landed.append(True)
+                svc._spend_view = {"approximate": False, "days": []}
+                svc._publish(cause="poll_spend")
+            return kept(plan)
+
+        with mock.patch.object(svc, "_keep_numbers", landing):
+            now[0] += 5
+            with svc._ingest:
+                svc._suite_time["owner/p00"] = suite_time.SuiteTime((111.0,), "Suite time 2 min")  # the key changes: a drawing
+            svc._publish(cause="poll_sessions")
+        self.assertEqual(landed, [True])
+        self.assertEqual(svc.signature_misses, [])
+        self.assertIsNotNone(support.published_view(svc)["spend"], "the spend view that landed during the drawing is drawn by the pass it marked")
+
 
 if __name__ == "__main__":
     unittest.main()
