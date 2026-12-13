@@ -23,7 +23,8 @@ import sys
 import unittest
 from pathlib import Path
 
-from agent_tools.delivery import engine_core, engine_rounds, engine_trials, rereview_brief
+from agent_tools.delivery import (codex_review_effort, engine_core, engine_rounds, engine_trials, independent_review,
+                                  rereview_brief)
 from agent_tools.delivery.engine_core import Stop
 from tests.engine_fixture import AdoptedFixtures
 from tests.engine_procedure_copies import PROCEDURES
@@ -48,7 +49,7 @@ def codex_answer(*findings: str) -> dict:
     """One stand-in companion answer: each finding an important bullet that ends with its class."""
     bullets = "".join(f"- {text}\n" for text in findings) or "None.\n"
     raw = f"## Critical\nNone.\n## Important\n{bullets}## Minor\nNone.\n"
-    runtime = {"model": "gpt-6.2-astra", "reasoningEffort": "high"}
+    runtime = {"model": independent_review.MODEL, "reasoningEffort": codex_review_effort.EFFORT}
     return {"stdout": json.dumps({"status": 0, "touchedFiles": [], "runtime": runtime, "rawOutput": raw}), "exit": 0}
 
 
@@ -223,13 +224,12 @@ class ReviewFixesTest(DirectWalk):
         refused = {"status": "blocked", "start_head": SHA, "commit": SHA, "notes": "n", "acceptance": [],
                    "sensitive": False, "ineligible": True, "tests": []}
 
-        replay = self.direct(preflighted(PREFLIGHT), reported("implement", "blocked", refused),
-                             reported("prove", "unmeasured", UNMEASURED))
+        replay = self.direct(preflighted(PREFLIGHT), reported("implement", "blocked", refused))
 
         self.assertEqual(replay.action, Stop("ineligible", "owner-decision", "preflight"))
         steps = {step for step, _ in edges_of(replay)}
-        self.assertEqual(steps, {"preflight", "answer-located", "answer-pending", "implement", "prove", "implemented"})
-        self.assertIn(("implemented", "ineligible"), edges_of(replay))
+        self.assertEqual(steps, {"preflight", "answer-located", "answer-pending", "implement", "implement-blocked"})
+        self.assertIn(("implement-blocked", "ineligible"), edges_of(replay))
 
 
 class BlockedFixTest(Scenario):

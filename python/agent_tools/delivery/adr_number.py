@@ -41,6 +41,15 @@ never written through.
 new path relative to the root) and `rewritten` (the sorted root-relative paths whose
 content changed, the record at its new path).
 
+`taken(root, base)` is a read-only function of this module, not a subcommand: it lists the
+records the branch has to renumber. It returns the absolute paths of the records HEAD added
+relative to the merge base of HEAD and `base` (files `NNN-<slug>.md` in a directory named
+`adr`) whose number another record file directly in the same directory of `base`'s tree
+uses, in ascending number order. A path that exists at the merge base or in `base`'s tree
+is never returned, and neither is a record whose number no file of `base` uses. It reads
+committed history only (so an uncommitted record is not listed), writes nothing and
+commits nothing, and refuses as `renumber` does (`NumberRefusal`).
+
 Exit 0 is done. Exit 1 refuses (`git_failed`, `shallow_history`, `numbers_exhausted`,
 `record_missing`, `record_untracked`, `header_mismatch`, `record_published`,
 `number_used`, `write_failed`) and exit 2 is
@@ -278,6 +287,34 @@ def renumber(root: Path, record: Path, base: str, to: int | None) -> dict:
             temp.unlink(missing_ok=True)
     return {"from": f"ADR-{slug}-{old}", "to": new_id, "record": target.relative_to(root).as_posix(),
             "rewritten": sorted(path.relative_to(root).as_posix() for path in changes)}
+
+
+def taken(root: Path, base: str) -> list[Path]:
+    """Records HEAD added whose number `base`'s tree already gives to another record."""
+    if not root.is_absolute():
+        raise NumberRefusal("misuse", "--repo-root must be absolute", 2)
+    root = root.resolve()
+    base_sha = check_repository(root, base)
+    merge_base = git(root, "merge-base", "HEAD", base_sha).strip()
+    added = git(root, "diff", "--name-only", "--diff-filter=A", "--no-renames", "-z", merge_base, "HEAD", "--")
+    numbered: dict[str, set[int]] = {}
+    found: list[tuple[int, str]] = []
+    for rel in filter(None, added.split("\0")):
+        path = PurePosixPath(rel)
+        match = ADR_FILE_RE.match(path.name)
+        if match is None or path.parent.name != "adr":
+            continue
+        directory = path.parent.as_posix()
+        if directory not in numbered:
+            listing = git(root, "ls-tree", "-z", base_sha, "--", f"{directory}/")
+            numbered[directory] = {int(m.group(1)) for entry in filter(None, listing.split("\0"))
+                                   for meta, _, name in [entry.partition("\t")]
+                                   if meta.split()[1] == "blob"
+                                   for m in [ADR_FILE_RE.match(PurePosixPath(name).name)] if m}
+        number = int(match.group(1))
+        if number in numbered[directory] and run_git(root, "cat-file", "-e", f"{base_sha}:{rel}").returncode != 0:
+            found.append((number, rel))
+    return [root / rel for _, rel in sorted(found)]
 
 
 def build_parser() -> argparse.ArgumentParser:
