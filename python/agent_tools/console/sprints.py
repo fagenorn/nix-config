@@ -436,6 +436,7 @@ The round the manager sends (inside the ask request) and the owner's answer (the
                     "recommended": "<exact text of one option>",
                     "look": {"issue": <int >= 1>, "pr": <int >= 1>, "head": "<40 lowercase hex>",
                              "approve": "<exact text of one option>",
+                             "fix"?: "<exact text of another option>", "changes"?: "<exact text of a third option>",
                              "repeat"?: {"from": "<40 lowercase hex>", "why": "<one line>"}},
                     "needs_words": ["<exact text of an option>", ...],
                     "pictures": [{"picture": "<id>", "line": "<one line>",
@@ -469,8 +470,9 @@ option not a string non-empty after stripping), `OPTION_TOO_LONG`, `QUESTION_MEM
 with a line break or over `MAX_LINE_CHARS`), `OPTION_TWICE` (two options equal after stripping) and
 `NO_RECOMMENDATION` (`recommended` not a string whose strip equals one stripped option), then (#1260) `LOOK_SHAPE`
 (`look` present and not an object of exactly `issue` and `pr`, each an int that is not a bool and at least 1,
-`head`, 40 lowercase hex, and `approve`, a string) and `LOOK_APPROVE` (`approve` whose strip equals no stripped
-option), then (#2546) `LOOK_REPEAT_SHAPE` (a look's `repeat` present and not an object of exactly `from`, 40 lowercase
+`head`, 40 lowercase hex, and `approve`, a string, plus an optional `fix` and `changes` (#2754), each a string)
+and `LOOK_APPROVE` (`approve` whose strip equals no stripped option) and `LOOK_ANSWER_OPTION` (#2754: a `fix` or
+`changes` whose strip equals no stripped option, or equals `approve` or the other one), then (#2546) `LOOK_REPEAT_SHAPE` (a look's `repeat` present and not an object of exactly `from`, 40 lowercase
 hex, the approved head the card asks again about, and `why`, one line), then (#2403) `ACTIVATE_SHAPE` (`activate` present and not an object of exactly `merge`, 40 lowercase hex) and
 `ACTIVATE_BESIDE` (an `activate` beside a `look` or an `action`: a card asks the owner to switch a merged change
 on, nothing else), then `NEEDS_WORDS_SHAPE` (`needs_words` present and not a non-empty list of strings whose strips are each
@@ -498,7 +500,7 @@ names the first question whose `replaces` equals an earlier question's (also wit
 `REPLACES_REFUSED` is the service's refusal of a mark that names no open question of the sprint, and
 `REPLACES_UNCHANGED` (#2332) its refusal, after `REPEATS_OPEN`, of a replacing question for which
 `unchanged(asked, old, blocker)` holds: the checked question and its round's `blocker` equal the open `Question` it names in its question,
-context, blocks, options, recommended, `needs_words`, `need`, `what`, `why_you`, `steps`, `after`, the look's issue, pr, head, approve and repeat, and
+context, blocks, options, recommended, `needs_words`, `need`, `what`, `why_you`, `steps`, `after`, the look's issue, pr, head, approve, fix, changes and repeat, and
 its pictures' picture, line and pair in order; every other member is left out of the comparison. `PICTURE_UNKNOWN`
 and `PICTURE_FOREIGN` name the service's refusals of a picture it does not hold or another sprint sent. A brief and
 a report check their picture list with the same loop (#1091): `checked_pictures(owner, pictures, *, limits=True)`
@@ -512,7 +514,7 @@ order. With `limits=False` the three limit steps are replaced by today's caps: a
 "blocks", "options", "recommended"}]}` with every text stripped, a question carrying `"context"` (and likewise `"what"`, `"why_you"`, `"steps"` and `"after"`, stripped) only when the round
 gave one, `"needs_words"` (the stripped option texts, in the given order) only when it gave one, `"owner_only"`
 (`true`) only when it gave it, `"consequential"` (`true`) only when it gave it, `"action"` (`action_card`) only when
-it gave one, `"look"` (`{"issue", "pr", "head", "approve"}`, `approve` stripped, plus `"repeat"` (`{"from", "why"}`, `why` stripped) when given) only when it gave one, and
+it gave one, `"look"` (`{"issue", "pr", "head", "approve"}`, `approve` stripped, plus `"fix"` and `"changes"` (stripped) and `"repeat"` (`{"from", "why"}`, `why` stripped) each when given) only when it gave one, and
 `"pictures"` (`{"picture", "line"}` plus `"pair"` and `"unchanged"` when given) only when it gave a non-empty list, and `"replaces"`
 (`{"round", "index"}`) only when it gave one and `"need"` (`{"issue"}` plus `credential` and `start` as given) only when it gave one, and `"activate"` (`{"merge"}`) only when it gave one. `replaced(checked)` is the `(round, index)` each question's `replaces`
 names in a checked round, in question order. `round_pictures(checked)` is the unique picture ids of a checked round,
@@ -553,7 +555,7 @@ trusted; the owner's own words, `chosen` null, always differ), and the sprint ga
 `words` is a string and `chosen` is not null (an option and the owner's words together; `answer` and `chosen` are
 then the option's text), else it changes nothing; the question and message then keep `words` (`Question.words`,
 `Message.words`), and `differs` is `chosen != recommended` either way. An answer on a question with a `look` whose
-`chosen` equals `look.approve` and whose row's `look` equals the question's `(issue, pr, head)` and names a `repo`
+`chosen` equals `look.approve` (and which has no `words`), or equals the card's `look.fix` (#2754) with `words`, or its `look.changes` with or without them, and whose row's `look` equals the question's `(issue, pr, head)` and names a `repo`
 (`owner/name`, the repository the console read it for) sets `look_state` to `"posting"` (and `look_message` to the
 row's `seq`, `look_repo` to the `repo`, which a retry posts to) and its message is `held`: `unread` leaves a held
 message out and no `sprint.read` or `sprint.nudged` watermark marks it read or delivered, so the approval reaches
@@ -973,7 +975,11 @@ NOW_BRIEF_TEXT = "waiting for your approval of the brief"
 NOW_QUESTION_TEXT = "waiting for your answer: {question}"
 NOW_DECISION_TEXT = "waiting for your decision on the tracker"
 NOW_LOOK_RETRY_TEXT = "waiting for you to press Retry on your approval"
+NOW_LOOK_RETRY_FIX_TEXT = "waiting for you to press Retry on your approval with one fix"
+NOW_LOOK_RETRY_CHANGES_TEXT = "waiting for you to press Retry on your request for changes"
 NOW_LOOK_RECORDING_TEXT = "recording your approval"
+NOW_LOOK_RECORDING_FIX_TEXT = "recording your approval with one fix"
+NOW_LOOK_RECORDING_CHANGES_TEXT = "recording your request for changes"
 NOW_STALLED_TEXT = "waiting for you: its managers keep failing"
 NOW_FAILED_START_TEXT = "waiting for you: the manager failed to start"
 NOW_NO_PROGRESS_TEXT = "waiting for you: the manager has stopped making progress"
@@ -1054,6 +1060,8 @@ LOOK_SHAPE = "question {n}'s look is not an object of issue, pr, head and approv
 LOOK_REPEAT_SHAPE = ("question {n}'s look repeat is not an object of from, a 40-character lowercase hex commit id, "
                      "and why, one line")
 LOOK_APPROVE = "question {n}'s look approve is not one of its options"
+LOOK_ANSWER_OPTION = ("question {n}'s look fix or changes is not an option of its own: each names one option, "
+                      "different from approve and from the other")
 LOOK_APPROVE_WORDS = ("question {n}'s look approve is also in its needs_words: choosing it records the "
                       "approval and takes no words, so no answer could approve")
 ACTIVATE_SHAPE = ('question {n}\'s activate is not an object of exactly merge, a 40-character lowercase '
@@ -1177,6 +1185,7 @@ STILL_RUNNING_TEXT = "the manager's session did not stop for the wake"
 MESSAGE_APPROVED = "approved"
 MESSAGE_CHANGES = "changes"
 MESSAGE_TEXT, MESSAGE_STEPS = "text", "steps"
+LOOK_ANSWER_MEMBERS = ("fix", "changes")  # a look's optional members, each the exact text of one option (#2754)
 LOOK_MOVED, LOOK_POSTING, LOOK_POSTED, LOOK_FAILED = "moved", "posting", "posted", "failed"
 LOOK_FOUND_STATES = ("open", "closed", "merged")
 MESSAGE_ANSWER = "answer"
@@ -1366,6 +1375,8 @@ class QuestionLook:
     approve: str
     repo: str | None = None
     repeat: tuple[str, str] | None = None  # (the approved head the card asks again about, why)
+    fix: str | None = None  # the option that approves with one fix (#2754), when the card names it
+    changes: str | None = None  # the option that asks for changes (#2754), when the card names it
 
 
 @dataclass(frozen=True)
@@ -2114,6 +2125,10 @@ def _checked_question(n: int, question: object, limits: bool, files_withheld: bo
             raise Refused(LOOK_REPEAT_SHAPE.format(n=n))
         if look["approve"].strip() not in stripped:
             raise Refused(LOOK_APPROVE.format(n=n))
+        named = [look[member].strip() for member in LOOK_ANSWER_MEMBERS if member in look]
+        if (not all(name in stripped for name in named) or look["approve"].strip() in named
+                or len(set(named)) != len(named)):
+            raise Refused(LOOK_ANSWER_OPTION.format(n=n))
     activate = question.get("activate")
     if "activate" in question:
         if not _activate_mark(activate):
@@ -2164,6 +2179,9 @@ def _checked_question(n: int, question: object, limits: bool, files_withheld: bo
     if "look" in question:
         checked["look"] = {"issue": look["issue"], "pr": look["pr"], "head": look["head"],
                            "approve": look["approve"].strip()}
+        for member in LOOK_ANSWER_MEMBERS:
+            if member in look:
+                checked["look"][member] = look[member].strip()
         if "repeat" in look:
             checked["look"]["repeat"] = {"from": look["repeat"]["from"], "why": look["repeat"]["why"].strip()}
     if "action" in question:
@@ -2194,7 +2212,9 @@ def _repeat_mark(repeat: object) -> bool:
 
 
 def _look_mark(look: object) -> bool:
-    return (isinstance(look, dict) and set(look) - {"repeat"} == {"issue", "pr", "head", "approve"}
+    return (isinstance(look, dict)
+            and set(look) - {"repeat", *LOOK_ANSWER_MEMBERS} == {"issue", "pr", "head", "approve"}
+            and all(isinstance(look[member], str) for member in LOOK_ANSWER_MEMBERS if member in look)
             and _id(look["issue"]) and look["issue"] >= 1 and _id(look["pr"]) and look["pr"] >= 1
             and isinstance(look["head"], str) and HEAD.fullmatch(look["head"]) is not None
             and isinstance(look["approve"], str))
@@ -2315,7 +2335,7 @@ def unchanged(asked: dict, old: Question, blocker: bool) -> bool:
     recommendation, `needs_words` (as a set: the card only asks whether an option is in it), `need`, the `activate` merge,
     the four card parts `what`, `why_you`, `steps` and `after`,
     `owner_only`, whether the card is consequential (the mark, or a look, an action or a before/after
-    pair: the card shows the same either way), the `action`, the look's issue, pr, head, approve and repeat, and the
+    pair: the card shows the same either way), the `action`, the look's issue, pr, head, approve, fix, changes and repeat, and the
     pictures' picture, line, pair and unchanged in order."""
     look = asked.get("look")
     return (blocker == old.blocker
@@ -2336,7 +2356,9 @@ def unchanged(asked: dict, old: Question, blocker: bool) -> bool:
                                          "approve": old.action.approve})
             and (look is None) == (old.look is None)
             and (look is None or {k: v for k, v in look.items() if k != "repeat"}
-                 == {"issue": old.look.issue, "pr": old.look.pr, "head": old.look.head, "approve": old.look.approve})
+                 == {"issue": old.look.issue, "pr": old.look.pr, "head": old.look.head, "approve": old.look.approve,
+                     **{member: getattr(old.look, member) for member in LOOK_ANSWER_MEMBERS
+                        if getattr(old.look, member) is not None}})
             and (None if look is None or "repeat" not in look else (look["repeat"]["from"], look["repeat"]["why"]))
             == (None if old.look is None else old.look.repeat)
             and [(p["picture"], p["line"], p.get("pair"), p.get("unchanged", False)) for p in asked.get("pictures", ())]
@@ -2522,6 +2544,28 @@ def pending_looks(state: SprintState) -> tuple[Question, ...]:
     return tuple(sorted((question for question in state.questions
                          if question.look_state in (LOOK_POSTING, LOOK_FAILED)),
                         key=lambda question: (question.round_id, question.index)))
+
+
+def look_recording_text(question: Question) -> str:
+    """The now-line of an answered look card being recorded (#2754): its approval, its approval with one fix, or its
+    request for changes, by the option chosen."""
+    look = question.look
+    if look is not None and look.fix is not None and question.chosen == look.fix:
+        return NOW_LOOK_RECORDING_FIX_TEXT
+    if look is not None and look.changes is not None and question.chosen == look.changes:
+        return NOW_LOOK_RECORDING_CHANGES_TEXT
+    return NOW_LOOK_RECORDING_TEXT
+
+
+def look_retry_text(question: Question) -> str:
+    """The now-line of an answered look card whose post failed (#2754): Retry on its approval, its approval with one
+    fix, or its request for changes, by the option chosen."""
+    look = question.look
+    if look is not None and look.fix is not None and question.chosen == look.fix:
+        return NOW_LOOK_RETRY_FIX_TEXT
+    if look is not None and look.changes is not None and question.chosen == look.changes:
+        return NOW_LOOK_RETRY_CHANGES_TEXT
+    return NOW_LOOK_RETRY_TEXT
 
 
 def unreachable(state: SprintState) -> bool:
@@ -3133,7 +3177,8 @@ def _question_look(row: dict, repo: str | None) -> QuestionLook:
     """The `QuestionLook` of a checked (or logged) question's `look` row, bound to `repo`."""
     repeat = row.get("repeat")
     return QuestionLook(row["issue"], row["pr"], row["head"], row["approve"], repo,
-                        None if repeat is None else (repeat["from"], repeat["why"]))
+                        None if repeat is None else (repeat["from"], repeat["why"]),
+                        row.get("fix"), row.get("changes"))
 
 
 def _read_back_pictures(owner: str, logged: dict) -> tuple["QuestionPicture", ...]:
@@ -3449,7 +3494,7 @@ def _folded_question(state: SprintState, event: Event) -> SprintState:
         if (question.answer is not None or question.withdrawn_at is not None
                 or (chosen is not None and chosen not in question.options)):
             return state
-        held = "words" not in payload and _approves_look(question, chosen, payload.get("look"))
+        held = _approves_look(question, chosen, "words" in payload, payload.get("look"))
         words = payload.get("words")
         answered = replace(question, answer=answer, chosen=chosen, answered_at=event.at,
                            differs=chosen != question.recommended, words=words,
@@ -3466,10 +3511,14 @@ def _folded_question(state: SprintState, event: Event) -> SprintState:
     return state
 
 
-def _approves_look(question: Question, chosen: object, logged: object) -> bool:
-    """Whether an answer approves the head its look card names: the approve option and that head."""
+def _approves_look(question: Question, chosen: object, words: bool, logged: object) -> bool:
+    """Whether an answer is a look answer the console records: the approve option without words, the fix option
+    with them, or the changes option with or without them (#2754), and the head the card names."""
     look = question.look
-    return (look is not None and chosen == look.approve and isinstance(logged, dict)
+    return (look is not None and isinstance(logged, dict)
+            and ((chosen == look.approve and not words)
+                 or (look.fix is not None and chosen == look.fix and words)
+                 or (look.changes is not None and chosen == look.changes))
             and set(logged) == {"issue", "pr", "head", "repo"}
             and _id(logged["issue"]) and _id(logged["pr"]) and _text(logged["repo"])
             and (logged["issue"], logged["pr"], logged["head"]) == (look.issue, look.pr, look.head)
