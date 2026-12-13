@@ -18,8 +18,8 @@ function reads the worktree or derives a branch: the store is the only source.
   The build run may also call a `TOGETHER_PROCEDURE` child (the one-builder shape): from each `TOGETHER_BUILD`
   result of one, judged against the `TOGETHER_READ` result before it when that was given the approved digest, each entry of its `slices` counts as the
   build of slice `n` when `n` (an integer, or a whole JSON number) is one that read assigned to the session and the
-  reply gives once, its status is done and its start_head, commit and holds are non-blank (the test the
-  `slice-built` grader applies). The run need not have ended done; a blocked or incomplete entry is left out, so its
+  reply gives once, its status is done and its start_head, commit and holds are non-blank (`engine_graders.slice_done`,
+  the test the `slice-built` grader applies) and full commit ids (`full_sha`: a name such as `HEAD` is no fixed commit). The run need not have ended done; a blocked or incomplete entry is left out, so its
   slice stays unbuilt. A call event later than another's wins, as for slice runs.
 - `render` writes an outline as the text the design review reads and the forge comment carries. A slice's optional
   `depends` prints a `Needs:` line only when it is non-empty, so an outline approved without it keeps its digest. A slice's optional `decided_in`, `extends` and
@@ -30,10 +30,11 @@ function reads the worktree or derives a branch: the store is the only source.
 from __future__ import annotations
 
 import json
+import re
 from collections.abc import Callable, Mapping
 from pathlib import Path
 
-from agent_tools.delivery import engine_ledger, engine_resume
+from agent_tools.delivery import engine_graders, engine_ledger, engine_resume
 
 OUTLINE_REPLY = "outline.reply.json"
 NOTE_SUBCOMMAND = "outline-note"
@@ -176,8 +177,12 @@ def _build_children(build_run: Path) -> list[Path]:
     return runs
 
 
-def _blank(value: object) -> bool:
-    return not isinstance(value, str) or not value.strip()
+FULL_SHA = re.compile(r"[0-9a-f]{40}(?:[0-9a-f]{24})?")
+
+
+def full_sha(value: object) -> bool:
+    """Whether `value` is a full commit id: a name such as `HEAD`, an abbreviation or an option names no fixed commit."""
+    return isinstance(value, str) and FULL_SHA.fullmatch(value) is not None
 
 
 def _slice_number(value: object) -> int | None:
@@ -203,8 +208,10 @@ def _together_built(child: Path, digest: str) -> dict[int, dict]:
         numbered = [(_slice_number(entry.get("n")), entry) for entry in entries if isinstance(entry, dict)]
         counts = [n for n, _ in numbered]
         slices.update({n: {**entry, "n": n} for n, entry in numbered
-                       if n in assigned and counts.count(n) == 1 and entry.get("status") == "done"
-                       and not any(_blank(entry.get(member)) for member in ("start_head", "commit", "holds"))})
+                       if n in assigned and counts.count(n) == 1
+                       and engine_graders.slice_done(entry.get("status"), entry.get("start_head"), entry.get("commit"),
+                                                     entry.get("holds"))
+                       and all(full_sha(entry[member]) for member in ("start_head", "commit", "holds"))})
     return slices
 
 

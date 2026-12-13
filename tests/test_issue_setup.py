@@ -1142,9 +1142,9 @@ class OutlineCommandsTest(unittest.TestCase):
                          (str(self.worktree), OUTLINE_BRANCH, "d"))
         self.assertIn("fixture/one.txt", report["diff"])
         self.assertEqual(report["fail_proof"], "builder")
-        build = {"status": "done", "start_head": "s", "commit": self.world.git(self.worktree, "rev-parse", "HEAD").strip(),
-                 "holds": "h", "notes": "", "tests": [], "acceptance": [{"id": "AC1"}], "sensitive": False,
-                 "ineligible": False}
+        head = self.world.git(self.worktree, "rev-parse", "HEAD").strip()
+        build = {"status": "done", "start_head": head, "commit": head, "holds": head, "notes": "", "tests": [],
+                 "acceptance": [{"id": "AC1"}], "sensitive": False, "ineligible": False}
         self.build_slice(1, build)
         code, report = self.command("outline-together", *self.holder_issue(), "--repo-root", str(self.root))
         self.assertEqual([s["n"] for s in report["slices"]], [2])
@@ -1162,8 +1162,9 @@ class OutlineCommandsTest(unittest.TestCase):
         (lane / "fixture" / "lane.txt").write_text("lane\n", encoding="utf-8")
         git(lane, "add", "fixture/lane.txt")
         git(lane, "commit", "--quiet", "-m", "lane")
-        built = {"status": "done", "start_head": "s", "commit": git(lane, "rev-parse", "HEAD").strip(), "holds": "h",
-                 "notes": "", "tests": [], "acceptance": [{"id": "AC1"}], "sensitive": False, "ineligible": False}
+        lane_head = git(lane, "rev-parse", "HEAD").strip()
+        built = {"status": "done", "start_head": lane_head, "commit": lane_head, "holds": lane_head, "notes": "",
+                 "tests": [], "acceptance": [{"id": "AC1"}], "sensitive": False, "ineligible": False}
         self.build_slice(1, built)
         self.build_slice(2, {**built, "commit": git(self.worktree, "rev-parse", "HEAD").strip()})
 
@@ -1189,7 +1190,7 @@ class OutlineCommandsTest(unittest.TestCase):
         return holder
 
     def together_entry(self, n, commit):
-        return {"n": n, "status": "done", "start_head": "s", "commit": commit, "holds": commit, "notes": f"n{n}",
+        return {"n": n, "status": "done", "start_head": "a" * 40, "commit": commit, "holds": "b" * 40, "notes": f"n{n}",
                 "acceptance": [{"id": "AC1", "text": "one", "kind": "code", "result": "r"}] if n == 1 else [],
                 "sensitive": False, "ineligible": False, "tests": []}
 
@@ -1220,6 +1221,43 @@ class OutlineCommandsTest(unittest.TestCase):
         code, report = self.command("outline-together", *self.holder_issue(holder), "--repo-root", str(self.root))
 
         self.assertEqual((code, report["verdict"], [s["n"] for s in report["slices"]]), (0, "read", [2]), report)
+
+    def test_outline_together_reads_a_slice_again_whose_recorded_commit_is_a_moving_name_not_a_commit_id(self):
+        git = self.world.git
+        head = git(self.worktree, "rev-parse", "HEAD").strip()
+        holder = self.together_build([self.together_entry(1, head), self.together_entry(2, "HEAD")])
+
+        code, report = self.command("outline-together", *self.holder_issue(holder), "--repo-root", str(self.root))
+
+        self.assertEqual((code, report["verdict"], [s["n"] for s in report["slices"]]), (0, "read", [2]), report)
+
+    def test_outline_together_and_outline_built_refuse_a_worktree_on_another_branch_though_it_holds_the_commit(self):
+        git = self.world.git
+        git(self.worktree, "checkout", "--quiet", "-b", "unrelated")
+        (self.worktree / "other.txt").write_text("other\n", encoding="utf-8")
+        git(self.worktree, "add", "other.txt")
+        git(self.worktree, "commit", "--quiet", "-m", "other")
+        elsewhere = git(self.worktree, "rev-parse", "HEAD").strip()  # on `unrelated` only
+        holder = self.together_build([self.together_entry(1, elsewhere), self.together_entry(2, elsewhere)])
+
+        for command, extra in (("outline-together", ["--repo-root", str(self.root)]), ("outline-built", [])):
+            with self.subTest(command=command):
+                code, report = self.command(command, *self.holder_issue(holder), *extra)
+                self.assertEqual((code, report["error"]), (1, "branch_mismatch"), report)
+
+    def test_outline_merge_refuses_a_slice_whose_recorded_commit_is_an_option_not_a_commit_id(self):
+        git = self.world.git
+        self.store_note()
+        self.built_parents = []
+        head = git(self.worktree, "rev-parse", "HEAD").strip()
+        self.build_slice(1, {"status": "done", "start_head": head, "commit": head, "holds": head, "acceptance": []})
+        self.build_slice(2, {"status": "done", "start_head": head, "commit": "--abort", "holds": head, "acceptance": []})
+
+        code, report = self.command("outline-merge", *self.holder_issue())
+
+        self.assertEqual((code, report["error"]), (1, "slice_unbuilt"), report)
+        self.assertIn("2", report["detail"])
+        self.assertEqual(git(self.worktree, "rev-parse", "HEAD").strip(), head)
 
     def push_main_file(self, name, text):
         """One new commit on origin's main that writes `name`, pushed from another clone."""

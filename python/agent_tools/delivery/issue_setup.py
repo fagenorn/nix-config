@@ -1021,6 +1021,15 @@ def _issue_head(record: Mapping) -> str:
     return _git(record["worktree_path"], "rev-parse", "HEAD").stdout.strip()
 
 
+def _on_approved_branch(record: Mapping) -> None:
+    """`error` `branch_mismatch` unless the issue worktree is on the approved branch: HEAD is then that branch's head."""
+    path, checked_out = record["worktree_path"], _git(record["worktree_path"], "symbolic-ref", "-q", "HEAD",
+                                                      check=False).stdout.strip()
+    if checked_out != f"refs/heads/{record['branch']}":
+        raise Failure("branch_mismatch", f"the issue worktree {path} is on {checked_out or 'a detached HEAD'}, "
+                                         f"not on its branch {record['branch']}")
+
+
 def _sync_issue_branch(record: Mapping) -> dict | None:
     """Bring the issue branch up to origin/<integration>: a conflict verdict when the merge of main clashes, else None.
 
@@ -1030,10 +1039,7 @@ def _sync_issue_branch(record: Mapping) -> dict | None:
     """
     path, integration = record["worktree_path"], record["integration_branch"]
     remote = f"origin/{integration}"
-    checked_out = _git(path, "symbolic-ref", "-q", "HEAD", check=False).stdout.strip()
-    if checked_out != f"refs/heads/{record['branch']}":
-        raise Failure("branch_mismatch", f"the issue worktree {path} is on {checked_out or 'a detached HEAD'}, "
-                                         f"not on its branch {record['branch']}")
+    _on_approved_branch(record)
     try:  # explicit destination: a restricted fetch refspec would otherwise leave the tracking ref stale or absent
         _git(path, "fetch", "--quiet", "origin", f"+refs/heads/{integration}:refs/remotes/{remote}")
     except Failure as failure:
@@ -1157,6 +1163,7 @@ def outline_together(args: argparse.Namespace) -> dict:
     run = outline_record.root_run(args.holder, args.issue)
     record = outline_record.approved(run)
     path, integration = record["worktree_path"], record["integration_branch"]
+    _on_approved_branch(record)  # a commit counts as built only on the approved branch, not on another one checked out
     built = {n: result for n, result in outline_record.built(run, record["digest"]).items()
              if _contains(path, result["commit"])}
     unbuilt = outline_builds.unbuilt(record, built)
@@ -1220,6 +1227,8 @@ def outline_merge(args: argparse.Namespace) -> dict:
         if item not in built:
             raise Failure("slice_unbuilt", f"no built slice {item}")
         commit = built[item]["commit"]
+        if not outline_record.full_sha(commit):  # git would read an option-shaped or symbolic commit as something else
+            raise Failure("slice_unbuilt", f"slice {item} names no full commit id: {commit!r}")
         if _contains(path, commit):
             continue
         conflicting = _merge(path, "-m", f"Merge slice {item} of issue {args.issue}", commit)
@@ -1242,6 +1251,7 @@ def outline_built(args: argparse.Namespace) -> dict:
     numbers = [s["n"] for s in record["outline"]["slices"]]
     done = outline_record.built(run, record["digest"])
     if engine_trials.recorded(run).get("one-builder"):  # a reply names its own commit: it must be on the issue branch
+        _on_approved_branch(record)
         done = {n: result for n, result in done.items() if _contains(record["worktree_path"], result["commit"])}
     missing = [n for n in numbers if n not in done]
     if not numbers or missing:
