@@ -28,17 +28,17 @@ from io import StringIO
 from pathlib import Path
 from unittest import mock
 
-from agent_tools.delivery import engine_core, look_approval, look_marker
-from agent_tools.delivery.engine_core import Done, RunCall, Stop
+from agent_tools.delivery import engine_core, landing, look_approval, look_marker
+from agent_tools.delivery.engine_core import Done, RunCall, RunCommand, Stop
 from agent_tools.system import forge_api
 from tests.engine_look_support import (DELIVERED, FIRST_READ, HEAD, HOLDER, LOOK, PICTURELESS, PLACED, WORKTREE,
-    Replayed, edges_of, ended, events_of, step_argv)
+    Replayed, command_argv, edges_of, ended, events_of)
 from tests.engine_procedure_copies import PROCEDURES
 from tests.engine_step_coverage import StepCoverage
 from tests.forge_world import ForgeWorld
 from tests.land_ledger_support import LedgerMaker
 from tests.land_lock_child import ScriptedChild, install
-from tests.test_landing import ISSUE, OTHER, SHA, SLUG, lock_line, lock_main
+from tests.test_landing import ISSUE, OTHER, SHA, SLUG, lock_line
 from tests.test_look_approval import CONSOLE, PAGE, cmp, comment
 
 TIER = "fast"  # the shipped procedures are replayed in this process; no repository is built and no child runs
@@ -170,7 +170,7 @@ class LookMovesTest(LedgerMaker, Replayed):
         self.use_home(tmp)
         forge = ForgeWorld(self)
         forge.answer_in_process(forge_api)
-        install(self, ScriptedChild({"acquire": lock_line("already_held", pr=PR)}))  # the lock child is a .NET row
+        install(self, ScriptedChild({"acquire": lock_line("already_held", h2, pr=PR)}))  # the lock child is a .NET row
         # the owner approved h1 and no carry line was written; the pull request is at h2, a merge of main into h1
         forge.comment_store(SLUG, ISSUE, [comment(5, look_marker.approval_body(ISSUE, PR, h1, "approved", "m1"))],
                             labels=[])
@@ -195,38 +195,44 @@ class LookMovesTest(LedgerMaker, Replayed):
         self.call(land, attempt)
         for visit, sha in enumerate((h1, h2), 1):
             self.visit(attempt, "lock", visit, "held", {"verdict": "held", "lock": {"lock_sha": sha}})
-        holder = f"host-a/{root.name}"
+        holder = {**HOLDER, "holder": f"host-a/{root.name}", "repo": SLUG, "issue": str(ISSUE)}
 
-        argv = step_argv(self.document("look"), "answer", {"run.repo": SLUG, "run.issue": ISSUE, "opened.pr": PR,
-                                                           "expect.head": h2})
-        out = StringIO()
-        with redirect_stdout(out):
-            status = look_approval.main(argv)
-        read = json.loads(out.getvalue())
-
+        asked = [FIRST_READ[0], FIRST_READ[1], FIRST_READ[2], ("expect", "clean", {"head": h2}), *FIRST_READ[4:6],
+                 ("find-pull", "absent"), ("create", "ok"), ("opened", "open", {"pr": PR}), *GREEN]
+        reading = self.walk("look", *asked, holder=holder).action
+        self.assertEqual(reading.step, "answer")
+        status, read = self.ran(look_approval.main, reading)
         self.assertEqual((status, read["verdict"], read["answer"], read["kept_from"]), (0, "approved", "approved", h1), read)
-        asked = [*FIRST_READ[:6], ("find-pull", "absent"), ("create", "ok"), ("opened", "open", {"pr": PR}), *GREEN]
-        looked = self.walk("look", *asked, ("answer", read["verdict"], read))
+        looked = self.walk("look", *asked, ("answer", read["verdict"], read), holder=holder)
         self.assertEqual(looked.action, Done())
         self.assertNotIn("awaiting-look", {step for step, _ in edges_of(looked)})
 
-        status, held = lock_main(self, *step_argv(self.document("land-attempt"), "recheck", {
-            "run.repo": SLUG, "prepare.integration_branch": "main", "expect.head": h2, "run.holder": holder,
-            "run.issue": ISSUE, "opened.pr": PR}))
-
-        self.assertEqual((status, held["verdict"], held["pr"], held["head"]), (0, "held", PR, h2), held)
         again = [("expect", "clean", {"head": h2}), ("push", "ok"), ("pushed", "pushed"), ("find-pull", "open", {"pr": PR}),
                  ("refresh", "unchanged"), ("opened", "open", {"pr": PR})]
-        landing = [("renew", "renewed"), ("prepare", "ready", {**WORKTREE, "head": h1}), ("settled", "unmerged"), *again,
-                   ("undraft", "already"), ("probe", "clean"), ("gate", "green"), ("main", "green"), ("lock", "held"),
-                   ("fresh", "forced"), ("sync-unlock", "released"), ("lock-sync", "done"), ("merge-of", "clean"), *again,
-                   ("undraft", "already"), ("probe", "clean"), ("gate", "green"), ("main", "green"), ("lock", "held"),
-                   ("fresh", "clean"), ("head", "pushed"), ("recheck", held["verdict"], held)]
-        merging = self.walk("land-attempt", *landing)
+        walked = [("renew", "renewed"), ("prepare", "ready", {**WORKTREE, "head": h1}), ("settled", "unmerged"), *again,
+                  ("undraft", "already"), ("probe", "clean"), ("gate", "green"), ("main", "green"), ("lock", "held"),
+                  ("fresh", "forced"), ("sync-unlock", "released"), ("lock-sync", "done"), ("merge-of", "clean"), *again,
+                  ("undraft", "already"), ("probe", "clean"), ("gate", "green"), ("main", "green"), ("lock", "held"),
+                  ("fresh", "clean"), ("head", "pushed")]
+        rechecking = engine_core.replay(self.document("land-attempt"), holder, events_of(walked)).action
+        self.assertEqual(rechecking.step, "recheck")
+        status, held = self.ran(landing.main, rechecking)
+        self.assertEqual((status, held["verdict"], held["pr"], held["head"]), (0, "held", PR, h2), held)
+        merging = engine_core.replay(self.document("land-attempt"), holder,
+                                     events_of([*walked, ("recheck", held["verdict"], held)]))
 
         self.assertEqual(merging.action.step, "merge-pr")
+        self.assertEqual(dict(merging.action.args)["expect.head"], h2)
         self.assertIn(("recheck", "held"), edges_of(merging))
         self.assertNotIn("awaiting-look", {step for step, _ in edges_of(merging)})
+
+    def ran(self, main, action: RunCommand) -> tuple[int, dict]:
+        """`main` run with the arguments the replay's `action` builds, as the engine would run its command: its exit
+        status and the one JSON line it prints."""
+        out = StringIO()
+        with redirect_stdout(out):
+            status = main(command_argv(action))
+        return status, json.loads(out.getvalue())
 
     def test_four_base_moves_after_approvals_each_stop_at_awaiting_look_and_the_last_head_still_merges(self):
         """The look the land hands back asks again each time its pictures differ: the bound on the look and land loop
