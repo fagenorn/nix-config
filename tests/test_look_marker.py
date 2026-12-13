@@ -145,6 +145,20 @@ def files_world(after, a_files, h_files, ah_files=(DOC,), sets=CONSOLE):
     }
 
 
+def clean_merge_reads(files=(DOC,), hand=()):
+    """The other compares of the merge H of A and X that the pictured look-files rule reads (issue 2800).
+
+    A clean merge of main changes what main changed and nothing else: `A...H` and `A...X` list the same edit and
+    `X...H` and `X...A` list nothing; `hand` is a file the merge alone edited, listed by `A...H` only.
+    """
+    return {
+        lm.compare_path(X, H): cmp(),
+        lm.compare_path(A, X): cmp(files),
+        lm.compare_path(X, A): cmp(),
+        lm.compare_path(A, H): cmp([*files, *hand]),
+    }
+
+
 def three_reads():
     return (lm.compare_path(B, A), lm.compare_path(A, H), lm.compare_path(B, H))
 
@@ -804,24 +818,91 @@ class MergeCarryTest(unittest.TestCase):
             with self.subTest(other=other):
                 self.assertEqual(lm.kept(other, H, lm.Carry(B, {})), four)
 
-    def test_an_approval_with_pictures_and_no_line_is_kept_by_no_look_file_rule(self):
-        # Issue 1566 review: the owner looked at pictures, so a head no look file changed is kept only by a carry line.
+    def test_an_approval_with_pictures_and_no_line_is_kept_only_by_the_look_files_rule(self):
+        # Issue 1566 review: a non-merge head the issue 1211 rule would keep is still refused. Issue 2800: with no line, only the
+        # issue 1597 rule holds, so the empty reads name its four reads instead of nothing.
         reads = world(*TEST_ONLY)
         self.assertEqual(lm.kept(lm.Candidate(1200, A, "approved", 10), H, lm.Carry(B, reads)), lm.Kept(True, ()))
-        for read in (reads, {}):
-            with self.subTest(reads=len(read)):
-                pictured = lm.Candidate(1200, A, "approved", 10, DIG, None)
-                self.assertEqual(lm.kept(pictured, H, lm.Carry(B, read)), lm.Kept(False, ()))
-        self.assertIs(lm.settle(lm.Candidate(1200, A, "approved", 10, DIG, None), H, B, reads.__getitem__), False)
+        pictured = lm.Candidate(1200, A, "approved", 10, DIG, None)
+        four = lm.Kept(False, (lm.contents_path(B), lm.compare_path(B, A), lm.compare_path(A, H),
+                               lm.compare_path(B, H)))
+        self.assertEqual(lm.kept(pictured, H, lm.Carry(B, reads)), lm.Kept(False, ()))
+        self.assertEqual(lm.kept(pictured, H, lm.Carry(B, {})), four)
+        self.assertIs(lm.settle(pictured, H, B, reads.__getitem__), False)
         bare = lm.IssueFacts(1200, BODY, (pics_approval(10),))
         self.assertEqual(lm.judge(1300, H, [bare], lm.Carry(B, reads)).admit, False)
 
-    def test_a_clean_integration_merge_needs_its_carry_line_under_pictures(self):
-        merged = merges_world([(H, [A, X])])
+    def test_a_clean_integration_merge_is_kept_under_pictures_by_the_look_files_rule(self):
+        merged = {**files_world([(H, [A, X])], [PAGE], [PAGE]), **clean_merge_reads()}
         no_line = lm.IssueFacts(1200, BODY, (pics_approval(10),))
-        self.assertEqual(lm.judge(1300, H, [no_line], lm.Carry(B, merged)).admit, False)
+        self.assertEqual(lm.judge(1300, H, [no_line], lm.Carry(B, merged)).admit, True)
+        self.assertEqual(sorted(lm.judge(1300, H, [no_line], lm.Carry(B, {})).need),
+                         sorted((lm.contents_path(B), lm.compare_path(B, A), lm.compare_path(A, H),
+                                 lm.compare_path(B, H))))
+        changed = files_world([(H, [A, X])], [PAGE], [PAGE], ah_files=(PAGE,))
+        self.assertEqual(lm.judge(1300, H, [no_line], lm.Carry(B, changed)).admit, False)
+        # The merge's other compares are read before it is judged clean (issue 2800).
+        unread = files_world([(H, [A, X])], [PAGE], [PAGE])
+        self.assertEqual(lm.kept(lm.Candidate(1200, A, "approved", 10, DIG, None), H, lm.Carry(B, unread)),
+                         lm.Kept(False, (lm.compare_path(A, X), lm.compare_path(X, A), lm.compare_path(X, H))))
+        with self.subTest("a merge resolved by hand is not kept"):
+            hand = {**merged, **clean_merge_reads(hand=("src/hand.py",))}
+            self.assertEqual(lm.judge(1300, H, [no_line], lm.Carry(B, hand)).admit, False)
+        with self.subTest("a screenshot tool changed by the merge is not kept"):
+            tool = lm.PICTURE_TOOL_FILES[0]
+            tooled = {**merged, **clean_merge_reads(files=(tool,))}
+            self.assertEqual(lm.judge(1300, H, [no_line], lm.Carry(B, tooled)).admit, False)
         lined = lm.IssueFacts(1200, BODY, (pics_approval(10), carry_comment(11)))
-        self.assertEqual(lm.judge(1300, H, [lined], lm.Carry(B, merged)).admit, True)
+        self.assertEqual(lm.judge(1300, H, [lined], lm.Carry(B, merges_world([(H, [A, X])]))).admit, True)
+
+    def test_a_pictured_merge_is_clean_only_when_it_takes_each_side_once(self):
+        # Issue 2800 review: a line both parents added is in a clean merge once, so a merge that adds it again was hand edited.
+        no_line = [lm.IssueFacts(1200, BODY, (pics_approval(10),))]
+        base = {**files_world([(H, [A, X])], [PAGE], [PAGE]), **clean_merge_reads()}
+
+        def admit(compares):
+            reads = {**base, **{lm.compare_path(*pair): value for pair, value in compares.items()}}
+            return lm.judge(1300, H, no_line, lm.Carry(B, reads)).admit
+
+        def sides(mine, theirs):
+            return {(A, H): cmp([mine]), (A, X): cmp([mine]), (X, H): cmp([theirs]), (X, A): cmp([theirs])}
+
+        with self.subTest("each side's own edit is taken once"):
+            self.assertIs(admit(sides((DOC, "x"), (DOC, "a"))), True)
+        with self.subTest("the same added line on both sides, taken again by the merge"):
+            self.assertIs(admit(sides((DOC, "same"), (DOC, "same"))), False)
+
+    def test_a_pictured_merge_carries_a_renamed_or_binary_blob_it_did_not_change(self):
+        # Issue 2800 review: main renamed a file or changed a binary; the merge keeps that blob exactly, with no textual patch.
+        no_line = [lm.IssueFacts(1200, BODY, (pics_approval(10),))]
+        moved = {"filename": "docs/new.md", "previous_filename": "docs/old.md", "status": "renamed", "sha": "c" * 40}
+        image = {"filename": "docs/shot.png", "status": "modified", "sha": "d" * 40}
+        for name, entry in (("renamed", moved), ("binary", image)):
+            base = {**files_world([(H, [A, X])], [PAGE], [PAGE]), **clean_merge_reads(files=(entry,))}
+            with self.subTest(name):
+                self.assertIs(lm.judge(1300, H, no_line, lm.Carry(B, base)).admit, True)
+            with self.subTest(name + " with another blob"):
+                other = {**base, lm.compare_path(A, H): cmp([{**entry, "sha": "e" * 40}])}
+                self.assertIs(lm.judge(1300, H, no_line, lm.Carry(B, other)).admit, False)
+            with self.subTest(name + " with no blob sha"):
+                bare = {k: v for k, v in entry.items() if k != "sha"}
+                unsure = {**base, lm.compare_path(A, H): cmp([bare]), lm.compare_path(A, X): cmp([bare])}
+                self.assertIs(lm.judge(1300, H, no_line, lm.Carry(B, unsure)).admit, False)
+
+    def test_a_pictured_approval_is_not_kept_across_a_merge_that_changed_a_screenshot_tool_and_one_that_changed_it_back(self):
+        # Issue 2800 review: `A...H` is net clean, but the first merge brought a screenshot tool in, so no picture is vouched for.
+        no_line = [lm.IssueFacts(1200, BODY, (pics_approval(10),))]
+        tool, x2 = lm.PICTURE_TOOL_FILES[0], "7" * 40
+        reads = {**files_world([(T, [A, X]), (H, [T, x2])], [PAGE], [PAGE]),
+                 lm.compare_path(A, T): cmp([tool]), lm.compare_path(X, T): cmp(), lm.compare_path(A, X): cmp([tool]),
+                 lm.compare_path(X, A): cmp(), lm.compare_path(T, H): cmp([tool]), lm.compare_path(x2, H): cmp(),
+                 lm.compare_path(T, x2): cmp([tool]), lm.compare_path(x2, T): cmp()}
+        self.assertIs(lm.judge(1300, H, no_line, lm.Carry(B, reads)).admit, False)
+        reads[lm.compare_path(A, T)] = cmp([DOC])
+        reads[lm.compare_path(A, X)] = cmp([DOC])
+        reads[lm.compare_path(T, H)] = cmp([DOC])
+        reads[lm.compare_path(T, x2)] = cmp([DOC])
+        self.assertIs(lm.judge(1300, H, no_line, lm.Carry(B, reads)).admit, True)
 
     def test_judge_admits_a_carried_head_only_with_its_line(self):
         carry = lm.Carry(B, merges_world([(H, [A, X])]))
@@ -1062,17 +1143,21 @@ class MergeCarryTest(unittest.TestCase):
         refused = {
             "no line": (approval(10, A),),
             "a pictures line": (approval(10, A), carry_comment(11)),
-            "a pictured approval": (pics_approval(10), files_carry_comment(11)),
             "a collaborator's line": (approval(10, A), files_carry_comment(11, association="COLLABORATOR")),
             "an ended line": (approval(10, A), files_carry_comment(11), comment(12, fm.end_body(11, "withdrawn"))),
             "a malformed pictures field": (odd_pics_approval(10), files_carry_comment(11)),
             "both rules, plain": (approval(10, A), both_fields_line(11)),
-            "both rules, pictured": (pics_approval(10), both_fields_line(11)),
         }
         for name, comments in refused.items():
             with self.subTest(name=name):
                 verdict = lm.judge(1300, H, [lm.IssueFacts(1200, BODY, comments)], carry)
                 self.assertEqual((verdict.admit, verdict.issue), (False, 1200))
+        # Issue 2800: a pictured approval no longer needs a line at all; whatever line it carries, the look-files rule keeps it.
+        carry = lm.Carry(B, {**carry.reads, **clean_merge_reads()})
+        for name, comments in {"a look-files line": (pics_approval(10), files_carry_comment(11)),
+                               "both rules": (pics_approval(10), both_fields_line(11))}.items():
+            with self.subTest(name=name):
+                self.assertEqual(lm.judge(1300, H, [lm.IssueFacts(1200, BODY, comments)], carry).admit, True)
 
 
 class SettleTest(unittest.TestCase):
@@ -1130,7 +1215,8 @@ class OwnFilesLineTest(unittest.TestCase):
 
     def test_judge_refuses_an_own_files_line_whether_or_not_a_merged_in_path_is_an_own_path(self):
         facts = [lm.IssueFacts(1200, BODY, (pics_approval(10), own_files_comment(11)))]
-        reads = merges_world([(H, [A, X])])
+        # Issue 2800: with no digest line the look-files rule judges a pictured approval, so the set file is read too.
+        reads = {**merges_world([(H, [A, X])]), lm.contents_path(B): CONSOLE}
         refused = lm.judge(1300, H, facts, lm.Carry(B, reads))
         self.assertEqual((refused.admit, refused.issue, refused.need), (False, 1200, ()))
         reads[lm.compare_path(A, H)] = cmp([PAGE])
@@ -1139,7 +1225,8 @@ class OwnFilesLineTest(unittest.TestCase):
 
     def test_judge_refuses_when_a_merge_itself_edits_a_file_neither_side_touched(self):
         facts = [lm.IssueFacts(1200, BODY, (pics_approval(10), own_files_comment(11)))]
-        reads = merges_world([(H, [A, X])])
+        reads = {**merges_world([(H, [A, X])]), lm.contents_path(B): CONSOLE,
+                 lm.compare_path(X, H): cmp(), lm.compare_path(A, X): cmp(), lm.compare_path(X, A): cmp()}
         reads[lm.compare_path(B, H)] = cmp([PAGE, DOC], commits=[(A, [FORK]), (H, [A, X])])
         refused = lm.judge(1300, H, facts, lm.Carry(B, reads))
         self.assertEqual((refused.admit, refused.issue, refused.need), (False, 1200, ()))
@@ -1202,7 +1289,8 @@ class MergedUnderLookTest(unittest.TestCase):
 
     def test_an_own_files_line_holds_a_pictured_approval_at_the_merge(self):
         comments = [pics_approval(10), own_files_comment(11)]
-        reads = {**merges_world([(H, [A, X])]), f"commits/{MC}": {"sha": MC, "parents": [{"sha": B}, {"sha": H}]}}
+        reads = {**merges_world([(H, [A, X])]), lm.contents_path(B): CONSOLE,
+                 f"commits/{MC}": {"sha": MC, "parents": [{"sha": B}, {"sha": H}]}}
         self.assertIs(lm.merged_under_look(comments, 1200, 1300, pull(), self.reader(reads)), True)
         reads[lm.compare_path(A, H)] = cmp([PAGE])
         self.assertIs(lm.merged_under_look(comments, 1200, 1300, pull(), self.reader(reads)), False)
