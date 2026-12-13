@@ -72,7 +72,11 @@ class JudgeTest(unittest.TestCase):
         ]
         for issue, pulls, want in rows:
             with self.subTest(issue=issue, pulls=pulls):
-                self.assertEqual(issue_setup.judge(issue, pulls, BRANCH, 7), want)
+                self.assertEqual(issue_setup.judge(issue, pulls, BRANCH, 7, frozenset()), want)
+
+    def test_an_open_pull_request_on_a_retired_branch_does_not_refuse_and_another_still_does(self):
+        self.assertEqual(issue_setup.judge(OPEN, [ELSEWHERE], BRANCH, 7, frozenset({"other"})), ("clear", None))
+        self.assertEqual(issue_setup.judge(OPEN, [ELSEWHERE], BRANCH, 7, frozenset({"another"})), ("open-pr", 11))
 
     def test_the_issue_text_holds_the_title_the_body_and_each_comment_in_order(self):
         self.assertEqual(
@@ -340,6 +344,26 @@ class ForgeCommandTest(unittest.TestCase):
                 code, report = self.preflight()
                 self.assertEqual((code, report["verdict"]), (0, "clear"), (report, self.forge.calls()))
                 self.assertEqual(report["published"], published)
+
+    def test_preflight_closes_an_open_pull_request_on_a_retired_branch_with_a_comment_and_is_clear(self):
+        issue = {"number": 7, "title": "Add a greeting", "body": "Say hi.", "state": "open", "labels": []}
+        own = "issue-7-add-a-greeting"
+        pull = {"number": 31, "state": "OPEN", "headRefName": "issue-7-old", "closingIssuesReferences": []}
+        comment = ("The run that retired branch issue-7-old has ended, so this pull request is closed. "
+                   f"The issue's run now works on branch {own} (pull request #21).")
+        close = ["pr", "close", "31", "--repo", SLUG, "--comment", comment]
+        self.world.git(self.root, "config", "retiredbranch.issue-7-old.run", "run-1 abc")
+        self.register_reads(issue, pulls=[pull], headed=[{"number": 21, "baseRefName": "main"}])
+        self.forge.respond("gh", close)
+        code, report = self.preflight()
+        self.assertEqual((code, report["verdict"], report["closed_pulls"]), (0, "clear", [31]),
+                         (report, self.forge.calls()))
+        self.assertEqual([argv for argv in self.forge.argvs("gh") if argv[:2] == ["pr", "close"]], [close])
+        self.forge.reset()
+        self.register_reads(issue, pulls=[dict(pull, headRefName="issue-7-other")])
+        code, report = self.preflight()
+        self.assertEqual((code, report["verdict"], report["pr"]), (0, "open-pr", 31), report)
+        self.assertEqual([argv for argv in self.forge.argvs("gh") if argv[:2] == ["pr", "close"]], [])
 
     def routing_world(self, *, bar=True, shard=True, worktree=True):
         """Write or leave out the platform bar and python shard and the issue worktree."""
