@@ -5,7 +5,10 @@ The escalated review's fix is reference row 6 of the test pass (issue 2061): the
 fixture project (`tests/engine_stubbed_world.py`) this module keeps, from the escalation to the landed fix. It keeps two
 more whole stubbed deliveries of the independent review's fallback (issue 2112): a usage-limited Codex review that runs
 on a Claude reviewer and goes on to its checks, and a run stopped `codex-unavailable` that continues through the
-fallback on a plain continue. The full
+fallback on a plain continue. Its fourth kept delivery runs with the `review-calibration` trial switch on (issue 2484):
+its run is the on record the owner's look quotes. The off arm is today's walk, which
+`test_findings_of_the_escalated_review_are_fixed_once_and_land_after_a_clean_rereview` and `ReviewFixesTest` already
+cover, so the off arm adds no delivery. The full
 review's fix, a re-review restating a fixed finding and an ineligible reply are replayed in this process:
 `engine_core.replay` walks the shipped `direct` procedure over prepared `entered` and `outcome` events
 (`tests/engine_route_walk.py`), the core grades each decide step with the real `GRADERS` itself, and the action it takes
@@ -20,7 +23,7 @@ import sys
 import unittest
 from pathlib import Path
 
-from agent_tools.delivery import engine_core, engine_rounds, rereview_brief
+from agent_tools.delivery import engine_core, engine_rounds, engine_trials, rereview_brief
 from agent_tools.delivery.engine_core import Stop
 from tests.engine_fixture import AdoptedFixtures
 from tests.engine_procedure_copies import PROCEDURES
@@ -37,6 +40,16 @@ FIXTURES = AdoptedFixtures()
 LIMITED = {"stdout": json.dumps({"status": 1, "error": "You've hit your usage limit. Try again at 12:27."}),
            "exit": 1}
 CLEAN_REVIEW = {"review": "## Critical\nNone.\n## Important\nNone.\n## Minor\nNone.\n"}
+STYLE_SUMMARY = "I1 fixture/farewell.py:2 the helper name is vague."
+FAULT_SUMMARY = "I2 fixture/farewell.py:3 farewell('') drops the greeting."
+
+
+def codex_answer(*findings: str) -> dict:
+    """One stand-in companion answer: each finding an important bullet that ends with its class."""
+    bullets = "".join(f"- {text}\n" for text in findings) or "None.\n"
+    raw = f"## Critical\nNone.\n## Important\n{bullets}## Minor\nNone.\n"
+    runtime = {"model": "gpt-6.2-astra", "reasoningEffort": "high"}
+    return {"stdout": json.dumps({"status": 0, "touchedFiles": [], "runtime": runtime, "rawOutput": raw}), "exit": 0}
 
 
 def setUpModule() -> None:
@@ -112,6 +125,33 @@ class ReviewRouteTest(Scenario):
         child = self.child(run, "direct", last=True)
         independent = next(step for step in ("lite-independent", "full-independent") if step in run.visited())
         self.assertIn("fallback", self.stored(child, independent))
+
+    def test_with_review_calibration_on_only_the_codex_fault_starts_the_fix_round_and_the_held_style_finding_is_named_on_the_pull_request(self):
+        style = f"{STYLE_SUMMARY} confidence: high; unknowns: none; class: style"
+        fault = f"{FAULT_SUMMARY} confidence: high; unknowns: none; class: fault"
+        run = self.stubbed(review_code=[codex_answer(style, fault), codex_answer()],
+                           replies={"lite-review": CLEAN_LITE,
+                                    "lite-fix": committing("fixture/second.py", "SECOND = 2\n"),
+                                    "lite-rereview": CLEAN_REREVIEW})
+        run.env[engine_trials.ENV] = "review-calibration"
+
+        self.finish(run, "done")
+
+        child = self.child(run, "direct")
+        self.assertEqual(run.events(child)[0]["trials"], {"one-builder": False, "review-calibration": True})
+        stored = self.stored(child, "lite-independent")
+        self.assertEqual([found["summary"] for found in stored["findings"]], [fault])
+        self.assertEqual([(found["class"], found["summary"]) for found in stored["held"]], [("style", style)])
+        self.assertEqual((stored["verdict"], stored["detail"]), ("findings", "1 findings, 1 held as not a fault"))
+        self.assertIs(stored["calibrated"], True)
+        self.assertIn(("lite-tally", "findings"), run.transitions(child))
+        self.assertEqual(self.keys(run).count("lite-fix"), 1)
+        brief = self.launch(run, "lite-fix")["prompt"]
+        self.assertIn(FAULT_SUMMARY, brief)
+        self.assertNotIn(STYLE_SUMMARY, brief)
+        body = run.pulls()[0]["body"]
+        self.assertIn("Review calibration: on; the independent review held 1 findings as not a fault, which started no "
+                      f"fix round and stay stored with the run: important style: {style}", body)
 
 
 class ReviewFixesTest(DirectWalk):

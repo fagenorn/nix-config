@@ -36,6 +36,8 @@ to `run.json` or given to a child run:
   `prove-accepted` `transition_taken` with outcome `accepted`, when the latest `prove-fix` result before it has status
   `accepted`; `head` is that result's `commit`. The same family scan as `documents`, a later acceptance of a test replacing
   an earlier one, or `[]`. `fail-proof` stops applying an entry whose test file the fix changed.
+- `trials`: the trial switches the run recorded on its first event `run_started` (`engine_trials.recorded`), every switch
+  off for a run made before the record.
 - `stopped`: the `stop` of the root run's last `stop_reached` not walked on (`engine-updated`, `engine-fault`), or `None` when it has none.
   A run is continued only from a stop, so inside a continued run it names the stop the owner continued from. A child run
   reads the last such stop before the first `call` event of the root that names it (or its ancestor), so a carried child
@@ -84,11 +86,11 @@ import json
 from pathlib import Path
 from typing import Mapping, Sequence
 
-from agent_tools.delivery import engine_core, engine_ledger, engine_runs, engine_stop
+from agent_tools.delivery import engine_core, engine_ledger, engine_runs, engine_stop, engine_trials
 from agent_tools.delivery.engine_ledger import now as _now
 from agent_tools.delivery.procedure_terms import PLACEHOLDER_RE, WALKED_ON
 
-LEDGER_INPUTS = ("accepted", "answered", "answers", "documents", "root_dir", "rounds", "stopped")
+LEDGER_INPUTS = ("accepted", "answered", "answers", "documents", "root_dir", "rounds", "stopped", "trials")
 ANSWER_STEP = "prove-answer"
 PROVE_STEP = "prove"
 BUILD_PROCEDURES = ("direct", "outline-build")
@@ -449,6 +451,7 @@ def run_inputs(run_dir: Path, procedure: Mapping, recorded: Mapping) -> dict:
                   "accepted": lambda: _accepted(Path(run_dir)),
                   "stopped": lambda: _stopped(_called_from(Path(run_dir))),
                   "answered": lambda: (standing_answer(Path(run_dir), _called_from(Path(run_dir))) or {}).get("stop"),
+                  "trials": lambda: engine_trials.recorded(ledger),
                   "root_dir": lambda: str(_lineage(Path(run_dir))[-1].resolve())}
         inputs.update({name: values[name]() for name in declared})
     return inputs
