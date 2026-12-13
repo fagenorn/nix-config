@@ -2877,7 +2877,7 @@ def _sprint_entry(state: SprintState, now_ms: int | None, managers: bool, sessio
     # The helper a typed wait names (#2490): read from every session and engine run the console holds, fresh on each derive.
     alive = helper_wait.liveness(None if report is None else report.wait_helper, registry, runs, gone_sessions)
     helper_gone = alive is False
-    unnoticed, picked = helper_wait.unnoticed(state, registry, runs, sprint_issue_numbers(state)) if helper_gone else (None, None)
+    unnoticed, picked = helper_wait.unnoticed(state, registry, runs, sprint_issue_numbers(state), now_ms) if helper_gone else (None, None)
     waits = replace(waits, unnoticed_ms=unnoticed, picked_ms=picked)
     name, text = sprint_state(state, now_ms, waiting, quota, listed=listed, waits=waits)
     ended = ended_at(state)

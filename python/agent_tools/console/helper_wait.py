@@ -19,7 +19,7 @@ engine and no recorded end, whichever is later; a session's `state_ms`) and `unn
 picked_ms)`: the instant its wait starts to read as needing the manager (`UNNOTICED_AFTER_MS`, 5 minutes, after the end, or
 the wait's `wait_until` when that is earlier), or, when the manager picked it up after the end (any report, including one that
 renews the wait, a stored reply, the recorded start of another run of the sprint), that pickup, which moves the sprint as any
-signal does. Times are compared to the microsecond. `view.sprint_quiet_for` reads both from `WaitSignals`; `stated_hold` is unchanged,
+signal does. Times are compared to the microsecond; a poll date after the view's own time is no date. `view.sprint_quiet_for` reads both from `WaitSignals`; `stated_hold` is unchanged,
 so the nudge and the revival still release the wait at once.
 
 `waited_text(elapsed_ms)` is the wait's age in plain words as the published `helper` carries it, `waited 12 min`; its text
@@ -69,8 +69,8 @@ def liveness(helper: tuple[str, str] | None, sessions: Iterable[sessions_module.
 
 
 def _ended_us(helper: tuple[str, str] | None, sessions: Iterable[sessions_module.SessionState],
-              engine_states: Iterable[engine_runs.RunState]) -> int | None:
-    """`ended_ms` in microseconds."""
+              engine_states: Iterable[engine_runs.RunState], now_ms: int | None = None) -> int | None:
+    """`ended_ms` in microseconds; a poll date (`RunState.gone_ms`) later than `now_ms` is no date, as no poll has read the run yet."""
     if helper is None:
         return None
     kind, ident = helper
@@ -81,7 +81,8 @@ def _ended_us(helper: tuple[str, str] | None, sessions: Iterable[sessions_module
                 if engine_runs.reading(run) in ALIVE_RUNS or at is None:
                     return None
                 ended = _us(at)
-                return ended if ended is None or run.gone_ms is None else max(ended, run.gone_ms * 1000)
+                polled = run.gone_ms if run.gone_ms is None or now_ms is None or run.gone_ms <= now_ms else None
+                return ended if ended is None or polled is None else max(ended, polled * 1000)
         return None
     if kind == SESSION:
         for session in sessions:
@@ -125,18 +126,19 @@ def _pickup_us(state: sprints.SprintState, runs: Iterable[engine_runs.RunState],
 
 
 def unnoticed(state: sprints.SprintState, sessions: Iterable[sessions_module.SessionState],
-              engine_states: Sequence[engine_runs.RunState], named: Collection[int]) -> tuple[int | None, int | None]:
+              engine_states: Sequence[engine_runs.RunState], named: Collection[int],
+              now_ms: int | None = None) -> tuple[int | None, int | None]:
     """`(unnoticed_ms, picked_ms)` of a sprint whose typed wait names a gone helper (#2753), epoch milliseconds.
 
     `unnoticed_ms` is the instant the wait starts to read as needing the manager: `UNNOTICED_AFTER_MS` after the end, or the
     wait's `wait_until` (the first whole millisecond not under it, as `sprints.stated_hold` releases it) when that is earlier.
     When the manager picked the wait up after the end, to the microsecond (a report, even one that renews the wait, a stored
     reply or the start of another run of the sprint), `picked_ms` is that pickup, which moves the sprint like any signal, and
-    `unnoticed_ms` is None. Both None when the end is unknown."""
+    `unnoticed_ms` is None. Both None when the end is unknown. `now_ms` is the view's time: a poll date after it is no date."""
     report = state.report
     if report is None or report.wait_helper is None:
         return None, None
-    end = _ended_us(report.wait_helper, sessions, engine_states)
+    end = _ended_us(report.wait_helper, sessions, engine_states, now_ms)
     if end is None:
         return None, None
     helper_run = report.wait_helper[1] if report.wait_helper[0] == DELIVERY else None

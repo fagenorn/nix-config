@@ -211,6 +211,10 @@ class HelperEndedUnnoticedTest(unittest.TestCase):
         self.assertEqual(self.read(self.shown(observed + 4 * MIN, polled=polled)), self.MOVING)
         self.assertEqual(self.read(self.shown(observed + 5 * MIN, polled=polled)), self.STUCK)
 
+    def test_a_poll_date_later_than_the_view_s_own_time_is_no_date_and_the_run_reads_from_its_last_event(self):
+        later = ([ended_state(self.END + 20 * MIN)], [])  # a poll the view's clock has not reached: no poll dates the end
+        self.assertEqual(self.read(self.shown(self.END + 6 * MIN, polled=later)), self.STUCK)
+
     def test_a_poll_dates_a_run_from_its_first_poll_with_no_engine_and_again_once_it_lived_between(self):
         clock, up = [1000.0], [False]
         with tempfile.TemporaryDirectory() as tmp:
