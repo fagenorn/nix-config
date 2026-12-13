@@ -77,11 +77,10 @@ aborted, `conflict` with the unmerged `files`. A blocker that was dropped is `dr
 
 `integration-sync --holder <h> --issue <n> --branch <b> --worktree-path <p>` is the re-entry sync of a continued verification
 (issue 2301): it takes `origin/<integration>` into the branch when the branch is behind it. It is also the re-entry sync of a refused
-merge review (`sync-review`, `sync-fix`) and refuses no branch for holding that merge (issues 2389, 2759): an owner answer
-standing unread at either stop (`land_tally.answer_stop`) makes the verdict of a `stacked`, `current` or `merged` sync
-`answered`, with `synced` the verdict it reached and `answered` the stop, so the walk sends the answer to its `answer-round`;
-`landing prepare` and `landing head` keep the refusal of a head that holds the merge. A holder naming no run, or a run whose
-ledger cannot be read (the tally of the unpassed merges reads it), is `error`, before any fetch or merge. A stacked run is `stacked`, with its
+merge review (`sync-review`, `sync-fix`) and refuses no branch for holding that merge (issues 2389, 2759): an owner answer standing
+unread at either stop (`land_tally.answer_stop`) makes a `stacked`, `current` or `merged` verdict `answered`, with `synced` the verdict
+and `answered` the stop; the walk then takes the blocker sync and runs the answer round. `landing prepare` and `landing head` keep the
+refusal. A holder naming no run, or an unreadable ledger, is `error`, before any fetch or merge. A stacked run is `stacked`, with its
 `blocker`, read before any fetch and left to `stack-sync`. A worktree not on `<b>` is `error`, before any fetch. Else the
 integration branch is fetched by an explicit refspec (a failed fetch is `error`, never `current`); HEAD already holding
 `origin/<integration>` is `current`; else `fail_proof.sync_branch` merges it in (`--no-ff --commit`, its result checked):
@@ -554,13 +553,10 @@ def _with_renumber(answer: dict, path: str, base_ref: str) -> dict:
         raise Failure("renumber_refused", refused.detail, named=refused.named) from None
 
 
-REVIEW_STOPS = ("sync-review", "sync-fix")  # a refused merge review's stops, which re-enter the re-entry sync
-
-
 def _answering(answer: dict, answered: str | None) -> dict:
-    """`answer` of the re-entry sync when no owner answer stands unread at a refused merge review's stop, else the verdict
-    `answered` (the walk's `answer-round` applies the answer), with the verdict the sync reached as `synced`."""
-    if answered not in REVIEW_STOPS or answer["verdict"] not in ("stacked", "current", "merged"):
+    """`answer` of the re-entry sync, as the verdict `answered` (with `synced` the verdict it reached) when an owner answer
+    stands unread at a refused merge review's stop, which the walk's answer round then applies."""
+    if answered not in ("sync-review", "sync-fix"):
         return answer
     return {**answer, "verdict": "answered", "synced": answer["verdict"], "answered": answered}
 
@@ -569,15 +565,13 @@ def integration_sync(args: argparse.Namespace) -> dict:
     """Take `origin/<integration>` into the worktree's branch when it is behind (see `integration-sync`)."""
     path = args.worktree_path
     try:
-        land_tally.unpassed_merges(args.holder)  # no run, or an unreadable ledger: an error before any git
-        answered = land_tally.answer_stop(args.holder)
+        answered = land_tally.answer_stop(args.holder)  # no run, or an unreadable ledger: an error before any git
     except land_tally.TallyError as error:
         raise Failure(error.code, error.detail) from None
     stack = run_stack(args.holder)
     if stack is not None:
         return _answering({"verdict": "stacked", "blocker": stack.blocker,
-                           "detail": f"the run is stacked on #{stack.blocker}: its blocker sync takes the integration branch in"},
-                          answered)
+                           "detail": f"the run is stacked on #{stack.blocker}: its blocker sync takes the integration branch in"}, answered)
     integration = _resolve(path)["bindings"]["vcs"]["integration_branch"]
     if _git(path, "branch", "--show-current").stdout.strip() != args.branch:
         raise Failure("git_failed", f"{path} is not checked out on the branch {args.branch}")

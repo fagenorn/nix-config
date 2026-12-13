@@ -1592,12 +1592,17 @@ CONTINUE_ENTERED = (*((step, outcome) for step in ("reverified", "look-reverifie
                     *(("continue-sync", outcome)
                       for outcome in ("stacked", "current", "merged", "answered", "behind", "error", "refused",
                                     "exhausted")))
-# `answer-round` is entered only by a granted continue (`grant`, issue 2573) from a landing stop, or by the re-entry sync's
-# `answered` (issue 2759), neither of which is a walk from the start; `tests/test_engine_land_answer.py` replays it from a
-# granted continue to each of its outcomes but `exhausted`: its one visit is spent only by a second arrival that no continue
-# makes, since each continue rewinds the visit counts.
+# `answer-round` is entered only by a granted continue (`grant`, issue 2573) from a landing stop, which no walk from the start
+# is; `tests/test_engine_land_answer.py` replays it from a granted continue to each of its outcomes but `exhausted`, which only
+# the cycle through `sync-answer-round` (issue 2759) gives it and no continue spends, each continue rewinding the visit counts.
 GRANT_ENTERED = tuple(("answer-round", outcome) for outcome in (
     "done", "claim-lost", "pull-stopped", "unreleased-lock", "fix-stopped", "review-stopped", "exhausted"))
+# The re-entry sync's `answered` (issue 2759) goes through `stack-sync-answer` to the round of its own, `sync-answer-round`;
+# `continue-sync` is no walk from the start, so neither is: `tests/test_engine_continue_sync.py` replays them.
+ANSWER_ENTERED = (*(("stack-sync-answer", outcome) for outcome in (
+    "free", "current", "merged", "conflict", "dropped", "error", "refused", "exhausted")),
+                  *(("sync-answer-round", outcome) for outcome in (
+    "done", "claim-lost", "pull-stopped", "unreleased-lock", "fix-stopped", "review-stopped", "exhausted")))
 # The fail proof's answer route (issue 2139) is entered only by a run continued from the stop `test-passes` or
 # `prove-unresolved` (`run.stopped`), which no walk from the start is; `tests/test_engine_fail_proof_stop_on_dotnet.py` replays it
 # in both `direct` and `outline-build`. `prove` and `prove-gate` never outlast their bound of 2 before `prove-answer` does.
@@ -1616,7 +1621,7 @@ REPROVE_CYCLE = (("implemented", "exhausted"), ("prove-accepted", "exhausted"),
                  *((f"{route}-reprove-gate", outcome) for route in ("lite", "escalated", "full")
                    for outcome in ("answer", "resolve", "exhausted")))
 UNREACHABLE_EXHAUSTED = {
-    "deliver": (("verification", "exhausted"), *CONTINUE_ENTERED, *GRANT_ENTERED, ("stack-sync-verify", "exhausted"),
+    "deliver": (("verification", "exhausted"), *CONTINUE_ENTERED, *GRANT_ENTERED, *ANSWER_ENTERED, ("stack-sync-verify", "exhausted"),
                 ("stack-sync-build", "exhausted"), ("resync-verify", "exhausted")),  # on the cycle `continue-sync` closes
     # `direct`'s `prove-gate` reads no `prove.verdict`, so the grader never answers `resolve` there (issue 2339).
     # `implement-blocked` is entered only by a blocked build reply, which `direct-implemented` never grades `lite` or `full`.

@@ -1,8 +1,8 @@
 """Step tests of the continue of a run stopped at a verification stop (`verify`, `verify-unrelated`, `verify-fix`,
 `verify-fix-review`) or at a refused merge review's stop (`sync-review`, `sync-fix`, issues 2389 and 2759): the stop re-enters
 `continue-sync`, which runs `issue-setup integration-sync` over the worktree before the checks run again; an owner answer
-standing at the merge review's stop makes the sync answer `answered`, which goes to the `answer-round` and then to the verification,
-whatever the look marker. A branch behind the integration branch takes it in (`merged`) and goes to `verification`; a branch that
+standing at the merge review's stop makes the sync answer `answered`, which goes through the run's blocker sync (`stack-sync-answer`)
+to the round of its own (`sync-answer-round`, whatever a granted round spent) and then to the verification, whatever the look marker. A branch behind the integration branch takes it in (`merged`) and goes to `verification`; a branch that
 holds it (`current`) goes to `verification` with no commit; a stacked run goes to `stack-sync-verify`, its blocker's sync; a
 merge that conflicts, or a sync that errors or is refused, stops `out-of-date`, which re-enters `continue-sync` and whose
 card names the gap.
@@ -34,12 +34,13 @@ TIER = "integration"  # the sync command runs git over a fixture repository with
 setUpModule = install_platform_manifest_in_environ
 
 NAMES = ("deliver", "default", "outline")
-STEPS = StepCoverage(PROCEDURES, NAMES, only=tuple(f"{name}.continue-sync" for name in NAMES))
+STEPS = StepCoverage(PROCEDURES, NAMES, only=tuple(f"{name}.{step}" for name in NAMES
+                                                   for step in ("continue-sync", "stack-sync-answer", "sync-answer-round")))
 STEP = {"id": "continue-sync", "stage": "verifying", "kind": "command", "command": "issue-setup",
         "subcommand": "integration-sync", "holds": "run", "max_visits": 4,
         "mutates": True, "check": {"command": "issue-setup", "subcommand": "integration-sync"},
         "in": ["run.holder", "run.issue", "start.branch", "start.worktree_path"],
-        "on": {"stacked": "stack-sync-verify", "current": "verification", "merged": "verification", "answered": "answer-round",
+        "on": {"stacked": "stack-sync-verify", "current": "verification", "merged": "verification", "answered": "stack-sync-answer",
                "behind": "out-of-date", "error": "out-of-date", "refused": "out-of-date",
                "exhausted": "out-of-date"}}
 VERIFY_STOPS = ("verify", "verify-unrelated", "verify-fix", "verify-fix-review")
@@ -158,6 +159,18 @@ class ContinueSyncTest(LedgerMaker, unittest.TestCase):
         self.assertIsInstance(replay.action, RunCall)
         self.assertEqual(replay.action.step, step)
 
+    def answer_round_of(self, name: str, procedure: dict, inputs: dict, events: list[dict]) -> engine_core.Replay:
+        """The walk after an `answered` sync: its blocker sync (`free`: the run is not stacked) and then the answer round, a
+        call of `land-answer` of its own, whose visit a granted round before it has not spent."""
+        replay = engine_core.replay(procedure, inputs, events)
+        self.assertIsInstance(replay.action, RunCommand)
+        self.assertEqual((replay.action.step, replay.action.command, replay.action.subcommand),
+                         ("stack-sync-answer", "issue-setup", "stack-sync"))
+        round_of = self.settle(name, procedure, inputs, events, ("stack-sync-answer", "free", {"verdict": "free"}))
+        self.assertCalls(round_of, "sync-answer-round")
+        self.assertEqual(round_of.action.procedure, "land-answer")
+        return round_of
+
     def test_a_run_continued_at_its_verify_stop_merges_a_main_that_is_ahead_before_its_checks(self):
         world = SyncWorld(self)
         tip = world.advance_main("main.txt", "main", commits=2)
@@ -212,9 +225,9 @@ class ContinueSyncTest(LedgerMaker, unittest.TestCase):
                     for kept in (merge, mending, tip):
                         self.assertEqual(world.worktree_git("merge-base", "--is-ancestor", kept, "HEAD", check=False).returncode, 0)
                     self.assertEqual(edges_of(replay)[-1], ("continue-sync", "answered"))
-                    self.assertCalls(replay, "answer-round")
                     # the round ends in the verification of what it changed, and the look gate then goes on as before
-                    verified = self.settle(name, procedure, inputs, events, ("answer-round", "done", ended("done")))
+                    self.answer_round_of(name, procedure, inputs, events)
+                    verified = self.settle(name, procedure, inputs, events, ("sync-answer-round", "done", ended("done")))
                     self.assertCalls(verified, "verification")
                     onward = self.settle(name, procedure, inputs, events, ("verification", "done", ended("done")))
                     if marked:
@@ -231,6 +244,21 @@ class ContinueSyncTest(LedgerMaker, unittest.TestCase):
         self.assertIn(ANSWER.rstrip(), brief)
         self.assertEqual(land_tally.answer_stop(holder), "sync-review")
 
+    def test_a_refused_merge_mended_by_a_commit_a_review_passed_goes_on_after_the_sync_when_no_answer_is_pending(self):
+        world = SyncWorld(self)
+        merge = world.merged_main()
+        holder = world.refused(merge, passed=True)
+        mending = world.commit("mend.txt", "mended\n", "mend the merge")
+        tip = world.advance_main("later.txt", "later")
+
+        for name, procedure, inputs, events, (code, answer) in self.each(world, holder):
+            replay = self.answered(name, procedure, inputs, events, answer)
+
+            self.assertEqual((code, answer["verdict"], answer["behind"]), (0, "merged", 1))
+            for kept in (merge, mending, tip):
+                self.assertEqual(world.worktree_git("merge-base", "--is-ancestor", kept, "HEAD", check=False).returncode, 0)
+            self.assertCalls(replay, "verification")
+
     def test_an_answer_at_a_refused_merge_stop_still_reaches_the_answer_round_when_every_look_visit_is_spent(self):
         for name in NAMES:
             with self.subTest(procedure=name):
@@ -243,9 +271,55 @@ class ContinueSyncTest(LedgerMaker, unittest.TestCase):
                 replay = self.settle(name, procedure, inputs, events, ("continue-sync", "answered", answered))
 
                 self.assertEqual(edges_of(replay)[-1], ("continue-sync", "answered"))
-                self.assertCalls(replay, "answer-round")
-                verified = self.settle(name, procedure, inputs, events, ("answer-round", "done", ended("done")))
+                self.answer_round_of(name, procedure, inputs, events)
+                verified = self.settle(name, procedure, inputs, events, ("sync-answer-round", "done", ended("done")))
                 self.assertCalls(verified, "verification")
+
+    def test_an_answer_at_a_refused_merge_stop_after_a_granted_round_still_gets_a_round_of_its_own(self):
+        for name in NAMES:
+            with self.subTest(procedure=name):
+                procedure, inputs = procedure_of(name), inputs_of("host-a/7-unstacked")
+                events = landing_stop(name, "/w", "sync-review", False)
+                events.append({"type": "continued", "step": "answer-round", "visit": None, "granted": True})
+                events += events_of([("answer-round", "done", ended("done")), ("verification", "done", ended("done")),
+                                     ("land-gate", "free", {"verdict": "free"}), ("landing", "sync-review", ended("sync-review"))])
+                self.assertEqual(engine_core.replay(procedure, inputs, events).action,
+                                 Stop("sync-review", "owner-decision", "continue-sync"))
+                continue_at(procedure, inputs, events)
+                answered = {**MERGED, "verdict": "answered", "synced": "merged", "answered": "sync-review"}
+                self.settle(name, procedure, inputs, events, ("continue-sync", "answered", answered))
+
+                self.answer_round_of(name, procedure, inputs, events)
+
+    def test_an_answered_stacked_run_takes_its_blocker_sync_before_the_answer_round(self):
+        world = SyncWorld(self)
+        holder = world.stacked()
+        world.advance_main("main.txt", "main")
+        before = world.head()
+        self.answer_given(world, holder, "sync-review")
+        result = None
+        for name in NAMES:
+            with self.subTest(procedure=name):
+                procedure, inputs = procedure_of(name), inputs_of(holder)
+                events = landing_stop(name, world.worktree, "sync-review", False)
+                _, action = continue_at(procedure, inputs, events)
+                if result is None:
+                    result = self.run_sync(world, procedure, action, holder)
+                code, answer = result
+                replay = self.answered(name, procedure, inputs, events, answer)
+
+                self.assertEqual((code, answer["verdict"], answer["synced"], answer["answered"]),
+                                 (0, "answered", "stacked", "sync-review"))
+                self.assertEqual(world.head(), before)  # the blocker's sync, not this one, takes the integration branch in
+                self.assertIsInstance(replay.action, RunCommand)
+                self.assertEqual((replay.action.step, replay.action.subcommand), ("stack-sync-answer", "stack-sync"))
+                self.assertCalls(self.settle(name, procedure, inputs, list(events), ("stack-sync-answer", "merged", {"verdict": "merged"})),
+                                 "sync-answer-round")
+                self.assertCalls(self.settle(name, procedure, inputs, list(events), ("stack-sync-answer", "conflict", {"verdict": "conflict"})),
+                                 "resync-verify")
+                dropped = self.settle(name, procedure, inputs, list(events), ("stack-sync-answer", "dropped", {"verdict": "dropped"}))
+                self.assertIsInstance(dropped.action, Stop)
+                self.assertEqual(dropped.action.name, "blocker-dropped")
 
     def test_a_refused_merge_stop_of_the_second_look_round_still_reaches_the_look_round_after_the_sync(self):
         for name in NAMES:
