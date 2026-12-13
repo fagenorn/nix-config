@@ -72,5 +72,67 @@ class StoppedRunViewTest(unittest.TestCase):
         self.assertEqual((run_line["since"], found.at_ms), (LAST_AT, None))
 
 
+def run_lines(*states):
+    derived = view.derive_view(states=PROJECTS, now_ms=LAST_MS, engine_runs=list(states))
+    return derived, [(run["issue"], run["reading"]) for run in derived["entries"][0]["engine_runs"]]
+
+
+def merged_waiting(issue, stop="hold"):
+    """A run past its landing (its stage is closing out) stopped on the reading its merged change waits for."""
+    return bare_state(run=f"{issue}-20261121T160000Z-ab12", project="acme/app", issue=issue, stage="closing out",
+                      last_event=LAST_AT, stop={"name": stop, "need": "owner-decision"})
+
+
+def gone(issue):
+    """A run whose engine is gone, stopped while being built."""
+    return bare_state(run=f"{issue}-20261121T160000Z-ab12", project="acme/app", issue=issue, stage="building",
+                      last_event=LAST_AT, stop={"name": "direct-review", "need": "owner-decision"})
+
+
+def live(issue):
+    return bare_state(run=f"{issue}-20261121T160000Z-ab12", project="acme/app", issue=issue, stage="building",
+                      last_event=LAST_AT, engine_alive=True)
+
+
+class MergedWaitingTest(unittest.TestCase):
+    def test_a_merged_change_waiting_for_a_dated_reading_is_not_listed_as_stopped(self):
+        waiting = [merged_waiting(issue, stop) for issue, stop in ((11, "hold"), (12, "hold"), (13, "close-out"),
+                                                                    (14, "claim-lost"))]
+        derived, lines = run_lines(*waiting, live(1099), gone(7))
+        self.assertEqual(lines, [(7, "stopped"), (1099, "moving")])
+        self.assertEqual(derived["statement"]["inbox_items"], 0)
+
+    def test_a_merged_change_stopped_on_a_red_main_or_unmet_code_still_reads_stopped(self):
+        _, lines = run_lines(merged_waiting(11, "close-main-red"), merged_waiting(12, "code-unmet"))
+        self.assertEqual(lines, [(11, "stopped"), (12, "stopped")])
+
+
+class MovedAccountsTest(unittest.TestCase):
+    def test_a_claim_lost_while_the_issues_engine_lives_or_a_newer_run_moves_is_not_listed_as_stopped(self):
+        def lost(issue, run, **members):
+            return bare_state(run=run, project="acme/app", issue=issue, stage="building", last_event=LAST_AT,
+                              stop={"name": "claim-lost", "need": "owner-decision"}, **members)
+
+        older = lost(21, "21-20261121T150000Z-ab12")
+        newer = bare_state(run="21-20261121T160000Z-cd34", project="acme/app", issue=21, stage="landing",
+                           last_event=LAST_AT, engine_alive=True)
+        engine_lives = lost(22, "22-20261121T160000Z-ab12", engine_alive=True)  # its engine took the claim up again
+        waiting = bare_state(run="23-20261121T160000Z-cd34", project="acme/app", issue=23, stage="landing",
+                             last_event=LAST_AT, engine_alive=True,
+                             wait={"wait": "usage-limit", "since": LAST_AT, "until": None})
+        moved = lost(23, "23-20261121T150000Z-ab12")
+        _, lines = run_lines(older, newer, engine_lives, moved, waiting)
+        self.assertEqual(lines, [(21, "moving"), (23, "waiting")])
+
+    def test_a_claim_lost_with_no_live_engine_and_no_newer_moving_run_still_reads_stopped(self):
+        lost = bare_state(run="31-20261121T160000Z-ab12", project="acme/app", issue=31, stage="building",
+                          last_event=LAST_AT, stop={"name": "claim-lost", "need": "owner-decision"})
+        later_stopped = bare_state(run="31-20261121T170000Z-cd34", project="acme/app", issue=31, stage="building",
+                                   last_event=LAST_AT, stop={"name": "direct-review", "need": "owner-decision"})
+        other_issue = live(32)
+        _, lines = run_lines(lost, later_stopped, other_issue)
+        self.assertEqual(lines, [(31, "stopped"), (31, "stopped"), (32, "moving")])
+
+
 if __name__ == "__main__":
     unittest.main()

@@ -643,6 +643,7 @@ only. `unmanaged` is always present, possibly empty, sorted by `root`.
     `engine_runs` is the `engine_runs` argument's runs of this project as `engine_runs.project_lines` gives them (each with
     its `spend`), in issue order; it is empty without the argument, a run of an unregistered project shows nowhere, and a project with one is active.
     A run stopped with a `need` other than `nothing` shows on its project's run line only and counts nowhere in `inbox_items` or the headline (#2303).
+    A run whose stop is no stopped work (`engine_runs.lapsed`, issue 2770, P18: a merged change waiting for a reading, a claim lost while its engine lives or a newer run of its issue moves) shows on no run line and the page adds no line for it: its held checks already show.
     A stopped run whose issue the tracker reads closed (the `closed_issues` argument: a project id to the issue numbers read closed, None
     by default) shows nowhere: no run line, no active project, no count, and its time in the sprint lane and the host totals ends at its last event
     (`sprint_time.place_task(closed=...)`), keeping what was worked; an open or unknown one shows on its project's run line only (#2357).
