@@ -93,7 +93,7 @@ card for; `gone_sprints` (the ids of sprints whose manager reads as gone, #2445)
 sees no engine run line while its sprint reads their movement, and `past_records` (the owner's gone check records a lane keeps, #1795) is reset so a guest's view has no lane, and `unmoved` (the sprints whose listed manager the console cannot move, #2418) is reset like `room`, as is `no_room` (#2445). `PASSED_INPUTS` pass as given and every `OWNER_ONLY_INPUTS` key is reset to its listed
 empty value whether or not it was given, except `prompt_items`: the permission cards of a listed project whose
 `sprint_id` is in `own_sprints` (the sprints the guest started, none by default) are kept, so the starter sees the held prompts of their own sprints and no other;
-`project_questions` (#2625, ADR-console-107, ADR-console-136) keeps, for a listed project (and for `project_question.ALL_PROJECTS`, whose threads are the login's own, ADR-console-138) and the `login` given, only the threads whose first asked row's `by` is that login (`own_questions`; none without a login), so a guest's chat box shows their own conversations and never the owner's, and the guest's derive has no spend, so no question carries a `spend_text`;
+`project_questions` (#2625, ADR-console-107, ADR-console-136) keeps, for a listed project (and for `project_question.ALL_PROJECTS`, whose threads are the login's own, ADR-console-138) and the `login` given, only the threads whose first asked row's `by` is that login (`own_questions`; none without a login), so a guest's chat box shows their own conversations and never the owner's, and the guest's derive has no spend, so no question carries a `spend_text`; `question_progress` (#2783, ADR-console-142) keeps only the entries of the questions `own_questions` kept, so another login's doing-line, shown lines and stopped flag never reach a guest's view;
 and `capacity` (issue 2400), which is the empty capacity but for an `out` entry, with its reset, of the profile of each started manager of a kept sprint that the owner's capacity reads out (`_reset_capacity`; None when none is out), so a guest's sprint whose manager waits on its account's reset reads so, with no no-progress card. The input set is closed: a key of none of the three sets
 is refused with `ValueError("unscoped view input <name>")`, so a view input added later must be
 classified before a guest can see it. `scrub(view, pool, sprint_accounts)` then drops what the inputs
@@ -286,7 +286,7 @@ PASSED_INPUTS = frozenset({"now_ms", "managers", "nudges", "looked"})
 FILTERED_INPUTS = frozenset({"states", "records", "health", "sessions", "deliveries", "sprints",
                              "pending", "movement", "owner_notices", "engine_runs", "issue_titles",
                              "issue_repos", "prompted_sprints", "gone_sprints", "suite_time",
-                             "closed_issues", "project_questions", "steps"})
+                             "closed_issues", "project_questions", "question_progress", "steps"})
 SERVE_TIMEOUT_SECONDS = 15.0
 SERVE_STATES = ("off", "unreadable", "unchecked", "not_proxying", "serving")
 DOOR_WIDER = "door_wider"
@@ -697,6 +697,9 @@ def scoped(inputs: Mapping[str, object], projects: frozenset[str],
     result: dict = {name: inputs[name] for name in PASSED_INPUTS if name in inputs}
     result.update(OWNER_ONLY_INPUTS)
     result["project_questions"] = own_questions(inputs.get("project_questions"), projects, login)
+    mine = {question.question_id for items in (result["project_questions"] or {}).values() for question in items}
+    result["question_progress"] = {question_id: held for question_id, held in (inputs.get("question_progress") or {}).items()
+                                   if question_id in mine}
     if "prompt_items" in inputs:
         result["prompt_items"] = tuple(
             item for item in inputs["prompt_items"] or ()
