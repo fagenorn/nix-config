@@ -77,7 +77,12 @@ needs a reading of the process table that a console poll does not take. The rule
 
 - P16. A poll reads a run through `engine_ledger.read_state`, as `engine status` does: a run with no final event and no live
   engine reads stopped at `no-record`, need `retry`; an `engine-fault` stop reads as stopped unless a live engine that took
-  the lock after it (its `started` later than the stop) walks on.
+  the lock after it (its `started` later than the stop) walks on. The `no-record` stop has no time of its own, so the poll
+  dates it: `RunState.gone_ms` is the poll clock at the first poll that read the run so (kept across polls, dropped once it reads
+  otherwise), which `helper_wait.unnoticed` reads as the end (#2753). The date is logged as one `engine_run.gone` row
+  (`ENGINE_RUN_GONE`, project column the run's project, payload `{"run_id", "gone_ms"}`) per date, for the issue's older runs too, and a
+  row with `gone_ms` null when the run reads otherwise again; a restart seeds the poll with the latest of each run (`gone_dates`,
+  `EngineRuns.date_gone`), so a restart keeps the date and a run that lived between two deaths is dated afresh.
 
 - P17. The service posts one `sprint.messaged` row with `engine_stop` (`stop_key`, which a housekeeping event such as a
   stray sweep's `process_stopped` does not move, and which carries the ledger position of the last decisive event) and `stop_message`'s text per stop of a
@@ -89,6 +94,7 @@ No line says a run is quiet or stuck: a live engine is moving, whatever the time
 
 import json
 import os
+import time
 from dataclasses import dataclass, field, replace
 from pathlib import Path
 from typing import BinaryIO, Callable, Collection, Iterable, Mapping, NamedTuple, Sequence
@@ -101,6 +107,7 @@ from agent_tools.delivery import engine_ledger, procedure_terms
 from agent_tools.delivery.engine_ledger import LedgerError, RunState
 
 ENGINE_RUN_ENDED = "engine_run.ended"
+ENGINE_RUN_GONE = "engine_run.gone"
 ATTEMPT = "land-attempt"
 UNRELATED, CI_RERUN = "unrelated", "ci-rerun"
 PROVE = "prove"
@@ -297,6 +304,27 @@ def ended_changes(states: Iterable[RunState], recorded: Collection[str],
         changes.append((ENGINE_RUN_ENDED, state.project,
                         {"run_id": state.run, "issue": state.issue, "stage": state.stage, "done": state.done}))
     return changes
+
+
+def gone_changes(states: Iterable[RunState], recorded: Mapping[str, int]) -> list[tuple[str, str, dict]]:
+    """The `engine_run.gone` rows to append: one per run whose poll date (`RunState.gone_ms`) is not the one `recorded` holds.
+
+    A run that reads otherwise again while `recorded` holds a date gets a row with `gone_ms` null, which drops the date."""
+    return [(ENGINE_RUN_GONE, state.project, {"run_id": state.run, "gone_ms": state.gone_ms})
+            for state in states if recorded.get(state.run) != state.gone_ms]
+
+
+def gone_dates(events: Iterable[Event], known: Mapping[str, int] | None = None) -> dict[str, int]:
+    """The poll date of each run the log holds an `engine_run.gone` row of (the latest row wins, a null one drops it), added to `known`."""
+    found = dict(known or {})
+    for event in events:
+        if event.kind == ENGINE_RUN_GONE and isinstance(event.payload, dict):
+            run, at = event.payload.get("run_id"), event.payload.get("gone_ms")
+            if isinstance(run, str) and type(at) is int:
+                found[run] = at
+            elif isinstance(run, str) and at is None:
+                found.pop(run, None)
+    return found
 
 
 def ended_runs(events: Iterable[Event], known: Collection[str] = frozenset()) -> frozenset[str]:
@@ -507,8 +535,10 @@ def _one_per_head(found: Iterable[DeliveryRerun]) -> list[DeliveryRerun]:
 
 class EngineRuns:
     def __init__(self, root: Path, alive: Callable[[int, str], bool] | None = None,
-                 opener: Callable[[Path], BinaryIO] = _open_binary):
+                 opener: Callable[[Path], BinaryIO] = _open_binary, clock: Callable[[], float] = time.time):
         self._root, self._alive, self._opener = Path(root), alive or engine_ledger.process_alive, opener
+        self._clock = clock
+        self._gone: dict[str, int] = {}  # run name -> `RunState.gone_ms`, kept while the run reads with no engine and no recorded end
         self._probe = alive is None  # the lock is probed as `engine status` does; a given `alive` is the whole reading
         self._documents: dict[str, dict] = {}
         self._tails: dict[str, _Tail] = {}
@@ -517,6 +547,11 @@ class EngineRuns:
     @property
     def root(self) -> Path:
         return self._root
+
+    def date_gone(self, dates: Mapping[str, int]) -> None:
+        """Take the poll dates a restart reads back from the log (`gone_dates`) for the runs it has not dated yet."""
+        for run, at in dates.items():
+            self._gone.setdefault(run, at)
 
     def poll(self) -> EnginePoll:
         names = self._names()
@@ -540,7 +575,7 @@ class EngineRuns:
         chosen = {name for _, name in newest.values()}
         descendants = {name: root for name in parents if (root := _root_of(name, parents)) in issue_of}
         older = set(issue_of) - chosen
-        for cache in (self._tails, self._states):
+        for cache in (self._tails, self._states, self._gone):
             for name in [name for name in cache if name not in chosen and name not in descendants and name not in older]:
                 del cache[name]
         for name in sorted(chosen):
@@ -619,9 +654,14 @@ class EngineRuns:
         except (LedgerError, OSError) as error:
             unreadable.append((name, _reason(error) if isinstance(error, OSError) else str(error)))
             return
-        self._states[name] = engine_ledger.read_state(engine_ledger.fold(
+        state = engine_ledger.read_state(engine_ledger.fold(
             self._documents[name], events, self._alive, engine_ledger.read_holder(run_dir)), events,
             not self._probe or engine_ledger.lock_holder(run_dir) is not None)
+        if state.stop is not None and state.stop["name"] == engine_ledger.NO_RECORD:  # its end is unrecorded: the first poll that saw it is its date (#2753)
+            state = replace(state, gone_ms=self._gone.setdefault(name, int(self._clock() * 1000)))
+        else:
+            self._gone.pop(name, None)
+        self._states[name] = state
 
     def _child_events(self, name: str, unreadable: list[tuple[str, str]]) -> tuple[dict, ...]:
         """A child run's events; none for a child it cannot read."""
