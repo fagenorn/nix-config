@@ -371,6 +371,16 @@ WIDTHS = (1440, 480)
 # 1440 shot's page after its own rows, with the viewport resized to it.
 BETWEEN_WIDTHS = (1180, 900)
 STYLE_WIDTHS = (*WIDTHS, *BETWEEN_WIDTHS)
+# Home's look-review pictures (issue 2801, AC11): kept out of STATES so its count and the desk style checks over it stay what they were. The
+# five Home states are shot at `/` over the reviewed workload of `console_home_fixtures` (a service whose stream sends that fixture's view),
+# and `work-before` is today's page at `/work` over the same workload, the picture Home is judged beside.
+WORK_BEFORE_STATE = "work-before"
+HOME_STATES = ("home-caught-up", "home-one", "home-four", "home-stuck", "home-phone", WORK_BEFORE_STATE)
+HOME_WIDTHS = (1440, PHONE_WIDTH)
+# The fixture each Home state draws (`console_home_fixtures.FIXTURES`) and the name of the clock its views were derived at.
+HOME_FIXTURES = {"home-caught-up": ("home-caught-up", "NOW"), "home-one": ("home-one", "NOW"), "home-four": ("home-reviewed", "NOW"),
+                 "home-stuck": ("home-stuck", "STUCK_NOW"), "home-phone": ("home-reviewed", "NOW"),
+                 WORK_BEFORE_STATE: ("home-reviewed", "NOW")}
 HEIGHT = 900
 GOAL_NEAR_CHARS = 1900
 GOAL_OVER_CHARS = 2100
@@ -3397,8 +3407,86 @@ class _Serve:
 
 def state_widths(state: str, widths: Sequence[int] = WIDTHS) -> tuple[int, ...]:
     """The widths `state` is shot at: the console-faults, project-run-lines and repeat-look states keep their own `WIDTHS` when `widths` is the default (#2528, #2453, #2674)."""
-    own = {FAULTS_STATE: fault_shot.WIDTHS, RUN_LINES_STATE: run_lines_shot.WIDTHS, **dict.fromkeys(REPEAT_LOOK_STATES, REPEAT_LOOK_WIDTHS)}
+    own = {FAULTS_STATE: fault_shot.WIDTHS, RUN_LINES_STATE: run_lines_shot.WIDTHS, **dict.fromkeys(REPEAT_LOOK_STATES, REPEAT_LOOK_WIDTHS),
+           **dict.fromkeys(HOME_STATES, HOME_WIDTHS)}
     return tuple(own.get(state, widths)) if tuple(widths) == WIDTHS else tuple(widths)
+
+
+def state_path(state: str) -> str:
+    """The path of the console `state` is shot at: Spend's pages at `/spend`, the guest's page and Home's states at `/`, and every other state, with `work-before`, at today's page, `/work`."""
+    if state in ("spend-page", SPEND_READING_PAGE_STATE):
+        return "/spend"
+    if state in ("guest-page", "guest-steer") or state in HOME_STATES and state != WORK_BEFORE_STATE:
+        return "/"
+    return support.WORK_PAGE_PATH
+
+
+def shoot_list(states: Sequence[str] = (*STATES, *HOME_STATES), widths: Sequence[int] = WIDTHS) -> list[tuple[str, int, str]]:
+    """Every picture the shoot takes: (state, width, path) for each of `states` at its widths, `STATES` and then Home's."""
+    return [(state, width, state_path(state)) for state in states for width in state_widths(state, widths)]
+
+
+class _HomeDoor(ThreadingHTTPServer):
+    """A loopback door that serves one page at one path and sends one view as its update stream's only frame."""
+    daemon_threads = True
+
+    def __init__(self, path: str, html: bytes, frame: bytes):
+        super().__init__(("127.0.0.1", 0), _HomeDoorHandler)
+        self.path_served, self.html, self.frame, self.closing = path, html, frame, threading.Event()
+
+
+class _HomeDoorHandler(BaseHTTPRequestHandler):
+    def do_GET(self) -> None:
+        if self.path == "/api/stream":
+            self.send_response(200)
+            self.send_header("Content-Type", "text/event-stream; charset=utf-8")
+            self.send_header("Cache-Control", "no-store")
+            self.end_headers()
+            try:
+                self.wfile.write(b"event: view\ndata: " + self.server.frame + b"\n\n")
+                self.wfile.flush()
+                self.server.closing.wait()
+            except OSError:
+                pass
+            return
+        found = self.path == self.server.path_served
+        body = self.server.html if found else b""
+        self.send_response(200 if found else 404)
+        self.send_header("Content-Type", "text/html; charset=utf-8" if found else "text/plain")
+        self.send_header("Content-Length", str(len(body)))
+        self.end_headers()
+        self.wfile.write(body)
+
+    def log_message(self, format, *args) -> None:
+        pass
+
+
+def _shoot_home(browser, state: str, width: int, out: Path) -> Shot:
+    """The `state` picture at `width`: the console's page for its address, drawn over the view its fixture derives, with the layout it must read."""
+    from agent_tools.console import service as console_service
+    from . import console_home_fixtures as fixtures  # lazily: a base run, which has no Home, never reaches it
+    name, clock = HOME_FIXTURES[state]
+    path = state_path(state)
+    layout = "desk" if path == support.WORK_PAGE_PATH else "home"
+    html = (console_service.PAGE if layout == "desk" else console_service.HOME_PAGE).replace(b"__CONSOLE_TOKEN__", b"shot-token")
+    door = _HomeDoor(path, html, view.encode_view(fixtures.FIXTURES[name]()))
+    threading.Thread(target=door.serve_forever, daemon=True).start()
+    page = shot_clock.open_page(browser, width, HEIGHT, getattr(fixtures, clock) / 1000)
+    try:
+        page.goto(f"http://127.0.0.1:{door.server_address[1]}{path}")
+        page.wait_for_selector("#projects h2" if layout == "desk" else "#home-rows .home-row")
+        drawn = page.evaluate("() => document.getElementById('console-layout').content")
+        if drawn != layout:
+            raise RuntimeError(f"the {state} shot at {path} draws the {drawn} layout, not {layout}")
+        scroll_width = page.evaluate("() => document.documentElement.scrollWidth")
+        picture = out / f"{state}-{width}.png"
+        shot_clock.screenshot(page, picture)
+    finally:
+        page.close()
+        door.closing.set()
+        door.shutdown()
+        door.server_close()
+    return Shot(state, width, picture, scroll_width)
 
 
 def capture(out: Path, states: Sequence[str] = STATES, widths: Sequence[int] = WIDTHS, *,
@@ -3424,6 +3512,12 @@ def capture(out: Path, states: Sequence[str] = STATES, widths: Sequence[int] = W
             for state in states:
                 # A state that clicks changes its console for good, so each width gets its own.
                 at_widths = state_widths(state, widths)
+                if state in HOME_STATES:
+                    made = [_shoot_home(browser, state, width, out) for width in at_widths]
+                    taken += made
+                    if sheets:
+                        sheet(browser, [shot.path for shot in made], out / f"{state}-sheet.png")
+                    continue
                 groups = [(width,) for width in at_widths] if state in CLICKED_STATES else [at_widths]
                 shot_paths = []
                 for group in groups:
@@ -3449,8 +3543,7 @@ def capture(out: Path, states: Sequence[str] = STATES, widths: Sequence[int] = W
                             for width in group:
                                 if state in HELD_PROMPTS:
                                     keep_permission(service, fixture, held)
-                                path = ("spend" if state in ("spend-page", SPEND_READING_PAGE_STATE) else "" if state in ("guest-page", "guest-steer")
-                                else support.WORK_PAGE_PATH.lstrip("/"))
+                                path = state_path(state).lstrip("/")
                                 taken.append(
                                     _shoot(browser, f"http://{host}:{port}/{path}", state, width, out,
                                            question=read[0],
@@ -3961,10 +4054,10 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument("--widths", help="a comma list of the viewport widths to shoot, in pixels "
                                          f"(default {','.join(map(str, WIDTHS))})")
     args = parser.parse_args(argv)
-    states = STATES
+    states = (*STATES, *HOME_STATES)
     if args.states is not None:
         states = tuple(args.states.split(","))
-        unknown = [state for state in states if state not in STATES]
+        unknown = [state for state in states if state not in (*STATES, *HOME_STATES)]
         if unknown:
             parser.error(f"--states names {', '.join(unknown)}, which are not states")
     widths = WIDTHS

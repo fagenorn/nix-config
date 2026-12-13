@@ -1207,6 +1207,23 @@ class ScreenshotFixtureTest(unittest.TestCase):
         self.assertEqual(shots.STATES[shots.STATES.index("spend-page"):][:3], ("spend-page", DESK_MANY_ROWS_STATE, DESK_MANY_ROWS_OPEN_STATE))
         self.assertEqual(shots.WIDTHS, (1440, 480))
 
+    def test_the_home_set_is_five_states_and_todays_page_before_at_two_widths(self) -> None:
+        # Home's pictures (issue 2801): kept apart from STATES, so the state count and the desk style checks over it are unchanged.
+        self.assertEqual(shots.HOME_STATES, ("home-caught-up", "home-one", "home-four", "home-stuck", "home-phone", "work-before"))
+        self.assertFalse(set(shots.HOME_STATES) & set(shots.STATES))
+        self.assertEqual(shots.HOME_WIDTHS, (1440, 390))
+        listed = shots.shoot_list()
+        for state in shots.HOME_STATES:
+            for width in (1440, 390):
+                path = "/work" if state == "work-before" else "/"
+                with self.subTest(state=state, width=width):
+                    self.assertEqual(listed.count((state, width, path)), 1)
+        self.assertEqual(len([entry for entry in listed if entry[0] in shots.HOME_STATES]), 12)
+        # The desk states stay what they were: each at its own widths, at today's page, the guest's and Spend at theirs.
+        self.assertIn(("live-several", 1440, "/work"), listed)
+        self.assertIn(("guest-page", 480, "/"), listed)
+        self.assertIn(("spend-page", 1440, "/spend"), listed)
+
     def test_the_spend_reading_state_seeds_a_console_whose_first_read_has_not_landed(self) -> None:
         # One seeded fixture, listed twice: the desk and the /spend page both draw the reading state (#2606).
         self.assertEqual((shots.SPEND_READING_STATE, shots.SPEND_READING_PAGE_STATE), ("spend-reading", "spend-reading-page"))
