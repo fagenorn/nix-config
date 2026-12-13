@@ -212,7 +212,7 @@ dotnet_format_lint._build = build
 sys.exit(dotnet_format_lint.main(["--root", sys.argv[1], "--prepare"]))
 """
 PREPARE_WAIT = "build slots of this host are taken; waiting"  # what the real prepare says while it waits (it says no budget line)
-BUDGET_WAIT = "waiting for the memory budget of this host"
+BUDGET_WAIT = "waiting to start on this host"
 
 ACCOUNT_RUN = ("import os, sys; from agent_tools.delivery import verify_history, verify_slot; "
                "verify_history.running_account = lambda: os.environ['TEST_ACCOUNT']; sys.exit(verify_slot.main(sys.argv[1:]))")
@@ -235,23 +235,16 @@ class BudgetLaneTest(SlotHarness, unittest.TestCase):
         self.repo = self.repository("r", self.URL)
         self.slots.mkdir()
         self.floor()
-        run_kind = verify_history.job_kind("example/r", [sys.executable])
-        blocker = verify_history.job_kind("example/r", self.HEAVY)
-        started = datetime.now(timezone.utc) - timedelta(hours=2)
-        for step in range(6):  # a run is charged 10 GiB and the blocker 25 GiB: both fit the 30 GiB budget alone, not together
-            for kind, peak in ((run_kind, 10), (blocker, 25)):
-                line = {**verify_history.entry("example/r", [sys.executable], started + timedelta(minutes=step), 0.0, 60.0, 0,
-                                                None, tree_peak_bytes=peak * GIB), "kind": kind}
-                verify_history.append(self.slots / verify_history.HISTORY_FILE, {**line, "tree_peak_at": line["started"]})
         environment = mock.patch.dict(os.environ, {"HOME": self.home, SLOT_DIR_ENV: str(self.slots),
                                                    build_slot.DIR_ENV: str(Path(self.home) / "build-slots")})
         environment.start()
         self.addCleanup(environment.stop)
         os.environ.pop(build_slot.HANDED_ENV, None)  # an engine's run carries it; the proof's runs do not, and the test must hold either way
 
-    def floor(self):
+    def floor(self, free_gib=33):
+        """A fresh floor record showing `free_gib` free above the floor (33: room for any start)."""
         now = datetime.now(timezone.utc).isoformat()
-        self.record.write_text(json.dumps({"at": now, "floor_bytes": FLOOR_GIB * GIB, "available_bytes": 43 * GIB,
+        self.record.write_text(json.dumps({"at": now, "floor_bytes": FLOOR_GIB * GIB, "available_bytes": (FLOOR_GIB + free_gib) * GIB,
                                            "available_at": now}))
 
     def launch(self, name, account, *limit, slot=None, wrapped=False):
@@ -275,11 +268,12 @@ class BudgetLaneTest(SlotHarness, unittest.TestCase):
     def test_a_ci_run_keeps_the_count_and_memory_gate_while_a_session_run_draws_on_the_pool(self):
         self.assertEqual(build_slot.declared(), 12)
         with self.blocker() as held:
-            self.assertEqual(json.loads(held.path.read_text())["charge"], 25 * GIB)
+            self.assertEqual(json.loads(held.path.read_text())["kind"], verify_history.job_kind("example/r", self.HEAVY))
+            self.floor(5)  # the blocker has used the room: 5 GiB free above the floor against the 8 a start needs
             session = self.launch("session", "anis")
-            # the blocker's 25 GiB of the 30 are held by one job and the session's kind is charged 10: no count of slots is told
-            told = read_until(session, is_line("verify-slot: waiting for the memory budget of this host: "
-                                               "25.0 GiB of 30.0 held by 1 job, and this job needs 10.0 GiB; the budget has no room beside the jobs that hold it"))
+            # the start waits for room above the floor: no count of slots is told
+            told = read_until(session, is_line("verify-slot: waiting to start on this host: "
+                                               "only 5.0 GiB is free above the floor, and a start needs 8 GiB"))
             self.assertEqual([line for line in told if "slots" in line], [])  # every line before it too
             ci = self.launch("ci", "_github-runner-1")  # the pool is full, and CI starts beside it
             self.assertTrue(wait_for(self.mark("ci", "start")))
@@ -301,7 +295,7 @@ class BudgetLaneTest(SlotHarness, unittest.TestCase):
         self.assertTrue(wait_for(self.mark("again", "start")))
         self.release("again")
         self.assertEqual(self.finish(ci_again)[0], 0)
-        written = self.history()[12:]  # after the seeded lines, in the order the runs ended: ci, session, again
+        written = self.history()  # in the order the runs ended: ci, session, again
         self.assertEqual([line["ci"] for line in written], [True, False, True])
         self.assertEqual([line["place"] is None for line in written], [False, True, False])  # the pool's run joined no verify queue
 
@@ -311,13 +305,15 @@ class BudgetLaneTest(SlotHarness, unittest.TestCase):
         self.assertEqual(code, verify_slot.NO_SLOT_EXIT)
         self.assertIn(verify_slot.NO_ROOM_LINE.format(limit=1), err.splitlines())
         self.assertNotIn("no verify slot", err)
+        self.assertNotIn("memory budget", err)  # the host admits by the memory floor
         self.assertFalse(self.mark("session", "start").exists())
 
     def locked_pool_files(self):
         return sorted(path.name for path in (Path(self.home) / "build-slots").glob("slot-*") if slot_ancestry.locked(path))
 
     def test_a_checks_lint_prepare_and_test_file_job_start_at_once_in_its_held_slot_and_a_job_not_its_waits(self):
-        with self.blocker() as held:  # the check's slot: its charge leaves nothing of the 30 GiB for a claim of any other kind
+        with self.blocker() as held:  # the check's slot: the room it used leaves under 8 GiB free above the floor for a start of any other kind
+            self.floor(5)
             # a job that is not the check's: no descriptor, so its prepare joins the line behind the budget
             outside = self.launch("lint", "anis")
             read_until(outside, lambda line: PREPARE_WAIT in line)
