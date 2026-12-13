@@ -1923,6 +1923,22 @@ class PageChatTest(unittest.TestCase):
         self.assertIn("Darwin is built too.", json.dumps(self.chat(last)))
 
 
+# The Ask button's touch area at a phone width: the height of its ::after box, and the points of a grid over the 44 px square centred on the
+# button, inset 1 px, that do not hit the button (a hit test rounds the edge out, so the size is read from the style).
+TOUCH_AREA = """() => {
+  const ask = document.querySelector('button.chat-ask');
+  const after = getComputedStyle(ask, '::after');
+  const box = ask.getBoundingClientRect();
+  const cx = box.left + box.width / 2, cy = box.top + box.height / 2;
+  const lost = [];
+  for (const dx of [-1, 0, 1]) for (const dy of [-1, 0, 1]) {
+    const hit = document.elementFromPoint(cx + dx * (box.width / 2 - 1), cy + dy * 21);
+    if (hit === null || hit.closest('button.chat-ask') === null) lost.push([dx, dy]);
+  }
+  return {height: after.position === 'absolute' ? parseFloat(after.height) : box.height, lost};
+}"""
+
+
 class PageChatChromiumTest(unittest.TestCase):
     """The chat box's Ask button in the top bar, narrow and phone layouts, which only a real browser computes (#2625, ADR-console-136)."""
 
@@ -2087,7 +2103,7 @@ class PageChatChromiumTest(unittest.TestCase):
                 self.assertTrue(page.is_visible("button.chat-ask"))
                 ask = page.evaluate(box, "button.chat-ask")
                 self.assertGreaterEqual(ask["width"], 44)
-                self.assertGreaterEqual(ask["height"], 44)
+                self.assertEqual(page.evaluate(TOUCH_AREA), {"height": 44, "lost": []})  # a 44 px touch area, whatever its drawn height
                 self.assertLessEqual(ask["right"], 390)
                 bar = page.evaluate(box, "header.top")  # the button is in the page's top bar, which holds its place as the page scrolls
                 self.assertTrue(bar["top"] <= ask["top"] and ask["bottom"] <= bar["bottom"])
@@ -2176,7 +2192,9 @@ class PageChatChromiumTest(unittest.TestCase):
                         self.assertGreater(page.evaluate("() => document.documentElement.scrollHeight - innerHeight"), 400)
                         self.assertTrue(page.is_visible("button.chat-ask"))
                         ask_box = page.evaluate("() => document.querySelector('button.chat-ask').getBoundingClientRect().toJSON()")
-                        self.assertGreaterEqual(ask_box["height"], 44 if width == 390 else 32)  # the control's size, unchanged
+                        self.assertGreaterEqual(ask_box["height"], 32)
+                        if width == 390:
+                            self.assertEqual(page.evaluate(TOUCH_AREA), {"height": 44, "lost": []})  # the 44 px touch area, unchanged
                         for opened in (False, True):
                             self.assertEqual(page.evaluate(reached, opened), [], (width, opened))
                         page.close()
@@ -2195,6 +2213,8 @@ class PageChatChromiumTest(unittest.TestCase):
           const lowest = Math.max(...[...inner.children].filter((n) => n.getClientRects().length > 0).map((n) => n.getBoundingClientRect().bottom));
           return {right: ask.right, edge, bottom: ask.bottom, lowest};
         }"""
+        bar_height = ("(shown) => { document.getElementById('chat-ask').style.display = shown ? '' : 'none';"
+                      " return document.querySelector('header.top').getBoundingClientRect().height; }")
         wrap = ("() => { document.querySelector('#spend-note').textContent = 'Today $12.34 of $50 spent';"
                 " for (const id of ['spend-note', 'sharing-open', 'host-alerts-open']) document.getElementById(id).hidden = false;"
                 " return new Promise((done) => requestAnimationFrame(() => requestAnimationFrame(done))); }")
@@ -2210,6 +2230,10 @@ class PageChatChromiumTest(unittest.TestCase):
                         seen = page.evaluate(measured)
                         self.assertEqual(seen["right"], seen["edge"])
                         self.assertEqual(seen["bottom"], seen["lowest"])
+                        if wrapped:
+                            # The owner's bar at 390 px has a second row for the button to share with Sharing, Alerts and the connection
+                            # state: the bar is as tall with the button drawn as with it taken out of the page, as it was before it (#2783).
+                            self.assertEqual(page.evaluate(bar_height, True), page.evaluate(bar_height, False))
                         page.close()
             finally:
                 browser.close()
