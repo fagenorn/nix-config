@@ -355,6 +355,17 @@ class BuildSlotTest(unittest.TestCase):
             build_slot.Claim("o/r just test", 5.5, 7, None), build_slot.Claim(None, None),
             build_slot.Claim("o/r just test", 5.5, 7, "run-a/build"), build_slot.Claim("o/r just test", 5.5, 7, None)])
 
+    def test_a_slot_a_count_host_admits_records_the_takers_key_kind_and_admitted_time_and_the_reader_lists_them(self) -> None:
+        before = time.time()
+        for key, expected in (("run-a/build", "run-a/build"), (None, str(os.getpid()))):
+            with self.subTest(key=key):
+                with build_slot.take(2, on_wait=lambda: None, on_waited=lambda: None, key=key, kind="build") as slot:
+                    claim = json.loads(slot.path.read_text(encoding="utf-8"))
+                    self.assertEqual((claim["key"], claim["kind"]), (expected, "build"))
+                    state = build_slot.slots(2)[0]
+                    self.assertEqual((state.held, state.key, state.kind), (True, expected, "build"))
+                    self.assertTrue(before <= state.admitted_at <= time.time())
+
     def test_an_activation_waiting_in_line_takes_the_first_freed_slot_ahead_of_two_waiting_deliveries_which_keep_their_order(self) -> None:
         directory = build_slot.slot_dir()
         occupants = [build_slot._take(directory, 2) for _ in range(2)]

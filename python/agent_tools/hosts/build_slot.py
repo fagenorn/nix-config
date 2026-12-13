@@ -58,8 +58,8 @@ rule under `queue.lock` (`_admit_by_floor`): only the first waiter in service or
 - `verify_slot.memory_wait(MemoryRule(floor_record, START_ROOM_GIB), now)` answers None: a floor record at most 60 s old shows `START_ROOM_GIB`
   free above the floor (`verify_memory.floor_record` of the declaration), and its stamp is later than the `last-start` stamp (a start waits for
   the next sample rather than ride a reading already used; a `last-start` stamp ahead of now bars no reading).
-The taker writes the JSON `kind`, `admitted_at`, ticket `arrived` stamp and ticket `key` (the caller's `key`, by default its pid as text) of its claim into the slot file it took (a count-only taker leaves it
-empty) and rewrites the `last-start` stamp, the epoch second of this start, in the same pass; `kind` is a report label that admission never reads.
+The taker writes the JSON `kind`, `admitted_at`, ticket `arrived` stamp and ticket `key` (the caller's `key`, by default its pid as text) of its claim into the slot file it took (a count-only taker
+writes the same claim) and rewrites the `last-start` stamp, the epoch second of this start, in the same pass; `kind` is a report label that admission never reads.
 `last-start` is a file of the slot directory opened as the other pool files are (`verify_queue.open_shared`); it is never removed. A stamp that cannot be written
 frees the slot just taken and raises its `OSError`: no start is admitted without its stamp.
 A nested start (`inherited`) never waits and changes nothing in its holder's claim.
@@ -654,7 +654,7 @@ def try_admit(directory: Path, count: int, waiting: Waiting, rule: Pool | None =
                     return None
                 if not ticket.live and not ticket.activation and _live_waiting(directory):
                     return None
-                taken = _take(directory, count)
+                taken = _take(directory, count, Claim(waiting.kind, now, ticket.arrived, ticket.key))
             if taken is not None:
                 leave(waiting)
                 waiting.holding, holding = holding, None
