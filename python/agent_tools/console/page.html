@@ -8189,7 +8189,8 @@ let homeViewAll = false;
 let homeQueueOpen = false; // a phone's "N more decisions" line is open
 const homeWords = new Set(); // the questions whose writing space the owner opened with Something else
 const homeDetailsOpen = new Set();
-const HOME_KEPT = ".head, .q, .pics, .abox, .act, .keys, .guest-wait, .held-members";
+// A permission prompt keeps its reason, its command and the console's reading of the command (`.words`, `pre.cmd`, `.cmd-summary`) beside Allow once: the owner authorizes what they read there (ADR-console-105).
+const HOME_KEPT = ".head, .q, .pics, .abox, .act, .keys, .guest-wait, .held-members, .words, pre.cmd, .cmd-summary";
 function homeDecisions(view, order) {
   const byKey = new Map(view.inbox.open.map((item) => [item.key, item]));
   const items = order.map((key) => byKey.get(key)).filter((item) => item !== undefined);

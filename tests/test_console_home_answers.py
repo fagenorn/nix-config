@@ -258,8 +258,19 @@ class HomePlainTextTest(HomeCase):
     def test_a_permission_prompts_command_is_drawn_verbatim_as_the_answer_authorizes_it(self) -> None:
         command = 'echo "build at deadbee"'
         (snap,) = render_home([HOME_START, {"frame": home_frame([{**PERMISSION_ITEM, "command": command}])}, {"snapshot": "page"}])
-        (shown,) = of_class(self.featured(snap, PERMISSION_ITEM["key"]), "pre", "cmd")
+        card = self.featured(snap, PERMISSION_ITEM["key"])
+        (shown,) = [n for n in visible(card) if n["tag"] == "pre" and has_class(n, "cmd")]  # drawn beside Allow once, not behind Details
         self.assertEqual(full(shown), command)
+
+    def test_a_permission_prompts_reason_and_command_summary_stay_beside_allow_once(self) -> None:
+        summary = {"read": True, "runs": ["git"], "writes": ["notes.txt"], "outside": [], "scripts": []}
+        (snap,) = render_home([HOME_START, {"frame": home_frame([{**PERMISSION_ITEM, "summary": summary}])}, {"snapshot": "page"}])
+        card = self.featured(snap, PERMISSION_ITEM["key"])
+        drawn = visible(card)
+        self.assertEqual([full(n) for n in drawn if has_class(n, "words")], [PERMISSION_ITEM["words"]])
+        (summed,) = [n for n in drawn if has_class(n, "cmd-summary")]
+        self.assertIn("Runs git", full(summed))
+        self.assertEqual(len([n for n in drawn if has_class(n, "permission-allow")]), 1)
 
     def test_the_text_a_card_asks_to_type_is_drawn_whole_so_typing_it_approves(self) -> None:
         """The approval's confirmation is a reference the owner types: Home leaves a number out of a sentence, never out of that text."""
