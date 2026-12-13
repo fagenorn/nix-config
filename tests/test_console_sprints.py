@@ -3552,6 +3552,59 @@ class LookCardTest(unittest.TestCase):
                 {"questions": [dict(LOOK_QUESTION, look={**LOOK, "approve": "Approve it"})]})
         self.assertEqual(str(caught.exception), sprints.LOOK_APPROVE.format(n=1))
 
+    def test_a_look_cards_fix_and_changes_options_are_checked_and_kept(self):
+        options = ["Approve this version", "Approve with one fix", "Ask for changes"]
+        named = dict(LOOK_QUESTION, options=options)
+
+        def card(**members):
+            return dict(named, look={**LOOK, **members})
+
+        padded = card(fix=" Approve with one fix ", changes=" Ask for changes ")
+        for limits in (True, False):
+            with self.subTest(limits=limits):
+                result = sprints.checked_round({"questions": [padded]}, limits=limits)
+                self.assertEqual(result["questions"][0]["look"], {
+                    **LOOK, "fix": "Approve with one fix", "changes": "Ask for changes"})
+        only_fix = sprints.checked_round({"questions": [card(fix="Approve with one fix")]})
+        self.assertEqual(only_fix["questions"][0]["look"], {**LOOK, "fix": "Approve with one fix"})
+        plain = sprints.checked_round({"questions": [named]})
+        self.assertEqual(plain["questions"][0]["look"], LOOK)
+
+        for look in ({"fix": "Fix it"}, {"changes": "Change it"},
+                     {"fix": "Approve this version"}, {"changes": "Approve this version"},
+                     {"fix": "Ask for changes", "changes": "Ask for changes"},
+                     {"fix": " Approve with one fix", "changes": "Approve with one fix "}):
+            with self.subTest(look=look), self.assertRaises(sprints.Refused) as caught:
+                sprints.checked_round({"questions": [card(**look)]})
+            self.assertEqual(str(caught.exception), sprints.LOOK_ANSWER_OPTION.format(n=1))
+        with self.assertRaises(sprints.Refused) as caught:
+            sprints.checked_round({"questions": [dict(LOOK_QUESTION, look={
+                **LOOK, "changes": "Ask for changes", "fix": "Ask for changes"})]})
+        self.assertEqual(str(caught.exception), sprints.LOOK_ANSWER_OPTION.format(n=1))
+        for member in ("fix", "changes"):
+            for value in (3, None, ["Ask for changes"]):
+                with self.subTest(member=member, value=value), self.assertRaises(sprints.Refused) as caught:
+                    sprints.checked_round({"questions": [card(**{member: value})]})
+                self.assertEqual(str(caught.exception), sprints.LOOK_SHAPE.format(n=1))
+
+        rows = [stated(1, "owner/p00", SID, "one"), sent(2, SID, 1, PARTS), approved(3, SID, 1),
+                row(4, event_log.SPRINT_READ, {"through": 3}),
+                row(5, event_log.QUESTIONS_ASKED, {
+                    "goal": "one", "blocker": False,
+                    "questions": [sprints.checked_round({"questions": [padded]})["questions"][0]]})]
+        (asked,) = sprints.sprint_states(rows)[SID].questions
+        self.assertEqual((asked.look.fix, asked.look.changes), ("Approve with one fix", "Ask for changes"))
+        bare = dict(LOOK_QUESTION, options=options)
+        self.assertEqual((sprints.QuestionLook(7, 12, "a" * 40, "x").fix,
+                          sprints.QuestionLook(7, 12, "a" * 40, "x").changes), (None, None))
+        checked = sprints.checked_round({"questions": [padded]})
+        self.assertTrue(sprints.unchanged(checked["questions"][0], asked, False))
+        for look in ({"fix": "Approve with one fix"}, {"changes": "Ask for changes"}, {}):
+            with self.subTest(unchanged=look):
+                other = sprints.checked_round({"questions": [card(**look)]})["questions"][0]
+                self.assertFalse(sprints.unchanged(other, asked, False))
+        self.assertEqual(sprints.checked_round({"questions": [bare]})["questions"][0]["look"], LOOK)
+
     def test_a_look_card_whose_approving_option_needs_words_is_refused(self):
         for needs in (["Approve this version"], [" Approve this version ", "Ask for changes"]):
             with self.subTest(needs=needs), self.assertRaises(sprints.Refused) as caught:
