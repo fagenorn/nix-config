@@ -89,6 +89,9 @@
   "git-push": {
     "verdicts": []
   },
+  "grounded-facts": {
+    "verdicts": ["grounded", "ungrounded"]
+  },
   "guard-policy": null,
   "host-readiness": null,
   "independent-review": {
@@ -131,6 +134,7 @@
         "one",
         "several",
         "conflict",
+        "together",
         "error"
       ],
       "outline-merge": [
@@ -156,6 +160,11 @@
         "error"
       ],
       "outline-slice": [
+        "read",
+        "built",
+        "error"
+      ],
+      "outline-together": [
         "read",
         "built",
         "error"
