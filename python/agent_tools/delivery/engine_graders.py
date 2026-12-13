@@ -340,9 +340,14 @@ def _direct_fixed(results: Mapping[str, object]) -> str:
 def _slice_built(results: Mapping[str, object]) -> str:
     """`done` when the build is a done one with a start head and a commit (equal when the change already existed)
     and names the commit that `holds` the change."""
-    done = (_direct_fixed(results) == "done" and not _blank(_suffixed(results, ".start_head"))
-            and not _blank(_suffixed(results, ".commit")) and not _blank(_suffixed(results, ".holds")))
+    done = slice_done(_suffixed(results, ".status"), _suffixed(results, ".start_head"), _suffixed(results, ".commit"),
+                      _suffixed(results, ".holds"))
     return "done" if done else "not-done"
+
+
+def slice_done(status: object, start_head: object, commit: object, holds: object) -> bool:
+    """Whether a slice's build entry is a done one: the one test of `slice-built` and of the one-builder record."""
+    return status == "done" and not any(_blank(member) for member in (start_head, commit, holds))
 
 
 def _direct_settled(results: Mapping[str, object]) -> str:

@@ -27,6 +27,7 @@ from agent_tools.delivery import engine, engine_core, engine_reply, engine_shell
 from agent_tools.delivery.engine_commands import LIFECYCLE_ARGV
 from agent_tools.delivery.procedure_terms import CommandDeclaration, load_commands
 from tests.engine_round_fixtures import ROUND_INPUTS, ROUND_REPLIES
+from tests.engine_shipped_procedures import SHIPPED_PROCEDURES
 from tests.engine_walks import exhaustive_edges, reply_schemas, step_outcomes, walk_edges
 from tests.engine_stubbed_world import VALIDATOR_UNIMPORTABLE_ENGINE
 from tests.guard_policy_world import install_platform_manifest_in_environ
@@ -69,7 +70,7 @@ class VerdictText(str):
         return Verdict(json.loads(self)) == other
 
 
-SHIPPED_DOCUMENT = Verdict({"breaches": [], "procedures": ["close-out", "default", "deliver", "direct", "land", "land-answer", "land-attempt", "look", "outline", "outline-build", "outline-lane", "outline-slice", "publish", "restack", "setup", "toy", "toy-child", "verify"], "verdict": "ok"})
+SHIPPED_DOCUMENT = Verdict({"breaches": [], "procedures": SHIPPED_PROCEDURES, "verdict": "ok"})
 REPEAT_SCOPE_DOCUMENT = Verdict({"breaches": [], "refusals": [{"defect": "duplicate_step", "detail": "the step id 'scope' is used more than once.", "procedure": "toy", "step": "scope"}], "verdict": "refused"})
 SHIPPED_OK = VerdictText(compact(SHIPPED_DOCUMENT))
 REPEAT_SCOPE_REFUSED = VerdictText(compact(REPEAT_SCOPE_DOCUMENT))
@@ -170,6 +171,9 @@ def editing(name: str, change: Callable[[dict], None]) -> Callable[[Path], None]
         change(doc)
         save(directory, name, doc)
     return mutate
+
+
+GROUNDED = {"member": "summary", "worktree": "run.issue", "branch": "run.issue"}
 
 
 @dataclass(frozen=True)
@@ -609,6 +613,18 @@ CASES = [
         ("empty_path_list", {"stuck": []}, "invalid_field"),
         ("repeated_path", {"stuck": ["run.issue", "run.issue"]}, "invalid_field"),
         ("not_an_object", ["run.issue"], "invalid_field"))),
+    *(Case(f"grounded_{name}", editing("toy", _set(lambda toy: step(toy, "draft"), "grounded", rule)),
+           [("toy", "draft", defect)]) for name, rule, defect in (
+        ("outcome_outside_the_enum", {"nope": GROUNDED}, "invalid_reply"),
+        ("member_not_a_required_string", {"drafted": {**GROUNDED, "member": "items"}}, "invalid_reply"),
+        ("member_not_in_the_schema", {"drafted": {**GROUNDED, "member": "absent"}}, "invalid_reply"),
+        ("worktree_not_in_the_steps_in", {"drafted": {**GROUNDED, "worktree": "run.range"}}, "invalid_reply"),
+        ("branch_not_in_the_steps_in", {"drafted": {**GROUNDED, "branch": "run.range"}}, "invalid_reply"),
+        ("empty_object", {}, "invalid_field"),
+        ("a_part_missing", {"drafted": {"member": "summary", "worktree": "run.issue"}}, "invalid_field"),
+        ("an_extra_part", {"drafted": {**GROUNDED, "path": "run.issue"}}, "invalid_field"),
+        ("outcome_not_an_object", {"drafted": ["summary"]}, "invalid_field"),
+        ("not_an_object", ["summary"], "invalid_field"))),
     Case("unknown_grader",
          editing("toy", _set(lambda toy: step(toy, "tally"), "grader", "nope")),
          [("toy", "tally", "unknown_grader")]),
@@ -1783,7 +1799,7 @@ class ShippedProcedureTest(unittest.TestCase):
             procedure = load(PROCEDURES, name)
             self.assertEqual(step(procedure, first)["on"]["no-longer-applies"], "gone-note", name)
             self.assertEqual(step(procedure, "gone-note")["on"],
-                             {"posted": "setup", "error": "setup", "refused": "setup"}, name)
+                             {"posted": "gone", "error": "setup", "refused": "setup"}, name)
         acquire = step(setup, "acquire")["on"]
         self.assertEqual((acquire["held_by"], acquire["lost_to"], acquire["error"]),
                          ("claimed", "claimed", "claim"))

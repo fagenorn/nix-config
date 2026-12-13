@@ -146,7 +146,8 @@ class DirectProcedureTest(unittest.TestCase):
         self.assertEqual(direct, {"answer-apply": named, "implement": named, "prove-fix": named, "prove-answer": named, "lite-fix": named,
                                   "escalated-fix": named, "full-fix": named})
         outline = {"outline-build.json": {name: named for name in ("answer-apply", "prove-answer", "prove-fix", "prove-resolve", "lite-fix", "escalated-fix", "full-fix")},
-                   "outline-slice.json": {"build": {"path": "slice.worktree_path", "branch": "slice.branch"}}}
+                   "outline-slice.json": {"build": {"path": "slice.worktree_path", "branch": "slice.branch"}},
+                   "outline-together.json": {"build-all": {"path": "read.worktree_path", "branch": "read.branch"}}}
         for path in sorted(PROCEDURES.glob("*.json")):
             if path.name in ("direct.json", "command_verdicts.json"):
                 continue
@@ -323,6 +324,7 @@ class DirectProcedureTest(unittest.TestCase):
             "setup": {"need": "owner-decision", "reenter": "preflight", "answerable": False},
             "claim-lost": {"need": "owner-decision", "reenter": "preflight", "answerable": False},
             "ineligible": {"need": "owner-decision", "reenter": "preflight", "answerable": False},
+            "gone": {"need": "owner-decision", "reenter": "implement", "again": ["implement"]},
             "task": {"need": "owner-decision", "reenter": "implement"},
             "test-passes": {"need": "owner-decision", "reenter": "prove-answer"},
             "prove-unresolved": {"need": "owner-decision", "reenter": "preflight"},
