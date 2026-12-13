@@ -1134,6 +1134,18 @@ class TallyCommandTest(SharedLandingWorld, LedgerMaker, unittest.TestCase):
         self.visit(attempt, "merge-rereview", 1, "pass", {"verdict": "pass", "findings": []})
         self.assertEqual(land.call(*args, "--holder", holder), (0, {"verdict": "clean", "head": head}))
 
+    def test_answer_place_names_the_refused_merge_the_head_holds(self):
+        land, worktree = self.shared, self.shared_worktree
+        head = land.world.git(worktree, "rev-parse", "HEAD").strip()
+        holder, attempt = self.holder()
+        args = ("answer-place", "--repo-root", str(land.fixture.root), "--issue", str(ISSUE), "--holder", holder)
+        self.assertEqual(land.call(*args)[1]["merge"], None)  # no refusal: the placement names no merge
+        self.refuse(attempt, head)
+
+        code, answer = land.call(*args)
+
+        self.assertEqual((code, answer["verdict"], answer["merge"]), (0, "placed", head), answer)
+
     def test_a_later_refusal_never_hides_an_earlier_one_in_head(self):
         land, worktree = self.shared, self.shared_worktree
         first = land.world.git(worktree, "rev-parse", "HEAD").strip()
@@ -1493,7 +1505,7 @@ class LookedTest(SharedLandingWorld, LedgerMaker, unittest.TestCase):
         self.assertEqual(status, 0, answer)
         self.assertEqual(answer, {"verdict": "placed", "worktree_path": str(worktree), "branch": where["branch"],
                                   "integration_branch": where["integration_branch"], "head": local, "base": head,
-                                  "read": True})
+                                  "read": True, "merge": None})
 
     def test_answer_place_takes_the_base_from_the_ledger_when_the_remote_tracking_ref_is_gone(self):
         land, worktree, head = self.world()

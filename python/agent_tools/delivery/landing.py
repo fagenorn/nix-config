@@ -235,9 +235,10 @@ without the flag, keeps the rules above.
 
 `answer-place --repo-root <path> --issue <n> --holder <h>` places an owner answer's fix: `placed` with `worktree_path`,
 `branch`, `integration_branch`, `head` (the worktree's `HEAD`), `base` (the head the delivery published, else `head`) and
-`read` (whether a step read the standing answer, `land_tally.answer_read`). The location is the one the issue's title and
-refs derive, unless `--worktree-path`, `--branch` and `--integration-branch` (all three or none) name it, as a build
-names the one its approved preflight read (issue 2362). A worktree with uncommitted tracked edits is
+`read` (whether a step read the standing answer, `land_tally.answer_read`) and `merge` (the first merge a land review
+refused that `HEAD` holds, `land_tally.held_refusal`, else null; issue 2823). The location is the one the issue's
+title and refs derive, unless `--worktree-path`, `--branch` and `--integration-branch` (all three or none) name it,
+as a build names the one its approved preflight read (issue 2362). A worktree with uncommitted tracked edits is
 `error` `dirty_worktree`, a worktree not checked out on the issue's branch is `error` `wrong_branch`, and a `base` that
 is not under `HEAD` is `error` `base_unreachable`. An answer fix cut after its fixer started, before its check ran
 (`land_tally.answer_fix_pending`), is placed again as unread (`read` false) over the recorded placement's `base`, so the
@@ -664,9 +665,10 @@ def looked(args: argparse.Namespace) -> dict:
 
 
 def answer_place(args: argparse.Namespace) -> dict:
-    """`{verdict: placed, worktree_path, branch, integration_branch, head, base, read}`: where an owner answer's fix
-    works. `head` is the worktree's `HEAD`, `base` the head the delivery published, else the `base` of the placement a
-    pending review covers (`_pending_base`), else `head`, and `read` whether a step read the standing answer. A
+    """`{verdict: placed, worktree_path, branch, integration_branch, head, base, read, merge}`: where an owner answer's
+    fix works. `head` is the worktree's `HEAD`, `base` the head the delivery published, else the `base` of the
+    placement a pending review covers (`_pending_base`), else `head`, `read` whether a step read the standing answer,
+    and `merge` the first merge `land_tally.held_refusal` names that `head` holds (`_refused_merge`), else None. A
     worktree with uncommitted tracked edits is `dirty_worktree`, a published head that is not under `HEAD` is
     `base_unreachable`, and a pending review with no published head and no recorded base is refused, as its base is
     unknown."""
@@ -698,7 +700,7 @@ def answer_place(args: argparse.Namespace) -> dict:
     read = (_tally(land_tally.answer_read, args.holder) and not cut_apply
             and not _tally(land_tally.answer_fix_pending, args.holder))
     return {"verdict": "placed", **{key: place[key] for key in ("worktree_path", "branch", "integration_branch")},
-            "head": head, "base": base, "read": read}
+            "head": head, "base": base, "read": read, "merge": _refused_merge(args.holder, path)}
 
 
 def merged(args: argparse.Namespace) -> dict:
