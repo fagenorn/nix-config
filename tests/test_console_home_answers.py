@@ -242,6 +242,18 @@ class HomeHeldMembersTest(HomeCase):
         self.assertEqual((len(self.folded(answered, "A")), self.folded(answered, "B")), (1, []))
 
 
+    def test_opening_a_members_answer_line_expands_that_form_and_folds_the_one_that_was_open(self) -> None:
+        daily = held_card(held_member("A"), held_member("B"))
+        (shown, opened, answered) = render_home([HOME_START, {"frame": home_frame([daily])}, {"snapshot": "page"},
+                                                 {"open": "home-member:owner/p00#B"}, {"snapshot": "page"},
+                                                 {"click": "ans-passed", "nth": 1}, {"snapshot": "page"}])
+        self.featured(opened, daily["key"])  # one expanded form, not two
+        self.assertEqual((len(self.folded(opened, "A")), self.folded(opened, "B")), (1, []))
+        self.assertEqual((self.folded(shown, "A"), len(self.folded(shown, "B"))), ([], 1))
+        self.featured(answered, daily["key"])
+        self.assertEqual((len(self.folded(answered, "B")), self.folded(answered, "A")), (1, []))
+
+
 class HomePlainTextTest(HomeCase):
     def test_a_permission_prompts_command_is_drawn_verbatim_as_the_answer_authorizes_it(self) -> None:
         command = 'echo "build at deadbee"'

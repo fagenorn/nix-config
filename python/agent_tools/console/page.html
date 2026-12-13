@@ -8216,23 +8216,28 @@ function plainCardText(card) {
     if (plain !== node.textContent) node.textContent = plain;
   }
 }
-// A daily card holds one expanded answer form (issue 2801): the first member still to answer. Each other member's box opens from its own Answer line, and an answer moves the open form to the next member.
+// A daily card holds one expanded answer form (issue 2801): the member the owner opened from an Answer line, else the first member still to answer. Each other member's box sits behind its own Answer line; opening one expands that form and folds the one that was open, and an answer moves the open form to the next member.
+let homeMember = null; // the id of the member whose Answer line the owner opened
 function foldHeldMembers(card) {
-  let expanded = false;
+  const answering = [];
   for (const row of card.querySelectorAll(".held-member")) {
     const box = row.querySelector(".abox");
     if (box === null || box.querySelector("button") === null) continue;
+    const state = answers.get(row.dataset.key);
+    if (state === undefined || state.phase === "choosing" || state.phase === "failed") answering.push(row);
+  }
+  const expanded = answering.find((row) => row.dataset.key === homeMember) || answering[0];
+  for (const row of card.querySelectorAll(".held-member")) {
+    const box = row.querySelector(".abox");
+    if (box === null || box.querySelector("button") === null || row === expanded) continue;
     const id = row.dataset.key;
-    const state = answers.get(id);
-    const answering = state === undefined || state.phase === "choosing" || state.phase === "failed";
-    if (answering && !expanded) {
-      expanded = true;
-      continue;
-    }
     const fold = el("details", "home-member-answer");
     fold.dataset.key = "home-member:" + id;
-    fold.open = homeDetailsOpen.has("member:" + id);
-    fold.addEventListener("toggle", () => { if (fold.open) homeDetailsOpen.add("member:" + id); else homeDetailsOpen.delete("member:" + id); });
+    fold.addEventListener("toggle", () => {
+      if (!fold.open) return;
+      homeMember = id;
+      renderHome(lastView);
+    });
     fold.appendChild(detailSummary("Answer"));
     row.insertBefore(fold, box);
     fold.appendChild(box);
