@@ -63,6 +63,15 @@ class DecisionOrderTest(unittest.TestCase):
         self.assertNotIn("brief/x", got["order"])
         self.assertEqual(prompt_card.HOLD_SECONDS, 600)  # the deadline the permission prompt states
 
+    def test_a_look_card_whose_issue_a_run_needs_the_owner_for_is_blocked_work_though_its_sprint_is_paused(self):
+        """Production names a look card's issue in `look.issue`, not on the item: it blocks work as a card with an `issue` does."""
+        older = {"type": "inbox_item", "reason": "question", "key": "older", "project_id": "p00", "to": None,
+                 "waiting_since": iso(NOW - 9 * DAY)}
+        look = {"type": "inbox_item", "reason": "look", "key": "look/1", "project_id": "p00", "to": None,
+                "waiting_since": iso(NOW - MIN), "look": {"issue": 9, "pr": 12, "head": "a" * 40, "repo": "owner/p00"}}
+        running = {"type": "project", "project_id": "p00", "sprints": [], "engine_runs": [{"issue": 9, "who": "you"}]}
+        self.assertEqual(home.decision_order([older, look], [running])["order"], ["look/1", "older"])
+
 
 if __name__ == "__main__":
     unittest.main()

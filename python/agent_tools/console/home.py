@@ -148,7 +148,9 @@ def decision_order(items: Iterable[Mapping], entries: Iterable[Mapping]) -> dict
     needed = {(p["project_id"], run["issue"]) for p in projects for run in p["engine_runs"] if run.get("who") == "you"}
 
     def blocked(item: Mapping) -> bool:
-        issues = [item.get("issue"), *(check.get("issue") for check in item.get("checks", ()) if check.get("to") is None)]
+        look = item.get("look")
+        issues = [item.get("issue"), look.get("issue") if isinstance(look, Mapping) else None,
+                  *(check.get("issue") for check in item.get("checks", ()) if check.get("to") is None)]
         return item.get("sprint_id") in held or any(
             (item.get("project_id"), issue) in needed | open_issues for issue in issues)
 
