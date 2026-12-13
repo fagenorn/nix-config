@@ -335,6 +335,32 @@ class HoldFactsTest(HoldTest):
         self.assertEqual(self.facts(self.merge()), (0, {"verdict": "closes", "closes": True}))
         self.assertEqual(self.landing.forge.argvs("gh"), [ISSUE_READ])
 
+    def test_hold_facts_keeps_an_evidence_criterion_whose_measure_changed_since_measures_open(self):
+        forge, merge = self.landing.forge, self.merge()
+        self.respond_body("## Acceptance criteria\n\n- [ ] [code] The greeting is printed.\n"
+                          "- [ ] [evidence] it is fast, measured: post the latency on the pull request\n")
+        forge.comment_store(SLUG, ISSUE, [], labels=[])
+        forge.respond_json("gh", BLOCKING, [])
+        forge.respond_json("gh", PR_VIEW, {"headRefOid": HEAD, "headRefName": "b", "statusCheckRollup": []})
+        asked = [{"id": "AC2", "measure": "post the call count on the pull request"}]
+        status, facts = self.call("hold-facts", "--repo-root", str(self.root), "--repo", SLUG, "--issue", str(ISSUE),
+                                  "--pr", "7", "--merge-commit", merge, "--asked", json.dumps(asked))
+        self.assertEqual((status, facts["verdict"], facts["met"]), (0, "open", []))
+        self.assertEqual([item["id"] for item in facts["open"]], ["AC2"])
+
+    def test_hold_facts_with_a_met_evidence_criterion_and_a_human_one_names_the_met_one(self):
+        forge, merge = self.landing.forge, self.merge()
+        self.respond_body("## Acceptance criteria\n\n- [ ] [evidence] it is used, measured: post the call count\n"
+                          "- [ ] [human] the page looks right\n")
+        forge.comment_store(SLUG, ISSUE, [], labels=[])
+        forge.respond_json("gh", BLOCKING, [])
+        forge.respond_json("gh", PR_VIEW, {"headRefOid": HEAD, "headRefName": "b", "statusCheckRollup": []})
+        asked = [{"id": "AC1", "measure": "post the call count"}]
+        status, facts = self.call("hold-facts", "--repo-root", str(self.root), "--repo", SLUG, "--issue", str(ISSUE),
+                                  "--pr", "7", "--merge-commit", merge, "--asked", json.dumps(asked))
+        self.assertEqual((status, facts["verdict"], facts["met"]), (0, "open", ["AC1"]))
+        self.assertEqual([item["id"] for item in facts["criteria"]], ["AC2"])
+
     def test_hold_facts_on_an_untagged_criterion_answers_bad_kinds(self):
         self.respond_body("## Acceptance criteria\n\n- [ ] [code] a\n- [ ] not tagged\n")
         self.assertEqual(self.facts(self.merge()), (0, {"verdict": "bad-kinds", "acs": ["AC2"]}))
@@ -390,9 +416,9 @@ class StartCloseOutCriteriaTest(HoldTest):
 
 
 class HoldLookTest(HoldTest):
-    def look(self, posted: list) -> tuple[int, dict]:
+    def look(self, posted: list, met: list = ()) -> tuple[int, dict]:
         return self.call("hold-look", "--repo", SLUG, "--issue", str(ISSUE), "--pr", "7", "--pr-head", HEAD,
-                         "--merge-commit", self.merge(), "--posted", json.dumps(posted))
+                         "--merge-commit", self.merge(), "--posted", json.dumps(posted), "--met", json.dumps(met))
 
     def approved(self):
         return mock.patch.object(holding, "look_status", return_value={"verdict": "approved"})
@@ -427,6 +453,14 @@ class HoldLookTest(HoldTest):
         with mock.patch.object(holding, "look_status", return_value={"verdict": "needed"}):
             self.assertEqual(self.look([]), (0, {"verdict": "clear", "answered": []}))
 
+    def test_a_met_evidence_criterion_is_answered_like_a_look_approved_one(self):
+        self.respond_body(OPEN_BODY + "- [ ] [human] the page looks right\n")
+        own = {"issue": ISSUE, "merge": self.merge(), "checks": [EVIDENCE], "comment_id": 9, "results": False}
+        self.assertEqual(self.look([own], met=["AC2"]), (0, {"verdict": "clear", "answered": ["AC2"]}))
+        child = {**own, "issue": 50}
+        status, result = self.look([child], met=["AC2"])
+        self.assertEqual((status, result["verdict"], result["answered"]), (0, "stale", ["AC2"]))
+
     def test_a_posted_check_with_an_empty_ac_list_still_answers_a_verdict(self):
         self.respond_body(OPEN_BODY + LOOK_LINE)
         odd = {"issue": 50, "merge": self.merge(), "checks": [{"ac": []}], "comment_id": 9, "results": False}
@@ -435,7 +469,7 @@ class HoldLookTest(HoldTest):
 
     def test_a_posted_that_is_not_json_is_a_usage_error(self):
         usage = self.usage("hold-look", "--repo", SLUG, "--issue", "41", "--pr", "7", "--pr-head", HEAD,
-                           "--merge-commit", SHA, "--posted", "{")
+                           "--merge-commit", SHA, "--posted", "{", "--met", "[]")
         self.assertEqual((usage["verdict"], usage["error"]), ("error", "usage"))
 
 

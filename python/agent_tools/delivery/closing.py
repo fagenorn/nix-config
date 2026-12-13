@@ -53,10 +53,11 @@ JSON-valued flag is strict JSON (no repeated key, no NaN), and one that does not
 `hold-facts --repo-root <path> --repo <owner/name> --issue <n> --pr <n> --merge-commit <sha> --asked <json>` reads
 the issue body: `bad-kinds` (`acs`) when a criterion's kind is not code, evidence, human or note; `closes` when
 `landing.criteria_close` holds, or when every criterion is code, note or an evidence criterion whose id (any case) is
-in `--asked`, after that one read; else it fetches origin and checks the merge commit
+in `--asked` with the measure clause the criterion has now (a criterion edited since `measures` keeps the issue open),
+after that one read; else it fetches origin and checks the merge commit
 (`absent-merge` when the checkout lacks it) and prints `open` with `criteria` and `open` (evidence and human
-ones), both without the met evidence criteria, `verification`, `blocks`, `pr_head`, `pr_branch`, `workflows` and
-`posted` (`holding.posted_fences`).
+ones), both without the met evidence criteria, `met` (their ids), `verification`, `blocks`, `pr_head`, `pr_branch`,
+`workflows` and `posted` (`holding.posted_fences`).
 Both verdicts carry `closes` (true for `closes`, false for `open`): the criteria the close step goes by, read
 now, since an issue edited after `read` must not be closed on the earlier answer.
 `--asked` is `measures.asked`, which the step counts as posted because the procedure reaches `hold-facts` by two routes
@@ -68,10 +69,11 @@ criterion cites a comment that exists now. A new route into `hold-facts` must no
 reply against the criteria: `unmet` (`code_unmet`: the ids it names, every graded criterion with `met` false and
 every `code` criterion the reply does not grade) when the verdict is not `met` or any id is unmet, else `met`.
 
-`hold-look --repo <owner/name> --issue <n> --pr <n> --pr-head <sha> --merge-commit <sha> --posted <json>`
-prints `stale` (`answered`, `stale`) when the owner's approved look answers a criterion that a posted fence
-the hold may not rewrite still checks, else `clear` (`answered`: the look-marked criteria when the look is
-approved, else none).
+`hold-look --repo <owner/name> --issue <n> --pr <n> --pr-head <sha> --merge-commit <sha> --posted <json> --met
+<json>` prints `stale` (`answered`, `stale`) when a criterion answered (by the owner's approved look, or met by
+`hold-facts`, `--met`) is still checked by a posted fence the hold may not rewrite, else `clear` (`answered`: the
+look-marked criteria when the look is approved, then the `--met` ids, so a continued hold reconciles a fence that
+still checks a met evidence criterion the way it does a look-answered one).
 
 `hold-gate --repo-root <path> --issue <n> --merge-commit <sha> --criteria <json> --posted <json> --blocks
 <json> --answered <json> --written <json>` prints the `holding.gate` dict as is: `ready` or the refusal
@@ -347,9 +349,11 @@ def hold_facts(args: argparse.Namespace) -> dict:
     bad = [item["id"] for item in every if item["kind"] not in holding.KINDS]
     if bad:
         return {"verdict": "bad-kinds", "acs": bad}
-    met = {ask["id"].upper() for ask in args.asked}
-    counted = [item for item in every if not (item["kind"] == "evidence" and item["id"].upper() in met)]
-    settled = len(counted) < len(every) and all(item["kind"] in ("code", "note") for item in counted)
+    asked = {ask["id"].upper(): ask["measure"] for ask in args.asked}
+    met = [item["id"] for item in every if item["kind"] == "evidence"
+           and asked.get(item["id"].upper(), "") == issue_body.measure_clause(item["text"])]
+    counted = [item for item in every if item["id"] not in met]
+    settled = bool(met) and all(item["kind"] in ("code", "note") for item in counted)
     if landing.criteria_close(body) or settled:
         return {"verdict": "closes", "closes": True}
     _git(args.repo_root, "fetch", "origin")
@@ -360,7 +364,7 @@ def hold_facts(args: argparse.Namespace) -> dict:
             "verification": holding.verification(args.repo_root),
             "blocks": holding.blocking(args.repo, args.issue),
             **holding.pr_facts(args.repo, args.pr),
-            "posted": holding.posted_fences(args.repo, args.issue, args.merge_commit)}
+            "posted": holding.posted_fences(args.repo, args.issue, args.merge_commit), "met": met}
 
 
 def hold_graded(args: argparse.Namespace) -> dict:
@@ -379,6 +383,7 @@ def hold_look(args: argparse.Namespace) -> dict:
                                      merge=args.merge_commit)
         if status.get("verdict") == "approved":
             answered = look_marker.look_acs(body)
+    answered = [*answered, *(name for name in args.met if name not in answered)]
     entries = holding.stale(args.posted, answered, args.issue, holding.criteria(body))
     return {"verdict": "stale", "answered": answered, "stale": entries} if entries else {
         "verdict": "clear", "answered": answered}
@@ -569,6 +574,7 @@ def build_parser() -> argparse.ArgumentParser:
     hold.add_argument("--pr-head", required=True)
     hold.add_argument("--merge-commit", required=True)
     hold.add_argument("--posted", required=True, type=_shaped("list of posted fences", _each(_is_posted)))
+    hold.add_argument("--met", required=True, type=texts)
     hold = commands.add_parser("hold-gate")
     hold.add_argument("--repo-root", required=True)
     hold.add_argument("--issue", required=True, type=number)
