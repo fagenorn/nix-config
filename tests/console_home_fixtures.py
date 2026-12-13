@@ -1,5 +1,5 @@
 """The fixture views Home's browser tests load (issue 2801): each is `derive_view` over fixture sprints, so the page reads
-what the console derives; the cards of the decision frames are the page tests' own builders (`question`, `check_item`) and the
+what the console derives; the cards of the decision frames are the page tests' own builders (`question`) and the
 view tests' own items, and their published order is `home.decision_order` over them. Each fixture is added by the first test
 that draws it.
 
@@ -10,12 +10,12 @@ import dataclasses
 
 from agent_tools.console import service
 from agent_tools.console.sprints import Manager
-from agent_tools.console.view import ReadState, derive_view
+from agent_tools.console.view import InboxRecord, ReadState, derive_view
 
-from .test_console_page import check_item, look_of, question
+from .test_console_page import look_of, question
 from .test_console_page_held_checks import card as held_card, member as held_member
 from .test_console_view import (
-    ADOPTION_ITEM, APPLY_ITEM, ASK_A, MIN, R, RELEASE_ITEM, RETRY_ITEM, T0, first_screen_view, iso, open_item,
+    ADOPTION_ITEM, APPLY_ITEM, ASK_A, MIN, R, RELEASE_ITEM, RETRY_ITEM, T0, first_screen_view, item as base_item, iso, open_item,
     permission_item, register_item, reported, session, started, state)
 
 
@@ -69,8 +69,8 @@ def running_sprint(project_id: str, folder: str, sprint_id: str, seq: int, issue
     return sprint, session(f"s{seq}", "idle", repo=f"/srv/{folder}", seq=seq, name=name)
 
 
-def reviewed_workload() -> dict:
-    """The five projects over their eleven sprints, with no card yet."""
+def reviewed_workload(checks: dict | None = None) -> dict:
+    """The five projects over their eleven sprints, with no card yet; `checks` are records of checks that need a person."""
     folders = dict(FOLDERS)
     modes = (("p00", "a" * 16, 100, "going"), ("p00", "b" * 16, 101, "going"), ("p00", "c" * 16, 102, "going"),
              ("p00", "d" * 16, 103, "going"), ("p00", LOOK_SPRINT, LOOK_ISSUE, "asking"), ("p00", "f" * 16, 105, "paused"),
@@ -79,7 +79,8 @@ def reviewed_workload() -> dict:
             for seq, each in enumerate(modes, 1)]
     projects = [dataclasses.replace(state(pid, seq, work={"p00": 7, "p01": 1, "p02": 1}.get(pid, 0)), root=f"/srv/{folder}")
                 for seq, (pid, folder) in enumerate(FOLDERS, 1)]
-    records = {("p00", "look"): open_item("p00", "look", LOOK_ISSUE), ("p02", "buy"): open_item("p02", "buy", NODO_ISSUE)}
+    records = {("p00", "look"): open_item("p00", "look", LOOK_ISSUE), ("p02", "buy"): open_item("p02", "buy", NODO_ISSUE),
+               **(checks or {})}
     return derive_view(projects, records, sprints={sid: sprint for sid, sprint, _ in made}, now_ms=NOW,
                        sessions=[session for _, _, session in made], health={pid: READ for pid, _ in FOLDERS})
 
@@ -108,11 +109,20 @@ def repeated_look() -> dict:
     return asked
 
 
+CHECK_QUESTIONS = (("p00", 102, "Does the invoice list read well at 480 px?"), ("p01", 70, "Is the export button easy to find?"))
+
+
 def held_checks() -> list:
-    return [check_item(key, "manual-check", project_id="p01", issue=70 + n, headline=headline, to=None, to_owner_at=None,
-                       waiting_since=iso(NOW - (3 - n) * 60 * MIN), url=f"/{key}")
-            for n, (key, headline) in enumerate((("check-a", "Does the invoice list read well at 480 px?"),
-                                                 ("check-b", "Is the export button easy to find?")))]
+    """The cards of two manual checks as `derive_view` builds them: one daily card for each project that holds one, never one card
+    for each check (`held_checks.daily_cards`), so the reviewed workload's two checks are two decisions, one in each of two projects."""
+    records = {}
+    for n, (project, issue, text) in enumerate(CHECK_QUESTIONS):
+        ready = iso(NOW - (3 - n) * 60 * MIN)
+        key = f"{project}/manual-check/{issue}"
+        item = {**base_item(project, key), "issue": issue, "version": f"v{issue}", "reason": "verify-ask", "kind": "manual-check",
+                "question": text, "answers": ["passed", "failed", "note"]}
+        records[(project, key)] = InboxRecord(item, ready, ready, None, ready)
+    return [item for item in reviewed_workload(records)["inbox"]["open"] if item["reason"] == "held_checks"]
 
 
 def home_reviewed() -> dict:
@@ -129,10 +139,9 @@ def every_kind() -> list:
     """One card of every kind the fixtures can build, in an order whose first is not the one Home features."""
     brief_view, _ = first_screen_view()
     drawn = {item["reason"]: item for item in brief_view["inbox"]["open"]}
-    one = held_checks()[0]
     held = held_card(held_member("A", project_id="owner/p00"), project_id="owner/p00")
     return [drawn["brief"], drawn["manager"], drawn["progress"], permission_item(), ADOPTION_ITEM, RELEASE_ITEM,
-            register_item(0, ASK_A), RETRY_ITEM, APPLY_ITEM, held, one, repeated_look(), purchase_question()]
+            register_item(0, ASK_A), RETRY_ITEM, APPLY_ITEM, held, repeated_look(), purchase_question()]
 
 
 def home_every_kind() -> dict:

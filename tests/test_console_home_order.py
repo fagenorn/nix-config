@@ -73,5 +73,20 @@ class DecisionOrderTest(unittest.TestCase):
         self.assertEqual(home.decision_order([older, look], [running])["order"], ["look/1", "older"])
 
 
+class ReviewedFixtureTest(unittest.TestCase):
+    def test_the_reviewed_workloads_two_checks_are_two_cards_of_two_projects_as_the_console_groups_them(self):
+        """The console draws one daily card for each project's checks (`held_checks.daily_cards`) and never a single check as a
+        card of its own, so the reviewed workload's four decisions hold a check card in each of two projects."""
+        from .console_home_fixtures import FIXTURES  # imported here: a tree with no Home fails the test that draws it
+        view = FIXTURES["home-reviewed"]()
+        cards = [item for item in view["inbox"]["open"] if item["reason"] == "held_checks"]
+        self.assertEqual(sorted(card["project_id"] for card in cards), ["p00", "p01"])
+        self.assertEqual([len(card["checks"]) for card in cards], [1, 1])
+        self.assertEqual(view["home"]["decisions"]["count"], 4)
+        for name, make in FIXTURES.items():
+            with self.subTest(name):
+                self.assertEqual([item["key"] for item in make()["inbox"]["open"] if item["reason"] == "verify-ask"], [])
+
+
 if __name__ == "__main__":
     unittest.main()
