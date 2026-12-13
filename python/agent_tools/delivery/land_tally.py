@@ -65,15 +65,17 @@ Rules, each with the program line it ports:
   across its counting runs (the latest first): the `head` of a `merge-of` result graded `clean` (a merge commit with no
   commit of its own on it), or of an `expect` result graded `clean` that the graded step before it in its run led
   to: a `merge-of` that was `clean`, or a `merge-review` or `merge-rereview` that passed (a sync fix or merge fix tree
-  the review passed) or a `ci-review` that passed (a check fix the review passed). A fix no review passed is no such
-  `expect`'s predecessor. `landing prepare --holder` answers `synced` for a clean worktree on that head when
-  `unreviewed(holder)` is false; the gate's required checks on that head are its verification. None when there is none.
+  the review passed) or a `ci-review` that passed (a check fix the review passed), or a `ci-mechanical` or
+  `merge-mechanical` that held (a check fix or merge fix the skipped-test lint of the `mechanical-fix` trial passed in
+  the review's place). A fix no review passed is no such `expect`'s predecessor. `landing prepare --holder` answers
+  `synced` for a clean worktree on that head when `unreviewed(holder)` is false; the gate's required checks on that head
+  are its verification. None when there is none.
 - `unpassed_merges(holder)` (issue 2389): the `merge_commit` of every `merge-of` result graded `review`, in `counting`
-  order, that no `merge-review` or `merge-rereview` pass settled (a refused merge review, or a route that left it at
-  `land`); a pass settles only the merge its own run's latest `merge-of` review read, so a later refusal never hides an
-  earlier one. A `review` result with no merge commit is `ledger_unreadable`. `held_refusal(holder, git, target)` is the
-  first of them that `target` holds (`git` runs one git command and answers its exit status and text): a merge missing from
-  the object store is held by nothing, and any exit other than 0 or 1 of the ancestry check is `git_failed`.
+  order, that no `merge-review` or `merge-rereview` pass, or `merge-mechanical` hold, settled (a refused merge review,
+  or a route that left it at `land`); a pass settles only the merge its own run's latest `merge-of` review read, so a
+  later refusal never hides an earlier one. A `review` result with no merge commit is `ledger_unreadable`.
+  `held_refusal(holder, git, target)` is the first of them that `target` holds (`git` runs one git command and answers
+  its exit status and text): a merge missing from the object store is held by nothing, and any exit other than 0 or 1 of the ancestry check is `git_failed`.
   `issue-setup integration-sync`, `landing prepare` and `landing head` refuse a head that holds one.
 - `answer_read(holder)`: whether the owner answer standing on the delivery's root run was read by a step (true when
   none stands), as `engine_rounds.unread_standing` reads it.
@@ -121,7 +123,8 @@ EXPECT = "expect"
 # The `(step, outcome)` of a graded step that leads straight to an `expect` of a head the landing itself made and a review
 # passed (or no commit of its own is on): `synced_head` takes that `expect`'s head.
 SYNCED_BY = frozenset({(MERGE_OF, "clean"), ("merge-review", "pass"), ("merge-rereview", "pass"),
-                       ("ci-review", "pass")})
+                       ("ci-review", "pass"), ("ci-mechanical", "held"),
+                       ("merge-mechanical", "held")})
 RERUN_FROM = "ci-fixed"
 UNRELATED = "unrelated"
 CI_RERUN = "ci-rerun"
@@ -141,7 +144,7 @@ INDEPENDENT_STEPS = ("lite-independent", "full-independent")
 # pass is graded again by `answer-graded` before the look run takes the commit. An answer fix whose check failed
 # (`error`, `refused`) or never ran (`exhausted`) may still have committed, so it raises the flag too: only its
 # `unchanged` does not.
-FIX_STOPS = ("committed", "untested", "not-done", "silent")
+FIX_STOPS = ("committed", "untested", "not-done", "silent", "mechanical")
 COMMITS = frozenset([(proc, "merge-of", "review") for proc in COUNTING]
                     + [(proc, step, outcome) for proc in COUNTING
                        for step in ("ci-fixed", "owner-fixed", "merge-fixed", "answer-fixed")
@@ -151,7 +154,8 @@ COMMITS = frozenset([(proc, "merge-of", "review") for proc in COUNTING]
 REVIEWED = frozenset((proc, step, outcome) for proc in COUNTING
                      for step, outcome in (("ci-review", "pass"), ("owner-graded", "clear"),
                                            ("answer-graded", "clear"),
-                                           ("merge-review", "pass"), ("merge-rereview", "pass")))
+                                           ("merge-review", "pass"), ("merge-rereview", "pass"),
+                                           ("ci-mechanical", "held"), ("merge-mechanical", "held")))
 # a `moved` merge-of may leave a resolved conflict no review passed (a flag of its own); a `clean` one grades every
 # merge since the published head, so it settles that flag and no other, and a review pass settles the merge it covers
 MOVES = frozenset((proc, "merge-of", "moved") for proc in COUNTING)
@@ -313,6 +317,12 @@ def entered(runs: Sequence[Path], step: str) -> int:
     """The `step_entered` events of `step` over the runs."""
     return sum(1 for run in runs for event in _events(run)
                if event["event"] == "step_entered" and event["step"] == step)
+
+
+def latest_step(run_dir: Path, steps: Sequence[str]) -> str | None:
+    """The step of the latest graded visit among `steps`; None when none was graded."""
+    graded = [step for step, _, _ in _graded(run_dir) if step in steps]
+    return graded[-1] if graded else None
 
 
 def stored(run_dir: Path, step: str, visit: int) -> dict:
@@ -547,8 +557,9 @@ def synced_head(holder: str, root: Path | None = None) -> str | None:
 
 
 def unpassed_merges(holder: str, root: Path | None = None) -> list[str]:
-    """The `merge_commit` of each `merge-of` result graded `review` that no `merge-review` or `merge-rereview` pass of its
-    run followed, across the delivery's counting runs in order; empty when there is none (see the module docstring)."""
+    """The `merge_commit` of each `merge-of` result graded `review` that no `merge-review` or `merge-rereview` pass (or
+    `merge-mechanical` hold) of its run followed, across the delivery's counting runs in order; empty when there is none
+    (see the module docstring)."""
     pending: list[str] = []
     for run in counting(holder, root):
         read = None  # the merge this run's latest `merge-of` review read: the one a pass of its run settles
@@ -559,7 +570,8 @@ def unpassed_merges(holder: str, root: Path | None = None) -> list[str]:
                     raise TallyError("ledger_unreadable", f"the {MERGE_OF} result {visit} of {run.name} names no merge commit")
                 if read not in pending:
                     pending.append(read)
-            elif (step, outcome) in (("merge-review", "pass"), ("merge-rereview", "pass")) and read in pending:
+            elif (step, outcome) in (("merge-review", "pass"), ("merge-rereview", "pass"),
+                                     ("merge-mechanical", "held")) and read in pending:
                 pending.remove(read)
     return pending
 

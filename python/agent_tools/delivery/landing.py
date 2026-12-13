@@ -17,7 +17,8 @@ land attempt goes on from a head a merge review refused (issue 2389); a holder n
 the object store no longer has is held by nothing. With `--holder`, a clean worktree whose tree is not the recorded verified tree
 (a verified record exists) is `synced` instead when `land_tally.unreviewed(holder)` is false and `HEAD` is the head of the
 delivery's latest `merge-of` result graded `clean`, or of its latest `expect` result that followed a passing `merge-review`,
-`merge-rereview` or `ci-review` (`land_tally.synced_head`): a head the landing's own sync made, with no commit of its own, or
+`merge-rereview`, `ci-review` or a held `ci-mechanical` or `merge-mechanical` (`land_tally.synced_head`): a head the
+landing's own sync made, with no commit of its own, or
 one whose fix commits a review passed. The engine's landing sends it on to the push and the gate, whose required checks on that head are its
 verification; a new commit or a dirty worktree makes `HEAD` another head, which stays `unverified`. `head` is the worktree's `HEAD`. `title` is the issue
 title with `"`, `'`, `$`, a backtick, a backslash, `!` and line breaks removed and runs of
@@ -258,6 +259,12 @@ the verdict is `committed` only when W's `HEAD` is exactly one commit on H and t
 included), with `commit` that HEAD and `notes` saying the session was cut by its wall bound after committing; any
 other tree is `not-done`. The cut session recorded no test: the pull request's required checks, which run after the
 push, are its test. Nothing is stored: the reply, or its absence, is re-read from the ledger on each call.
+With the `mechanical-fix` trial switch on for the run (`mechanical_fix.switched_on` of `land_tally.current`, read from
+its `run_started` event on each call), a `committed` verdict is `mechanical` instead when the latest fix reply of the
+run is a `ci-fix` reply: the route runs the skipped-test lint, not the CI review. An `answer-fix` reply, and a run with the switch
+off or no record of it, keep `committed`. With the flags and `--holder` both (a merge fix's step), the flags carry the
+reply as without `--holder` and the holder only names the run whose switch is read: `committed` is `mechanical` with the
+switch on, the lint of the merge fix standing in for the re-review.
 
 `merge-state --repo <o/n> --pr <n>` reads `mergeStateStatus`: `behind` (`BEHIND`), `blocked` (`BLOCKED`) or `other`,
 with `state` the raw string; a missing or non-string value is `error`. `pr-head --repo <o/n> --pr <n> --head <sha>`
@@ -294,7 +301,7 @@ from pathlib import Path
 
 from agent_tools.claims import issue_body
 from agent_tools.delivery import (calibration_body, dotnet_format_lint, issue_branch, land_tally, lock_child,
-                                  look_approval, stdin_args, touched_tests, unrelated_red)
+                                  look_approval, mechanical_fix, stdin_args, touched_tests, unrelated_red)
 from agent_tools.delivery.lock_child import Failure
 from agent_tools.delivery.rereview_brief import abbreviates
 from agent_tools.project_contract import resolve_project, size_findings
@@ -1405,6 +1412,15 @@ def _cut_fix(worktree: str, head: str) -> dict:
             "commit": tip if committed else "", "notes": CUT_FIX_NOTES}
 
 
+def _mechanical(answer: dict, attempt: Path, fix: str | None) -> dict:
+    """`answer` with `mechanical` for `committed` when the fix is a check fix (`ci-fix`) or a merge fix (`merge-fix`)
+    and the run recorded the `mechanical-fix` trial switch on: the lint stands in for the review. An answer fix never is."""
+    if (answer["verdict"] == "committed" and fix in (land_tally.CI_FIX, land_tally.SYNC_FIX)
+            and mechanical_fix.switched_on(attempt)):
+        return {**answer, "verdict": "mechanical"}
+    return answer
+
+
 def _holder_fixed(args: argparse.Namespace) -> dict:
     """`fixed --holder`: the latest `ci-fix` or `answer-fix` reply of the run's ledger, or its absence when the session
     was cut."""
@@ -1413,7 +1429,8 @@ def _holder_fixed(args: argparse.Namespace) -> dict:
     attempt = _tally(land_tally.current, args.holder)
     reply = _tally(land_tally.latest_result, attempt, land_tally.FIX_REPLIES)
     if not reply or "bound" in reply:
-        return _cut_fix(args.worktree_path, args.head)
+        return _mechanical(_cut_fix(args.worktree_path, args.head), attempt,
+                           land_tally.latest_step(attempt, land_tally.FIX_REPLIES))
     start_head, commit, notes = (_text(reply.get(name)) for name in ("start_head", "commit", "notes"))
     commit = _read_commit(args.worktree_path, commit)
     verdict = _fix_verdict(_text(reply.get("status")), start_head, commit, reply.get("tests"), notes, args.head,
@@ -1421,11 +1438,12 @@ def _holder_fixed(args: argparse.Namespace) -> dict:
     if (verdict == "unchanged" and args.base and args.base != args.head
             and _tally(land_tally.answer_unreviewed, args.holder)):
         verdict = "committed"  # the answer changed nothing, and an earlier answer commit in base..head awaits its review
-    return {"verdict": verdict, "start_head": start_head, "commit": commit, "notes": notes}
+    return _mechanical({"verdict": verdict, "start_head": start_head, "commit": commit, "notes": notes}, attempt,
+                       land_tally.latest_step(attempt, land_tally.FIX_REPLIES))
 
 
 def fixed(args: argparse.Namespace) -> dict:
-    if args.holder:
+    if args.holder and args.status is None:
         return _holder_fixed(args)
     missing = [name for name in ("status", "start_head", "commit", "tests", "notes", "head")
                if getattr(args, name) is None]
@@ -1436,8 +1454,11 @@ def fixed(args: argparse.Namespace) -> dict:
     except ValueError:
         tests = None
     commit = _read_commit(args.worktree_path, args.commit)
-    return {"verdict": _fix_verdict(args.status, args.start_head, commit, tests, args.notes, args.head,
-                                    args.worktree_path, args.integration_branch)}
+    answer = {"verdict": _fix_verdict(args.status, args.start_head, commit, tests, args.notes, args.head,
+                                      args.worktree_path, args.integration_branch)}
+    if args.holder:  # a merge fix's step: the flags carry its reply, the holder only the run's trial switch
+        return _mechanical(answer, _tally(land_tally.current, args.holder), land_tally.SYNC_FIX)
+    return answer
 
 
 def merge_state(args: argparse.Namespace) -> dict:

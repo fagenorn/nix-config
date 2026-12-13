@@ -14,8 +14,11 @@ import tempfile
 import unittest
 from pathlib import Path
 
-from agent_tools.delivery import engine_ledger, engine_trials, mechanical_fix, verify_rounds
+from agent_tools.delivery import engine_ledger, engine_trials, land_tally, mechanical_fix, verify_rounds
 
+from .engine_land_replay import (BASE, CONFLICTED, FIXING, H1, H2, H3, PASS, RED, RESOLVED, LandReplay,
+                                 document as land_document, fix_reply as land_fix_reply, published, republished)
+from .engine_look_support import edges_of, step_argv
 from .engine_procedure_copies import PROCEDURES
 from .engine_step_coverage import StepCoverage
 from agent_tools.delivery.engine_core import Done, Stop
@@ -28,7 +31,8 @@ from .test_verify_rounds import document
 
 TIER = "integration"  # the lint compares two committed revisions, so the case builds a small git world
 
-STEPS = StepCoverage(PROCEDURES, ("verify",), only=("fix-lint", "lint-narrowing"))
+STEPS = StepCoverage(PROCEDURES, ("verify", "land-attempt"),
+                     only=("fix-lint", "lint-narrowing", "land-attempt.ci-mechanical", "land-attempt.merge-mechanical"))
 Replayed = replayed_case(STEPS)
 ON = {**engine_trials.read({}), "mechanical-fix": True}
 OFF = engine_trials.read({})
@@ -39,11 +43,11 @@ ROSE = {"verdict": "rose", "findings": [SKIP]}
 
 
 def tearDownModule() -> None:
-    STEPS.finish(sys.modules[__name__], Replayed)
+    STEPS.finish(sys.modules[__name__], (Replayed, LandReplay))
 
 
 def part_finished() -> None:
-    STEPS.finish_part(sys.modules[__name__], Replayed)
+    STEPS.finish_part(sys.modules[__name__], (Replayed, LandReplay))
 
 
 RUNNING = "import unittest\n\n\nclass T(unittest.TestCase):\n    def test_one(self):\n        self.assertEqual(1, 1)\n"
@@ -184,6 +188,162 @@ class VerifyRoundOffTest(VerifyWalk):
         self.assertEqual(self.sessions(*self.walked)[:2], [("fix", 1), ("fix-review", 1)])
         self.assertEqual(self.replay(*self.walked).action.step, "retest")
         self.assertNotIn(("fix-lint", "held"), history)
+
+
+def red_read(verdict: str) -> tuple:
+    return "red", verdict, {"verdict": verdict, "failing": ["Fixture Checks"], "behind": False}
+
+
+# a red required check read at H1, then the fix session that committed H3 on it, as the landing route walks them
+RED_FIX = [("probe", "clean"), RED, red_read("fix"), ("unrelated", "related"), ("fix-unlock", "released"),
+           ("ci-fix", "done", land_fix_reply(H1, H3))]
+CI_FIXED = {"verdict": "committed", "start_head": H1, "commit": H3, "notes": "n"}
+
+
+class LandWalk(Switched, LandReplay):
+    steps = STEPS
+
+    def fix_world(self) -> tuple[Path, str, str]:
+        """A worktree whose tip is one commit on `head`, as a fix session leaves it: (worktree, head, tip)."""
+        tmp = Path(self.enterContext(tempfile.TemporaryDirectory()))
+        root = repo(tmp)
+        write(root, "a.txt", "a\n")
+        commit_all(root, "base")
+        head = git(root, "rev-parse", "HEAD").strip()
+        write(root, "a.txt", "b\n")
+        commit_all(root, "fix")
+        return root, head, git(root, "rev-parse", "HEAD").strip()
+
+    def fixed(self, reply_step: str = "ci-fix") -> dict:
+        """What the shipped `ci-fixed` step's `landing fixed --holder` answers over a committed `reply_step` reply."""
+        worktree, head, tip = self.fix_world()
+        holder = self.ledger([(reply_step, "done", land_fix_reply(head, tip))])
+        return self.command("land-attempt", "ci-fixed", holder,
+                            **{"prepare.worktree_path": str(worktree), "expect.head": head})
+
+
+class LandingRouteTest(LandWalk):
+    def test_with_the_switch_on_a_red_required_check_fix_goes_to_the_lint_and_expect_with_no_ci_review(self):
+        steps = [*published(), *RED_FIX, ("ci-fixed", "mechanical", {**CI_FIXED, "verdict": "mechanical"}),
+                 ("ci-mechanical", "held", HELD), *republished(H3)]
+
+        result = self.attempt(*steps)
+
+        self.assertEqual(self.fixed()["verdict"], "mechanical")
+        self.assertEqual(self.fixed("answer-fix")["verdict"], "committed")  # an owner answer's fix is reviewed as ever
+        self.assert_in_order(edges_of(result), ("ci-fixed", "mechanical"), ("ci-mechanical", "held"),
+                             ("expect", "clean"), ("push", "ok"))
+        self.assertNotIn("ci-review", {step for step, _ in edges_of(result)})
+        self.assertEqual(self.sessions(*steps), [("ci-fix", 1)])
+        fixed = [("ci-fix", "done", land_fix_reply(H1, H3)), ("ci-fixed", "mechanical", CI_FIXED)]
+        self.assertTrue(land_tally.unreviewed(self.ledger(fixed)))
+        passed = self.ledger([*fixed, ("ci-mechanical", "held", HELD), ("expect", "clean", {"head": H3})])
+        self.assertFalse(land_tally.unreviewed(passed))
+        self.assertEqual(land_tally.synced_head(passed), H3)
+
+
+class LandingRouteOffTest(LandWalk):
+    trials = OFF
+
+    def test_with_the_switch_off_the_same_fix_is_committed_and_reviewed_by_the_ci_review(self):
+        steps = [*published(), *RED_FIX, ("ci-fixed", "committed", CI_FIXED), ("ci-review", "pass", PASS),
+                 *republished(H3)]
+
+        result = self.attempt(*steps)
+
+        self.assertEqual(self.fixed()["verdict"], "committed")
+        self.assert_in_order(edges_of(result), ("ci-fixed", "committed"), ("ci-review", "pass"), ("expect", "clean"))
+        self.assertEqual(self.sessions(*steps), [("ci-fix", 1), ("ci-review", 1)])
+
+
+H4 = "4" * 40  # the commit of a merge fix made on the merge a sync review found findings in
+MERGE_FIX = land_fix_reply(H2, H4)
+MERGE_FIXING = [*published(), *CONFLICTED, *RESOLVED, *FIXING, ("merge-fix", "done", MERGE_FIX)]
+
+
+class MergeWalk(LandWalk):
+    def merge_fixed(self) -> dict:
+        """What the shipped `merge-fixed` step's `landing fixed` answers over a committed `merge-fix` reply."""
+        values = {f"merge-fix.{name}": value for name, value in MERGE_FIX.items()}
+        return self.command("land-attempt", "merge-fixed", self.ledger(MERGE_FIXING), **{**values, "merge-of.head": H2})
+
+
+class MergeRouteTest(MergeWalk):
+    def test_with_the_switch_on_a_merge_fix_goes_to_the_lint_and_expect_with_no_re_review(self):
+        answer = self.merge_fixed()
+        steps = [*MERGE_FIXING, ("merge-fixed", answer["verdict"], answer), ("merge-mechanical", "held", HELD),
+                 *republished(H4)]
+
+        result = self.attempt(*steps)
+
+        self.assertEqual(answer, {"verdict": "mechanical"})
+        self.assert_in_order(edges_of(result), ("merge-fixed", "mechanical"), ("merge-mechanical", "held"),
+                             ("expect", "clean"), ("push", "ok"))
+        self.assertNotIn("merge-rereview", {step for step, _ in edges_of(result)})
+        self.assertEqual(self.sessions(*steps), [("resolve", 1), ("merge-review", 1), ("merge-fix", 1)])
+        fixed = [*RESOLVED, *FIXING, ("merge-fix", "done", MERGE_FIX), ("merge-fixed", "mechanical", answer)]
+        self.assertTrue(land_tally.unreviewed(self.ledger(fixed)))
+        self.assertEqual(land_tally.unpassed_merges(self.ledger(fixed)), [H3])
+        passed = self.ledger([*fixed, ("merge-mechanical", "held", HELD), ("expect", "clean", {"head": H4})])
+        self.assertFalse(land_tally.unreviewed(passed))
+        self.assertEqual(land_tally.unpassed_merges(passed), [])
+        self.assertEqual(land_tally.synced_head(passed), H4)
+
+
+class MergeRouteOffTest(MergeWalk):
+    trials = OFF
+
+    def test_with_the_switch_off_the_same_merge_fix_is_committed_and_re_reviewed(self):
+        answer = self.merge_fixed()
+        steps = [*MERGE_FIXING, ("merge-fixed", answer["verdict"], answer), ("merge-rereview", "pass", PASS),
+                 *republished(H4)]
+
+        result = self.attempt(*steps)
+
+        self.assertEqual(answer, {"verdict": "committed"})
+        self.assert_in_order(edges_of(result), ("merge-fixed", "committed"), ("merge-rereview", "pass"),
+                             ("expect", "clean"))
+        self.assertEqual(self.sessions(*steps)[-2:], [("merge-fix", 1), ("merge-rereview", 1)])
+
+
+class SkippedFixTest(LandWalk):
+    def rose(self, step: str) -> dict:
+        """What the shipped lint `step` answers over a branch whose fix added a skipped test."""
+        tmp = self.enterContext(tempfile.TemporaryDirectory())
+        argv = step_argv(land_document("land-attempt"), step,
+                         {**BASE, "prepare.worktree_path": str(world(tmp, "rose", SKIPPED))})
+        out = io.StringIO()
+        with contextlib.redirect_stdout(out):
+            mechanical_fix.main(argv)
+        return json.loads(out.getvalue())
+
+    def assert_not_landed(self, result, rose: tuple[str, str], stop: Stop) -> None:
+        edges = edges_of(result)
+        self.assertEqual(result.action, stop)
+        self.assertEqual({step for step, _ in edges[edges.index(rose):]} & {"expect", "push", "lock", "merge-pr"},
+                         set())
+
+    def test_with_the_switch_on_a_check_fix_that_adds_a_skipped_test_stops_the_landing(self):
+        rose = self.rose("ci-mechanical")
+        steps = [*published(), *RED_FIX, ("ci-fixed", "mechanical", {**CI_FIXED, "verdict": "mechanical"}),
+                 ("ci-mechanical", rose["verdict"], rose)]
+
+        result = self.attempt(*steps)
+
+        self.assertEqual((rose["verdict"], [finding["failing_input"] for finding in rose["findings"]]),
+                         ("rose", ["B23"]))
+        self.assert_not_landed(result, ("ci-mechanical", "rose"), Stop("checks-fix", "owner-decision", "renew"))
+
+    def test_with_the_switch_on_a_merge_fix_that_adds_a_skipped_test_stops_the_landing(self):
+        rose = self.rose("merge-mechanical")
+        steps = [*MERGE_FIXING, ("merge-fixed", "mechanical", {"verdict": "mechanical"}),
+                 ("merge-mechanical", rose["verdict"], rose)]
+
+        result = self.attempt(*steps)
+
+        self.assertEqual(rose["verdict"], "rose")
+        self.assert_not_landed(result, ("merge-mechanical", "rose"), Stop("sync-fix", "owner-decision", "renew"))
+        self.assertEqual(self.sessions(*steps), [("resolve", 1), ("merge-review", 1), ("merge-fix", 1)])
 
 
 if __name__ == "__main__":

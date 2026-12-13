@@ -86,8 +86,9 @@ class LookShapeTest(unittest.TestCase):
                                                      "no-reply": "answer-fixed", "out-of-bounds": "answer-fixed",
                                                      "exhausted": "look-fix"})
         self.assertEqual(steps["answer-fixed"]["on"], {
-            "committed": "answer-review", "unchanged": "relooked", "silent": "look-fix", "untested": "look-fix",
-            "not-done": "look-fix", "error": "look", "refused": "look", "exhausted": "look-fix"})
+            "committed": "answer-review", "mechanical": "answer-review", "unchanged": "relooked",
+            "silent": "look-fix", "untested": "look-fix", "not-done": "look-fix", "error": "look",
+            "refused": "look", "exhausted": "look-fix"})
         self.assertEqual(steps["answer-review"]["on"], {"pass": "answer-graded", "findings": "look-fix-review",
                                                         "no-reply": "look-fix-review",
                                                         "out-of-bounds": "look-fix-review",
