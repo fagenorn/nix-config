@@ -2,7 +2,7 @@
 
 `TwoRuns.pair` builds run 1 (issue 41, a change to `fixture/greet.py`) and run 2 (issue 42, a change to
 `fixture/farewell.py`, which the touched-tests selection of the fixture ties to no test). Both are strict-off
-(`strict=False`), record the touched-tests selection (`before_pull_request`) and read the forge's clock, which the land lock's
+(`strict=False`, unless run 1's members say otherwise), record the touched-tests selection (`before_pull_request`) and read the forge's clock, which the land lock's
 queue needs; run 2 `shared` run 1, so both land into one `main` and contend for one land lock of the one ref store the
 fake forge already guards with a file lock. Each run keeps its own issue, claim and engine ledger.
 
@@ -34,10 +34,10 @@ class TwoRuns(Scenario):
     def pair(self, second: dict | None = None, **first) -> tuple[StubbedRun, StubbedRun]:
         """Run 1 and the run that shares it; `first` are run 1's own members (the forge's events and moves, its
         `holds`) and `second` run 2's `holds` (the pushes each run waits to make, see `StubbedRun`)."""
-        one = self.stubbed(issue=FIRST_ISSUE, title="Add a greeting", before_pull_request=True, strict=False,
+        one = self.stubbed(issue=FIRST_ISSUE, title="Add a greeting", before_pull_request=True,
                            rollups=[GREEN], forge_clock=True,
                            replies={"implement": implementing("fixture/greet.py", GREET), "lock-sync": SYNCED},
-                           **first)
+                           **{"strict": False, **first})
         two = self.stubbed(issue=SECOND_ISSUE, title="Add a farewell", before_pull_request=True, shared=one,
                            forge_clock=True, replies={"lock-sync": SYNCED}, **(second or {}))
         one.meet(two)

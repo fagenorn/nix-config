@@ -5,10 +5,8 @@ Their world (`LandingWorld`) and helpers stay in `tests/test_landing.py`.
 
 from __future__ import annotations
 
-import os
 import unittest
 from pathlib import Path
-from unittest import mock
 
 from agent_tools.delivery import engine_ledger
 
@@ -22,25 +20,17 @@ NONE_WAITED = {"verdict": "none", "waits": [], "gate_minutes": 0.0, "lock_minute
 
 
 class FreshTest(LedgerMaker, unittest.TestCase):
-    """`fresh` is `probe` plus the comparison of what `main` moved with what the change touched."""
+    """`fresh` is `probe`, then for a branch behind with no conflict `forced` under GitHub's `BEHIND` and `disjoint` else."""
 
-    RULES = {"build_when": [], "covers": {"fixture/greet.py": ["checks/check_greet.py"]}, "dotnet_tests": False,
-             "pairs": {}, "source_roots": [], "suite_file": "suite.just"}
-    SUITE = "agent-workflow-tests *args:\n  runner {{args}} \\\n    checks/check_greet.py\n"
     VIEW = ["pr", "view", "7", "--repo", SLUG, "--json", "mergeStateStatus"]
 
-    def world(self, rules: dict | None = None) -> tuple[LandingWorld, Path, str]:
-        """A world whose branch changed `fixture/greet.py`, the worktree, and a holder that recorded `rules`."""
+    def world(self) -> tuple[LandingWorld, Path, str]:
+        """A world whose branch changed `fixture/greet.py`, the worktree, and the delivery's holder."""
         land = LandingWorld(self)
         self.use_home(Path(land.env["HOME"]))
         worktree = land.worktree()
-        commit_text(land, worktree, "suite.just", self.SUITE)
         commit_text(land, worktree, "fixture/greet.py", "GREET = 1\n")
         root = self.delivery()[0]
-        if rules is not None:
-            result = {"verdict": "passed", "results": [{"id": "lint", "status": "pass"},
-                                                       {"id": "test-touched", "selection": {"rules": rules}}]}
-            self.visit(root, "checks", 1, "passed", result)
         return land, worktree, f"host-a/{root.name}"
 
     def fresh(self, land: LandingWorld, worktree: Path, holder: str) -> tuple[int, dict]:
@@ -48,61 +38,36 @@ class FreshTest(LedgerMaker, unittest.TestCase):
                          "--pr", "7", "--holder", holder)
 
     def test_fresh_answers_probes_clean_and_conflicted_verdicts_and_never_reads_the_merge_state(self):
-        land, worktree, holder = self.world(self.RULES)
+        land, worktree, holder = self.world()
         self.assertEqual(self.fresh(land, worktree, holder), (0, {"verdict": "clean", "files": []}))
         commit_text(land, worktree, "fixture/farewell.py", "one\n")
         publish(land, "fixture/farewell.py", "two\n")
         self.assertEqual(self.fresh(land, worktree, holder),
                          (0, {"verdict": "conflicted", "files": ["fixture/farewell.py"]}))
 
-    def test_a_behind_branch_with_no_recorded_rules_is_forced_under_behind_and_behind_otherwise(self):
-        land, worktree, holder = self.world(None)
-        publish(land, "notes.txt", "x\n")
-        for state, want in (("BEHIND", {"verdict": "forced", "rule": "required_status_checks.strict"}),
-                            ("CLEAN", {"verdict": "behind"})):
-            with self.subTest(state):
-                land.forge.respond_json("gh", self.VIEW, {"mergeStateStatus": state})
-                self.assertEqual(self.fresh(land, worktree, holder),
-                                 (0, {**want, "files": [], "overlap": [], "moved": []}))
-
-    def test_main_moving_an_unrelated_file_is_forced_under_behind_and_disjoint_under_a_state_that_allows_the_merge(self):
-        land, worktree, holder = self.world(self.RULES)
+    def test_a_behind_branch_with_no_conflict_is_forced_under_behind_and_disjoint_under_any_other_state(self):
+        land, worktree, holder = self.world()
         publish(land, "notes.txt", "x\n")
         for state, want in (("BEHIND", "forced"), ("CLEAN", "disjoint"), ("UNSTABLE", "disjoint"),
-                            ("HAS_HOOKS", "disjoint"), ("BLOCKED", "behind"), ("UNKNOWN", "behind")):
+                            ("HAS_HOOKS", "disjoint"), ("BLOCKED", "disjoint"), ("UNKNOWN", "disjoint")):
             with self.subTest(state):
                 land.forge.respond_json("gh", self.VIEW, {"mergeStateStatus": state})
                 status, answer = self.fresh(land, worktree, holder)
                 self.assertEqual((status, answer["verdict"]), (0, want), answer)
-                self.assertEqual((answer["overlap"], answer["moved"]), ([], ["notes.txt"]))
         land.forge.respond_json("gh", self.VIEW, {"mergeStateStatus": "BEHIND"})
         self.assertEqual(self.fresh(land, worktree, holder)[1]["rule"], "required_status_checks.strict")
 
-    def test_main_moving_a_test_the_change_selects_is_behind_with_the_overlap_whatever_the_merge_state(self):
-        land, worktree, holder = self.world(self.RULES)
+    def test_main_moving_a_file_the_change_touches_without_a_conflict_is_disjoint_and_forced_under_behind(self):
+        land, worktree, holder = self.world()
         publish(land, "checks/check_greet.py", "import unittest\n")
-        land.forge.respond_json("gh", self.VIEW, {"mergeStateStatus": "CLEAN"})
-        status, answer = self.fresh(land, worktree, holder)
-        self.assertEqual((status, answer["verdict"], answer["overlap"]), (0, "behind", ["checks/check_greet.py"]), answer)
-
-    def test_a_caller_git_dir_does_not_redirect_the_comparison_to_another_repository(self):
-        land, worktree, holder = self.world(self.RULES)
-        publish(land, "checks/check_greet.py", "import unittest\n")
-        land.forge.respond_json("gh", self.VIEW, {"mergeStateStatus": "CLEAN"})
-        other = land.world.tmp / "other-repository"
-        land.world.git(land.world.tmp, "init", "--quiet", str(other))
-        with mock.patch.dict(os.environ, {"GIT_DIR": str(other / ".git")}):
-            status, answer = self.fresh(land, worktree, holder)
-        self.assertEqual((status, answer["verdict"], answer["overlap"]), (0, "behind", ["checks/check_greet.py"]), answer)
-
-    def test_a_suite_file_that_cannot_be_read_is_a_compare_failed_error(self):
-        land, worktree, holder = self.world({**self.RULES, "suite_file": "absent.just"})
-        publish(land, "notes.txt", "x\n")
-        status, answer = self.fresh(land, worktree, holder)
-        self.assertEqual((status, answer["verdict"], answer["error"]), (1, "error", "compare_failed"), answer)
+        for state, want in (("CLEAN", "disjoint"), ("BEHIND", "forced")):
+            with self.subTest(state):
+                land.forge.respond_json("gh", self.VIEW, {"mergeStateStatus": state})
+                status, answer = self.fresh(land, worktree, holder)
+                self.assertEqual((status, answer["verdict"]), (0, want), answer)
 
     def test_a_merge_state_that_is_not_a_string_is_an_error(self):
-        land, worktree, holder = self.world(self.RULES)
+        land, worktree, holder = self.world()
         publish(land, "notes.txt", "x\n")
         land.forge.respond_json("gh", self.VIEW, {})
         status, answer = self.fresh(land, worktree, holder)

@@ -263,7 +263,7 @@
       "sync-fixes": ["fix", "spent", "error"],
       "head": ["clean", "dirty", "unreviewed", "error"],
       "probe": ["clean", "behind", "conflicted", "error"],
-      "fresh": ["clean", "disjoint", "behind", "forced", "conflicted", "red", "error"],
+      "fresh": ["clean", "disjoint", "forced", "conflicted", "red", "error"],
       "forced-wait": ["forced", "none", "error"],
       "merge-of": ["clean", "review", "moved", "none", "error"],
       "fixed": ["committed", "untested", "unchanged", "silent", "not-done", "error"],

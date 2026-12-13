@@ -202,15 +202,11 @@ grades the newest merge alone).
 `fresh --worktree-path <w> --integration-branch <i> --repo <owner/name> --pr <n> --holder <h> [--repo-root <p> --head <sha>]`
 is `probe` for the lock-time reading, after one reading of `main` when `--repo-root` and `--head` are given (issue 1999: main
 may have gone red while the landing waited for the lock): `red` (`failing`, `commit`, as `main` answers it) when it is red
-and `--head` is not its fix, so the landing frees the lock and waits, else `clean` and `conflicted` as `probe` answers them. For a branch that is behind it compares what
-the change touched with what `origin/<i>` moved, each selected with the touched-tests rules the delivery's
-verification recorded (`land_tally.selection_rules`, `touched_tests.compare`), and answers `behind` when the two
-share anything (`overlap`, a side being full included). With nothing shared, or no rules recorded (nothing is
-compared then), it reads the
-pull request's `mergeStateStatus`: `BEHIND` is `forced` (the rule `required_status_checks.strict`, branch
-protection makes the branch sync), `CLEAN`, `UNSTABLE` or `HAS_HOOKS` is `disjoint` (the checks already green
-stand for the merge, but never with no rules recorded), any other state is `behind`. Each carries `files`, `overlap` and `moved` (the paths
-`origin/<i>` changed); a side that cannot be read is `error` `compare_failed`.
+and `--head` is not its fix, so the landing frees the lock and waits, else `clean` and `conflicted` as `probe` answers them. A branch that is
+behind with no conflict merges at its checked head (ADR-delivery-055): the pull request's `mergeStateStatus` is read only to
+tell `BEHIND` apart, which is `forced` (the rule `required_status_checks.strict`, branch protection makes the branch sync);
+any other state is `disjoint`, whatever files `origin/<i>` moved, because the checks run once, on the final head, and `main`'s own
+checks after the merge are the net. Each carries an empty `files`.
 
 `forced-wait --holder <h>` reads the delivery's attempt ledgers (`land_tally.forced_waits`): each `fresh` result
 graded `forced` is paired with the first `CHECK_STEPS` result graded `green` stored after it. `forced` carries
@@ -293,8 +289,8 @@ from collections.abc import Iterator, Mapping
 from pathlib import Path
 
 from agent_tools.claims import issue_body
-from agent_tools.delivery import (calibration_body, dotnet_format_lint, issue_branch, land_tally, lock_child,
-                                  look_approval, stdin_args, touched_tests, unrelated_red)
+from agent_tools.delivery import (calibration_body, issue_branch, land_tally, lock_child,
+                                  look_approval, stdin_args, unrelated_red)
 from agent_tools.delivery.lock_child import Failure
 from agent_tools.delivery.rereview_brief import abbreviates
 from agent_tools.project_contract import resolve_project, size_findings
@@ -318,8 +314,7 @@ UNSETTLED_STATES = ("PENDING", "EXPECTED")
 TREE_ID = re.compile(r"^[0-9a-f]{40}$")
 STARTED_AT = re.compile(r"^(19[7-9][0-9]|[2-9][0-9]{3})-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}Z$")
 STATUS_HELD = ("held_by", "stale")  # the `land status` verdicts of a lock that exists, with its `lock_sha`
-# `mergeStateStatus` readings that let a branch behind `main` merge as it is, and the rule a `BEHIND` one names.
-DISJOINT_STATES = ("CLEAN", "UNSTABLE", "HAS_HOOKS")
+# The rule a `BEHIND` merge state names, as `fresh` answers it `forced`.
 FORCED_RULE = land_tally.FORCED_RULE
 # The ends of a land attempt that `release` passes on once the lock is free.
 RELEASE_ENDS = ("done", "land", "claim-lost", "claim", "head-moved", "checks", "checks-pending", "checks-fix",
@@ -1235,20 +1230,10 @@ def _probe_reading(worktree: str, integration_branch: str) -> dict:
     raise Failure("probe_failed", f"merge-tree answered exit {status}: {out}")
 
 
-def _compare(worktree: str, integration_branch: str, rules: Mapping) -> dict:
-    """`touched_tests.compare` of the worktree against `origin/<i>`; a failure to read a side is a `Failure`."""
-    try:
-        with _own_repository():
-            return touched_tests.compare(Path(worktree), f"origin/{integration_branch}", rules)
-    except (touched_tests.GitError, OSError, KeyError, TypeError, ValueError,
-            dotnet_format_lint.Refusal) as error:
-        raise Failure("compare_failed", str(getattr(error, "reason", error))) from None
-
-
 def fresh(args: argparse.Namespace) -> dict:
     """`red` (`failing`, `commit`) when `main` is red and `--head` is not its fix, read under the lock the landing has just
     taken (`--repo-root` and `--head` given): main may have gone red while the landing waited for it. Else `probe`, then,
-    for a branch that is behind, what `main` moved against what the change touched."""
+    for a branch that is behind with no conflict, `forced` when the pull request's merge state is `BEHIND`, else `disjoint`."""
     if args.repo_root and args.head:
         reading = _main_reading(argparse.Namespace(repo_root=args.repo_root, repo=args.repo,
                                                    integration_branch=args.integration_branch, head=args.head))
@@ -1257,20 +1242,10 @@ def fresh(args: argparse.Namespace) -> dict:
     reading = probe(args)
     if reading["verdict"] != "behind":
         return reading
-    rules = _tally(land_tally.selection_rules, args.holder)
-    if rules:
-        compared = _compare(args.worktree_path, args.integration_branch, rules)
-        shown = {"files": [], "overlap": compared["overlap"], "moved": compared["moved"]["changed"]}
-        if compared["overlap"] or compared["full"]:
-            return {"verdict": "behind", **shown}
-    else:
-        shown = {"files": [], "overlap": [], "moved": []}
-    state = merge_state(args)["state"]
-    if not rules:
-        return {"verdict": "forced", "rule": FORCED_RULE, **shown} if state == "BEHIND" else {"verdict": "behind", **shown}
-    if state == "BEHIND":
+    shown = {"files": []}
+    if merge_state(args)["state"] == "BEHIND":
         return {"verdict": "forced", "rule": FORCED_RULE, **shown}
-    return {"verdict": "disjoint" if state in DISJOINT_STATES else "behind", **shown}
+    return {"verdict": "disjoint", **shown}
 
 
 def forced_wait(args: argparse.Namespace) -> dict:

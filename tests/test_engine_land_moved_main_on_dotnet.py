@@ -5,8 +5,8 @@ touched-tests selection with its rules. `main` then moves once, after the first 
 branch protection's up-to-date rule off (`strict=False`) and only an unrelated file moved, the landing's `main`
 reading finds `main`'s latest required run red and holds it, with no lock taken, until a newer run is green (issue 1999);
 the lock-time `fresh` reading then finds nothing shared and the landing merges on its first green checks; when `main` moves
-`checks/check_greet.py`, the test the branch's change selects, it frees the lock to sync, and reads checks at a
-second head with the lock free (issue 1999). The runs are counted by the fake forge's `rollup_heads` (kept when
+`checks/check_greet.py`, the test the branch's change selects, an overlap with no conflict, the landing still merges at its
+checked head: `fresh` answers `disjoint`, with no sync and no second head (issue 2828). The runs are counted by the fake forge's `rollup_heads` (kept when
 `rollups` is given). The cases with the rule on are in tests/test_engine_land_forced_wait_on_dotnet.py and
 tests/test_engine_land_forced_wait_report_on_dotnet.py, split off so that each module records at most 180 s (issue 2124).
 The module runs no coverage scope of its own and takes its fixtures from its own `FIXTURES`.
@@ -17,7 +17,6 @@ from __future__ import annotations
 import sys
 import unittest
 
-from agent_tools.delivery import land_tally
 from tests.engine_fixture import AdoptedFixtures
 from tests.engine_land_moved_support import MAIN_GREEN, MAIN_RED, SELECTED_TEST, UNRELATED, MovedMain
 from tests.engine_procedure_copies import PROCEDURES
@@ -60,21 +59,20 @@ class MovedMainTest(MovedMain):
         merged = [pull for pull in run.pulls() if pull["state"] == "MERGED"]
         self.assertEqual([pull["headRefOid"] for pull in merged], heads)
 
-    def test_with_strict_off_main_moving_a_test_the_change_selects_syncs_and_reads_checks_at_a_second_head(self):
+    def test_with_strict_off_main_moving_a_test_the_change_selects_merges_at_its_checked_head_without_a_sync(self):
         run = self.moved(SELECTED_TEST)
 
         self.finish(run, "done")
 
         walk = run.transitions(self.attempt(run))
-        self.assertIn(("fresh", "behind"), walk)
-        self.assertIn(("lock-sync", "done"), walk)
-        self.assertIn(("gate", "green"), walk[walk.index(("lock-sync", "done")):])
-        self.assertLess(walk.index(("lock-sync", "done")), walk.index(("merge-pr", "ok")))
-        freed = walk.index(("sync-unlock", "released"))
-        second_gate = walk.index(("gate", "green"), walk.index(("lock-sync", "done")))
-        self.assertLess(freed, walk.index(("lock-sync", "done")))
-        self.assertFalse(land_tally.held(walk[freed:second_gate + 1]))  # the lock was free through the second gate
-        self.assertEqual(len(self.rollup_heads(run)), 2)
+        visited = [step for step, _ in walk]
+        self.assertIn(("fresh", "disjoint"), walk)
+        self.assertNotIn("sync-unlock", visited)
+        self.assertNotIn("lock-sync", visited)
+        heads = self.rollup_heads(run)
+        self.assertEqual(len(heads), 1)
+        merged = [pull for pull in run.pulls() if pull["state"] == "MERGED"]
+        self.assertEqual([pull["headRefOid"] for pull in merged], heads)
 
 
 if __name__ == "__main__":
