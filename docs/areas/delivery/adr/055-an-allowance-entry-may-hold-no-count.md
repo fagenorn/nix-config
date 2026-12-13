@@ -1,0 +1,3 @@
+# ADR-delivery-055 — An allowance entry may hold no count
+
+Issue 2831 amends ADR-delivery-045. The `playwright is not installed` count changed with every browser test a branch added, and branches raced each other for it. An entry of `allowed_skips.json` may now leave `count` out, which allows any number of skips for its reason at its place; only that entry does, every other keeps its count, and a count that is given is still a whole number above 0. Given up: a run that loses its browser skips all its browser tests without a refusal on that host. Why: the reason names the missing browser, which the skip line already reports, and the count only measured how many tests the branch had added.
