@@ -195,8 +195,8 @@ class HeavyStepSpawnTest(unittest.TestCase):
             checkout.mkdir(exist_ok=True)
             with mock.patch.object(look_shoot, "git", return_value=subprocess.CompletedProcess([], 0, "", "")), \
                     mock.patch.object(look_shoot, "remove_checkout"):
-                with self.assertRaises(look_shoot.ShootFailed):  # the probe draws no picture; only its report matters
-                    look_shoot.run_in_checkout(self.tmp / "root", checkout, "0" * 40, entry, "out", "look")
+                # the probe draws no picture, so the run reads as empty; only its report matters
+                self.assertEqual(look_shoot.run_in_checkout(self.tmp / "root", checkout, "0" * 40, entry, "out", "look"), [])
 
         for name, call in [("verified_tree._slotted", slotted), ("verify_exec.execute", execute),
                            ("holding.verify_run", verify_run), ("look_shoot.run_in_checkout", shoot)]:

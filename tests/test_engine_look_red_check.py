@@ -20,7 +20,7 @@ import unittest
 
 from agent_tools.delivery.engine_core import Stop
 from agent_tools.delivery.landing import CUT_FIX_NOTES
-from tests.engine_look_support import (FIRST_READ, HEAD, PLACED, WORKTREE, Replayed, edges_of, ended)
+from tests.engine_look_support import (FIRST_READ, HEAD, PICTURELESS, PLACED, WORKTREE, Replayed, edges_of, ended)
 from tests.engine_procedure_copies import PROCEDURES
 from tests.engine_step_coverage import StepCoverage
 
@@ -47,8 +47,8 @@ PUBLISHED = [("push", "ok"), ("pushed", "pushed"), ("find-pull", "open", {"pr": 
 REPUBLISHED = [("prepare", "unverified"), ("reverify", "done", ended("done")), ("prepare", "ready", WORKTREE),
                ("expect", "clean", {"head": FIXED_HEAD}), *PUBLISHED]
 GREEN = [("gate", "green"), ("required", "green"), ("probe", "clean")]
-SHOT = ("shoot", "none")
-KEEP = ("keep", "needed")
+SHOT = ("shoot-ready", "none")
+KEEP = ("keep", "needed", PICTURELESS)
 ASKED_AT_FIX = ("answer", "needed", {"verdict": "needed", "pr": PR, "head": FIXED_HEAD})
 # the first publication of a look run that opens its pull request
 OPENING = [("renew", "renewed"), ("looked", "first", PLACED), ("prepare", "ready", WORKTREE),
@@ -77,7 +77,7 @@ class LookRedCheckTest(Replayed):
         self.assertEqual(asked.action, Stop("awaiting-look", "owner-look", "look-answered"))
         self.in_order(edges_of(asked), ("gate", "red"), ("red", "fix"), ("ci-fixed", "committed"), ("ci-review", "pass"),
                       ("prepare", "unverified"), ("reverify", "done"), ("gate", "green"), ("required", "green"),
-                      ("answer", "needed"), ("keep", "needed"), ("shoot", "none"))
+                      ("answer", "needed"), ("keep", "needed"), ("shoot-ready", "none"))
         self.assertEqual(self.sessions("look", *fixed, ASKED_AT_FIX, KEEP, SHOT), [("ci-fix", 1), ("ci-review", 1)])
 
     def test_a_reviewed_ci_fix_kept_from_the_push_by_a_verify_stop_is_published_at_the_continue(self):

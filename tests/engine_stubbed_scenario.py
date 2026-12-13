@@ -25,6 +25,7 @@ CLEAN_REREVIEW = {"verdict": "pass", "findings": []}
 SHA = "a" * 40
 LOOK_BODY = ("Add a greet() function.\n\n## Acceptance criteria\n\n"
              "- [ ] [human] before merge: the greeting text — measured: the owner, on the pull request\n")
+LOOK_STATES_BODY = LOOK_BODY + "  look states: stopped-runs, desk-rows\n"
 SYNCED = {"reply": {"status": "done", "notes": "n", "tests": ["checks/check_greet.py"]}, "merge": {}}
 CONFLICTED = {"reply": {"status": "conflicted", "notes": "n", "tests": []}, "merge": {}}
 RESOLVED_TEXT = IMPLEMENTED["commit"]["text"] + "OTHER = 1\n"
