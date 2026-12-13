@@ -26,7 +26,7 @@ History. A run that took a slot of its own appends one line to `history.jsonl` o
 (`verify_slot.slot_dir()`, `agent_tools.delivery.verify_history`), after it freed the slot: lane `build-slot`, the wait
 from before the hold to the slot taken, the hold to the slot freed, the exit code, the command cut to three words, its `kind` and `ci` (worked out from the whole argv and the running account) and the
 tree peak `verify_tree.TreePeak` read of the command's process tree (a null `place`, `head` and `tree`); the slot file's claim holds
-only the run's label (`kind`, `admitted_at`, `arrived`), no reading. A run that
+only the run's label (`kind`, `admitted_at`, `arrived`, `key`), no reading. A run that
 samples exports `AGENT_TREE_SAMPLED=<its pid>` to its command; one whose environment carries that variable naming a
 live pid starts no sampler, as an outer run's already reads its tree, and writes null peak keys and `tree_peak_outer`
 true (`verify_tree`; a dead pid is ignored). A wait that

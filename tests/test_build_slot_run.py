@@ -315,7 +315,7 @@ class BuildSlotRunTest(unittest.TestCase):
         self.assertEqual(wrapped.stdout.read().strip(), str(wrapped.pid))
         self.assertEqual(wrapped.wait(30), 0)
 
-    def test_a_run_that_takes_its_slot_writes_a_claim_of_only_its_kind_admission_and_arrival(self) -> None:
+    def test_a_run_that_takes_its_slot_writes_a_claim_of_only_its_kind_admission_arrival_and_key(self) -> None:
         # The command reads its own slot file for a second, over several of the sampler's readings (first 0.05 s, then every
         # 0.2 s), and prints each distinct set of keys the file held.
         read_claim = (
@@ -331,7 +331,7 @@ class BuildSlotRunTest(unittest.TestCase):
             [sys.executable, "-m", "agent_tools.hosts.build_slot_run", "run", "--", sys.executable, "-c", read_claim],
             env=self.env(self.home("sampled", build_slots=1, memory_budget_gib=30)), cwd=self.tmp, capture_output=True, text=True, timeout=60)
         self.assertEqual(completed.returncode, 0, completed.stderr)
-        self.assertEqual(json.loads(completed.stdout), [["admitted_at", "arrived", "kind"]])  # at every reading: no used, charge, raises or alone
+        self.assertEqual(json.loads(completed.stdout), [["admitted_at", "arrived", "key", "kind"]])  # at every reading: no used, charge, raises or alone
         records, _skipped = verify_history.read(self.history)
         self.assertEqual(records[-1]["tree_peak_bytes"], 3 * GIB)  # the sampler still read the tree, and the history still has its peak
 
