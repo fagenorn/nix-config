@@ -38,8 +38,8 @@ def part_finished() -> None:
     STEPS.finish_part(sys.modules[__name__], unittest.TestCase)
 
 
-JUDGED = ("preflight", "implement", "implemented", "lite-group", "lite-review", "lite-independent", "lite-tally",
-          "lite-fix", "lite-fixed")
+JUDGED = ("preflight", "implement", "implement-blocked", "implemented", "lite-group", "lite-review",
+          "lite-independent", "lite-tally", "lite-fix", "lite-fixed")
 STEPS = StepCoverage(PROCEDURES, ("direct",), only=JUDGED)
 
 UNNAMED_LITE = dict(LITE_CLEAN, verdict="findings",
@@ -165,13 +165,14 @@ class ReviewStopsTest(DirectWalk):
         self.assertIn(reason, called)
 
     def test_a_blocked_builder_or_fixer_of_any_procedure_names_its_rule_through_the_command_step_after_it(self):
-        """The landing and look fixers (`ci-fix` then the command step `ci-fixed`), the verify and prove fixers (their own
-        reply schemas) and the direct builder (`implement`, then `prove`) all name the rule in the stop's detail."""
+        """The landing and look fixers (`ci-fix` then the command step `ci-fixed`) and the verify and prove fixers (their
+        own reply schemas) all name the rule in the stop's detail. The direct builder stops at `implement-blocked`
+        itself: its own test is below."""
         reason = "size cap PACKAGE_LINES must rise"
         blocked = fixed(commit="", start_head=SHA, status="blocked", notes=reason)
         cases = (("land-attempt", "ci-fix", "ci-fixed"), ("land-attempt", "merge-fix", "merge-fixed"),
                  ("look", "owner-fix", "owner-fixed"), ("look", "answer-fix", "answer-fixed"),
-                 ("verify", "fix", "fixed"), ("outline-build", "prove-fix", None), ("direct", "implement", "prove"))
+                 ("verify", "fix", "fixed"), ("outline-build", "prove-fix", None))
         for name, fixer, then in cases:
             with self.subTest(procedure=name, fixer=fixer):
                 child, _ = self.blocked_runs(blocked, name, fixer, then)
