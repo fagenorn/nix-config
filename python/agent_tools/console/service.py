@@ -2246,6 +2246,15 @@ the approval workers and before the server and the log close, until no accepted 
 unanswered and then joins the question workers; the stop flag, set first, also cancels a running
 session. Nothing in this path reads the tracker or the forge.
 
+A running question shows what its session is doing (#2783, ADR-console-142). `_question_progress` (question id to `view.QuestionProgress`, a
+`VIEW_INPUTS` member) is in the console's memory only: never written to the log, lost on a restart. An accepted question gets
+`project_question.START_DOING` in the same ingest section as its asked row, so the doing-line is on the page before the job is
+dispatched. The job gives the `Ask` a `report` callback (`_report_question`): it stores the `Progress` each stream line folds to and
+publishes, guests included, only when the doing-line or `project_question.progress_text` changed. `_record_project_answer` still stores
+`withhold(outcome.answer)[0]`, unchanged, and in the same section as the answered row drops the entry for an answer or keeps it marked
+stopped for any other outcome (the view then keeps the shown lines and adds `view.ASK_STOPPED_MIDWAY_TEXT`);
+`delete_question_thread` drops the thread's entries.
+
 `POST /api/project-question-delete` (#1272, ADR-console-093) carries one JSON body of exactly
 `project_id` and `thread_id` (`MAX_PROJECT_QUESTION_DELETE_BYTES`, 4096), is a page write and so
 owner-only, and deletes one question thread: a body `project_question.parse_delete_request` does
@@ -2323,7 +2332,7 @@ from agent_tools.console.event_log import (
 from agent_tools.console.view import (
     HOST_WEEK_DAYS, INBOX_CHANGED, InboxRecord, ReadState, derive_view, encode_view, fresh_wait, health_change, inbox_changes,
     inbox_past, inbox_records, is_waiting, offers_activate, project_for, project_states, read_states,
-    registry_changes, no_progress_shown, sprint_absent_managers, sprint_issue_numbers, sprint_nudge_replies, sprint_progress,
+    QuestionProgress, registry_changes, no_progress_shown, sprint_absent_managers, sprint_issue_numbers, sprint_nudge_replies, sprint_progress,
     sprint_sessions_of,
     sprint_waiting, tracker_sprint, wait_signals)
 from agent_tools.project_contract import agent_platform
@@ -5197,7 +5206,7 @@ VIEW_INPUTS: tuple[str, ...] = (
     "_identities_seen", "_inbox", "_inbox_past", "_issue_repos", "_last_listed", "_listed_profiles", "_listing_faults",
     "_looked", "_moments", "_move_notes", "_movement", "_no_room", "_numbers_established", "_other_device_seen",
     "_owner_notices", "_pending", "_pin_launches", "_pinned", "_probe_failed", "_probe_returned", "_probe_started",
-    "_probing", "_profiles_read", "_project_questions", "_project_questions_gone", "_prompt_contact", "_prompts", "_question_zone", "_registering",
+    "_probing", "_profiles_read", "_project_questions", "_project_questions_gone", "_prompt_contact", "_prompts", "_question_progress", "_question_zone", "_registering",
     "_registration", "_release_cards", "_retired_numbers", "_room", "_serve_status", "_sessions", "_shown_under", "_signin_ends",
     "_signin_generation", "_signin_live", "_signins", "_spend_state", "_spend_view", "_sprints", "_states", "_steps", "_suite_time",
     "_tailnet_addresses", "_tailnet_name", "_titles", "_trust_failures", "_unmoved", "_use", "_worked")
@@ -5653,6 +5662,9 @@ class ConsoleService(ActionPermit):
         self._spend_read_at: float | None = None  # the clock when the last complete read behind `_spend_view` began; None for a view set otherwise or before one
         self._spend_partial = False  # the last read published a view lacking what it could not list or read (`spend.SpendReader.some_root_unreadable`)
         self._question_ended_at: float | None = None  # the clock when the latest question session ended, answered or not
+        # What each running question has shown, by question id (#2783, ADR-console-142): in memory only, never logged, replaced and never
+        # changed in place (so `VIEW_INPUTS` sees it), set under `_ingest`, dropped when the answer is recorded or the thread is deleted.
+        self._question_progress: dict[str, QuestionProgress] = {}
         self._spend_lock = threading.Lock()
         self._spend_profiles: dict[str, str] = {}
         self._spend_questions: dict[str, str] = {}
@@ -6182,6 +6194,7 @@ class ConsoleService(ActionPermit):
             now_ms=int(self._clock() * 1000), sprints=self._sprints,
             owner_notices=self._owner_notices,
             project_questions=self._project_questions,
+            question_progress=self._question_progress,
             digest=digest.digest(self._moments, self._looked, self._now()),
             spend=self._spend_shown(), spend_state=self._spend_state,
             capacity=cap, activation=self._shown_activation(),
@@ -7666,6 +7679,7 @@ class ConsoleService(ActionPermit):
             self._apply(appended)
             self._project_questions_open += 1
             self._project_questions_running.add(question_id)
+            self._question_progress = {**self._question_progress, question_id: QuestionProgress(project_question.Progress())}
         try:
             self._project_question_dispatch(
                 lambda: self._run_project_question(
@@ -7696,6 +7710,7 @@ class ConsoleService(ActionPermit):
                 raise project_question.Refused(project_question.THREAD_WORKING)
             facts = project_question.asking_facts(
                 item for item in self._project_questions.get(project_id, ()) if item.question_id in ids)
+            self._question_progress = {one: held for one, held in self._question_progress.items() if one not in ids}
             self._apply([self.log.delete_question_thread(project_id, thread_id, ids, facts)])
 
     def _run_project_question(self, question_id: str, project_id: str, root: str, text: str,
@@ -7759,6 +7774,7 @@ class ConsoleService(ActionPermit):
                                         unlisted=(self._every_checkout() if console
                                                   else self._question_unlisted(guest_login)),
                                         console=console)
+                                    ask = dataclasses.replace(ask, report=lambda progress: self._report_question(question_id, progress))
                                     try:
                                         outcome = self._project_asker(ask, self._stop)
                                     except Exception as error:
@@ -7781,6 +7797,22 @@ class ConsoleService(ActionPermit):
             self._record_project_answer(question_id, project_id, outcome)
             if deep or self._spend_read_at is not None or self._spend_partial:
                 self._spend_step(wait=False)  # the session's own spend shows now, not at the next poll; skipped while a read runs (ADR-console-128)
+
+    def _report_question(self, question_id: str, progress: "project_question.Progress") -> None:
+        """Keep what a running question has shown so far and publish, guests included, when its doing-line or shown text changed."""
+        with self._ingest:
+            held = self._question_progress.get(question_id)
+            if held is None or held.stopped:
+                return
+            # The shown text is judged only when the complete lines (or the end of the answer) changed: a delta that only grows
+            # the line under way would otherwise rescan every line of a long answer under the ingest lock.
+            before = held.progress
+            changed = (before.doing != progress.doing
+                       or ((before.lines != progress.lines or before.final != progress.final)
+                           and project_question.progress_text(before) != project_question.progress_text(progress)))
+            self._question_progress = {**self._question_progress, question_id: QuestionProgress(progress)}
+            if changed:
+                self._publish(guests=True)
 
     def _scrub_session(self, session_id: str) -> None:
         """Mask what the answer's withholding drops in the files the finished session left (`project_question.scrub_session_files`)."""
@@ -7956,6 +7988,12 @@ class ConsoleService(ActionPermit):
                       file=sys.stderr)
             try:
                 with self._ingest:
+                    held = self._question_progress.get(question_id)
+                    if held is not None:  # the stored answer takes over; what a stopped question showed is kept, marked stopped
+                        self._question_progress = (
+                            {one: kept for one, kept in self._question_progress.items() if one != question_id}
+                            if outcome.outcome == project_question.ANSWERED
+                            else {**self._question_progress, question_id: held._replace(stopped=True)})
                     self._apply(self.log.append(
                         [(PROJECT_QUESTION_ANSWERED, project_id, payload)]))
             except Exception as error:

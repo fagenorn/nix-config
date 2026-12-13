@@ -1617,7 +1617,9 @@ UNREACHABLE_EXHAUSTED = {
     "deliver": (("verification", "exhausted"), *CONTINUE_ENTERED, *GRANT_ENTERED, ("stack-sync-verify", "exhausted"),
                 ("stack-sync-build", "exhausted"), ("resync-verify", "exhausted")),  # on the cycle `continue-sync` closes
     # `direct`'s `prove-gate` reads no `prove.verdict`, so the grader never answers `resolve` there (issue 2339).
-    "direct": PROVE_ANSWER_ROUTE + PROVE_FIX_ROUTE + (("prove-gate", "resolve"), ("answer-apply", "exhausted")) + tuple((f"{route}-{kind}", "exhausted") for kind, routes in (
+    # `implement-blocked` is entered only by a blocked build reply, which `direct-implemented` never grades `lite` or `full`.
+    "direct": PROVE_ANSWER_ROUTE + PROVE_FIX_ROUTE + (("prove-gate", "resolve"), ("answer-apply", "exhausted"),
+                                                      ("implement-blocked", "lite"), ("implement-blocked", "full")) + tuple((f"{route}-{kind}", "exhausted") for kind, routes in (
         ("publish", ("lite", "full")), ("tally", ("lite", "escalated", "full")),
         ("repush", ("lite", "escalated", "full")), ("reprove", ("lite", "escalated", "full")),
         ("settled", ("lite", "escalated", "full"))) for route in routes) + REPROVE_CYCLE,

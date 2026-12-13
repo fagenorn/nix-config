@@ -86,6 +86,17 @@ integration branch is fetched by an explicit refspec (a failed fetch is `error`,
 `merged` with `head`, and `behind`, the commits the branch was behind. A conflict is aborted, leaving HEAD, the index and the
 tree as they were; a merge in progress is left untouched; an ignored local file at a path main adds is never overwritten; each
 is `behind`, with `files` (empty unless a conflict) and one `named` entry (`finding` the gap, `restates` the reason).
+After a `merged` or `current` answer (never after a conflict) the branch's own ADR numbers are made distinct from main's: each
+record HEAD added whose number `origin/<integration>` also uses (`adr_number.taken`, read from git on each visit, never stored, so
+a run cut after the merge renumbers on its next `current`) is renumbered by `adr_number.renumber` in one commit, `Renumber
+<from> to <to> after taking in main` (`branch_renumber`). It runs from a clean tree only: no uncommitted change, untracked files
+included whatever `status.showUntrackedFiles` says, and no merge in progress. It is all or nothing: a refusal or a failed
+commit puts the worktree back at the HEAD it started from. The answer then gains `renumbered` (`{from, to, record, commit}`
+of each move made now), the new `head` and the same sentences in `detail`; its `report` names every renumber commit the
+branch holds beyond main, so a move whose answer a cut run never stored is still reported. A refusal of the tool, a dirty tree
+or a merge in progress is `error` `renumber_refused` (nothing committed), with one `named` entry (`finding` the record that
+shares its number with main's, `restates` `adr-number refused: <code> (<detail>)`, or the dirty tree) that a procedure's `error`
+route reads into the stop, so continue-sync stops at out-of-date naming the tool's reason.
 
 `worktree-check` takes the same flags (the holder changes nothing it judges) and makes the same judgement with no fetch and no
 change: `absent`, `adopted`, `dirty` or `mismatch`. A clean detached HEAD at the branch tip is
@@ -270,7 +281,7 @@ from collections.abc import Collection, Mapping, Sequence
 from pathlib import Path
 
 from agent_tools.claims import issue_body
-from agent_tools.delivery import (blocker_reading, engine_graders, engine_ledger, engine_trials, holding, issue_branch,issue_reads, land_tally, lane_rule, look_marker, outline_builds, outline_lanes,
+from agent_tools.delivery import (blocker_reading, branch_renumber, engine_graders, engine_ledger, engine_trials, holding, issue_branch,issue_reads, land_tally, lane_rule, look_marker, outline_builds, outline_lanes,
                                   outline_record, planner_reads, rereview_brief, router, session_spend, stacked_branch, stdin_args)
 from agent_tools.delivery import fail_proof as proof  # `fail_proof` is this module's own function
 from agent_tools.project_contract import agent_platform, resolve_project
@@ -299,13 +310,15 @@ REPOSITORY_ENV = ("GIT_DIR", "GIT_WORK_TREE", "GIT_COMMON_DIR", "GIT_INDEX_FILE"
 
 
 class Failure(Exception):
-    """A closed failure: the code, its detail and whether a retry may succeed."""
+    """A closed failure: the code, its detail, whether a retry may succeed and, when given, the `named` restated findings
+    `main` emits with the error (`engine_rounds.stop_names` reads them off the stored result)."""
 
-    def __init__(self, code: str, detail: object, transient: bool = False) -> None:
+    def __init__(self, code: str, detail: object, transient: bool = False, named: list[dict] | None = None) -> None:
         super().__init__(code)
         self.code = code
         self.detail = detail
         self.transient = transient
+        self.named = named
 
 
 class _Parser(argparse.ArgumentParser):
@@ -530,6 +543,15 @@ def stack_landed(args: argparse.Namespace) -> dict:
     return {**out, **_merge_in(path, target, f"Merge {target} into {{here}}", f"{target}, which holds #{stack.blocker}")}
 
 
+def _with_renumber(answer: dict, path: str, base_ref: str) -> dict:
+    """`answer` with the renumber of the branch's colliding records taken into it (`branch_renumber.with_renumber`); a
+    renumber that cannot be made is `error` `renumber_refused`, with its `named` entry."""
+    try:
+        return branch_renumber.with_renumber(answer, path, base_ref)
+    except branch_renumber.Refused as refused:
+        raise Failure("renumber_refused", refused.detail, named=refused.named) from None
+
+
 def integration_sync(args: argparse.Namespace) -> dict:
     """Take `origin/<integration>` into the worktree's branch when it is behind (see `integration-sync`)."""
     path = args.worktree_path
@@ -561,7 +583,7 @@ def integration_sync(args: argparse.Namespace) -> dict:
         raise Failure("git_failed", str(error)) from None
     behind = int(_git(path, "rev-list", "--count", f"HEAD..{target}").stdout.strip())
     if behind == 0:
-        return {"verdict": "current", "behind": 0, "detail": f"HEAD holds {target}"}
+        return _with_renumber({"verdict": "current", "behind": 0, "detail": f"HEAD holds {target}"}, path, target)
     gap = f"the branch is {behind} {'commit' if behind == 1 else 'commits'} behind {target}"
     files: list[str] = []
     try:
@@ -571,7 +593,8 @@ def integration_sync(args: argparse.Namespace) -> dict:
     except proof.ProofError as error:
         reason = str(error)
     else:
-        return {"verdict": "merged", "head": head, "behind": behind, "detail": f"merged {target}"}
+        return _with_renumber({"verdict": "merged", "head": head, "behind": behind, "detail": f"merged {target}"},
+                              path, target)
     return {"verdict": "behind", "behind": behind, "files": files, "detail": f"{gap}; {reason}",
             "named": [{"finding": gap, "restates": reason}]}
 
@@ -1583,7 +1606,7 @@ def main(argv: list[str] | None = None) -> int:
         emit(COMMANDS[args.command](args))
     except Failure as failure:
         emit({"verdict": "error", "error": failure.code, "transient": failure.transient,
-              "detail": failure.detail})
+              "detail": failure.detail, **({"named": failure.named} if failure.named else {})})
         return 1
     except outline_record.RecordError as error:
         emit({"verdict": "error", "error": error.code, "transient": False, "detail": error.detail})
