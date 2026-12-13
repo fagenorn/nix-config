@@ -42,8 +42,8 @@ from agent_tools.delivery import look_marker
 from agent_tools.delivery.engine_core import RunCommand, StartSession, Stop
 from agent_tools.delivery import landing
 from agent_tools.system import forge_api
-from tests.engine_look_support import (FIRST_READ, HEAD, LOOK, PLACED, WORKTREE, edges_of, in_order, replayed,
-                                       sessions_along, step_argv)
+from tests.engine_look_support import (FIRST_READ, HEAD, LOOK, PICTURELESS, PLACED, WORKTREE, edges_of, in_order,
+    replayed, sessions_along, step_argv)
 from tests.engine_procedure_copies import PROCEDURES
 from tests.engine_step_coverage import StepCoverage
 from tests.forge_world import ForgeWorld
@@ -63,10 +63,10 @@ PR = 7
 H2, H3 = "b" * 40, "c" * 40  # the head of the owner's fix, then the head after the sync that followed it
 WORDS = "greet in French too"
 FINDING = {"severity": "important", "file": "a.py:1", "failing_input": "f('')", "summary": "s", "kind": "other"}
-SHOT = ("shoot", "none")  # the look shot at the stop: this project declares no screenshot
+SHOT = ("shoot-ready", "none")  # the look shot at the stop: this project declares no screenshot
 NEEDED = ("answer", "needed", {"verdict": "needed", "pr": PR, "head": HEAD})
-KEEP = ("keep", "needed")  # the carry that finds nothing to keep before the shoot
-REKEEP = ("rekeep", "needed")
+KEEP = ("keep", "needed", PICTURELESS)  # the carry that finds nothing to keep before the shoot
+REKEEP = ("rekeep", "needed", PICTURELESS)
 MERGED = {"merge_commit": "d" * 40, "head": HEAD}  # what `merge-of` reports for a merge that needs a review
 CALLED = {"items": [{"end": "done"}]}  # what the `reverify` call step reports for its one child
 # a look run's steps from the prepare of a worktree to its pull request: the base of a sync, then the published head
@@ -159,7 +159,7 @@ class LookSyncTest(LedgerMaker, unittest.TestCase):
         edges = edges_of(result)
         in_order(edges, ("find-pull", "absent"), ("create", "ok"), ("opened", "open"), ("probe", "behind"),
                  ("presync", "done"), ("merge-of", "clean"), ("prepare", "unverified"), ("reverify", "done"),
-                 ("probe", "clean"), ("answer", "needed"), ("keep", "needed"), ("shoot", "none"))
+                 ("probe", "clean"), ("answer", "needed"), ("keep", "needed"), ("shoot-ready", "none"))
         self.assertNotIn("lock", {step for step, _ in edges})
         # no lock ref is left: no look step runs `landing lock`, the one command that takes the land lock
         self.assertEqual([step["id"] for step in LOOK["steps"] if step.get("subcommand") in ("lock", "relock")], [])
@@ -267,7 +267,7 @@ class LookSyncTest(LedgerMaker, unittest.TestCase):
         in_order(edges_of(result), ("probe", "conflicted"), ("presync", "conflicted"), ("resolve", "done"),
                  ("merge-of", "review"), ("merge-review", "findings"), ("merge-fixes", "fix"),
                  ("merge-fix", "done"), ("merge-fixed", "committed"), ("merge-rereview", "pass"),
-                 ("reverify", "done"), ("push", "ok"), ("pushed", "pushed"), ("probe", "clean"), ("answer", "needed"), ("keep", "needed"), ("shoot", "none"))
+                 ("reverify", "done"), ("push", "ok"), ("pushed", "pushed"), ("probe", "clean"), ("answer", "needed"), ("keep", "needed"), ("shoot-ready", "none"))
         self.assertEqual(sessions_along(replayed, *steps), [("presync", 1), ("resolve", 1), ("merge-review", 1),
                                                             ("merge-fix", 1), ("merge-rereview", 1)])
 
@@ -312,7 +312,7 @@ class LookSyncTest(LedgerMaker, unittest.TestCase):
         self.assertEqual(result.action, Stop("awaiting-look", "owner-look", "look-answered"))
         edges = edges_of(result)
         in_order(edges, ("reread", "needed"), ("reasked", "changes"), ("owner-fix", "done"), ("probe", "behind"),
-                 ("presync", "done"), ("answer", "needed"), ("keep", "needed"), ("shoot", "none"))
+                 ("presync", "done"), ("answer", "needed"), ("keep", "needed"), ("shoot-ready", "none"))
         self.assertNotIn("create", {step for step, _ in edges})  # the one pull request is found, never opened again
         self.assertEqual(edges.count(("find-pull", "open")), 2)
         # each publication checks the new head against the remote: the owner's fix, then the sync's merge, neither the
