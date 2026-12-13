@@ -252,20 +252,21 @@ console-screenshots out="":
   CONSOLE_REQUIRE_CHROMIUM=1 PLAYWRIGHT_BROWSERS_PATH="$browsers" PYTHONPATH="{{agent_tools_path}}" "$py/bin/python3" -m unittest tests.test_console_screenshots_desk_rows tests.test_console_screenshots_desk_lanes tests.test_console_issue_link_touch || code=$?
   exit "$code"
 
-# Run each console browser test file in its own process with a Chromium required, retrying a file once after a playwright timeout or launch error, and write the tier report to `report` when given; file names after `report` run only those files (#2586, #2636).
+# Run each console browser test file in its own process with a Chromium required, retrying a file once after a playwright timeout or launch error, and write the tier report to `report` when given; file names after `report` run only those files, each once, and `report` is then an empty first argument (`just console-browser-tests '' tests/test_console_x.py`), never a test file: a `.py` report is refused (#2586, #2636).
+[positional-arguments]
 console-browser-tests report="" *files:
   #!/usr/bin/env bash
   set -euo pipefail
   pkgs='(builtins.getFlake (toString ./.)).inputs.nixpkgs.legacyPackages.${builtins.currentSystem}'
   py=$({{build_slot}} nix build --no-link --print-out-paths --impure --expr "($pkgs).python3.withPackages (ps: [ ps.playwright ])")
   browsers=$({{build_slot}} nix build --no-link --print-out-paths --impure --expr "($pkgs).playwright-driver.browsers")
-  report="{{report}}"
+  report="$1"
   args=(--root "{{justfile_directory()}}")
   if [ -n "$report" ]; then
     mkdir -p "$(dirname "$report")"
     args+=(--report "$report")
   fi
-  files=({{files}})
+  files=("${@:2}")
   if [ "${#files[@]}" -gt 0 ]; then
     args+=(--files "${files[@]}")
   fi

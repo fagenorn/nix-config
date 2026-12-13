@@ -9,7 +9,10 @@
 `CONSOLE_REQUIRE_CHROMIUM=1`, so a missing playwright or Chromium fails the file instead of skipping it.
 
 A `--files` name that is not one of those files is refused before anything runs: `browser-tier: not a console
-browser test file: <file>` on stderr, exit 2.
+browser test file: <file>` on stderr, exit 2. Repeating `--files` adds to the list, and a file named twice (an
+equivalent relative path included) runs once. A `--report` ending in `.py` is refused the same way, so a test
+file named where the report goes is never overwritten; `just console-browser-tests '' <file> ...` leaves the
+report out with an empty first argument.
 
 A failed file whose output shows a playwright launch error (`BrowserType.launch`) or a timeout
 (`TimeoutError`) runs once more, and the runner prints `browser-tier: retry <file>: <reason>`. No other
@@ -80,18 +83,20 @@ def execute(root: Path, file: str) -> tuple[bool, str]:
 
 
 def chosen(root: Path, named: Sequence[str] | None) -> list[str]:
-    """Every console browser file under `root`, or the `named` ones in order; a name that is not one is refused."""
+    """Every console browser file under `root`, or the `named` ones in order, each once; a name that is not one is refused."""
     found = files(root)
     if named is None:
         return found
-    picked = [os.path.relpath(root / name, root) for name in named]
-    for name, path in zip(named, picked):
+    picked = {os.path.relpath(root / name, root): name for name in named}
+    for path, name in picked.items():
         if path not in found:
             raise Refusal(f"not a console browser test file: {name}")
-    return picked
+    return list(picked)
 
 
 def run(root: Path, report: Path | None = None, named: Sequence[str] | None = None) -> int:
+    if report is not None and report.suffix == ".py":
+        raise Refusal(f"--report is a Python source, not a report destination: {report}")
     rows = []
     for file in chosen(root, named):
         started = time.monotonic()
@@ -203,7 +208,8 @@ def parser() -> argparse.ArgumentParser:
     runner = commands.add_parser("run", help="run the console browser test files")
     runner.add_argument("--root", type=Path, default=Path.cwd())
     runner.add_argument("--report", type=Path)
-    runner.add_argument("--files", nargs="+", metavar="FILE", help="run only these browser files, in this order")
+    runner.add_argument("--files", nargs="+", metavar="FILE", action="extend",
+                        help="run only these browser files, in this order, each once; repeating the flag adds to the list")
     kept = commands.add_parser("history", help="append this run's flaky files to the retry history")
     kept.add_argument("--report", type=Path, required=True)
     kept.add_argument("--history", type=Path, required=True)
