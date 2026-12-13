@@ -188,6 +188,20 @@ class EngineDeliveryEndedTest(unittest.TestCase):
                          ["The delivery of owner/p00 #41 ended: merged."])
         self.assertEqual(len([r for r in support.log_rows(self.store) if r[2] == "engine_run.ended"]), 1)
 
+    def test_a_run_with_no_recorded_end_keeps_the_date_of_the_poll_that_found_it_gone_across_a_restart(self):
+        self.make_run(self.lines("moving.jsonl"))  # no engine holds its lock: it reads stopped at no-record
+        svc = self.start()
+        svc.poll_engine_runs()
+        (state,) = svc._engine_states
+        self.assertEqual(state.gone_ms, int(SERVICE_NOW.timestamp() * 1000))
+        svc.close()
+        later = support.service(
+            self, self.store, self.registry, engine_runs_root=self.runs, session_poll_seconds=3600,
+            clock=lambda: SERVICE_NOW.timestamp() + 3600, log_clock=lambda: "2026-11-21T17:30:00.000000+00:00")
+        later.poll_engine_runs()
+        self.assertEqual(later._engine_states[0].gone_ms, state.gone_ms)
+        self.assertEqual(len([r for r in support.log_rows(self.store) if r[2] == "engine_run.gone"]), 1)
+
     def test_an_engine_delivery_stopped_with_nothing_needed_says_where_it_stopped(self):
         lines = self.lines("stopped.jsonl")
         lines[-1] = {**lines[-1], "need": "nothing"}

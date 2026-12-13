@@ -79,7 +79,9 @@ needs a reading of the process table that a console poll does not take. The rule
   engine reads stopped at `no-record`, need `retry`; an `engine-fault` stop reads as stopped unless a live engine that took
   the lock after it (its `started` later than the stop) walks on. The `no-record` stop has no time of its own, so the poll
   dates it: `RunState.gone_ms` is the poll clock at the first poll that read the run so (kept across polls, dropped once it reads
-  otherwise, and a restart dates it afresh), which `helper_wait.ended_ms` reads as the end (#2753).
+  otherwise), which `helper_wait.unnoticed` reads as the end (#2753). The date is logged as one `engine_run.gone` row
+  (`ENGINE_RUN_GONE`, project column the run's project, payload `{"run_id", "gone_ms"}`) per date, and a restart seeds the poll
+  with the latest of each run (`gone_dates`, `EngineRuns.date_gone`), so a restart keeps the date.
 
 - P17. The service posts one `sprint.messaged` row with `engine_stop` (`stop_key`, which a housekeeping event such as a
   stray sweep's `process_stopped` does not move, and which carries the ledger position of the last decisive event) and `stop_message`'s text per stop of a
@@ -104,6 +106,7 @@ from agent_tools.delivery import engine_ledger, procedure_terms
 from agent_tools.delivery.engine_ledger import LedgerError, RunState
 
 ENGINE_RUN_ENDED = "engine_run.ended"
+ENGINE_RUN_GONE = "engine_run.gone"
 ATTEMPT = "land-attempt"
 UNRELATED, CI_RERUN = "unrelated", "ci-rerun"
 PROVE = "prove"
@@ -300,6 +303,23 @@ def ended_changes(states: Iterable[RunState], recorded: Collection[str],
         changes.append((ENGINE_RUN_ENDED, state.project,
                         {"run_id": state.run, "issue": state.issue, "stage": state.stage, "done": state.done}))
     return changes
+
+
+def gone_changes(states: Iterable[RunState], recorded: Mapping[str, int]) -> list[tuple[str, str, dict]]:
+    """The `engine_run.gone` rows to append: one per run whose poll date (`RunState.gone_ms`) is not the one `recorded` holds."""
+    return [(ENGINE_RUN_GONE, state.project, {"run_id": state.run, "gone_ms": state.gone_ms})
+            for state in states if state.gone_ms is not None and recorded.get(state.run) != state.gone_ms]
+
+
+def gone_dates(events: Iterable[Event], known: Mapping[str, int] | None = None) -> dict[str, int]:
+    """The poll date of each run the log holds an `engine_run.gone` row of (the latest row wins), added to `known`."""
+    found = dict(known or {})
+    for event in events:
+        if event.kind == ENGINE_RUN_GONE and isinstance(event.payload, dict):
+            run, at = event.payload.get("run_id"), event.payload.get("gone_ms")
+            if isinstance(run, str) and type(at) is int:
+                found[run] = at
+    return found
 
 
 def ended_runs(events: Iterable[Event], known: Collection[str] = frozenset()) -> frozenset[str]:
@@ -522,6 +542,11 @@ class EngineRuns:
     @property
     def root(self) -> Path:
         return self._root
+
+    def date_gone(self, dates: Mapping[str, int]) -> None:
+        """Take the poll dates a restart reads back from the log (`gone_dates`) for the runs it has not dated yet."""
+        for run, at in dates.items():
+            self._gone.setdefault(run, at)
 
     def poll(self) -> EnginePoll:
         names = self._names()
