@@ -193,6 +193,7 @@ body.layout-home .home-bar > button:hover:not(:disabled), body.layout-home .home
 .home-next-list { list-style: none; margin-top: 4px; }
 .home-next-title { display: block; width: 100%; min-height: 44px; padding: 10px 0; border: 0; border-top: 1px solid var(--hair); border-radius: 0; background: none; text-align: left; font: inherit; color: var(--text); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; cursor: pointer; }
 .home-next-title:hover { color: #e9edff; }
+.home-next-wait, .home-next-wait:hover { color: var(--text); white-space: normal; cursor: default; }
 .home-next-title.btn-quiet.btn-bare:hover:not(:disabled):not([aria-disabled="true"]) { border-top-color: var(--hair); }
 .home-view-all { margin-top: 8px; }
 .home-queue-line { display: none; }
@@ -8218,13 +8219,14 @@ let homeQueueOpen = false; // a phone's "N more decisions" line is open
 const homeWords = new Set(); // the questions whose writing space the owner opened with Something else
 const homeDetailsOpen = new Set();
 let homeNames = new Map(); // a project's id to the name Home gives it (`home.projects.active`), so no card or title shows an id
-// A project's state on Home (ADR-console-144): the console's counts, with "waiting for you" counted here from the decisions the page holds, the very ones "For you" counts, so the two cannot disagree and an answer clears its wait at once. The words are the console's (`home.STATE_WORDS`, `home.STATES`, `home.ATTENTION`).
+// A project's state on Home (ADR-console-144): the console's counts, whose "waiting for you" is the project's share of the one set of decisions the console publishes (`home.decisions.projects`), the very set "For you" counts, less the cards of it answered here and not yet gone from a frame, so an answer clears the wait and the total at once. The words are the console's (`home.STATE_WORDS`, `home.STATES`, `home.ATTENTION`).
 const HOME_STATES = ["on_track", "waiting_for_you", "waiting_for_someone_else", "paused", "may_be_stuck"];
 const HOME_ATTENTION = ["may_be_stuck", "waiting_for_you", "waiting_for_someone_else", "paused", "on_track"];
 const HOME_WORDS = { on_track: "on track", waiting_for_you: "waiting for you", waiting_for_someone_else: "waiting for someone else", paused: "paused", may_be_stuck: "may be stuck" };
-function homeProject(project, waiting) {
+function homeProject(project, answered) {
   if (project.state === "unable_to_confirm") return project;
   const counts = { ...project.counts };
+  const waiting = (counts.waiting_for_you || 0) - answered;
   delete counts.waiting_for_you;
   if (waiting > 0) counts.waiting_for_you = waiting;
   const found = HOME_STATES.filter((state) => counts[state] > 0);
@@ -8237,9 +8239,12 @@ function homeProject(project, waiting) {
   }
   return { ...project, state, text, counts };
 }
-// A decision's title in Up next: its own words, never a count of checks when it holds one, and never an id.
+// A decision's title in Up next: its own words, never a count of checks and never an id. A daily card of several checks of one project is its first check's own question and how many more it holds.
 function homeTitle(item) {
-  if (item.reason === "held_checks" && item.checks.length === 1) return plainText(item.checks[0].headline);
+  if (item.reason === "held_checks" && item.checks.length > 0) {
+    const first = plainText(item.checks[0].headline);
+    return item.checks.length === 1 ? first : first + " and " + (item.checks.length - 1) + " more";
+  }
   const name = homeNames.get(item.project_id);
   return plainText(item.reason === "held_checks" && name !== undefined ? item.headline + " in " + name : item.headline || item.title);
 }
@@ -8327,6 +8332,7 @@ function foldHeldMembers(card) {
     row.insertBefore(fold, box);
     fold.appendChild(box);
   }
+  return expanded;
 }
 // Everything of the card but its question, its pictures, its answer and its action sits behind one Details; the writing space opens from Something else or from a choice that needs words.
 function dressHomeCard(card, item) {
@@ -8350,11 +8356,12 @@ function dressHomeCard(card, item) {
   }
   const blocks = card.querySelector(".held.blocks");
   if (blocks !== null) blocks.remove();
-  if (item.reason === "held_checks" && item.checks.length === 1) {
-    // One check is the decision: its question is the card's, said once.
+  if (item.reason === "held_checks" && item.checks.length > 0) {
+    // The card leads with its first check's own question, never a count of checks. One check is the decision, said once; the others of a card of several are plain lines of their questions, the form of the one to answer expanded beneath its own.
     const q = Array.from(card.children).find((node) => node.matches(".q"));
     if (q !== undefined) q.textContent = plainText(item.checks[0].headline);
-    for (const line of card.querySelectorAll(".held-member > .row-head")) line.remove();
+    for (const word of card.querySelectorAll(".held-member > .row-head > .kind")) word.remove();
+    if (item.checks.length === 1) for (const line of card.querySelectorAll(".held-member > .row-head")) line.remove();
   }
   const id = itemId(item);
   const rest = Array.from(card.children).filter((node) => !node.matches(HOME_KEPT) && node.querySelector("button, input, textarea, a, summary") === null);
@@ -8368,7 +8375,13 @@ function dressHomeCard(card, item) {
     const first = Array.from(card.children).find((node) => node.matches(".abox, .act, .held-members"));
     card.insertBefore(fold, first === undefined ? null : first);
   }
-  foldHeldMembers(card);
+  const expanded = foldHeldMembers(card);
+  // The first check's question leads the card, so its own line is left out while its form is the one expanded.
+  const first = card.querySelector(".held-member");
+  if (item.reason === "held_checks" && item.checks.length > 1 && first !== null && first === expanded) {
+    const line = first.querySelector(":scope > .row-head");
+    if (line !== null) line.remove();
+  }
   const state = answers.get(id);
   for (const area of card.querySelectorAll("textarea.words-text")) {
     const wanted = homeWords.has(id) || area.value !== ""
@@ -8401,7 +8414,10 @@ function renderHome(view) {
   }
   if (fresh) homeTaken.clear();
   homeNames = new Map(home.projects.active.map((project) => [project.project_id, project.name]));
-  const items = homeDecisions(view, home.decisions.order).filter((item) => !homeAnswered(item, fresh));
+  const published = homeDecisions(view, home.decisions.order);
+  const items = published.filter((item) => !homeAnswered(item, fresh));
+  // A sprint whose turn reads the owner's with no card is in the set too, a plain line of the queue: it is never featured (there is nothing to answer) and it keeps Home from reading caught up.
+  const waits = home.decisions.waiting;
   // The published order cannot reorder the card being read: the focal key is kept across frames. An answered or gone card clears it, and the first of the order takes the place.
   const featured = items.find((item) => item.key === homeSelected) || items[0];
   homeSelected = featured === undefined ? null : featured.key;
@@ -8413,7 +8429,7 @@ function renderHome(view) {
   inbox.hidden = featured === undefined && !kept;
   const focal = Array.from(inbox.children).find((node) => !node.classList.contains("kept-words"));
   if (featured !== undefined && focal !== undefined) dressHomeCard(focal, featured);
-  const queue = items.filter((item) => item !== featured);
+  const queue = [...items.filter((item) => item !== featured), ...waits.map((wait) => ({ wait }))];
   next.replaceChildren();
   next.hidden = queue.length === 0;
   if (queue.length > 0) {
@@ -8433,10 +8449,14 @@ function renderHome(view) {
     const list = el("ul", "home-next-list");
     for (const item of homeViewAll && queue.length > 3 ? queue : queue.slice(0, 3)) {
       const row = el("li");
-      row.appendChild(actionButton("draft-pick btn-quiet btn-bare home-next-title", homeTitle(item), () => {
-        homeSelected = item.key;
-        renderHome(lastView);
-      }));
+      if (item.wait !== undefined) {
+        row.appendChild(el("p", "home-next-title home-next-wait", (homeNames.get(item.wait.project_id) || "A project") + " is waiting for you. No question has been asked yet."));
+      } else {
+        row.appendChild(actionButton("draft-pick btn-quiet btn-bare home-next-title", homeTitle(item), () => {
+          homeSelected = item.key;
+          renderHome(lastView);
+        }));
+      }
       list.appendChild(row);
     }
     body.appendChild(list);
@@ -8446,17 +8466,19 @@ function renderHome(view) {
       renderHome(lastView);
     }));
   }
-  const waiting = new Map();
-  for (const item of items) waiting.set(item.project_id, (waiting.get(item.project_id) || 0) + 1);
-  const active = home.projects.active.map((project) => homeProject(project, waiting.get(project.project_id) || 0));
+  // The cards of the published set answered here and not yet gone from a frame leave each project's wait as they leave the total.
+  const answered = new Map();
+  for (const item of published) if (!items.includes(item) && !isSignin(item)) answered.set(item.project_id, (answered.get(item.project_id) || 0) + 1);
+  const active = home.projects.active.map((project) => homeProject(project, answered.get(project.project_id) || 0));
   const total = active.length + home.projects.quiet;
+  const decisions = items.length + waits.length;
   const forYou = document.getElementById("home-for-you");
-  forYou.textContent = "For you \u00b7 " + items.length;
-  forYou.hidden = items.length === 0;
+  forYou.textContent = "For you \u00b7 " + decisions;
+  forYou.hidden = decisions === 0;
   // A project that may be stuck is named in the console's one sentence: it takes the reassuring second line's place when caught up, and is the line above the card otherwise. Paused and unable to confirm have no sentence; their rows say so.
   const stuck = active.filter((project) => project.state === "may_be_stuck" && project.sentence);
-  // A wait on a colleague or on the lead is not the reader's decision (issue 2801): only a sprint that waits on the reader, with no card of the order to show for it, keeps Home from reading caught up.
-  const caughtUp = items.length === 0 && !kept && active.every((project) => project.state !== "waiting_for_you");
+  // A wait on a colleague or on the lead is not the reader's decision (issue 2801): the one set of decisions, a card or a wait with no card, is what keeps Home from reading caught up.
+  const caughtUp = decisions === 0 && !kept;
   const sentences = [];
   if (caughtUp) {
     sentences.push(el("p", "home-line", "You're caught up."));

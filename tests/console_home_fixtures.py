@@ -86,10 +86,12 @@ def reviewed_workload(checks: dict | None = None) -> dict:
 
 
 def with_cards(view: dict, cards: list) -> dict:
-    """`view` holding `cards` as its open decisions, with the order the console publishes for them."""
+    """`view` holding `cards` as its open decisions, with the one set of decisions the console publishes for them and the projects'
+    states counted from it."""
     from agent_tools.console import home  # imported here: a tree with no `home` module fails the test that draws Home, not the collection
+    decisions = home.decision_order(cards, view["entries"])
     return {**view, "inbox": {**view["inbox"], "open": cards},
-            "home": {**view["home"], "decisions": home.decision_order(cards, view["entries"])}}
+            "home": {"projects": home.projects(view["entries"], (), None, decisions["projects"]), "decisions": decisions}}
 
 
 def purchase_question() -> dict:
@@ -111,7 +113,9 @@ def repeated_look() -> dict:
     return asked
 
 
-CHECK_QUESTIONS = (("p00", 102, "Is the invoice list readable at 480 px?"), ("p01", 70, "Is the export button easy to find?"))
+# The daily card of nix-config holds two checks and Jarbird's one: the real card holds several checks of one project.
+CHECK_QUESTIONS = (("p00", 102, "Is the invoice list easy to read?"), ("p00", 103, "Does the empty invoice list say what to do next?"),
+                   ("p01", 70, "Is the export button easy to find?"))
 
 
 def held_checks() -> list:
@@ -128,7 +132,7 @@ def held_checks() -> list:
 
 
 def home_reviewed() -> dict:
-    """The reviewed workload with its four decisions: the Nodo purchase question, the repeated look and two held checks."""
+    """The reviewed workload with its four decisions: the Nodo purchase question, the repeated look and two daily cards of held checks."""
     return with_cards(reviewed_workload(), [*held_checks(), repeated_look(), purchase_question()])
 
 

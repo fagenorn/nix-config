@@ -9,8 +9,8 @@ from agent_tools.console.view import ReadState, derive_view
 
 from .accounts_sandbox import setUpModule, tearDownModule  # noqa: F401 -- module fixtures
 from .test_console_view import (
-    A, ADOPTION_ITEM, MIN, R, RELEASE_ITEM, briefed, idle_session, iso, open_item, permission_item, reported, sprint,
-    started, state, with_manager)
+    A, ADOPTION_ITEM, MIN, NAME, R, RELEASE_ITEM, SessionMovement, briefed, idle_session, iso, moving, open_item,
+    permission_item, reported, session, sprint, started, state, with_manager)
 
 TIER = "fast"
 
@@ -44,8 +44,9 @@ class DecisionOrderTest(unittest.TestCase):
         keys = [i["key"] for i in shown["inbox"]["open"]]
         self.assertEqual(keys[-1], "brief/" + THEIRS)
         self.assertNotEqual(keys[0], "k1")  # inbox.open puts the question after the others
-        self.assertEqual(shown["home"]["decisions"], {
-            "order": ["k1", permission["key"], RELEASE_ITEM["key"], ADOPTION_ITEM["key"]], "count": 4})
+        decisions = shown["home"]["decisions"]
+        self.assertEqual(decisions["order"], ["k1", permission["key"], RELEASE_ITEM["key"], ADOPTION_ITEM["key"]])
+        self.assertEqual((decisions["waiting"], decisions["count"]), ([], 4))  # the one sprint that waits has the question k1
 
         # One item of every kind, in an inbox order that is none of the three: blocked (a run that reads `needs you` for its
         # card), urgent (a permission prompt), then oldest first; the colleague's is left out.
@@ -73,15 +74,48 @@ class DecisionOrderTest(unittest.TestCase):
         self.assertEqual(home.decision_order([older, look], [running])["order"], ["look/1", "older"])
 
 
+class OneSetTest(unittest.TestCase):
+    """The inbox total and each project's "waiting for you" are one set, derived here (issue 2801, ADR-console-144)."""
+
+    @staticmethod
+    def both_ways(shown: dict) -> tuple:
+        """The total Home's "For you" shows, and the sum of the projects' "waiting for you" counts."""
+        waiting = sum(p["counts"].get("waiting_for_you", 0) for p in shown["home"]["projects"]["active"])
+        return shown["home"]["decisions"]["count"], waiting
+
+    def test_a_wait_with_no_card_counts_once_in_the_total_and_in_its_project_and_an_answer_leaves_both(self):
+        # Sprint A (p00) has a manager that cannot hear the console: its turn reads the owner's and no card is for it.
+        # Sprint B (p01) holds the one card, on its issue 9.
+        deaf, asking = reported(with_manager(started(A)), R), reported(with_manager(started(THEIRS)), R, issues=((9, "building"),))
+        held = moving(sessions=(SessionMovement("s1", A, None, None, None, R + MIN, True),))
+
+        def shown(records):
+            return derive_view(
+                [state("p00", 1, work=1), state("p01", 2, work=1)], records,
+                sprints={A: deaf, THEIRS: dataclasses.replace(asking, project_id="p01")}, now_ms=NOW, managers=True,
+                sessions=[session("s1", "idle", name=NAME), session("s2", "idle", name=NAME)], movement=held,
+                health={"p00": READ, "p01": READ})
+
+        before = shown({("p01", "k1"): open_item("p01", "k1", 9)})
+        self.assertEqual(self.both_ways(before), (2, 2))  # the card and the wait, each once on both sides
+        self.assertEqual(before["home"]["decisions"]["order"], ["k1"])
+        self.assertEqual(before["home"]["decisions"]["waiting"], [{"project_id": "p00", "sprint_id": A}])
+        self.assertEqual({p["project_id"]: p["counts"] for p in before["home"]["projects"]["active"]},
+                         {"p00": {"waiting_for_you": 1}, "p01": {"waiting_for_you": 1}})
+        after = shown({})  # the card is answered: the next frame has none
+        self.assertEqual(self.both_ways(after), (1, 1))  # only the wait with no card stays, on both sides
+        self.assertEqual(after["home"]["decisions"]["order"], [])
+
+
 class ReviewedFixtureTest(unittest.TestCase):
-    def test_the_reviewed_workloads_two_checks_are_two_cards_of_two_projects_as_the_console_groups_them(self):
+    def test_the_reviewed_workloads_three_checks_are_two_cards_of_two_projects_as_the_console_groups_them(self):
         """The console draws one daily card for each project's checks (`held_checks.daily_cards`) and never a single check as a
-        card of its own, so the reviewed workload's four decisions hold a check card in each of two projects."""
+        card of its own, so the reviewed workload's four decisions hold a card of two checks and a card of one."""
         from .console_home_fixtures import FIXTURES  # imported here: a tree with no Home fails the test that draws it
         view = FIXTURES["home-reviewed"]()
         cards = [item for item in view["inbox"]["open"] if item["reason"] == "held_checks"]
         self.assertEqual(sorted(card["project_id"] for card in cards), ["p00", "p01"])
-        self.assertEqual([len(card["checks"]) for card in cards], [1, 1])
+        self.assertEqual([len(card["checks"]) for card in sorted(cards, key=lambda c: c["project_id"])], [2, 1])
         self.assertEqual(view["home"]["decisions"]["count"], 4)
         for name, make in FIXTURES.items():
             with self.subTest(name):

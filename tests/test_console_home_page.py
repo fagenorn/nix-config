@@ -3,12 +3,14 @@
 
 Run: just test-files tests/test_console_home_page.py
 """
+import copy
 import json
 import re
 import struct
 import unittest
 import zlib
 
+from agent_tools.console import home
 from agent_tools.console.view import encode_view
 
 from .accounts_sandbox import setUpModule, tearDownModule  # noqa: F401 -- module fixtures
@@ -147,8 +149,13 @@ class HomeCaughtUpTest(HomeCase):
 
 
 def title_of(item: dict) -> str:
-    """The title Home gives a decision: a held check alone is its own question, and the commit a sentence names is left out."""
-    found = item["checks"][0]["headline"] if item["reason"] == "held_checks" and len(item["checks"]) == 1 else item.get("headline") or item["title"]
+    """The title Home gives a decision: a daily card is its first check's own question, with "and N more" when it holds more, and the
+    commit a sentence names is left out."""
+    if item["reason"] == "held_checks":
+        first, more = item["checks"][0]["headline"], len(item["checks"]) - 1
+        found = first if more == 0 else f"{first} and {more} more"
+    else:
+        found = item.get("headline") or item["title"]
     return re.sub(r"\s+at\s+[0-9a-f]{7,40}\b", "", found)  # a brief has a title only
 
 
@@ -176,25 +183,27 @@ class HomeDecisionsTest(HomeCase):
                 # The writing space is closed until Something else is chosen.
                 self.assertEqual(drawn["writing"], 0)
                 self.assertEqual(drawn["nextForms"], 0)
-                queued = order[1:]
-                if not queued:
-                    self.assertEqual((drawn["heading"], drawn["titles"], drawn["viewAll"]), ([], [], []))
+                # The queue: the other cards by their titles, then each wait that has no card, as a plain line naming its project.
+                names = {p["project_id"]: p["name"] for p in view["home"]["projects"]["active"]}
+                queued = [headline_of(view, key) for key in order[1:]] + [
+                    f"{names[wait['project_id']]} is waiting for you. No question has been asked yet."
+                    for wait in view["home"]["decisions"]["waiting"]]
+                if fixture == "home-one":
                     page.get_by_role("button", name="Something else").click()  # a question's writing space opens from it
                     self.assertEqual(page.evaluate(DECISIONS)["writing"], 1)
-                    continue
                 if width == 390:  # a phone draws the queue as one line, whose opening draws the titles (HomePhoneTest)
                     self.assertEqual((drawn["heading"], drawn["titles"]), ([], []))
                     page.click("#home-next .home-queue-line")
                     drawn = page.evaluate(DECISIONS)
                 self.assertEqual(drawn["heading"], ["Up next"])
-                self.assertEqual(drawn["titles"], [headline_of(view, key) for key in queued[:3]])
+                self.assertEqual(drawn["titles"], queued[:3])
                 # View all is there only for decisions the three titles leave out.
                 self.assertEqual((drawn["viewAll"], drawn["viewAfterTitles"]), (["View all"], True) if len(queued) > 3 else ([], False))
                 if len(queued) <= 3:
                     continue
                 page.click("#home-next .home-view-all")
                 every = page.evaluate(DECISIONS)
-                self.assertEqual(every["titles"], [headline_of(view, key) for key in queued])
+                self.assertEqual(every["titles"], queued)
                 self.assertEqual((every["nextForms"], every["focal"]), (0, [order[0]]))
 
 
@@ -209,10 +218,19 @@ TITLES = "() => Array.from(document.querySelectorAll('#home-next .home-next-titl
 
 
 def later_frame(view: dict, order: list, answered: str | None = None) -> dict:
-    """`view` as a later frame: its cards in the published `order`, without the `answered` card."""
+    """`view` as a later frame: its cards in the published `order`, without the `answered` card, whose sprint then moves on, and the
+    one set of decisions and the projects' counts as the console publishes them for what is left."""
+    gone = [item for item in view["inbox"]["open"] if item["key"] == answered]
     cards = [item for item in view["inbox"]["open"] if item["key"] != answered]
-    return json.loads(encode_view({**view, "inbox": {**view["inbox"], "open": cards},
-                                   "home": {**view["home"], "decisions": {"order": order, "count": len(order)}}}))
+    entries = copy.deepcopy(view["entries"])
+    for entry in entries:
+        for each in entry.get("projects", (entry,)):
+            for sprint in each["sprints"]:
+                if any(item.get("sprint_id") == sprint["sprint_id"] for item in gone):
+                    sprint.update(turn="moving", turn_text="moving on its own")
+    decisions = {**home.decision_order(cards, entries), "order": order}
+    return json.loads(encode_view({**view, "entries": entries, "inbox": {**view["inbox"], "open": cards},
+                                   "home": {"projects": home.projects(entries, (), None, decisions["projects"]), "decisions": decisions}}))
 
 
 class HomeDraftTest(HomeCase):
@@ -543,6 +561,11 @@ HEADINGS = """() => {
 }"""
 
 
+# The lines of the queue that name no card, and how many buttons each holds.
+PLAIN_WAITS = """() => Array.from(document.querySelectorAll("#home-next .home-next-wait")).map((node) => ({
+  buttons: node.querySelectorAll("button").length + (node.tagName === "BUTTON" ? 1 : 0), text: node.textContent.trim()}))"""
+
+
 class HomeOneSetTest(HomeCase):
     def test_the_for_you_total_and_each_projects_waiting_are_counted_from_the_same_decisions(self):
         for width, height in WIDTHS:
@@ -553,11 +576,38 @@ class HomeOneSetTest(HomeCase):
                 self.assertEqual(waiting, 4, drawn["rows"])  # nodo 1, jarbird 1 and nix-config 2: the four decisions, no sprint counted twice
                 self.assertIn("nodo 1 waiting for you", drawn["rows"])
 
-    def test_one_decision_leaves_exactly_one_project_waiting_for_you(self):
-        drawn = self.opened("home-one", 1440, 900).evaluate(HEADINGS)
-        self.assertEqual([h["text"] for h in drawn["forYou"]], ["For you · 1"])
-        self.assertEqual([row for row in drawn["rows"] if "waiting for you" in row], ["nodo 1 waiting for you"])
-        self.assertIn("nix-config 4 on track · 1 paused", drawn["rows"])  # its own sprint's wait has no decision behind it
+    def test_a_wait_with_no_card_is_one_of_the_decisions_in_the_total_and_in_its_project_and_is_never_featured(self):
+        # nix-config's sprint reads the owner's turn and no card is for it: one card, one wait, each counted once on both sides.
+        page = self.opened("home-one", 1440, 900)
+        drawn = page.evaluate(HEADINGS)
+        self.assertEqual([h["text"] for h in drawn["forYou"]], ["For you · 2"])
+        self.assertEqual([row for row in drawn["rows"] if "waiting for you" in row],
+                         ["nodo 1 waiting for you", "nix-config 4 on track · 1 waiting for you · 1 paused"])
+        self.assertEqual(page.evaluate(TITLES), ["nix-config is waiting for you. No question has been asked yet."])
+        self.assertEqual(page.evaluate(FOCAL), [FIXTURES["home-one"]()["home"]["decisions"]["order"][0]])  # the card, never the wait
+        self.assertEqual(page.evaluate(PLAIN_WAITS), [{"buttons": 0, "text": "nix-config is waiting for you. No question has been asked yet."}])
+
+    def test_with_nothing_to_answer_but_waits_with_no_card_home_is_not_caught_up_and_features_nothing(self):
+        view = with_cards(reviewed_workload(), [])
+        page = self.opened_view(view, 1440, 900)
+        drawn = page.evaluate(HEADINGS)
+        self.assertEqual([h["text"] for h in drawn["forYou"]], ["For you · 2"])
+        self.assertEqual(page.evaluate(FOCAL), [])
+        self.assertEqual(page.evaluate(DRAWN)["lines"], [])  # neither "You're caught up." nor the second line
+        self.assertEqual(sorted(page.evaluate(TITLES)), ["nix-config is waiting for you. No question has been asked yet.",
+                                                         "nodo is waiting for you. No question has been asked yet."])
+        self.assertEqual(sum(int(m.group(1)) for row in drawn["rows"] for m in [re.search(r"(\d+) waiting for you", row)] if m), 2)
+
+    def test_an_answered_card_leaves_the_total_and_its_projects_wait_at_once_and_a_wait_with_no_card_stays(self):
+        view = FIXTURES["home-one"]()
+        page = self.opened_view(view, 1440, 900)
+        page.click("#home-left .home-focal .send")  # the recommended choice is the pick
+        page.clock.install(time=NOW / 1000)
+        page.clock.run_for(6000)  # the undo window, then the answer is sent; the console's next frame has not come
+        drawn = page.evaluate(HEADINGS)
+        self.assertEqual([h["text"] for h in drawn["forYou"]], ["For you · 1"])  # the wait of nix-config stays
+        self.assertEqual([row for row in drawn["rows"] if "waiting for you" in row], ["nix-config 4 on track · 1 waiting for you · 1 paused"])
+        self.assertIn("nodo On track", drawn["rows"])
 
     def test_a_frame_that_no_longer_holds_a_decision_clears_that_projects_wait_and_the_total(self):
         view = FIXTURES["home-reviewed"]()
@@ -567,7 +617,51 @@ class HomeOneSetTest(HomeCase):
         page.evaluate(SETTLE)
         drawn = page.evaluate(HEADINGS)
         self.assertEqual([h["text"] for h in drawn["forYou"]], ["For you · 3"])
-        self.assertIn("nodo On track", drawn["rows"])  # the published counts still say nodo waits: the decisions are the one set
+        self.assertIn("nodo On track", drawn["rows"])
+
+
+# The daily card in the focal place: its question, the lines of its members, the answer forms drawn and the Answer lines that fold the rest.
+SEVERAL = """() => {
+  const shown = (node) => node.checkVisibility({checkOpacity: true, checkVisibilityCSS: true});
+  const text = (node) => node.textContent.trim().replace(/\\s+/g, " ");
+  const card = document.querySelector("#home-left .home-focal");
+  const rows = Array.from(card.querySelectorAll(".held-member"));
+  const forms = Array.from(card.querySelectorAll(".abox")).filter(shown);
+  return {question: text(card.querySelector(".q")), card: text(card),
+          lines: Array.from(card.querySelectorAll(".held-member > .row-head")).filter(shown).map(text),
+          forms: forms.length, formRows: forms.map((form) => rows.indexOf(form.closest(".held-member"))),
+          folds: Array.from(card.querySelectorAll(".home-member-answer > summary")).filter(shown).map(text),
+          below: forms.length === 1 && card.querySelector(".q").getBoundingClientRect().bottom <= forms[0].getBoundingClientRect().top};
+}"""
+FIRST_CHECK, SECOND_CHECK = "Is the invoice list easy to read?", "Does the empty invoice list say what to do next?"
+
+
+class HomeSeveralChecksTest(HomeCase):
+    """The real daily card holds several checks of one project (the reviewed workload's nix-config card holds two)."""
+
+    def test_the_queue_names_a_card_of_several_checks_by_its_first_question_and_how_many_more(self):
+        page = self.opened("home-reviewed", 1440, 900)
+        self.assertIn(f"{FIRST_CHECK} and 1 more", page.evaluate(TITLES))
+        self.assertIn("Is the export button easy to find?", page.evaluate(TITLES))  # a card of one check is its question alone
+        self.assertFalse([title for title in page.evaluate(TITLES) if "checks need" in title])
+
+    def test_a_featured_card_of_several_checks_leads_with_the_first_question_and_lists_the_others_beneath_in_one_expanded_form(self):
+        view = with_cards(reviewed_workload(), held_checks())
+        page = self.opened_view(view, 1440, 900)
+        self.assertEqual(page.evaluate(FOCAL), ["held-checks/p00/2026-11-12"])
+        drawn = page.evaluate(SEVERAL)
+        self.assertEqual(drawn["question"], FIRST_CHECK)
+        self.assertNotIn("checks need", drawn["card"])
+        self.assertEqual(drawn["lines"], [SECOND_CHECK])  # the first question is the card's own, the others are plain lines
+        self.assertEqual((drawn["forms"], drawn["formRows"], drawn["folds"], drawn["below"]), (1, [0], ["Answer"], True))
+        # Answering the first check, as today's card does, opens the next check's form, whose question stays a line above it.
+        page.get_by_role("button", name="Passed").click()
+        page.clock.install(time=NOW / 1000)
+        page.clock.run_for(6000)
+        moved = page.evaluate(SEVERAL)
+        self.assertEqual((moved["question"], moved["folds"]), (FIRST_CHECK, []))
+        self.assertIn(1, moved["formRows"])
+        self.assertIn(SECOND_CHECK, moved["lines"])
 
 
 class HomeSectionsTest(HomeCase):

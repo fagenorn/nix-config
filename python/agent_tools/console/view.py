@@ -78,7 +78,8 @@ Wire format, one object:
      "unstopped": [{"project_id", "sprint_id", "title", "text", "failed_at"}, ...],
      "console_faults": [{"kind": "listing_unreadable" | "copy_standing", "text"}, ...],
      "home": {"projects": {"active": [<project health>, ...], "quiet": <int>},
-              "decisions": {"order": [<key>, ...], "count": <int>}},
+              "decisions": {"order": [<key>, ...], "waiting": [{"project_id", "sprint_id"}, ...],
+                           "count": <int>, "projects": {"<project id>": <int>, ...}}},
      "activation": <activation line> | null,
      "spend": <spend view> | null,
      "spend_state": "reading" | "read" | "unreadable" | null,
@@ -92,8 +93,10 @@ Wire format, one object:
 
 `home` (issue 2801, ADR-console-144) is on the owner's view only (`owner_view`): `home.projects` is `home.projects` over the entries and
 `console_faults`, each active project's Home state (`home.project_health`, a regrouping of the turn readings, its table in `home.py`) and
-the number of quiet projects, which Home counts for All. `home.decisions` is `home.decision_order` over `inbox.open` and the entries: the keys of the
-cards addressed to the owner (a colleague's are not counted, ADR-console-118), blocked work first, then a stated deadline, then age, and their `count`.
+the number of quiet projects, which Home counts for All. `home.decisions` is `home.decision_order` over `inbox.open` and the entries, the one set of the owner's decisions: the keys (`order`) of the
+cards addressed to the owner (a colleague's are not counted, ADR-console-118), blocked work first, then a stated deadline, then age, and
+`waiting`, each running sprint that reads the owner's turn with no card (a wait with no question asked yet); `count` is both and `projects`
+each project's share of it. Each active project's `waiting_for_you` count in `home.projects` is that share, so the two cannot disagree.
 
 `host_alerts` is null without a panel, is never on a guest's view (`guest.scrub`) and never holds the bot token.
 `sharing` is the owner's access list for the guest door and its Serve state (#1237,
@@ -3557,6 +3560,13 @@ def named_sentence(one: str, many: str, titles: Iterable[str]) -> str:
     return many.format(n=len(found))
 
 
+def _home(inbox_open: Iterable[Mapping], entries: list, console_faults: Iterable[Mapping], accounts: Mapping[str, str | None]) -> dict:
+    """The owner's `home`: the one set of decisions derived once (`home.decision_order`), and the projects' states counting their
+    "waiting for you" from it (issue 2801, ADR-console-144)."""
+    decisions = home.decision_order(inbox_open, entries)
+    return {"projects": home.projects(entries, console_faults, accounts, decisions["projects"]), "decisions": decisions}
+
+
 def _console_fault_entries(faults: Iterable[Mapping], sprints: Mapping[str, SprintState]) -> list[dict]:
     """The `console_faults` member: one `{"kind", "text"}` per fault, listing faults first (by account, root), then copy faults (by sprint id); a listing fault whose text is already shown is not shown again."""
     faults = list(faults)
@@ -4080,9 +4090,9 @@ def derive_view(
                  if p.reason is not None and p.project_id in registered),
                 key=lambda p: (p.failed_at, p.sprint_id))],
         "console_faults": _console_fault_entries(console_faults, sprints or {}),
-        **({"home": {"projects": home.projects(entries, console_faults, {
-            sprint.sprint_id: live_profile(sprint, in_sprint.get(sprint.sprint_id, ())) for group in drafted.values() for sprint in group}),
-                     "decisions": home.decision_order(inbox_open, entries)}} if owner_view else {}),
+        **({"home": _home(inbox_open, entries, console_faults, {
+            sprint.sprint_id: live_profile(sprint, in_sprint.get(sprint.sprint_id, ())) for group in drafted.values() for sprint in group})}
+           if owner_view else {}),
         "activation": _activation_line(activation, activation_run, now_ms),
         "spend": dict(spend) if spend is not None else None, "spend_state": spend_state,
         "host_alerts": dict(host_alerts) if host_alerts is not None else None,

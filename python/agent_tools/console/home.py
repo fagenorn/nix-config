@@ -20,18 +20,22 @@ added there without one fails `tests/test_console_home_state.py`. No manager sen
 - Otherwise `counts` holds the number of its running sprints in each state, plus one `may_be_stuck` for each of its runs that reads
   `since` (a run is work of its own), in the fixed order of `STATES`. `text` is "On track" when every one is on track (or none
   is running), else the distribution in that order, as "4 on track · 1 waiting for you · 1 paused".
-- The page does not show `waiting_for_you` from here: it counts each project's waiting from the same owner-addressed decisions it
-  counts "For you" from (`decisions.order`, less the ones just answered), so the two cannot disagree and an answer clears its wait at once.
-  The other counts and the `sentence` are shown as published.
+- `waiting_for_you` is counted from the one set of the owner's decisions (`decision_order`), not from the sprints' readings: given
+  that set's count for the project, its `waiting_for_you` is that count, so a sprint whose turn reads the owner's with no card
+  counts once, and a card with its sprint counts once. Without the count it is the sprints that read `owner`.
 - `state` is the first of `ATTENTION` the project holds (the one that most needs a look), `on_track` with nothing running.
 - `sentence` is `STUCK_SENTENCE` naming the project for `may_be_stuck`, else None.
 
-`projects(entries, faults, accounts)` is the view's `home.projects`: `{"active": [project_health ...], "quiet": <n>}`, the quiet projects
+`projects(entries, faults, accounts, waiting)` is the view's `home.projects`: `{"active": [project_health ...], "quiet": <n>}`, the quiet projects
 counted for All. `derive_view` publishes it on the owner's view only.
 
-`decision_order(items, entries)` is the view's `home.decisions`, `{"order": [<key>, ...], "count": <n>}`: the keys of the
-`items` (`inbox.open`, every kind of card) addressed to the owner (`to` null, ADR-console-118; a card addressed to a colleague is
-not counted), ordered by, in turn:
+`decision_order(items, entries)` is the view's `home.decisions`, the one set of the owner's decisions behind "For you" and behind each
+project's "waiting for you" (ADR-console-144): `{"order": [<key>, ...], "waiting": [{"project_id", "sprint_id"}, ...], "count": <n>,
+"projects": {<project id>: <n>}}`. It holds each of the `items` (`inbox.open`, every kind of card) addressed to the owner (`to` null,
+ADR-console-118; a card addressed to a colleague is not counted) and each running sprint whose turn reads the owner's (`turn` owner,
+`turn_to` null) that no such card is for (the card's `sprint_id` is the sprint's, or one of its issues is the sprint's in the
+project): that is `waiting`, a wait with no question asked yet. Each member counts once: `count` is the length of both, and
+`projects` is each project's number of members, which `projects` takes for its `waiting_for_you`. `order` is the cards' keys by, in turn:
 
 1. blocked work first: the item's sprint, or the sprint that builds the item's issue, reads the owner's turn (`turn` owner, `turn_to`
    null) in the project `entries`, or a
@@ -90,8 +94,12 @@ def _on_account(fault: Mapping, profile: str | None) -> bool:
     return profile is not None and (account == profile or account.startswith(f"{profile} ("))
 
 
-def project_health(project: Mapping, faults: Iterable[Mapping] = (), accounts: Mapping[str, str | None] | None = None) -> dict:
+def project_health(project: Mapping, faults: Iterable[Mapping] = (), accounts: Mapping[str, str | None] | None = None,
+                   waiting: int | None = None) -> dict:
     """The Home state of one project entry of the view, with the console `faults` (the `console_faults` argument).
+
+    `waiting` is the project's number of the owner's decisions (`decision_order`), the count of its `waiting_for_you`; None
+    counts the sprints that read the owner's turn.
 
     `accounts` is the account each sprint's manager runs under now (`manager.live_profile`, issue 2539): after a move the
     record's `manager_profile` still names the first one, so it is the account of a sprint `accounts` does not name."""
@@ -107,6 +115,8 @@ def project_health(project: Mapping, faults: Iterable[Mapping] = (), accounts: M
     if unable:
         return {**health, "state": UNABLE_TO_CONFIRM, "text": UNABLE_TEXT, "counts": {}, "sentence": None}
     found = [READING_STATE[reading_of(s)] for s in running]
+    if waiting is not None:
+        found = [state for state in found if state != WAITING_FOR_YOU] + [WAITING_FOR_YOU] * waiting
     found += [MAY_BE_STUCK for run in project["engine_runs"] if run.get("since") is not None]
     counts = {state: found.count(state) for state in STATES if state in found}
     state = next((s for s in ATTENTION if s in counts), ON_TRACK)
@@ -115,12 +125,14 @@ def project_health(project: Mapping, faults: Iterable[Mapping] = (), accounts: M
     return {**health, "state": state, "text": text, "counts": counts, "sentence": sentence}
 
 
-def projects(entries: Iterable[Mapping], faults: Iterable[Mapping] = (), accounts: Mapping[str, str | None] | None = None) -> dict:
+def projects(entries: Iterable[Mapping], faults: Iterable[Mapping] = (), accounts: Mapping[str, str | None] | None = None,
+             waiting: Mapping[str, int] | None = None) -> dict:
     """`home.projects`: the health of each active project among the view's `entries` (a quiet group's projects too), and
-    how many are quiet."""
+    how many are quiet. `waiting` is `decision_order`'s `projects`: each project's number of the owner's decisions."""
     faults = list(faults)
     every = [p for entry in entries for p in entry.get("projects", (entry,))]
-    return {"active": [project_health(p, faults, accounts) for p in every if not p["quiet"]],
+    return {"active": [project_health(p, faults, accounts, None if waiting is None else waiting.get(p["project_id"], 0))
+                       for p in every if not p["quiet"]],
             "quiet": sum(1 for p in every if p["quiet"])}
 
 
@@ -141,8 +153,16 @@ def _deadline(item: Mapping) -> datetime | None:
     return None if since is None else since + timedelta(seconds=prompt_card.HOLD_SECONDS)
 
 
+def _issues(item: Mapping) -> list:
+    """The issues a card is for: its own, its look's and each check of a daily card that is the owner's."""
+    look = item.get("look")
+    return [item.get("issue"), look.get("issue") if isinstance(look, Mapping) else None,
+            *(check.get("issue") for check in item.get("checks", ()) if check.get("to") is None)]
+
+
 def decision_order(items: Iterable[Mapping], entries: Iterable[Mapping]) -> dict:
-    """`home.decisions`: the keys of the `items` addressed to the owner, blocked work first, then by deadline, then by age."""
+    """`home.decisions`: the one set of the owner's decisions, the cards addressed to the owner (blocked work first, then by
+    deadline, then by age) and the running sprints that read the owner's turn with no such card."""
     projects = [p for entry in entries for p in entry.get("projects", (entry,)) if "sprints" in p]
     owners = [(p["project_id"], s) for p in projects for s in p["sprints"]
               if s.get("turn") == turns.OWNER and s.get("turn_to") is None]
@@ -151,11 +171,8 @@ def decision_order(items: Iterable[Mapping], entries: Iterable[Mapping]) -> dict
     needed = {(p["project_id"], run["issue"]) for p in projects for run in p["engine_runs"] if run.get("who") == "you"}
 
     def blocked(item: Mapping) -> bool:
-        look = item.get("look")
-        issues = [item.get("issue"), look.get("issue") if isinstance(look, Mapping) else None,
-                  *(check.get("issue") for check in item.get("checks", ()) if check.get("to") is None)]
         return item.get("sprint_id") in held or any(
-            (item.get("project_id"), issue) in needed | open_issues for issue in issues)
+            (item.get("project_id"), issue) in needed | open_issues for issue in _issues(item))
 
     def rank(item: Mapping) -> tuple:
         deadline, since = _deadline(item), _instant(item.get("waiting_since"))
@@ -163,4 +180,13 @@ def decision_order(items: Iterable[Mapping], entries: Iterable[Mapping]) -> dict
                 since is None, since or datetime.max.replace(tzinfo=timezone.utc), item["key"])
 
     mine = sorted((item for item in items if item.get("to") is None), key=rank)
-    return {"order": [item["key"] for item in mine], "count": len(mine)}
+
+    def asked(project: str, sprint: Mapping) -> bool:
+        issues = {i["issue"] for i in sprint["issues"]}
+        return any(item.get("sprint_id") == sprint["sprint_id"]
+                   or (item.get("project_id") == project and issues.intersection(_issues(item))) for item in mine)
+
+    waiting = [{"project_id": project, "sprint_id": s["sprint_id"]} for project, s in owners if not asked(project, s)]
+    counts = [item.get("project_id") for item in mine] + [each["project_id"] for each in waiting]
+    return {"order": [item["key"] for item in mine], "waiting": waiting, "count": len(counts),
+            "projects": {project: counts.count(project) for project in dict.fromkeys(counts) if project is not None}}
