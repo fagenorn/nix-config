@@ -811,6 +811,7 @@ _GLASS_COLOURS = {
     "--glass-peach-top": "rgb(251, 201, 172)", "--glass-peach-bottom": "rgb(242, 160, 116)",
     "--glass-peach-top-hover": "rgb(253, 216, 196)", "--glass-peach-bottom-hover": "rgb(248, 187, 152)",
     "--glass-peach-lit": "rgba(255, 244, 236, 0.6)", "--glass-peach-glow": "rgba(245, 169, 127, 0.35)",
+    "--glass-well": "rgba(24, 25, 38, 0.7)",
     "--field-violet": "rgba(198, 160, 246, 0.16)", "--field-teal": "rgba(139, 213, 202, 0.14)",
     "--field-blue": "rgba(138, 173, 244, 0.16)", "--field-green": "rgba(166, 218, 149, 0.08)",
 }
@@ -1503,6 +1504,10 @@ _KIND_DESK = {
 for _kind in ("btn-quiet", "btn-danger", "btn-option"):
     _KIND_DESK.setdefault(_kind, {}).update({"background-color": _GLASS_COLOURS["--glass-control"],
                                              "border-color": _GLASS_COLOURS["--glass-edge"]})
+# The text boxes and the code field take the darker well and the glass edge on the desk page only (#2628); the spend page keeps its mantle and --s1.
+for _kind in ("field-line", "field-area", "field-code"):
+    _KIND_DESK[_kind] = {"background-color": _GLASS_COLOURS["--glass-well"],
+                         "border-color": _GLASS_COLOURS["--glass-edge"]}
 # What the desk page's hover of those buttons holds differently from the shared hover (#2628): the lighter glass.
 _HOVER_DESK = {"background-color": _GLASS_COLOURS["--glass-control-hover"]}
 
@@ -1754,6 +1759,30 @@ def _glass_primary_rows():
              "none", every=True)]
 
 
+def _glass_well_rows():
+    """The darker translucent well of the text boxes and code blocks (#2628), read where each is drawn: the goal box's project
+    filter in `goal-open` (the kind rows read every field kind), the fenced block and the inline code of the answer in
+    `question-read`; and the glass edge of the key badges, with the pressed option's badge still lavender."""
+    well, edge = _GLASS_COLOURS["--glass-well"], _GLASS_COLOURS["--glass-edge"]
+    rows = []
+    for name, state, selector in (("goal-filter", "goal-open", ".goal-filter"),
+                                  ("md-pre", "question-read", ".md-pre"),
+                                  ("md-code", "question-read", "code.md-code")):
+        rows += [
+            _row(f"glass-{name}-fill", state, selector, "background-color", "equals", well, _RGB, every=True),
+            _row(f"glass-{name}-edge", state, selector, "border-color", "equals", edge, _RGB, every=True),
+            _row(f"glass-{name}-no-blur", state, selector, "backdrop-filter", "equals", "none", "blur(4px)",
+                 every=True)]
+    rows += [
+        _row("glass-kbd-edge", _NOTHING, "kbd", "border-color", "equals", edge, _RGB,
+             probe='<kbd data-style-probe>x</kbd>'),
+        _row("glass-option-kbd-edge", CARD_PARTS_STATE, '.btn-option:not([aria-pressed="true"]) kbd',
+             "border-color", "equals", edge, _RGB, every=True),
+        _row("glass-option-kbd-pressed-edge", "question-words", '.btn-option[aria-pressed="true"] kbd',
+             "border-color", "equals", PALETTE["--lav"], _RGB)]
+    return rows
+
+
 _MOTION_RULE = ".style-motion i, .style-motion i::before, .style-motion i::after"
 _MOTION = ('<span class="style-motion" data-style-probe><style>' + _MOTION_RULE
            + ' { content: ""; transition: opacity 1s; animation: none 1s }</style><i></i></span>')
@@ -1795,6 +1824,7 @@ STYLE_CHECKS += (
     *_glass_rows(),
     *_glass_control_rows(),
     *_glass_primary_rows(),
+    *_glass_well_rows(),
     *_motion_rows(),
     _row("spend-fit-top-wrap", _SPEND, ".top-in", "flex-wrap", "equals", "wrap", "nowrap",
          widths=(480,)),

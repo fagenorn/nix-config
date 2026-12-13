@@ -837,7 +837,9 @@ _FIELDS = ("field-line", "field-area", "field-code")
 _SPLIT = {("btn-primary", "background-color"), ("btn-primary", "border-color"),
           ("btn-primary", "color"), ("btn-danger", "color"), ("btn-primary", "background-image"),
           *((kind, prop) for kind in ("btn-quiet", "btn-danger", "btn-option")
-            for prop in ("background-color", "border-color"))}  # the glass buttons (#2628)
+            for prop in ("background-color", "border-color")),
+          *((kind, prop) for kind in _FIELDS
+            for prop in ("background-color", "border-color"))}  # the glass buttons and text boxes (#2628)
 _LOOK_GROUPS = {
     "font": ("font-style", "font-weight", "font-size", "line-height", "font-family"),
     "background": ("background-color", "background-image"),
@@ -1064,6 +1066,38 @@ MOVED += (
     moved(_GLASS_PRIMARY, ":root", "--*", WIDE, "tokens-desk",
           via="the glass primary tokens are read by the page tokens check"),
 )
+# The darker translucent well of the text boxes and code blocks (#2628) reads what the source-reading test can only name: the computed fill, edge and blur of each, and the key badges' edge.
+_GLASS_WELL = ("tests/test_console_page_glass.py::GlassControlTest::"
+               "test_text_boxes_and_code_blocks_take_the_darker_translucent_fill_and_light_edge_from_the_shared_tokens")
+MOVED += (
+    *(moved(_GLASS_WELL, f".{kind}", "background", BOTH, *kind_rows(kind, "background-color", "background-image"))
+      for kind in _FIELDS),
+    *(moved(_GLASS_WELL, f".{kind}", "border-color", BOTH, *kind_rows(kind, "border-color")) for kind in _FIELDS),
+    moved(_GLASS_WELL, ".field-line", "background-color", BOTH, "glass-goal-filter-fill",
+          via="the goal box's filter is read in goal-open"),
+    moved(_GLASS_WELL, ".field-line", "border-color", BOTH, "glass-goal-filter-edge",
+          via="the goal box's filter is read in goal-open"),
+    moved(_GLASS_WELL, ".field-line", "backdrop-filter", BOTH, "glass-goal-filter-no-blur",
+          via="the goal box's filter is read in goal-open"),
+    *(moved(_GLASS_WELL, selector, prop, BOTH, f"glass-{name}-{row}",
+            via="the code block is read where the answer draws it, in question-read")
+      for selector, name in ((".md-pre", "md-pre"), ("code.md-code", "md-code"))
+      for prop, row in (("background-color", "fill"), ("border-color", "edge"), ("backdrop-filter", "no-blur"))),
+    *(moved(_GLASS_WELL, f".{kind}{state}", prop, BOTH, f"{row}-{kind}-{prop}",
+            via="the disabled or busy field is read on a specimen of the kind")
+      for kind in _FIELDS
+      for state, row, props in ((":disabled", "disabled", ("border-color", "border-style")),
+                                ('[aria-busy="true"]', "busy", ("border-style",)))
+      for prop in props),
+    moved(_GLASS_WELL, "kbd", "border-color", BOTH, "glass-kbd-edge",
+          via="the badge is read on a specimen"),
+    moved(_GLASS_WELL, ".btn-option kbd", "border-color", BOTH, "glass-option-kbd-edge",
+          via="the option's badge is read in card-parts"),
+    moved(_GLASS_WELL, '.btn-option[aria-pressed="true"] kbd', "background-color", BOTH, "option-pick-key"),
+    moved(_GLASS_WELL, '.btn-option[aria-pressed="true"] kbd', "border-color", BOTH, "glass-option-kbd-pressed-edge"),
+    moved(_GLASS_WELL, ":root", "--*", WIDE, "tokens-desk",
+          via="the well token is read by the page tokens check"),
+)
 STRIPPED: frozenset[str] = frozenset({
     f"{PAGE}::PageTest::test_runs_are_never_peach_or_red_and_never_stalled",
     f"{PAGE}::CapacityPageTest::test_every_account_out_reads_out_in_red_and_when_work_resumes",
@@ -1075,7 +1109,7 @@ STRIPPED: frozenset[str] = frozenset({
     "tests/test_console_controls.py::ControlStateTest::test_peach_is_only_on_the_primary_kind",
     _TOP_BAR, _ARROW, _BREAKS, _BLOCKS, _HEADINGS, _DIGEST, _STRIP_THREE,
     _NOW_CLAMP, _PIPS, _WAIT, _PROJECT, _ANSWERED, _VIEWER_ARROWS, _VIEWER_BAR, _PRESSED,
-    _GUEST_HIDE, _GLASS, _GLASS_CONTROL, _GLASS_PRIMARY,
+    _GUEST_HIDE, _GLASS, _GLASS_CONTROL, _GLASS_PRIMARY, _GLASS_WELL,
 })
 RENAMED: dict[str, str] = {
     f"{PAGE}::PageTest::test_runs_are_never_peach_or_red_and_never_stalled":
