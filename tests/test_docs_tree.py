@@ -446,7 +446,7 @@ class DocsTreeTest(unittest.TestCase):
         self.assertEqual(len(parts), 2)
         self.assertLessEqual(len(data), 1973)
 
-    def test_delivery_records_042_and_051_state_the_2766_correction_and_grow_no_larger_than_on_main(self):
+    def test_delivery_records_042_and_051_state_the_2766_inheritance_and_the_floor_rule_and_grow_no_larger_than_on_main(self):
         directory = REPO_ROOT / "docs/areas/delivery/adr"
         # byte counts of the two records on origin/main after #2767 (each is over the cap, B21, and none breaks the form)
         before = {"042": 16854, "051": 13084}
@@ -460,9 +460,9 @@ class DocsTreeTest(unittest.TestCase):
             rules[number] = {violation.rule for violation in record_violations(records[0].relative_to(REPO_ROOT).as_posix(), data)}
         # 042 names the inner jobs of a check that inherit its slot: the lint, its prepare and the test-file runs
         self.assertRegex(texts["042"], r"2766[^.]*\blint\b[^.]*\bprepare\b[^.]*\btest-file")
-        # 051 states the correction (#2766 and the 20 GiB charge) and the held-claim rule as #2768's
-        self.assertRegex(texts["051"], r"2766[^.]*\blint\b[^.]*\bprepare\b[^.]*\btest-file")
-        self.assertRegex(texts["051"], r"(?is)held claims?[^.]*(?:issue |#)2768|(?:issue |#)2768[^.]*held claims?")
+        # 051 names the rule (8 GiB above the floor, 10 s apart) and the one fallback (four at a time)
+        self.assertRegex(texts["051"], r"(?is)8 GiB above the floor[^.]*\b10 s\b|\b10 s\b[^.]*8 GiB above the floor")
+        self.assertRegex(texts["051"], r"(?is)four at a time[^.]*fallback|fallback[^.]*four at a time")
         self.assertEqual({number: size <= before[number] for number, size in sizes.items()}, {"042": True, "051": True})
         self.assertLessEqual(set().union(*rules.values()), {"B21"})  # B21 is the size cap: a record that shrinks under it has no violation, and no other rule may fire
 
