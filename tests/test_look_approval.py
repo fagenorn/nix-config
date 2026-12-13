@@ -579,7 +579,8 @@ class StatusMergeCarryTest(unittest.TestCase):
                 code, out = run(*STATUS)
                 self.assertEqual((code, out["verdict"]), (0, verdict))
 
-    def test_a_clean_integration_merge_is_approved_only_through_its_carry_line(self):
+    def test_a_clean_integration_merge_whose_look_diff_changed_is_approved_only_through_its_carry_line(self):
+        # Issue 2800: here B...A and B...H differ in the look files, so the look-files rule refuses and only the digest line keeps it.
         for lined, verdict in ((False, "needed"), (True, "approved")):
             with self.subTest(lined=lined):
                 self.world = ForgeWorld(self)
@@ -588,11 +589,19 @@ class StatusMergeCarryTest(unittest.TestCase):
                 code, out = run(*STATUS)
                 self.assertEqual((code, out["verdict"]), (0, verdict))
 
-    def test_status_without_the_carry_line_is_needed(self):
+    def test_a_pictured_approval_is_kept_by_the_file_rules_across_a_clean_merge_with_no_picture(self):
+        # Issue 2800: no carry line and no picture; one clean merge of main, no look file in A...H, same B...A and B...H look diff.
         self.seed([self.pics(5)])
+        serve(self.world, SLUG, {
+            f"compare/{B}...{A}": cmp([PAGE], commits=[(A, [FORK])]),
+            f"compare/{A}...{HEAD}": cmp(["docs/x.md"]),
+            f"compare/{B}...{HEAD}": cmp([PAGE], commits=[(A, [FORK]), (HEAD, [A, self.X])]),
+            f"contents/.github/look-files.json?ref={B}": CONSOLE,
+        })
         code, out = run(*STATUS)
         self.assertEqual((code, out["verdict"], out["answer"], out["comment_id"], out["kept_from"]),
-                         (0, "needed", None, None, None))
+                         (0, "approved", "approved", 5, A))
+        self.assertEqual([a for a in self.world.argvs("gh") if a[:3] == ["api", "-X", "POST"]], [])
 
     def test_tick_ticks_a_carried_merged_head(self):
         pull = {"number": 12, "merged": True, "head": {"sha": HEAD}, "base": {"ref": "main"},

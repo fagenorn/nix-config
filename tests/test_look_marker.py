@@ -804,24 +804,31 @@ class MergeCarryTest(unittest.TestCase):
             with self.subTest(other=other):
                 self.assertEqual(lm.kept(other, H, lm.Carry(B, {})), four)
 
-    def test_an_approval_with_pictures_and_no_line_is_kept_by_no_look_file_rule(self):
-        # Issue 1566 review: the owner looked at pictures, so a head no look file changed is kept only by a carry line.
+    def test_an_approval_with_pictures_and_no_line_is_kept_only_by_the_look_files_rule(self):
+        # Issue 1566 review: a non-merge head the issue 1211 rule would keep is still refused. Issue 2800: with no line, only the
+        # issue 1597 rule holds, so the empty reads name its four reads instead of nothing.
         reads = world(*TEST_ONLY)
         self.assertEqual(lm.kept(lm.Candidate(1200, A, "approved", 10), H, lm.Carry(B, reads)), lm.Kept(True, ()))
-        for read in (reads, {}):
-            with self.subTest(reads=len(read)):
-                pictured = lm.Candidate(1200, A, "approved", 10, DIG, None)
-                self.assertEqual(lm.kept(pictured, H, lm.Carry(B, read)), lm.Kept(False, ()))
-        self.assertIs(lm.settle(lm.Candidate(1200, A, "approved", 10, DIG, None), H, B, reads.__getitem__), False)
+        pictured = lm.Candidate(1200, A, "approved", 10, DIG, None)
+        four = lm.Kept(False, (lm.contents_path(B), lm.compare_path(B, A), lm.compare_path(A, H),
+                               lm.compare_path(B, H)))
+        self.assertEqual(lm.kept(pictured, H, lm.Carry(B, reads)), lm.Kept(False, ()))
+        self.assertEqual(lm.kept(pictured, H, lm.Carry(B, {})), four)
+        self.assertIs(lm.settle(pictured, H, B, reads.__getitem__), False)
         bare = lm.IssueFacts(1200, BODY, (pics_approval(10),))
         self.assertEqual(lm.judge(1300, H, [bare], lm.Carry(B, reads)).admit, False)
 
-    def test_a_clean_integration_merge_needs_its_carry_line_under_pictures(self):
-        merged = merges_world([(H, [A, X])])
+    def test_a_clean_integration_merge_is_kept_under_pictures_by_the_look_files_rule(self):
+        merged = files_world([(H, [A, X])], [PAGE], [PAGE])
         no_line = lm.IssueFacts(1200, BODY, (pics_approval(10),))
-        self.assertEqual(lm.judge(1300, H, [no_line], lm.Carry(B, merged)).admit, False)
+        self.assertEqual(lm.judge(1300, H, [no_line], lm.Carry(B, merged)).admit, True)
+        self.assertEqual(sorted(lm.judge(1300, H, [no_line], lm.Carry(B, {})).need),
+                         sorted((lm.contents_path(B), lm.compare_path(B, A), lm.compare_path(A, H),
+                                 lm.compare_path(B, H))))
+        changed = files_world([(H, [A, X])], [PAGE], [PAGE], ah_files=(PAGE,))
+        self.assertEqual(lm.judge(1300, H, [no_line], lm.Carry(B, changed)).admit, False)
         lined = lm.IssueFacts(1200, BODY, (pics_approval(10), carry_comment(11)))
-        self.assertEqual(lm.judge(1300, H, [lined], lm.Carry(B, merged)).admit, True)
+        self.assertEqual(lm.judge(1300, H, [lined], lm.Carry(B, merges_world([(H, [A, X])]))).admit, True)
 
     def test_judge_admits_a_carried_head_only_with_its_line(self):
         carry = lm.Carry(B, merges_world([(H, [A, X])]))
@@ -1062,17 +1069,20 @@ class MergeCarryTest(unittest.TestCase):
         refused = {
             "no line": (approval(10, A),),
             "a pictures line": (approval(10, A), carry_comment(11)),
-            "a pictured approval": (pics_approval(10), files_carry_comment(11)),
             "a collaborator's line": (approval(10, A), files_carry_comment(11, association="COLLABORATOR")),
             "an ended line": (approval(10, A), files_carry_comment(11), comment(12, fm.end_body(11, "withdrawn"))),
             "a malformed pictures field": (odd_pics_approval(10), files_carry_comment(11)),
             "both rules, plain": (approval(10, A), both_fields_line(11)),
-            "both rules, pictured": (pics_approval(10), both_fields_line(11)),
         }
         for name, comments in refused.items():
             with self.subTest(name=name):
                 verdict = lm.judge(1300, H, [lm.IssueFacts(1200, BODY, comments)], carry)
                 self.assertEqual((verdict.admit, verdict.issue), (False, 1200))
+        # Issue 2800: a pictured approval no longer needs a line at all; whatever line it carries, the look-files rule keeps it.
+        for name, comments in {"a look-files line": (pics_approval(10), files_carry_comment(11)),
+                               "both rules": (pics_approval(10), both_fields_line(11))}.items():
+            with self.subTest(name=name):
+                self.assertEqual(lm.judge(1300, H, [lm.IssueFacts(1200, BODY, comments)], carry).admit, True)
 
 
 class SettleTest(unittest.TestCase):

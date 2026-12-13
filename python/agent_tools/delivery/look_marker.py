@@ -108,8 +108,10 @@ merge with exactly two parents whose second parent is no pull request commit, at
 set file and the per-commit compares the issue 1211 rule wants in one batch, so the fallback
 decides on the third run; `settle_merges` drives `merges_only` alone. A `fix` answer or an approval
 without pictures is judged by the issue 1211 rule exactly as before. An approval with pictures and
-no line is kept by nothing: the owner looked at pictures, so only a carry line, which attests the
-re-rendered ones, lets a later head stand, whatever the look file sets say.
+no line is kept by the issue 1597 rule below, `look_files_unchanged`, and by nothing else (issue 2800):
+not by the issue 1211 rule, so a non-merge commit after it keeps nothing, and not by a missing line, so
+it needs no digest line and no picture. A clean merge of the integration branch that changes no look
+file keeps it, and the pull request's own look-file diff must be the same at A and at H.
 
 Carried look files (issue 1597). An `approved` approval with no `pictures` field at all is carried by
 a trusted live `look-carry` line that names the look-files rule instead of a digest:
@@ -1079,7 +1081,7 @@ def kept(candidate: Candidate, head: str, carry: Carry) -> Kept:
     """Whether the candidate's approval still holds at `head`, or the reads still needed to say."""
     if candidate.answer == "approved" and candidate.pictures is not None:
         if candidate.line is None:
-            return Kept(False)
+            return look_files_unchanged(candidate.head, head, carry)
         found = merges_only(candidate.head, head, carry)
         if found.kept or found.need or candidate.matched:
             return found

@@ -176,8 +176,9 @@ Every call prints one JSON object on one stdout line with `command` (`look-appro
    (issue 2673). It is one `status` read. Output keys, in order: `command`, `action`, `repo`, `issue`, `pr`, `head`,
    `verdict`, `reason`, `rule`, `comment_id`, `states` (issue 2707: `look_marker.read_look(body).states` of the
    body that `status` read, comma-joined in issue order, or "" when the issue has no look states line; present on
-   every verdict). `verdict` is `approved` (status reads approved: the approval is exact
-   or kept by a digest line; `comment_id` its marker), `needed` (`reason` `a shoot and rematch decide`; `rule` and
+   every verdict). `verdict` is `approved` (status reads approved: the approval is exact,
+   kept by a digest line, or a pictured approval kept by the look-files rule across clean merges of the integration
+   branch with no line and no picture (issue 2800); `comment_id` its marker), `needed` (`reason` `a shoot and rematch decide`; `rule` and
    `comment_id` null) or `unmarked`. Exit 0; a forge failure is the `status` forge error. A `needed` keep leads
    the procedure to shoot and rematch by digest; a host that cannot shoot gets `failed` or `none` from look-shoot,
    which leads to awaiting-look: it asks the owner.
@@ -581,7 +582,8 @@ def keep_result(repo: str, issue: int, pr: int, head: str) -> dict[str, Any]:
     """Whether the owner's approval stands at `head` as `status` reads it; nothing is written (issue 2673).
 
     `verdict` is `approved` (status reads approved: the approval is exact, a pictured one kept by a digest or
-    picture-match line, or a pictureless one kept by the issue 1211 and 1597 file rules), `needed` (`reason` says a
+    picture-match line or, with no line, by the issue 1597 look-files rule over clean merges only (issue 2800), or a
+    pictureless one kept by the issue 1211 and 1597 file rules), `needed` (`reason` says a
     shoot and rematch decide) or `unmarked`. `states` is the issue's look states, comma-joined, or "". A forge
     failure is a `forge_api.ForgeError`.
     """
