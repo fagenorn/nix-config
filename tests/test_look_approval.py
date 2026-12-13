@@ -15,7 +15,7 @@ from unittest import mock
 
 from agent_tools.claims import forge_markers
 from agent_tools.console import sprints
-from agent_tools.delivery import look_approval, look_marker as lm
+from agent_tools.delivery import look_approval, look_marker as lm, look_shoot
 from .forge_world import ForgeWorld
 
 SLUG, ISSUE, PR = "octo/widgets", 7, 12
@@ -38,6 +38,13 @@ FORK = "e" * 40
 PAGE = "python/agent_tools/console/page.html"
 TESTF = "tests/test_console_page.py"
 PULL_ARGV = ["api", f"repos/{SLUG}/pulls/{PR}"]
+
+
+def record_ids(folder):
+    """The `ids.json` `look_shoot.shoot` writes into `folder`: run -> file name -> sha256 of the bytes it copied."""
+    ids = {run: {path.name: hashlib.sha256(path.read_bytes()).hexdigest() for path in sorted((folder / run).glob("*.png"))}
+           for run in ("before", "after")}
+    (folder / "ids.json").write_text(json.dumps(ids), encoding="utf-8")
 
 
 def comment(cid, body, association="OWNER"):
@@ -1023,12 +1030,13 @@ class CarryVerbTest(unittest.TestCase):
         return comment(cid, forge_markers.render(lm.CARRY_KIND, fields, "x"))
 
     def shot(self, head, changed=None):
-        """`<run>/look/<head>/` as `look_shoot.shoot` leaves it: before/b.png, after/a.png, after/z.png."""
+        """`<run>/look/<head>/` as `look_shoot.shoot` leaves it: before/a.png, after/a.png, after/z.png."""
         folder = self.tmp / "run" / "look" / head
-        for name, data in {"before/b.png": b"before", "after/a.png": b"after", "after/z.png": b"extra",
+        for name, data in {"before/a.png": b"before", "after/a.png": b"after", "after/z.png": b"extra",
                            **(changed or {})}.items():
             (folder / name).parent.mkdir(parents=True, exist_ok=True)
             (folder / name).write_bytes(data)
+        record_ids(folder)
 
     def three(self):
         return lm.picture_digest([("before", lm.picture_id(b"before")), ("after", lm.picture_id(b"after")),
@@ -1057,9 +1065,12 @@ class CarryVerbTest(unittest.TestCase):
         self.assertIn(shots, look["repeat"]["why"])
         run_head = self.tmp / "run" / "look" / HEAD
         self.assertEqual(look["pictures"],
-                         [{"kind": "before", "path": str(run_head / "before/b.png"), "unchanged": True},
-                          {"kind": "after", "path": str(run_head / "after/a.png")},
-                          {"kind": "picture", "path": str(run_head / "after/z.png"), "unchanged": True}])
+                         [{"kind": "before", "path": str(run_head / "before/a.png"), "unchanged": True,
+                           "id": hashlib.sha256(b"before").hexdigest()},
+                          {"kind": "after", "path": str(run_head / "after/a.png"),
+                           "id": hashlib.sha256(b"after, moved").hexdigest()},
+                          {"kind": "picture", "path": str(run_head / "after/z.png"), "unchanged": True,
+                           "id": hashlib.sha256(b"extra").hexdigest()}])
         self.assertEqual(self.posted(), [])
         kept = look_approval.keep_result(SLUG, ISSUE, PR, HEAD)
         self.assertEqual((kept["verdict"], kept["reason"], kept["comment_id"]),
@@ -1072,7 +1083,7 @@ class CarryVerbTest(unittest.TestCase):
             self.assertIn("not kept", out["look"]["repeat"]["why"])
             self.assertEqual(out["look"]["repeat"]["changed"], shots)
         with self.subTest("a folder of other pictures is not compared"):
-            self.shot(A, {"before/b.png": b"older before"})
+            self.shot(A, {"before/a.png": b"older before"})
             code, out = self.rematch()
             self.assertFalse([p for p in out["look"]["pictures"] if "unchanged" in p])
             self.assertIn("not kept", out["look"]["repeat"]["why"])
@@ -1113,6 +1124,73 @@ class CarryVerbTest(unittest.TestCase):
             code, out = run("rematch", *POST, "--run-dir", str(self.tmp / "none"))
             self.assertEqual((code, out["error"]), (2, "usage"))
 
+    def test_rematch_takes_the_ids_the_shoot_recorded_and_refuses_a_picture_replaced_since(self):
+        """Issue 2707: the stop's ids are the shoot's, so a file swapped between the shoot and the rematch is refused."""
+        self.shot(HEAD)
+        folder = self.tmp / "run" / "look" / HEAD
+        recorded = {"before": {"a.png": hashlib.sha256(b"before").hexdigest()},
+                    "after": {"a.png": hashlib.sha256(b"after").hexdigest(), "z.png": hashlib.sha256(b"extra").hexdigest()}}
+        (folder / "ids.json").write_text(json.dumps(recorded), encoding="utf-8")
+        self.seed([], self.screenshots_merge())
+        code, out = self.rematch()
+        self.assertEqual((code, out["verdict"], {str(Path(item["path"]).relative_to(folder)): item["id"]
+                                                 for item in out["look"]["pictures"]}),
+                         (0, "asked", {"before/a.png": recorded["before"]["a.png"], "after/a.png": recorded["after"]["a.png"],
+                                       "after/z.png": recorded["after"]["z.png"]}))
+        (folder / "after" / "z.png").write_bytes(b"swapped after the shoot")
+        self.world = ForgeWorld(self)
+        self.seed([], self.screenshots_merge())
+        code, out = self.rematch()
+        self.assertEqual((code, out["error"]), (2, "usage"))
+
+    def test_rematch_digests_the_ids_it_verified_not_the_files_read_again(self):
+        """A file swapped after `shot_pictures` verified it must not change the digest rematch carries an approval for."""
+        self.shot(HEAD)
+        folder = self.tmp / "run" / "look" / HEAD
+        real = look_shoot.shot_pictures
+
+        def verified_then_swapped(run_dir, head):
+            listing = real(run_dir, head)
+            (folder / "after" / "z.png").write_bytes(b"swapped after the check")
+            return listing
+
+        self.seed([self.pics(5, pictures=self.three())], self.screenshots_merge())
+        with mock.patch.object(look_shoot, "shot_pictures", verified_then_swapped):
+            out = look_approval.rematch_result(SLUG, ISSUE, PR, HEAD, str(self.tmp / "run"))
+        self.assertEqual((out["verdict"], out["pictures"]), ("carried", self.three()))
+
+    def test_rematch_refuses_a_folder_whose_record_was_deleted_and_a_picture_swapped(self):
+        """Issue 2707: a folder with no `ids.json` is never read by hashing its files, so deleting the record gets nothing through."""
+        self.shot(HEAD)
+        folder = self.tmp / "run" / "look" / HEAD
+        (folder / "ids.json").unlink()
+        (folder / "after" / "z.png").write_bytes(b"swapped after the shoot")
+        self.seed([], self.screenshots_merge())
+        code, out = self.rematch()
+        self.assertEqual((code, out["error"]), (2, "usage"))
+        self.assertIn("no ids.json", out["detail"])
+
+    def test_rematch_says_which_states_the_before_run_took_a_picture_of_and_names_none_it_cannot_tell(self):
+        """Issue 2707: a stop names the states the before run is known to have run; an after-only stop names none."""
+        folder = self.tmp / "run" / "look" / HEAD
+        cases = (("a state new beside one the before run took",
+                  {"before/settings-390.png": b"b", "after/settings-390.png": b"a", "after/dashboard-390.png": b"d"},
+                  ["settings"]),
+                 ("an after-only look", {"after/dashboard-390.png": b"d"}, []),
+                 ("every state pictured at main", {"before/settings-390.png": b"b", "after/settings-390.png": b"a"}, None))
+        for name, files, ran in cases:
+            with self.subTest(name):
+                shutil.rmtree(folder, ignore_errors=True)
+                (folder / "before").mkdir(parents=True)
+                for path, data in files.items():
+                    (folder / path).parent.mkdir(parents=True, exist_ok=True)
+                    (folder / path).write_bytes(data)
+                record_ids(folder)
+                self.world = ForgeWorld(self)
+                self.seed([], self.screenshots_merge())
+                code, out = self.rematch()
+                self.assertEqual((code, out["verdict"], out["look"].get("before_ran")), (0, "asked", ran))
+
     def test_status_does_not_read_an_own_files_carry_line_as_a_kept_approval(self):
         self.seed([self.pics(5), self.own_files_comment(6)])
         code, out = run(*STATUS)
@@ -1135,6 +1213,23 @@ class CarryVerbTest(unittest.TestCase):
                 self.seed(comments, compares)
                 kept = look_approval.keep_result(SLUG, ISSUE, PR, HEAD)
                 self.assertEqual((kept["verdict"], kept["comment_id"]), expected)
+                self.assertEqual(self.posted(), [])
+
+    def test_keep_names_the_issues_look_states(self):
+        marker = BODY.rstrip("\n")
+        cases = (("two states", marker + "\n  look states: stopped-runs, desk-rows\n", [self.pics(5, head=HEAD)],
+                  "approved", "stopped-runs,desk-rows"),
+                 ("needed with two states", marker + "\n  look states: stopped-runs, desk-rows\n", [],
+                  "needed", "stopped-runs,desk-rows"),
+                 ("one state", marker + "\n  look states: desk-rows\n", [], "needed", "desk-rows"),
+                 ("no line", BODY, [], "needed", ""),
+                 ("no marker", "no marker here", [], "unmarked", ""))
+        for name, body, comments, verdict, states in cases:
+            with self.subTest(name):
+                self.world = ForgeWorld(self)
+                self.seed(comments, body=body)
+                kept = look_approval.keep_result(SLUG, ISSUE, PR, HEAD)
+                self.assertEqual((kept["verdict"], kept["states"]), (verdict, states))
                 self.assertEqual(self.posted(), [])
 
     def test_a_merge_changing_a_page_import_outside_the_look_globs_is_carried_only_by_a_rematch_of_the_shot_pictures(self):
