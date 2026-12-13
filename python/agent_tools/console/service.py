@@ -138,7 +138,7 @@ carries `Cache-Control: private`, and `X-Content-Type-Options: nosniff`, and eve
 stream `Content-Length`):
 
     GET /           200 text/html; charset=utf-8, Home (`HOME_PAGE`: the page with its layout meta set to `home`), with `Content-Security-Policy: CSP`
-    GET /work       200 text/html; charset=utf-8, today's page (`PAGE`, its layout meta `desk`, ADR-console-143), with `Content-Security-Policy: CSP`
+    GET /work       200 text/html; charset=utf-8, today's page (`PAGE`, its layout meta `desk`, ADR-console-145), with `Content-Security-Policy: CSP`
     GET /spend      200 text/html; charset=utf-8, the Spend page, with `Content-Security-Policy: CSP`
     GET /api/state  200 application/json, the encoded view (see `view.py`)
     GET /api/stream 200 text/event-stream; charset=utf-8, the update stream (below)
@@ -1419,7 +1419,7 @@ registry read, no derivation, no file, no filesystem metadata call, no
 subprocess. The view is rebuilt only by `refresh()`, which reads the fleet
 registry, appends the difference to the event log and publishes the new view;
 the page itself is read once, at import and given its token at construction. Home and today's page are that one file served at two
-addresses (ADR-console-143): `GET /` is `HOME_PAGE` and `GET /work` (`WORK_PAGE_PATH`, an owner read: `OWNER_READS`, so `403` for a guest and `405` for any
+addresses (ADR-console-145): `GET /` is `HOME_PAGE` and `GET /work` (`WORK_PAGE_PATH`, an owner read: `OWNER_READS`, so `403` for a guest and `405` for any
 other method) is `PAGE` unchanged, each with the install's token in its slot; both meet the loopback `Host` check. A navigation carries no
 header, so neither address asks for the token: the page is what hands it out. The guest door keeps `GUEST_PAGE`, the desk layout.
 `GET /spend` serves the Spend page (`spend.html`) from memory with the page's CSP and no token;
