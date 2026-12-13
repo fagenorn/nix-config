@@ -2088,11 +2088,11 @@ class PageChatChromiumTest(unittest.TestCase):
                 ask = page.evaluate(box, "button.chat-ask")
                 self.assertGreaterEqual(ask["width"], 44)
                 self.assertGreaterEqual(ask["height"], 44)
-                self.assertGreater(ask["left"], 390 / 2)
-                self.assertGreater(ask["top"], 844 / 2)
                 self.assertLessEqual(ask["right"], 390)
-                self.assertLessEqual(ask["bottom"], 844)
+                bar = page.evaluate(box, "header.top")  # the button is in the page's top bar, which holds its place as the page scrolls
+                self.assertTrue(bar["top"] <= ask["top"] and ask["bottom"] <= bar["bottom"])
                 page.evaluate("() => window.scrollTo(0, 300)")
+                self.assertEqual(page.evaluate(box, "button.chat-ask"), ask)
                 before = page.evaluate("() => window.scrollY")
                 self.assertGreater(before, 0)
                 page.click("button.chat-ask")
@@ -2124,77 +2124,41 @@ class PageChatChromiumTest(unittest.TestCase):
             finally:
                 browser.close()
 
-    def test_at_390_px_the_ask_button_covers_no_work_row_text_folded_or_opened_at_the_top_or_the_end(self) -> None:
-        chromium_or_skip(self)
-        from playwright.sync_api import sync_playwright
-        sprints = [running_sprint(mark, turn_text=text) for mark, text in
-                   (("a", "waits on you"), ("b", "waits on the lead"), ("c", "moving on its own"), ("d", "waits on you"))]
-        frame = with_sprints(sprints)
-        # The rectangles of every line of text under the Work list, each as [left, top, right, bottom].
-        text_boxes = """() => {
-          const out = [];
-          const walk = document.createTreeWalker(document.querySelector('#projects'), NodeFilter.SHOW_TEXT);
-          for (let n = walk.nextNode(); n !== null; n = walk.nextNode()) {
-            if (n.textContent.trim() === '' || n.parentElement.closest('[hidden]') !== null) continue;
-            const range = document.createRange();
-            range.selectNodeContents(n);
-            for (const r of range.getClientRects()) {
-              if (r.width > 0 && r.height > 0) out.push({text: n.textContent.trim(), left: r.left, top: r.top, right: r.right, bottom: r.bottom});
-            }
-          }
-          return out;
-        }"""
-        ask_box = "() => document.querySelector('button.chat-ask').getBoundingClientRect().toJSON()"
-        with sync_playwright() as pw:
-            browser = pw.chromium.launch(args=["--no-sandbox", "--disable-dev-shm-usage"])
-            try:
-                page = self.open_page(browser, 390, 844)
-                page.evaluate("(f) => window.__src.l.view({data: JSON.stringify(f)})", frame)
-                self.assertEqual(page.locator("#projects li.sprint").count(), 4)
-                # A row is 123 px apart, so phone heights 20 px apart slide the button across every part of a row.
-                for height in range(640, 920, 20):
-                    page.set_viewport_size({"width": 390, "height": height})
-                    for opened in (False, True):
-                        page.evaluate("(open) => { for (const d of document.querySelectorAll('#projects li.sprint details')) d.open = open; }", opened)
-                        for place in ("top", "end"):
-                            page.evaluate("(place) => window.scrollTo(0, place === 'top' ? 0 : document.documentElement.scrollHeight)", place)
-                            ask = page.evaluate(ask_box)
-                            self.assertGreaterEqual(ask["width"], 44)
-                            self.assertGreaterEqual(ask["height"], 44)
-                            self.assertTrue(page.is_visible("button.chat-ask"))
-                            covered = [t["text"] for t in page.evaluate(text_boxes)
-                                       if t["left"] < ask["right"] and t["right"] > ask["left"]
-                                       and t["top"] < ask["bottom"] and t["bottom"] > ask["top"]]
-                            self.assertEqual(covered, [], (height, opened, place))
-                page.close()
-            finally:
-                browser.close()
-
-    def test_the_ask_button_covers_no_work_row_text_or_control_at_1440_and_390_px_at_the_top_midway_or_the_end(self) -> None:
+    def test_the_ask_button_sits_in_the_top_bar_and_no_work_row_text_control_or_count_line_reaches_it_at_1440_and_390_px(self) -> None:
         chromium_or_skip(self)
         from playwright.sync_api import sync_playwright
         sprints = [signed(running_sprint(mark, turn_text="moving on its own")) for mark in "ab"]
-        frame = view([{**project(0, []), "sprints": sprints}, *[{**project(n, []), "quiet": True} for n in range(1, 25)]])
-        # Every line of text and every control under the Work list's rows (not its heading line or count line), swept down the page 20 px at a time:
-        # the names of those a scroll position puts under the Ask button.
-        covered = """() => {
+        asked = [asking(postable({**project(0, []), "sprints": sprints}), thread(ASK_ANSWERED)),
+                 asking(postable(project(1, [])), thread(ASK_WORKING), thread(ask(id="q9", question="and the build?", state="answered", state_text="Answered", answered_at=utc(30000), answer="Built."))),
+                 *[postable({**project(n, []), "quiet": True}) for n in range(2, 25)]]
+        frame = {**view(asked), "turns": {"text": "2 move on their own", "order": [sprint["sprint_id"] for sprint in sprints]}}
+        # At the page's top, scrolled midway and at its end, with the folds shut and then open: what of the Work list's text lines
+        # (its heading and count line too) and controls the top bar leaves in view and the Ask button's box shares, by name; and
+        # where the button is: inside the bar, which holds its place at every scroll position, with nothing drawn over its middle.
+        reached = """(open) => {
           const ask = document.querySelector('button.chat-ask');
+          const bar = document.querySelector('header.top');
+          for (const d of document.querySelectorAll('#projects details')) d.open = open;
           const out = [];
           const last = document.documentElement.scrollHeight - window.innerHeight;
-          const drawn = (node) => node.closest('[hidden]') === null && node.closest('.sec-h, .turn-count') === null;
-          for (let y = 0; y <= last + 20; y += 20) {
-            window.scrollTo(0, Math.min(y, last));
+          for (const y of [0, last / 2, last]) {
+            window.scrollTo(0, y);
             const a = ask.getBoundingClientRect();
-            const hit = (r) => r.width > 0 && r.height > 0 && r.left < a.right && r.right > a.left && r.top < a.bottom && r.bottom > a.top;
+            const b = bar.getBoundingClientRect();
+            if (b.top !== 0 || a.top < b.top || a.bottom > b.bottom || a.left < b.left || a.right > b.right) out.push([window.scrollY, 'not in the bar', [a.left, a.top, a.right, a.bottom], [b.left, b.top, b.right, b.bottom]]);
+            const middle = document.elementFromPoint(a.left + a.width / 2, a.top + a.height / 2);
+            if (middle === null || middle.closest('button.chat-ask') === null) out.push([window.scrollY, 'covered', middle === null ? null : middle.className]);
+            const shared = (r) => r.width > 0 && r.height > 0 && r.left < a.right && r.right > a.left && Math.max(r.top, b.bottom) < a.bottom && r.bottom > a.top;
+            const drawn = (node) => node.closest('[hidden]') === null;
             const walk = document.createTreeWalker(document.querySelector('#projects'), NodeFilter.SHOW_TEXT);
             for (let n = walk.nextNode(); n !== null; n = walk.nextNode()) {
               if (n.textContent.trim() === '' || !drawn(n.parentElement)) continue;
               const range = document.createRange();
               range.selectNodeContents(n);
-              if ([...range.getClientRects()].some(hit)) out.push([window.scrollY, 'text', n.textContent.trim()]);
+              if ([...range.getClientRects()].some(shared)) out.push([window.scrollY, 'text', n.textContent.trim()]);
             }
             for (const c of document.querySelectorAll('#projects button, #projects a, #projects summary')) {
-              if (drawn(c) && hit(c.getBoundingClientRect())) out.push([window.scrollY, 'control', c.textContent.trim()]);
+              if (drawn(c) && shared(c.getBoundingClientRect())) out.push([window.scrollY, 'control', c.textContent.trim()]);
             }
           }
           return out;
@@ -2207,10 +2171,14 @@ class PageChatChromiumTest(unittest.TestCase):
                         page = self.open_page(browser, width, 844)
                         page.evaluate("(f) => window.__src.l.view({data: JSON.stringify(f)})", frame)
                         self.assertEqual(page.locator("#projects li.sprint").count(), 2)
-                        self.assertEqual(page.locator("#projects button.ask-open").count(), 25)  # the quiet projects' lines and the sprints' project's
+                        self.assertEqual(page.locator("#projects li.notices").count(), 25)  # a Notices fold for every project
+                        self.assertEqual(page.locator("#projects .turn-count").count(), 1)
                         self.assertGreater(page.evaluate("() => document.documentElement.scrollHeight - innerHeight"), 400)
                         self.assertTrue(page.is_visible("button.chat-ask"))
-                        self.assertEqual(page.evaluate(covered), [])
+                        ask_box = page.evaluate("() => document.querySelector('button.chat-ask').getBoundingClientRect().toJSON()")
+                        self.assertGreaterEqual(ask_box["height"], 44 if width == 390 else 32)  # the control's size, unchanged
+                        for opened in (False, True):
+                            self.assertEqual(page.evaluate(reached, opened), [], (width, opened))
                         page.close()
             finally:
                 browser.close()

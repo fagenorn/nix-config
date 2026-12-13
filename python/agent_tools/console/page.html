@@ -419,19 +419,13 @@ summary { min-height: 24px; }
 .side { margin-top: 12px; }
 .side h2 { display: flex; align-items: baseline; gap: 10px; }
 .side h2 span { font-weight: 400; font-size: .8125rem; color: var(--ov2); }
-/* The chat is a slim Ask bar stuck at the page's top right, in a dock that is no height itself, so the bar adds none above the project rows (the desk's four whole rows fit the first screen); the bar opens the box over the page, which may cover rows (#2625). */
+/* The chat's Ask button sits in the page's top bar, which stays in place and is no row's neighbour, so it lies over no row; the box it opens hangs from a dock that is no height itself, so it adds none above the project rows (the desk's four whole rows fit the first screen) and covers rows only while it is open (#2625, #2783). */
 .chat-dock { position: sticky; top: calc(var(--top-h, 56px) + 8px); z-index: 9; max-width: 1360px; height: 0; margin: 0 auto; padding: 0 48px; display: flex; justify-content: flex-end; align-items: flex-start; pointer-events: none; }
 .chat-dock > * { pointer-events: auto; }
-@media (min-width: 479.98px) { #projects > .sec-h { margin-bottom: 12px; } }  /* room below the Work heading for the Ask bar that sits at the top right beside it; a phone's Ask button is fixed at the bottom, so its first row keeps the 12 px (#1806: one whole row within the first 900 px) */
-.chat-ask { min-height: 32px; padding: 0 16px; }
-/* The Ask button floats over the page (stuck at the top right beside the rows, fixed at the bottom right on a phone), so the rows' text and controls stop short of it at every scroll position: a gutter on the right of the Work list's rows, as wide as the button reaches over them. The heading and the count line above the rows keep their width, so the lane line on the heading's row (#2635) does not wrap and the first row stays within the first 900 px (#1806). A wide desk has 88 px outside the rows, so there the button sits 40 px out toward them and the gutter is only what is left of its 59 px. */
-#projects > :not(.sec-h):not(.turn-count) { padding-right: var(--ask-gutter, 68px); }
-@media (min-width: 1440px) {
-  #projects { --ask-gutter: 24px; }
-  .chat-ask { margin-right: -40px; }
-}
+@media (min-width: 479.98px) { #projects > .sec-h { margin-bottom: 12px; } }  /* a gap below the Work heading, kept where it was when the Ask bar sat beside it; a phone's first row keeps its 12 px (#1806: one whole row within the first 900 px) */
+.chat-ask { flex: 0 0 auto; min-height: 32px; padding: 0 16px; }
 .chat { display: none; flex-direction: column; gap: 8px; padding: 12px; overflow: auto; background: var(--glass-fill-bar); border: 1px solid var(--glass-edge); border-radius: var(--glass-radius-sm); }
-.chat[data-open] { display: flex; position: absolute; top: 40px; right: 48px; width: min(420px, calc(100vw - 96px)); max-height: calc(100vh - var(--top-h, 56px) - 64px); box-shadow: var(--glass-shadow); }
+.chat[data-open] { display: flex; position: absolute; top: 0; right: 48px; width: min(420px, calc(100vw - 96px)); max-height: calc(100vh - var(--top-h, 56px) - 64px); box-shadow: var(--glass-shadow); }
 .chat-top { display: flex; align-items: center; justify-content: space-between; gap: 8px; }
 .chat-title { margin: 0; font-weight: 600; }
 .chat-close { justify-content: center; }
@@ -729,12 +723,11 @@ body::before { content: ""; display: none; position: fixed; inset: 0; z-index: -
   .sprint-acts .tell-open, #inbox :is(.card, .row) :is(button, a, summary):is(.btn-primary, .btn-quiet, .btn-danger, .btn-option):not(.btn-bare) { min-height: 44px; }
 }
 @media (max-width: 479.98px) {
-  /* A phone keeps the chat box closed behind a fixed Ask button and opens it as a full-page overlay (#2625); Close hands the page's scroll position back. */
+  /* A phone keeps the chat box closed behind the Ask button in the top bar and opens it as a full-page overlay (#2625); Close hands the page's scroll position back. */
   .chat-dock { position: static; }
   .chat[data-open] { position: fixed; inset: 0; z-index: 40; width: auto; max-height: none; margin: 0; padding: 16px; background: var(--mantle); border: 0; border-radius: 0; box-shadow: none; }
   html:has(.chat[data-open]) { overflow: hidden; }
-  .chat-ask { position: fixed; right: 6px; bottom: 16px; z-index: 35; display: inline-flex; justify-content: center; align-items: center; box-sizing: border-box; min-width: 44px; min-height: 44px; padding: 0; }
-  #projects { --ask-gutter: 34px; } /* the fixed Ask button's 44 px less the 16 px the page's side padding gives it, and its 6 px from the screen's edge: no wider, or the first row's text wraps once more online and its first screen no longer fits (#1806) */
+  .chat-ask { display: inline-flex; justify-content: center; min-width: 44px; min-height: 44px; }
   .chat-close { min-width: 44px; min-height: 44px; }
 }
 @media (prefers-reduced-motion: reduce) {
@@ -743,8 +736,8 @@ body::before { content: ""; display: none; position: fixed; inset: 0; z-index: -
 </style>
 </head>
 <body>
-<header class="top"><div class="top-in"><span class="brand">Console</span><span class="top-who" id="top-who" hidden></span><a class="nav" id="spend-link" href="/spend" hidden>Spend</a><span class="spend-note" id="spend-note" hidden></span><button type="button" class="cap btn-quiet btn-bare" id="capacity" aria-haspopup="dialog" aria-controls="accounts" aria-expanded="false" aria-keyshortcuts="a" title="Accounts (a)" hidden></button><button type="button" class="share-open btn-quiet" id="sharing-open" aria-haspopup="dialog" aria-controls="sharing" aria-expanded="false" hidden>Sharing</button><button type="button" class="alerts-open btn-quiet" id="host-alerts-open" aria-haspopup="dialog" aria-controls="host-alerts" aria-expanded="false" hidden>Alerts</button><span class="conn" id="conn" role="status">Connecting…</span></div><section class="acct-panel" id="accounts" role="dialog" aria-label="Accounts" tabindex="-1" hidden><div class="acct-body" id="accounts-body"></div><div class="account-add" id="account-add" role="group" aria-label="Add account"></div></section><section class="acct-panel share-panel" id="sharing" role="dialog" aria-label="Sharing" tabindex="-1" hidden><div class="share-body" id="sharing-body"></div></section><section class="acct-panel alerts-panel" id="host-alerts" role="dialog" aria-label="Host alerts" tabindex="-1" hidden><div class="alerts-body" id="host-alerts-body"></div></section></header>
-<div class="chat-dock"><button type="button" class="chat-ask btn-primary" id="chat-ask" aria-controls="chat" aria-expanded="false">Ask</button><section class="chat" id="chat" aria-label="Chat"></section></div>
+<header class="top"><div class="top-in"><span class="brand">Console</span><span class="top-who" id="top-who" hidden></span><a class="nav" id="spend-link" href="/spend" hidden>Spend</a><span class="spend-note" id="spend-note" hidden></span><button type="button" class="cap btn-quiet btn-bare" id="capacity" aria-haspopup="dialog" aria-controls="accounts" aria-expanded="false" aria-keyshortcuts="a" title="Accounts (a)" hidden></button><button type="button" class="share-open btn-quiet" id="sharing-open" aria-haspopup="dialog" aria-controls="sharing" aria-expanded="false" hidden>Sharing</button><button type="button" class="alerts-open btn-quiet" id="host-alerts-open" aria-haspopup="dialog" aria-controls="host-alerts" aria-expanded="false" hidden>Alerts</button><span class="conn" id="conn" role="status">Connecting…</span><button type="button" class="chat-ask btn-primary" id="chat-ask" aria-controls="chat" aria-expanded="false">Ask</button></div><section class="acct-panel" id="accounts" role="dialog" aria-label="Accounts" tabindex="-1" hidden><div class="acct-body" id="accounts-body"></div><div class="account-add" id="account-add" role="group" aria-label="Add account"></div></section><section class="acct-panel share-panel" id="sharing" role="dialog" aria-label="Sharing" tabindex="-1" hidden><div class="share-body" id="sharing-body"></div></section><section class="acct-panel alerts-panel" id="host-alerts" role="dialog" aria-label="Host alerts" tabindex="-1" hidden><div class="alerts-body" id="host-alerts-body"></div></section></header>
+<div class="chat-dock"><section class="chat" id="chat" aria-label="Chat"></section></div>
 <div class="desk-grid">
 <main>
 <p class="offline" id="offline" role="status" hidden></p>
@@ -3256,7 +3249,7 @@ function closeChatOverlay() {
   }
   if (top !== null) window.scrollTo(0, top);
 }
-// The sticky header wraps taller than 56 px on a narrow screen, so the Ask bar sticks just below its measured height (--top-h) and the header never covers it.
+// The sticky header wraps taller than 56 px on a narrow screen, so the chat box hangs just below its measured height (--top-h) and the header never covers it.
 const topBar = document.querySelector("header.top");
 if (topBar !== null && typeof ResizeObserver === "function") {
   new ResizeObserver(() => document.documentElement.style.setProperty("--top-h", topBar.offsetHeight + "px")).observe(topBar);
