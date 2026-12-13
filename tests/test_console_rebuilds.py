@@ -5,6 +5,7 @@ Run: just agent-workflow-tests
 import contextlib
 import dataclasses
 import datetime
+import hashlib
 import http.client
 import io
 import json
@@ -21,7 +22,7 @@ from unittest import mock
 
 from agent_tools.console import card_entries, engine_runs, guest, held_checks, hours_keep, peer, service, signin, spend, suite_time, view
 from agent_tools.console.event_log import (
-    PROJECT_QUESTION_ANSWERED, PROJECT_QUESTION_ASKED, SHARING_COLLEAGUE, SHARING_TAILNET, EventLog)
+    GOAL_STATED, PROJECT_QUESTION_ANSWERED, PROJECT_QUESTION_ASKED, SHARING_COLLEAGUE, SHARING_TAILNET, EventLog)
 
 from . import console_test_support as support
 from . import test_console_engine_runs as engine_runs_test
@@ -76,6 +77,23 @@ def rebuilt(svc):
     return {cause: svc._rebuild_tally.get(cause, [0, 0.0])[0] for cause in CAUSES}
 
 
+SHARED_STATUS = {"Self": {"DNSName": "desk.invented-tailnet.ts.net.", "TailscaleIPs": ["100.64.0.1"]}}
+
+
+def shared_rows(sessions):
+    """The log rows of a shared service with `COLLEAGUE` listed for owner/p01 and two answered threads there, the owner's `q-owner` and
+    the colleague's `q-guest`, each on the session `sessions` names for its question id."""
+    rows = [(SHARING_TAILNET, None, {"shared": True}),  # a shared service, so the plan builds its guests' members
+            (SHARING_COLLEAGUE, None, {"login": COLLEAGUE, "projects": ["owner/p01"]})]
+    for question_id, by in (("q-owner", None), ("q-guest", COLLEAGUE)):
+        rows += [(PROJECT_QUESTION_ASKED, "owner/p01", {
+                     "question_id": question_id, "question": f"what does {question_id} ask?", "session_id": sessions[question_id],
+                     **({"by": by} if by else {})}),
+                 (PROJECT_QUESTION_ANSWERED, "owner/p01", {
+                     "question_id": question_id, "outcome": "answered", "answer": f"Answer: {question_id} says it builds."})]
+    return rows
+
+
 class IdleRebuildTest(Case):
     def shared_service(self, **kwargs):
         """A shared service with `COLLEAGUE` listed for owner/p01 and two answered threads there in its log: the owner's and the colleague's (#2625).
@@ -86,17 +104,10 @@ class IdleRebuildTest(Case):
         support.write_registry(self.registry, support.entries(2))
         self.store.parent.mkdir(parents=True, exist_ok=True)
         log = EventLog(self.store)
-        rows = [(SHARING_TAILNET, None, {"shared": True}),  # a shared service, so the plan builds its guests' members
-                (SHARING_COLLEAGUE, None, {"login": COLLEAGUE, "projects": ["owner/p01"]})]
-        for question_id, by, session in (("q-owner", None, "s-owner"), ("q-guest", COLLEAGUE, "s-guest")):
-            rows += [(PROJECT_QUESTION_ASKED, "owner/p01", {
-                         "question_id": question_id, "question": f"what does {question_id} ask?", "session_id": session,
-                         **({"by": by} if by else {})}),
-                     (PROJECT_QUESTION_ANSWERED, "owner/p01", {
-                         "question_id": question_id, "outcome": "answered", "answer": f"Answer: {question_id} says it builds."})]
+        rows = shared_rows({"q-owner": "s-owner", "q-guest": "s-guest"})
         log.append(rows)
         log.close()
-        status = {"Self": {"DNSName": "desk.invented-tailnet.ts.net.", "TailscaleIPs": ["100.64.0.1"]}}
+        status = SHARED_STATUS
         svc = self.start(guest_socket=support.guest_socket_path(self), status_reader=lambda: status,
                          serve_seconds=3600, session_poll_seconds=3600, prober=lambda probe: None, **kwargs)
         svc.poll_serve()
@@ -658,8 +669,8 @@ class InputCompareTest(Case):
     def test_changing_suite_time_alone_plans_a_pass(self):
         def set_in_place(svc):  # as `poll_suite_time` does: a key of the same dict
             svc._suite_time["owner/p00"] = suite_time.SuiteTime((111.0,), "Suite time 2 min")
-        # The reading is in the derive's arguments, so the key differs: the pass plans once for the key compare and once to derive.
-        self.assertEqual(self.plans_after(set_in_place), (0, 2))
+        # The reading is in the derive's arguments, so the key differs: the pass makes its one plan and derives from it (#2794).
+        self.assertEqual(self.plans_after(set_in_place), (0, 1))
 
     def test_changing_last_listed_alone_plans_no_pass_and_with_another_input_it_does(self):
         def listed_later(svc):  # as `_manager_listed` does: a key of the same dict, to a later time
@@ -670,7 +681,7 @@ class InputCompareTest(Case):
             svc._suite_time["owner/p00"] = suite_time.SuiteTime((111.0,), "Suite time 2 min")
 
         self.assertEqual(self.plans_after(listed_later), (0, 0))
-        self.assertEqual(self.plans_after(listed_later_and_timed), (0, 2))
+        self.assertEqual(self.plans_after(listed_later_and_timed), (0, 1))
         counted = self.svc._pass_reasons  # before the next call replaces the service
         self.assertEqual({name: count for name, count in counted.items() if name in ("suite_time", "last_listed")},
                          {"suite_time": 1}, "the pass is counted for the input that asked for it, not for last_listed")
@@ -950,6 +961,86 @@ class PassCountTest(Case):
     def plan_lines(self, err):
         return [line for line in err.getvalue().splitlines() if line.startswith("console: plan_cpu")]
 
+    def test_a_pass_whose_input_signature_changed_makes_the_plan_once(self):
+        """One plan per pass, at the real clock, whether its key changed (a draw) or not (an end without one) (#2794)."""
+        now, thread = [self.START], [0.0]
+        svc = self.drawing_service(now, thread)
+        original, calls = svc._plan, []
+
+        def plan(guests, at, key=None):
+            calls.append((at, key))
+            return original(guests, at, key=key)
+
+        with mock.patch.object(svc, "_plan", plan):
+            for change in (lambda: svc._account_numbers.update(work=7),  # the signature changes, the key does not
+                           lambda: svc._suite_time.update({"owner/p00": suite_time.SuiteTime((111.0,), "Suite time 2 min")})):  # both change
+                now[0] += 5
+                with svc._ingest:
+                    svc._account_numbers = dict(svc._account_numbers)
+                    change()
+                calls.clear()
+                svc._publish(cause="poll_sessions")
+                self.assertEqual(calls, [(now[0], "second")])
+                self.assertEqual(svc._last_rebuild[1], now[0], "the key the pass pinned the signature against is the real clock's")
+
+    def test_a_pass_past_the_instant_the_last_drawing_named_compares_at_the_last_drawings_clock(self):
+        """A millisecond before the instant the last drawing named, one plan at the real clock ends a pass whose key is the last drawing's. From
+        that instant a clock-held input may have flipped, so the key at the last drawing's clock decides, as before: an equal one ends the pass
+        with one plan (at that clock), a changed one plans again at the real clock to draw (#2794)."""
+        now, thread = [self.START], [0.0]
+        svc = self.drawing_service(now, thread)
+        original, calls, drift = svc._plan, [], [0.0]
+
+        def plan(guests, at, key=None):
+            calls.append((at, key))
+            made = original(guests, at, key=key)
+            if key == "first":
+                now[0] += drift[0]  # the clock moves on while the first plan is made
+            return made
+
+        with mock.patch.object(svc, "_plan", plan):
+            now[0] = (svc._due_ms - 1) / 1000
+            with svc._ingest:
+                svc._account_numbers = {**svc._account_numbers, "unlisted": 1}
+            svc._publish(cause="poll_sessions")
+            self.assertEqual(calls, [(now[0], "second")])
+            last_at = svc._last_rebuild[1]  # the one plan's clock: its key is the last drawing's, so the pair is moved to it
+            self.assertEqual(last_at, now[0])
+            calls.clear()
+            now[0] = svc._due_ms / 1000 + 2
+            with svc._ingest:
+                svc._account_numbers = {**svc._account_numbers, "unlisted": 2}
+            svc._publish(cause="poll_sessions")
+            self.assertEqual(calls, [(last_at, "first")])
+            calls.clear()
+            with svc._ingest:
+                svc._suite_time["owner/p00"] = suite_time.SuiteTime((111.0,), "Suite time 2 min")
+            drift[0] = 0.5
+            svc._publish(cause="poll_sessions")
+            self.assertEqual(calls, [(last_at, "first"), (now[0], "second")], "the draw's plan reads the clock after the first plan")
+
+    def test_a_redraw_hashes_its_key_once(self):
+        now, thread = [self.START], [0.0]
+        svc = self.drawing_service(now, thread)
+        original, keys, hashed, digest = svc._plan, [], [], hashlib.sha256  # `service.hashlib` is this module's: patching it patches both
+
+        def plan(guests, at, key=None):
+            made = original(guests, at, key=key)
+            keys.append(made.key)
+            return made
+
+        def sha256(data=b"", **kwargs):
+            hashed.append(data)
+            return digest(data, **kwargs)
+
+        now[0] += 5
+        with svc._ingest:
+            svc._suite_time["owner/p00"] = suite_time.SuiteTime((111.0,), "Suite time 2 min")
+        with mock.patch.object(svc, "_plan", plan), mock.patch.object(service.hashlib, "sha256", sha256):
+            svc._publish(cause="poll_sessions")
+        self.assertEqual(len(keys), 1)
+        self.assertEqual(sum(data is keys[0] for data in hashed), 1)
+
     def test_the_hourly_plan_line_splits_the_plan_into_gathering_and_packing(self):
         now, thread = [self.START], [0.0]
         svc = self.drawing_service(now, thread)
@@ -985,21 +1076,21 @@ class PassCountTest(Case):
                 mock.patch.object(service, "_input_key", self.stepped(thread, service, "_input_key", 0.5)):  # each plan costs 1.5
             with svc._ingest:
                 svc._account_numbers = {**svc._account_numbers, "work": 7}
-            svc._publish(cause="poll_sessions")  # the first key is the last one's: ends unchanged there
+            svc._publish(cause="poll_sessions")  # the one plan's key is the last one's: ends there, charged to second
             with svc._ingest:
                 svc._suite_time["owner/p00"] = suite_time.SuiteTime((111.0,), "Suite time 2 min")
-            svc._publish(cause="poll_sessions")  # the first key differs: a second plan, and a draw
+            svc._publish(cause="poll_sessions")  # the one plan's key differs: a draw
             now[0] = self.START + self.HOUR
             svc.poll_pass_counts()
         lines = self.plan_lines(err)
         self.assertEqual(len(lines), 1)
-        self.assertRegex(lines[0], r" first=3\.00/2 second=1\.50/1 ")
+        self.assertRegex(lines[0], r" first=0\.00/0 second=3\.00/2 ")  # no plan at the last drawing's clock since #2794
 
-    def test_the_hourly_plan_line_counts_passes_that_drew_ended_at_the_first_key_and_at_the_signature(self):
+    def test_the_hourly_plan_line_reads_no_first_plan_and_no_first_key_and_counts_passes_that_drew_and_ended_at_the_signature(self):
         now, thread = [self.START], [0.0]
         svc = self.drawing_service(now, thread)
 
-        def first_key(work):  # the signature differs, the first key is the last one's: ends there
+        def same_key(work):  # the signature differs, the one plan's key is the last one's: ends there, under no ending (#2794)
             with svc._ingest:
                 svc._account_numbers = {**svc._account_numbers, "work": work}
             svc._publish(cause="poll_sessions")
@@ -1007,7 +1098,7 @@ class PassCountTest(Case):
         err = io.StringIO()
         with contextlib.redirect_stderr(err):
             svc._publish(cause="poll_sessions")  # nothing changed: ends at the signature (once)
-            first_key(7), first_key(8)  # twice
+            same_key(7), same_key(8)  # twice
             for _ in range(3):
                 svc._publish(cause="due")  # forced: goes straight to the second key and draws (three times)
             now[0] = self.START + self.HOUR
@@ -1015,7 +1106,7 @@ class PassCountTest(Case):
         lines = [line for line in err.getvalue().splitlines() if line.startswith("console: p")]
         self.assertEqual([line.split(" ")[1] for line in lines], ["passes", "passes_cpu", "plan_cpu"])
         self.assertRegex(lines[0], r"^console: passes \S+ skipped 3 run 3 ")
-        self.assertRegex(lines[2], r" drew=3 first_key=2 signature=1 ")
+        self.assertRegex(lines[2], r" first=0\.00/0 second=0\.00/5 drew=3 first_key=0 signature=1 ")  # five plans: two that ended at the key, three forced
 
     def test_a_pass_whose_second_plan_fails_is_not_counted_as_drawn(self):
         now, thread = [self.START], [0.0]
@@ -1519,6 +1610,145 @@ class RebuildTest(Case):
 
 def rebuilt_writes(svc):
     return svc._rebuild_tally.get("write", [0, 0.0])[0]
+
+
+class OnePlanServedTest(Case):
+    """What a shared service serves over a run of passes is what the commit before #2794 served: the owner's and a colleague's view bytes
+    after each pass, recorded from that commit in `tests/fixtures/console-one-plan-served.json` (#2794).
+
+    The file holds the clock each pass ran at beside its digests, so a replay sets the recorded clocks and does not derive them from the service under test.
+    A change that alters the served view on purpose re-records the file on its own unchanged base:
+    `CONSOLE_RECORD_ONE_PLAN_SERVED=1 just test-files tests/test_console_rebuilds.py::OnePlanServedTest`."""
+
+    START = 1_796_898_000.0  # 2026-12-10T10:20:00Z
+    FIXTURE = pathlib.Path(__file__).parent / "fixtures" / "console-one-plan-served.json"
+    SUITE_TIMES = {"p00": ("owner/p00", suite_time.SuiteTime((111.0,), "Suite time 2 min")),
+                   "p01": ("owner/p01", suite_time.SuiteTime((222.0,), "Suite time 4 min")),
+                   "p00 again": ("owner/p00", suite_time.SuiteTime((333.0,), "Suite time 6 min")),
+                   "p01 again": ("owner/p01", suite_time.SuiteTime((444.0,), "Suite time 8 min"))}
+    # (name, seconds after `START` the clock is set to, the changes made before the pass: account `numbers` and the `SUITE_TIMES` read, the pass's cause). A `due` pass takes the clock to the
+    # instant the last drawing named (`_due_ms`: the goals' ages flip each minute) and is run by the poll round that marks it. Every other pass stays
+    # before that instant, except a `past due` pass, which runs two seconds after it before the poll round marks the `due` pass: the clock-held
+    # inputs have flipped, so the key at the real clock differs from the last drawing's though the pass's own change may not (#2794).
+    RUN = (
+        ("unchanged", 5, (), "poll_sessions"),
+        ("account numbers", 15, ("numbers",), "poll_sessions"),  # a changed signature and an equal key
+        ("suite time p00", 25, ("p00",), "poll_sessions"),  # a changed signature and a changed key
+        ("unchanged again", 28, (), "poll_deliveries"),
+        ("due", None, (), "due"),  # the goals' ages move a minute
+        ("account numbers after the due pass", 40, ("numbers",), "poll_sessions"),
+        ("suite time p01 with numbers", 50, ("p01", "numbers"), "poll_sessions"),  # a colleague's project: the guest view changes too
+        ("unchanged after drawing", 55, (), "poll_engine_runs"),
+        ("account numbers again", 58, ("numbers",), "poll_sessions"),
+        ("due again", None, (), "due"),
+        ("unchanged after the second due pass", 95, (), "poll_sessions"),
+        ("suite time p00 again", 100, ("p00 again",), "poll_sessions"),
+        ("account numbers last", 120, ("numbers",), "poll_sessions"),
+        ("the same suite time", 125, ("p00 again",), "poll_sessions"),  # a reading equal to the last: an unchanged signature
+        ("due last", None, (), "due"),
+        ("a reading whose window resets in a second", None, (), "reading"),  # the instant a capacity window passes is a clock flip the key holds
+        ("account numbers past the due instant", None, ("numbers",), "past due"),  # a changed signature, and a key equal at the last drawing's clock
+        ("due after the account numbers", None, (), "due"),
+        ("suite time p01 past the due instant", None, ("p01 again",), "past due"),  # a changed signature and a changed key
+        ("due after the suite time", None, (), "due"),
+    )
+
+    def shared_service(self, now):
+        """A shared service on the fake clock `now` (a one-item list) with `COLLEAGUE` listed for owner/p01 and two answered threads there in its log.
+
+        Nothing the view holds comes from the machine: the log stamps its rows from a counter, and the guest door's path is shown as a fixed one."""
+        support.write_registry(self.registry, support.entries(2))
+        self.store.parent.mkdir(parents=True, exist_ok=True)
+        stamps = iter(f"2026-12-10T10:19:{second:02d}.000000+00:00" for second in range(30, 60))  # seconds before `START`: the goals' ages move with the clock
+        log = EventLog(self.store, clock=lambda: next(stamps))
+        rows = shared_rows({"q-owner": "s-q-owner", "q-guest": "s-q-guest"})
+        rows += [(GOAL_STATED, "owner/p00", {"sprint_id": "0123456789abcdef", "goal": "make the importer resumable"}),
+                 (GOAL_STATED, "owner/p01", {"sprint_id": "fedcba9876543210", "goal": "make the exporter resumable", "by": COLLEAGUE})]
+        log.append(rows)
+        log.close()
+        status = SHARED_STATUS
+        shown = property(lambda svc: None if svc._guest_server is None else "/run/console/guest.sock")
+        patch = mock.patch.object(service.ConsoleService, "guest_socket", new=shown)
+        patch.start()
+        self.addCleanup(patch.stop)
+        stamps = iter(f"2026-12-10T10:20:{second:02d}.000000+00:00" for second in range(60))
+        work = self.store.parents[2] / "accounts/profiles/work"  # an account that has no session until the `reading` step's capacity reading is attributed to one
+        svc = self.start(guest_socket=support.guest_socket_path(self), status_reader=lambda: status, clock=lambda: now[0],
+                         session_dirs=[work / "sessions"], profile_dirs=[work],
+                         serve_seconds=3600, session_poll_seconds=3600, prober=lambda probe: None, verify_signature=False,
+                         log_clock=lambda: next(stamps), host_name="console-test-host")
+        svc.poll_serve()
+        return svc
+
+    def run_once(self, root, clocks=None):
+        """The (step, clock, owner digest, colleague digest) of each pass of `RUN` on a service built over fresh files under `root`.
+
+        With `clocks` (the clock of each step by name) the pass runs at it; without, a `due` or `past due` pass takes its clock from the service's `_due_ms`, which records them."""
+        self.store, self.registry = root / "state/console/events.sqlite3", root / "state/fleet/registry.json"
+        now = [self.START]
+        svc = self.shared_service(now)
+        svc.open_reader()
+        for _ in range(2):
+            for step in IDLE_STEPS:
+                getattr(svc, step)()
+
+        def digests(name):
+            return (name, now[0], *(hashlib.sha256(served).hexdigest() for served in (svc.view_bytes, svc.guest_view_bytes(COLLEAGUE))))
+
+        served = [digests("set up")]
+        numbers = 0
+        for name, offset, changes, cause in self.RUN:
+            if clocks is not None:
+                now[0] = clocks[name]
+            elif cause == "due":
+                now[0] = max(now[0], svc._due_ms / 1000)
+            elif cause == "past due":
+                now[0] = svc._due_ms / 1000 + 2
+            elif cause != "reading":
+                now[0] = self.START + offset
+            if cause == "reading":
+                work = self.store.parents[2] / "accounts/profiles/work"
+                support.write_session(work / "sessions", pid=os.getpid(), session_id="ses-1", cwd="/srv/owner/p00", status="busy")
+                (work / ".credentials.json").write_text("cred-secret")
+                svc.poll_sessions()
+                window = {"status": "allowed", "utilization": 0.5, "reset": int(now[0]) + 1}
+                svc.ingest_reading(json.dumps({"http_status": 200, "status": "allowed", "reset": window["reset"], "binding": "7d", "claim": "seven_day",
+                                               "account": "acc-1", "session_id": "ses-1", "windows": {"7d": window}}).encode())
+                served.append(digests(name))
+                continue
+            if cause not in ("due", "past due"):
+                self.assertLess(int(now[0] * 1000), svc._due_ms, f"{name}: a pass that is not due stays before the instant the last drawing named")
+            with svc._ingest:
+                if "numbers" in changes:
+                    numbers += 1
+                    svc._account_numbers = {**svc._account_numbers, "unlisted": numbers}  # a profile no account lists: the signature changes, the view does not
+                for read in changes:
+                    if read in self.SUITE_TIMES:
+                        project, reading = self.SUITE_TIMES[read]
+                        svc._suite_time[project] = reading  # as `poll_suite_time` does: a key of the same dict
+            if cause == "due":
+                svc.poll_due()
+            else:
+                svc._publish(cause="poll_sessions" if cause == "past due" else cause)
+            served.append(digests(name))
+        return served
+
+    def test_the_owner_and_a_guest_are_served_the_starting_commits_bytes_over_a_run_of_changing_inputs_and_clocks(self):
+        if os.environ.get("CONSOLE_RECORD_ONE_PLAN_SERVED"):
+            with tempfile.TemporaryDirectory() as root:
+                first = self.run_once(pathlib.Path(root))
+            self.FIXTURE.write_text(json.dumps([{"pass": name, "at": at, "owner": owner, "guest": guest} for name, at, owner, guest in first], indent=2) + "\n")
+        recorded = json.loads(self.FIXTURE.read_text())
+        clocks = {row["pass"]: row["at"] for row in recorded}
+        runs = []
+        for _ in range(2):
+            with tempfile.TemporaryDirectory() as root:
+                runs.append(self.run_once(pathlib.Path(root), clocks))
+        self.assertEqual(runs[0], runs[1], "the run serves different bytes when it is replayed: a value in the view is not pinned")
+        served = [{"pass": name, "at": at, "owner": owner, "guest": guest} for name, at, owner, guest in runs[0]]
+        self.assertEqual(served, recorded, "a pass served other bytes than the starting commit's; when the change to the served view is on "
+                         "purpose, re-record on its unchanged base: CONSOLE_RECORD_ONE_PLAN_SERVED=1 just test-files "
+                         "tests/test_console_rebuilds.py::OnePlanServedTest")
 
 
 if __name__ == "__main__":
