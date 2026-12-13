@@ -744,7 +744,7 @@ def answer(*documents: object) -> dict:
 
 
 class DocumentsFamilyTest(unittest.TestCase):
-    """The `documents` input carries every entry's documentation, each stamped with its test's text."""
+    """The `documents` input carries every entry's documentation, by test name."""
 
     def documents(self, *entries: Sequence[tuple[str, dict]]) -> list[dict]:
         directory = tempfile.TemporaryDirectory()
@@ -761,8 +761,7 @@ class DocumentsFamilyTest(unittest.TestCase):
             [(engine_rounds.PROVE_STEP, proof(B="b2")),
              (engine_rounds.ANSWER_STEP, answer({"test": "B", "behaviour": "three"}))])
 
-        self.assertEqual(carried, [{"test": "A", "behaviour": "one", "text": "a"},
-                                   {"test": "B", "behaviour": "three", "text": "b2"}])
+        self.assertEqual(carried, [{"test": "A", "behaviour": "one"}, {"test": "B", "behaviour": "three"}])
 
     def test_an_answer_that_documents_nothing_clears_nothing(self):
         carried = self.documents(
@@ -770,18 +769,15 @@ class DocumentsFamilyTest(unittest.TestCase):
              (engine_rounds.ANSWER_STEP, answer({"test": "A", "behaviour": "one"}, {"test": "B", "behaviour": "two"}))],
             [(engine_rounds.PROVE_STEP, proof(C="c")), (engine_rounds.ANSWER_STEP, answer())])
 
-        self.assertEqual(carried, [{"test": "A", "behaviour": "one", "text": "a"},
-                                   {"test": "B", "behaviour": "two", "text": "b"}])
+        self.assertEqual(carried, [{"test": "A", "behaviour": "one"}, {"test": "B", "behaviour": "two"}])
 
-    def test_a_document_of_a_row_with_no_text_is_not_carried_to_a_later_entry(self):
+    def test_a_document_is_carried_to_a_later_entry_whatever_its_row_text_or_lack_of_one(self):
         bare = {"tests": [{"name": "A", "passed": True, "seconds": 0}, {"name": "B", "passed": True, "seconds": 0}]}
         entries = [[(engine_rounds.PROVE_STEP, bare),
                     (engine_rounds.ANSWER_STEP, answer({"test": "A", "behaviour": "one"}, {"test": "B", "behaviour": "two"}))],
-                   [(engine_rounds.PROVE_STEP, bare), (engine_rounds.ANSWER_STEP, answer({"test": "B", "behaviour": "three"}))],
-                   [(engine_rounds.PROVE_STEP, bare)]]
+                   [(engine_rounds.PROVE_STEP, proof(A="rewritten"))]]
 
-        self.assertEqual(self.documents(*entries[:2]), [{"test": "B", "behaviour": "three"}])
-        self.assertEqual(self.documents(*entries), [])
+        self.assertEqual(self.documents(*entries), [{"test": "A", "behaviour": "one"}, {"test": "B", "behaviour": "two"}])
 
     def test_a_malformed_document_is_dropped_and_the_rest_carried(self):
         carried = self.documents(
@@ -789,14 +785,6 @@ class DocumentsFamilyTest(unittest.TestCase):
                                                 {"test": "C", "behaviour": "  "}, "junk"))])
 
         self.assertEqual(carried, [{"test": "A", "behaviour": "b"}])
-
-    def test_a_document_takes_the_text_of_the_proof_before_its_answer(self):
-        carried = self.documents(
-            [(engine_rounds.PROVE_STEP, proof(A="x")),
-             (engine_rounds.ANSWER_STEP, answer({"test": "A", "behaviour": "one"})),
-             (engine_rounds.PROVE_STEP, proof(A="y"))])
-
-        self.assertEqual(carried, [{"test": "A", "behaviour": "one", "text": "x"}])
 
 
 class AcceptedFamilyTest(unittest.TestCase):

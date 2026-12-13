@@ -1,0 +1,175 @@
+"""The fixture views Home's browser tests load (issue 2801): each is `derive_view` over fixture sprints, so the page reads
+what the console derives; the cards of the decision frames are the page tests' own builders (`question`) and the
+view tests' own items, and their published order is `home.decision_order` over them. Each fixture is added by the first test
+that draws it.
+
+`home_page_text()` is the page the service serves at `/`: `page.html` with its layout meta set to home and the token slot filled,
+which a test serves from a route-fulfilled `http://console.test/` (the page the browser tier loads without a service).
+"""
+import dataclasses
+
+from agent_tools.console import service
+from agent_tools.console.sprints import Manager
+from agent_tools.console.view import InboxRecord, ReadState, derive_view
+
+from .test_console_page import look_of, question
+from .test_console_page_held_checks import card as held_card, member as held_member
+from .test_console_view import (
+    ADOPTION_ITEM, APPLY_ITEM, ASK_A, MIN, R, RELEASE_ITEM, RETRY_ITEM, T0, first_screen_view, item as base_item, iso, open_item,
+    permission_item, register_item, reported, session, started, state)
+
+
+def home_page_text() -> str:
+    """The page served at `/` (read when a test serves it, so a tree with no Home fails that test, not the collection)."""
+    return service.HOME_PAGE.replace(b"__CONSOLE_TOKEN__", b"test-token").decode("utf-8")
+
+
+NOW = R + 10 * MIN  # under ADR-console-042's fifteen minutes, so every sprint below moved a moment ago
+READ = ReadState(True, "2026-11-12T10:19:00.000000+00:00")
+# Three projects with work, each held by one sprint whose manager moved a moment ago: (project id, folder name, sprint id).
+HEALTHY = (("p00", "nix-config", "a" * 16), ("p01", "jarbird", "b" * 16), ("p02", "nodo", "c" * 16))
+
+
+def healthy_project(project_id: str, folder: str, sprint_id: str, seq: int):
+    """The project state, its running sprint and its idle manager session."""
+    name = f"{project_id} sprint {sprint_id}"
+    running = reported(dataclasses.replace(
+        started(sprint_id), project_id=project_id, manager=Manager("started", T0, "work", name)), R)
+    project = dataclasses.replace(state(project_id, seq, work=1), root=f"/srv/{folder}")
+    return project, running, session(f"s{seq}", "idle", repo=f"/srv/{folder}", seq=seq, name=name)
+
+
+def home_caught_up() -> dict:
+    """Three healthy projects: no card is open and every one reads On track."""
+    made = [healthy_project(*each, seq) for seq, each in enumerate(HEALTHY, 1)]
+    return derive_view([project for project, _, _ in made], sprints={s.sprint_id: s for _, s, _ in made}, now_ms=NOW,
+                       sessions=[session for _, _, session in made], health={p: READ for p, _, _ in HEALTHY})
+
+
+# The reviewed workload (issue 2801, the Look section): five projects, three with work. nix-config holds seven sprints, four on
+# track, one waiting for the owner, one paused and one done; Jarbird and Nodo hold one each, Nodo's waiting for the owner.
+FOLDERS = (("p00", "nix-config"), ("p01", "jarbird"), ("p02", "nodo"), ("p03", "arcwave"), ("p04", "engine-fixture"))
+STATUS = {"going": "The importer's first two slices are building and the third waits for review.",
+          "paused": "Paused until the lead has looked at the checks that failed on the pull request.",
+          "asking": "A question about the next step is waiting for you.",
+          "done": "Every slice landed and the closing report is written."}
+LOOK_SPRINT, NODO_SPRINT = "e" * 16, "n" * 16
+LOOK_ISSUE, NODO_ISSUE = 41, 60
+
+
+def running_sprint(project_id: str, folder: str, sprint_id: str, seq: int, issue: int, mode: str):
+    """A sprint of `project_id` and its idle manager session; `mode` is `going`, `asking`, `paused` or `done`."""
+    name = f"{folder} sprint {sprint_id[:4]}"
+    sprint = dataclasses.replace(started(sprint_id), project_id=project_id, manager=Manager("started", T0, "work", name))
+    sprint = reported(sprint, R, issues=((issue, "building"),), status=STATUS[mode])
+    if mode == "paused":
+        sprint = dataclasses.replace(sprint, report=dataclasses.replace(sprint.report, paused="the lead paused it"))
+    if mode == "done":
+        sprint = dataclasses.replace(sprint, stopped_at=iso(R + MIN))
+    return sprint, session(f"s{seq}", "idle", repo=f"/srv/{folder}", seq=seq, name=name)
+
+
+def reviewed_workload(checks: dict | None = None) -> dict:
+    """The five projects over their eleven sprints, with no card yet; `checks` are records of checks that need a person."""
+    folders = dict(FOLDERS)
+    modes = (("p00", "a" * 16, 100, "going"), ("p00", "b" * 16, 101, "going"), ("p00", "c" * 16, 102, "going"),
+             ("p00", "d" * 16, 103, "going"), ("p00", LOOK_SPRINT, LOOK_ISSUE, "asking"), ("p00", "f" * 16, 105, "paused"),
+             ("p00", "g" * 16, 106, "done"), ("p01", "h" * 16, 70, "going"), ("p02", NODO_SPRINT, NODO_ISSUE, "asking"))
+    made = [(each[1], *running_sprint(each[0], folders[each[0]], each[1], seq, each[2], each[3]))
+            for seq, each in enumerate(modes, 1)]
+    projects = [dataclasses.replace(state(pid, seq, work={"p00": 7, "p01": 1, "p02": 1}.get(pid, 0)), root=f"/srv/{folder}")
+                for seq, (pid, folder) in enumerate(FOLDERS, 1)]
+    records = {("p00", "look"): open_item("p00", "look", LOOK_ISSUE), ("p02", "buy"): open_item("p02", "buy", NODO_ISSUE),
+               **(checks or {})}
+    return derive_view(projects, records, sprints={sid: sprint for sid, sprint, _ in made}, now_ms=NOW,
+                       sessions=[session for _, _, session in made], health={pid: READ for pid, _ in FOLDERS})
+
+
+def with_cards(view: dict, cards: list) -> dict:
+    """`view` holding `cards` as its open decisions, with the one set of decisions the console publishes for them and the projects'
+    states counted from it."""
+    from agent_tools.console import home  # imported here: a tree with no `home` module fails the test that draws Home, not the collection
+    decisions = home.decision_order(cards, view["entries"])
+    return {**view, "inbox": {**view["inbox"], "open": cards},
+            "home": {"projects": home.projects(view["entries"], (), None, decisions["projects"]), "decisions": decisions}}
+
+
+def purchase_question() -> dict:
+    return question(0, "Renew nodo.example for $48 a year?", ["Renew for $48", "Not this month"],
+                    "Renew for $48", key=f"question/{NODO_SPRINT}/{NODO_ISSUE}/0", project_id="p02", sprint_id=NODO_SPRINT,
+                    title="Renew the Nodo domain", blocks="the renewal slice", issue=NODO_ISSUE,
+                    context="The registration ends on 3 January. If you choose Not this month, nodo.example stops loading that day "
+                            "and the registrar keeps the name for 30 days before it can be taken.",
+                    waiting_since=iso(NOW - 5 * 60 * MIN))
+
+
+def repeated_look() -> dict:
+    options = ["approve", "approve with one fix", "ask for changes"]
+    asked = question(0, "Does the settings page look right now?", options, "approve", key=f"question/{LOOK_SPRINT}/{LOOK_ISSUE}/0",
+                     project_id="p00", sprint_id=LOOK_SPRINT, title="Redo the settings page", blocks="the merge of the settings page",
+                     issue=LOOK_ISSUE, look=look_of("open", None), waiting_since=iso(NOW - 4 * 60 * MIN),
+                     context="This is the second time the pictures were taken; the first set showed the old header.")
+    asked["questions"] = [{**asked["questions"][0], "needs_words_index": [1, 2]}]
+    return asked
+
+
+# The daily card of nix-config holds two checks and Jarbird's one: the real card holds several checks of one project.
+CHECK_QUESTIONS = (("p00", 102, "Is the invoice list easy to read?"), ("p00", 103, "Does the empty invoice list say what to do next?"),
+                   ("p01", 70, "Is the export button easy to find?"))
+
+
+def held_checks() -> list:
+    """The cards of two manual checks as `derive_view` builds them: one daily card for each project that holds one, never one card
+    for each check (`held_checks.daily_cards`), so the reviewed workload's two checks are two decisions, one in each of two projects."""
+    records = {}
+    for n, (project, issue, text) in enumerate(CHECK_QUESTIONS):
+        ready = iso(NOW - (3 - n) * 60 * MIN)
+        key = f"{project}/manual-check/{issue}"
+        item = {**base_item(project, key), "issue": issue, "version": f"v{issue}", "reason": "verify-ask", "kind": "manual-check",
+                "question": text, "answers": ["passed", "failed", "note"]}
+        records[(project, key)] = InboxRecord(item, ready, ready, None, ready)
+    return [item for item in reviewed_workload(records)["inbox"]["open"] if item["reason"] == "held_checks"]
+
+
+def home_reviewed() -> dict:
+    """The reviewed workload with its four decisions: the Nodo purchase question, the repeated look and two daily cards of held checks."""
+    return with_cards(reviewed_workload(), [*held_checks(), repeated_look(), purchase_question()])
+
+
+def home_one() -> dict:
+    """The reviewed workload with one decision."""
+    return with_cards(reviewed_workload(), [purchase_question()])
+
+
+def every_kind() -> list:
+    """One card of every kind the fixtures can build, in an order whose first is not the one Home features."""
+    brief_view, _ = first_screen_view()
+    drawn = {item["reason"]: item for item in brief_view["inbox"]["open"]}
+    held = held_card(held_member("A", project_id="p00"), project_id="p00")
+    return [drawn["brief"], drawn["manager"], drawn["progress"], permission_item(), ADOPTION_ITEM, RELEASE_ITEM,
+            register_item(0, ASK_A), RETRY_ITEM, APPLY_ITEM, held, repeated_look(), purchase_question()]
+
+
+def home_every_kind() -> dict:
+    """The reviewed workload with a card of every kind the fixtures can build."""
+    return with_cards(reviewed_workload(), every_kind())
+
+
+STUCK_NOW = R + 20 * MIN  # past ADR-console-042's fifteen minutes since the sprints last reported
+UNREAD = ReadState(False, "2026-11-12T10:19:00.000000+00:00")
+
+
+def home_stuck() -> dict:
+    """Three projects: nix-config's sprint is quiet past fifteen minutes, jarbird's is paused, and nodo's tracker read failed."""
+    folders = dict(FOLDERS)
+    made = [(pid, *running_sprint(pid, folders[pid], sid, seq, issue, mode))
+            for seq, (pid, sid, issue, mode) in enumerate((("p00", "a" * 16, 100, "going"), ("p01", "h" * 16, 70, "paused"),
+                                                           ("p02", NODO_SPRINT, NODO_ISSUE, "going")), 1)]
+    projects = [dataclasses.replace(state(pid, seq, work=1), root=f"/srv/{folders[pid]}") for seq, (pid, _, _) in enumerate(made, 1)]
+    return derive_view(projects, sprints={sprint.sprint_id: sprint for _, sprint, _ in made}, now_ms=STUCK_NOW,
+                       sessions=[session for _, _, session in made],
+                       health={"p00": READ, "p01": READ, "p02": UNREAD})
+
+
+FIXTURES = {"home-caught-up": home_caught_up, "home-stuck": home_stuck, "home-reviewed": home_reviewed, "home-one": home_one,
+            "home-every-kind": home_every_kind}
