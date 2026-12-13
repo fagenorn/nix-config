@@ -343,13 +343,17 @@ class BuildSlotTest(unittest.TestCase):
 
     def test_a_claim_an_older_process_wrote_with_more_fields_is_read_for_its_kind_admission_and_arrival_only(self) -> None:
         directory = build_slot.slot_dir()
-        taken = [build_slot._take(directory, 2) for _ in range(2)]
+        taken = [build_slot._take(directory, 4) for _ in range(4)]
         self.addCleanup(lambda: [os.close(descriptor) for _path, descriptor in taken])
         older = {"admitted_at": 5.5, "alone": True, "arrived": 7, "charge": 1 << 30, "holder": 99, "kind": "o/r just test",
                  "orphaned": False, "raises": {"1:ab": 3}, "used": 4, "used_at": 6.0}
         build_slot._write(taken[0][1], json.dumps(older).encode("utf-8"))
         build_slot._write(taken[1][1], b"not json")
-        self.assertEqual(build_slot.held_claims(directory, 2), [build_slot.Claim("o/r just test", 5.5, 7), build_slot.Claim(None, None)])
+        build_slot._write(taken[2][1], json.dumps({**older, "key": "run-a/build"}).encode("utf-8"))
+        build_slot._write(taken[3][1], json.dumps({**older, "key": 4242}).encode("utf-8"))
+        self.assertEqual(build_slot.held_claims(directory, 4), [
+            build_slot.Claim("o/r just test", 5.5, 7, None), build_slot.Claim(None, None),
+            build_slot.Claim("o/r just test", 5.5, 7, "run-a/build"), build_slot.Claim("o/r just test", 5.5, 7, None)])
 
     def test_an_activation_waiting_in_line_takes_the_first_freed_slot_ahead_of_two_waiting_deliveries_which_keep_their_order(self) -> None:
         directory = build_slot.slot_dir()

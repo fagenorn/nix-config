@@ -245,18 +245,19 @@ def _write(descriptor: int, data: bytes) -> None:
 
 
 def _read_claim(descriptor: int) -> Claim:
-    """The claim a slot file holds: its `kind`, `admitted_at` and `arrived`, and nothing for a field it does not hold or cannot use.
-    A record an older process wrote with more fields is read for these three; the others are ignored."""
+    """The claim a slot file holds: its `kind`, `admitted_at`, `arrived` and `key`, and nothing for a field it does not hold or cannot use
+    (a claim written before `key` existed reads with no key). A record an older process wrote with more fields is read for these four;
+    the others are ignored."""
     try:
         record = json.loads(os.pread(descriptor, 4096, 0))
-        stamp, kind, arrived = record.get("admitted_at"), record.get("kind"), record.get("arrived")
+        stamp, kind, arrived, key = record.get("admitted_at"), record.get("kind"), record.get("arrived"), record.get("key")
     except (OSError, ValueError, AttributeError):
         return Claim(None, None)
     if isinstance(stamp, bool) or not isinstance(stamp, (int, float)):
         stamp = None
     if isinstance(arrived, bool) or not isinstance(arrived, int):
         arrived = None
-    return Claim(kind if isinstance(kind, str) else None, stamp, arrived)
+    return Claim(kind if isinstance(kind, str) else None, stamp, arrived, key if isinstance(key, str) else None)
 
 
 def _held_files(directory: Path, count: int) -> Iterator[int | None]:
