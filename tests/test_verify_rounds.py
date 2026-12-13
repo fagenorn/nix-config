@@ -135,6 +135,26 @@ class RoundTest(LedgerCase):
         self.assertEqual(answer["start_head"], "")
         self.assertIsInstance(answer["guards"], list)
 
+    def test_a_member_that_failed_in_an_earlier_launch_reaches_the_fix_round_though_the_last_launch_passed(self):
+        """`test-touched` runs one suite-runner launch per environment and exits with the first non-zero code, so a
+        failure of the first launch is followed by the green output of the last one."""
+        first = ("suite-runner: begin tests/test_a.py\n"
+                 "AssertionError: 'hello' != 'goodbye'\n"
+                 "suite-runner: end tests/test_a.py failed exit=1 1.0s\n"
+                 "suite-runner: failed tests/test_a.py\n"
+                 "suite-runner: summary members=1 passed=0 failed=1 jobs=1 wall=1.0s cpu=1.0s\n")
+        last = "".join(f"suite-runner: begin tests/test_{n}.py\nOK\n"
+                       f"suite-runner: end tests/test_{n}.py passed exit=0 1.0s\n" for n in range(12))
+        command = {"argv": ["unused"], "cwd": str(self.repo), "env": []}
+        with mock.patch.object(verified_tree, "_slotted", return_value=(1, first + last)), \
+                mock.patch("sys.stderr", io.StringIO()):
+            result = verified_tree._run_command("test", command, [], self.repo)
+        self.verified(document("failed", results=[LINT_PASS, result]))
+        [problem] = self.round()["problems"]
+        self.assertEqual(problem["id"], "test")
+        self.assertIn("tests/test_a.py", problem["summary"])
+        self.assertIn("AssertionError: 'hello' != 'goodbye'", problem["summary"])
+
     def test_a_failure_the_fix_of_an_earlier_verify_run_addressed_is_spent_and_named(self):
         first = self.verify_run()
         self.graded(first, 1, FAILED)

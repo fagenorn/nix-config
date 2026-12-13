@@ -103,8 +103,11 @@ followed by a SIGTERM and then a SIGKILL of `verify-slot` itself (so it ends its
 at most `TERMINATE_GRACE_SECONDS` and a refusal of either as well not an error, never a wait without end);
 a short command `verify-slot` ended at its own bound (its exit 124 with `bound_seconds` in its report, which
 a command's own exit 124 does not carry) is the same `fail` with that bound and the slot's hold as `elapsed_seconds`;
-any other exit is the command's own (0 `pass`, else `fail` whose summary is the last
-`SUMMARY_LINES` non-blank output lines). Every id runs even after an earlier one failed.
+any other exit is the command's own (0 `pass`, else `fail` whose summary is the last `SUMMARY_LINES`
+non-blank lines of each `suite-runner: begin <member>` block, of any launch, that ends `failed` (a member that failed in two
+launches keeps its last block), and with no such block the last `SUMMARY_LINES` non-blank output lines: a command that
+launches the suite runner more than once, as `test-touched` does, exits non-zero when an earlier launch failed, and its
+last launch may be green). Every id runs even after an earlier one failed.
 
 A `fail` that is not `no_slot` also carries `"failed"`, the sorted members the command's suite-runner
 failure lines record as failed (the same three lines as below; a `failed part <label>` line records none), `[]` when its output records none, so a
@@ -746,6 +749,34 @@ def _output_summary(output: str) -> str:
     return "\n".join(lines[-SUMMARY_LINES:])
 
 
+def _failure_summary(output: str) -> str:
+    """The failing output of every launch in `output`: each failed member's block, else the last `SUMMARY_LINES` lines.
+
+    A command may launch the suite runner more than once (`test-touched` runs one launch for each environment and
+    exits with the first non-zero code), so the last lines of the output can be a green launch. A member's block runs
+    from its `suite-runner: begin <member>` line to its `end <member> failed` line; it is cut to its last
+    `SUMMARY_LINES` non-blank lines, and a member that failed in two launches keeps only its last block."""
+    blocks: dict[str, list[str]] = {}
+    open_block: tuple[str, list[str]] | None = None
+    for line in output.splitlines():
+        if open_block is None:
+            begun = re.match(re.escape(SUITE_PREFIX) + r"begin (\S+)$", line)
+            open_block = (begun[1], []) if begun else None
+        if open_block is None:
+            continue
+        member, lines = open_block
+        if line.strip():
+            lines.append(line)
+        if re.match(re.escape(SUITE_PREFIX) + "end " + re.escape(member) + " (passed|failed) ", line):
+            if " failed " in line:
+                blocks.pop(member, None)
+                blocks[member] = lines[-SUMMARY_LINES:]
+            open_block = None
+    if not blocks:
+        return _output_summary(output)
+    return "\n".join(line for lines in blocks.values() for line in lines)
+
+
 def _signal_group(child: subprocess.Popen, number: int) -> None:
     """Send `number` to the whole process group `child` leads (it was started in its own session).
     A group already gone is not an error, and neither is the refusal macOS answers a group of only zombies."""
@@ -920,7 +951,7 @@ def _run_command(verification_id: str, command: Mapping, changed: Sequence[str] 
                   "summary": f"no verify slot came free in {SLOT_ATTEMPTS} attempts"}
     else:
         status = "pass" if code == 0 else "fail"
-        summary = "passed" if code == 0 else _output_summary(output) or f"exit {code}"
+        summary = "passed" if code == 0 else _failure_summary(output) or f"exit {code}"
         result = {"id": verification_id, "status": status, "exit": code, "summary": summary}
     if result["status"] == "fail" and not result.get("no_slot"):
         named = [] if changed is None else _named(output, changed, root, command["cwd"])
