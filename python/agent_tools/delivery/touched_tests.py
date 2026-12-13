@@ -70,7 +70,7 @@ members that run only within a time budget (the rest runs in the full suite, `ju
 selected online-only member runs when the change edits it (a changed path that is a suite member, or a member a retry
 carries in `VERIFIED_TREE_MEMBERS`), its seconds counting first against `ONLINE_ONLY_BUDGET_SECONDS`; the other selected
 online-only members come next, the ones in the selection's `near` list first (members listing a changed file's directory with a
-pattern matching it, as `agent_tools.delivery.member_reads` reads them), each group taken fastest first (ties by path) while the total stays within the budget, from the
+pattern matching it, or reading a name the change edits, as `agent_tools.delivery.member_reads` reads them), each group taken fastest first (ties by path) while the total stays within the budget, from the
 timings in `--timings PATH` (default `suite_runner.TIMINGS_FILE`, read by `suite_runner.load_timings`; `PATH` resolved against the
 root, a usage error, exit 2, when it is missing or not a JSON object); a member with no row counts 0 s. A full selection (a build
 input or the whole tier) keeps leaving every online-only member out but the ones the change edits. The budget is applied once, after every
@@ -220,7 +220,7 @@ from agent_tools.delivery.dotnet_format_lint import (
     Refusal, child_env, listed_projects, solution, sources, tools_directory)
 from agent_tools.delivery.dotnet_solution import SOLUTION_ROOT
 from agent_tools.delivery.local_suite import load_online_only
-from agent_tools.delivery.member_reads import listing_readers
+from agent_tools.delivery.member_reads import listing_readers, name_readers
 from agent_tools.delivery.new_test_judges import added_files, judges, nightly_files
 from agent_tools.delivery.new_test_judges import parse as parse_judges
 from agent_tools.delivery.recipe_changes import TableChange, recipe_change, row_change, table_members
@@ -481,7 +481,8 @@ def selection(changed: Sequence[str], members: Sequence[str], read: Callable[[st
               exact: Sequence[str] = (),
               build_globs: Sequence[str] = (),
               judges: Sequence[str] = (),
-              tables: Sequence[TableChange] = ()) -> dict:
+              tables: Sequence[TableChange] = (),
+              changed_names: Mapping[str, Collection[str]] = {}) -> dict:
     scoped = [t for t in tables if t.narrow]
     scoped_paths = {t.path for t in scoped}
     rest = [p for p in changed if p not in scoped_paths]
@@ -499,8 +500,11 @@ def selection(changed: Sequence[str], members: Sequence[str], read: Callable[[st
         extra = set().union(*(table_members(t, members, read) for t in scoped))
         selected = [m for m in members if m in extra or m in found]
         selected += [m for m in found if m not in members]
+    named = {module: names for path, names in changed_names.items() if path in rest
+             for module in module_names(path, source_roots)}
     near = [] if full_because or whole_because else [
-        m for m in listing_readers(rest, members, read) if m in selected]
+        m for m in dict.fromkeys([*listing_readers(rest, members, read), *name_readers(named, members, read)])
+        if m in selected]
     result = {"changed": list(changed), "full": bool(full_because or whole_because),
               "full_because": full_because, "near": near, "selected": selected}
     matched = [m for t in scoped for m in t.matches] if not whole_because else []

@@ -32,6 +32,7 @@ from agent_tools.delivery.touched_tests import (
     budgeted_selection, budgeted_split, online_only_budget, parse_assignments, compare, select, selection, unmatched_globs)
 from agent_tools.delivery.dotnet_format_lint import Refusal, child_env
 from agent_tools.delivery.dotnet_solution import SOLUTION_ROOT
+from agent_tools.delivery.member_reads import changed_names
 from agent_tools.delivery.recipe_changes import parse_recipes, recipe_change, row_change
 from agent_tools.delivery.touched_tests import (
     DotnetSelection, dotnet_relevant, dotnet_selection, exact_changed_paths, tree_files)
@@ -791,6 +792,27 @@ class RepositoryReadersTest(unittest.TestCase):
         before, left_out = budgeted_split({**chosen, "near": []}, members, online, set(), timings)
         self.assertNotIn(self.LISTING_READERS[1], before)
         self.assertIn(self.LISTING_READERS[1], [name for name, _ in left_out])
+
+    def test_a_change_to_the_deliver_arguments_runs_the_deliver_contract_test(self):
+        engine_path, reader = f"{DELIVERY}/engine.py", "tests/test_engine_deliver_on_dotnet.py"
+        head = (REPO_ROOT / engine_path).read_text(encoding="utf-8")
+        argument = '    deliver_parser.add_argument("--answer", type=Path)\n'
+        self.assertEqual(head.count(argument), 1)
+        names = changed_names(head.replace(argument, ""), head)
+        self.assertEqual(names, {"build_parser"})
+        recipe = RecipeTest("test_the_recipe_runs_the_dotnet_tests_a_change_touches")
+        recipe.setUp()
+        chosen, members = recipe.chosen_by_the_recipe([engine_path], {engine_path: names})
+        online, timings = recipe.recipe_online_only(), load_timings(TIMINGS_FILE)
+        self.assertIn(reader, chosen["near"])
+        run, _ = budgeted_split(chosen, members, online, set(), timings)
+        self.assertIn(reader, run)
+        kept = [m for m in run if m in members and any(fnmatch.fnmatchcase(m, g) for g in online)]
+        self.assertLessEqual(sum(timings.get(m, 0.0) for m in kept), 600)
+        without, _ = recipe.chosen_by_the_recipe([engine_path])
+        before, left_out = budgeted_split(without, members, online, set(), timings)
+        self.assertNotIn(reader, before)
+        self.assertIn(reader, [name for name, _ in left_out])
 
 
 class OnlineOnlyTest(FixtureRepoCase):
@@ -2260,8 +2282,8 @@ class RecipeTest(unittest.TestCase):
     def recipe_table_path(self) -> Path:
         return REPO_ROOT / DELIVERY / "step_covers.json"
 
-    def chosen_by_the_recipe(self, changed: list[str]) -> tuple[dict, list[str]]:
-        """The `selection` result the recipe's rules give `changed`, and the suite's members."""
+    def chosen_by_the_recipe(self, changed: list[str], changed_names: dict | None = None) -> tuple[dict, list[str]]:
+        """The `selection` result the recipe's rules give `changed` (with the names each changed path edits), and the suite's members."""
         pairs, covers = {}, {}
         for flag, table in (("--pair", pairs), ("--cover", covers)):
             for value in self.recipe_values(flag):
@@ -2274,7 +2296,8 @@ class RecipeTest(unittest.TestCase):
             changed, members,
             lambda path: (REPO_ROOT / path).read_text(encoding="utf-8"),
             source_roots=self.recipe_values("--source-root"), pairs=pairs, covers=covers,
-            cover_table=cover_table, build_globs=self.recipe_values("--build-when"))
+            cover_table=cover_table, build_globs=self.recipe_values("--build-when"),
+            changed_names=changed_names or {})
         return chosen, members
 
     def selected_by_the_recipe(self, changed: list[str], online_only: bool = False) -> list[str]:
