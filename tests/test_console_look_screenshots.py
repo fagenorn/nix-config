@@ -15,6 +15,7 @@ from pathlib import Path
 from unittest import mock
 
 from . import console_screenshots as shots
+from .console_look_screenshots import known_moments
 from .accounts_sandbox import setUpModule, tearDownModule  # noqa: F401 -- module fixtures (#1027)
 from .console_browser import chromium_or_skip
 
@@ -45,6 +46,17 @@ class LookScreenshotsTest(unittest.TestCase):
                 self.assertEqual(sorted(path.name for path in out.iterdir()), names)
                 digests.append({name: hashlib.sha256((out / name).read_bytes()).hexdigest() for name in names})
         self.assertEqual(digests[0], digests[1])
+
+    def test_a_desk_moment_name_leaves_that_moments_two_pictures_and_a_made_up_one_none(self) -> None:
+        chromium_or_skip(self)
+        with tempfile.TemporaryDirectory() as tmp:
+            out = Path(tmp) / "out"
+            done = run_module(out, "desk-moment-10,desk-moment-99")
+            self.assertEqual(done.returncode, 0, done.stderr)
+            self.assertEqual(sorted(path.name for path in out.iterdir()), ["desk-moment-10-1440.png", "desk-moment-10-390.png"])
+
+    def test_the_moments_a_list_names_are_the_known_desk_moments_once_each(self) -> None:
+        self.assertEqual(known_moments("desk-rows, desk-moment-10,desk-moment-9,desk-moment-10,desk-moment-99,desk-moment-x"), [10, 9])
 
     def test_an_unset_or_empty_list_exits_non_zero_and_writes_nothing(self) -> None:
         with tempfile.TemporaryDirectory() as tmp:
