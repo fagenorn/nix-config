@@ -132,7 +132,10 @@ class MovedAccountsTest(unittest.TestCase):
         later_stopped = bare_state(run="31-20261121T170000Z-cd34", project="acme/app", issue=31, stage="building",
                                    last_event=LAST_AT, stop={"name": "direct-review", "need": "owner-decision"})
         other_issue = live(32)
-        _, lines = run_lines(lost, later_stopped, other_issue)
+        engine_lives = bare_state(run="33-20261121T160000Z-ab12", project="acme/app", issue=33, stage="building",
+                                  last_event=LAST_AT, engine_alive=True,
+                                  stop={"name": "claim-lost", "need": "owner-decision"})  # the one claim lost that is a wait: not listed
+        _, lines = run_lines(lost, later_stopped, other_issue, engine_lives)
         self.assertEqual(lines, [(31, "stopped"), (31, "stopped"), (32, "moving")])
 
 
