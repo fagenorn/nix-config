@@ -1,6 +1,6 @@
 """A project's state on Home (issue 2801, ADR-console-144): what the console already shows on each running sprint's own line, regrouped
 into six states. Home has no threshold, wait or limit of its own; it reads the ones already decided, and a sprint has ONE state
-(issue 2845), `sprint_state`, taken from the members the view publishes for its line (`state`, `turn`, `turn_text`, `turn_to`, `ball`):
+(issue 2845), `sprint_state`, taken from the members the view publishes for its line (`state`, `turn`, `turn_text`, `turn_to`, `ball`; the owner's `home_line` in their place when held checks alone make the sprint wait):
 
 | the sprint's own line                                     | Home state                | decided in                                                       |
 |-----------------------------------------------------------|---------------------------|------------------------------------------------------------------|
@@ -103,11 +103,13 @@ def _reading_of(sprint: Mapping) -> str | None:
 
 
 def sprint_state(sprint: Mapping) -> str | None:
-    """The one Home state of a sprint entry, taken from what its own line publishes (issue 2845, ADR-console-144); None for an ended
+    """The one Home state of a sprint entry, taken from what its own line publishes (issue 2845, ADR-console-144), or from its `home_line`
+    when the owner's view published one (the line read again without the owner's held checks, issue 2855); None for an ended
     sprint (no `turn`). In order: the line reads quiet (`sprints.QUIET`, "may be stuck"), so `MAY_BE_STUCK`; it reads waiting (`sprints.WAITING`),
     so `WAITING_FOR_SOMEONE_ELSE` when `turn_to` names a colleague (ADR-console-118), else `WAITING_FOR_YOU`; any other state takes
     the line's turn reading (`READING_STATE`), except that an on track line whose turn reads paused or paused until is `ON_TRACK`, and
     `PAUSED` only when its `ball` is `sprints.BALL_PAUSED` (a stated pause, the one planned pause). A run, a card or a manager's sentence is no state of a sprint."""
+    sprint = sprint.get("home_line") or sprint
     if sprint.get("turn") is None:
         return None
     line = sprint.get("state")

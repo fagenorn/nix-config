@@ -14,7 +14,8 @@ from .accounts_sandbox import setUpModule, tearDownModule  # noqa: F401 -- modul
 from .console_home_fixtures import live_reading
 from .test_console_engine_runs import LAST_AT, LAST_MS, bare_state
 from .test_console_view import (
-    A, MIN, R, U, idle_session, open_item, out, reported, started, state, with_manager)
+    A, MIN, NAME, R, U, idle_session, iso, open_item, out, reported, session, started, state, with_manager)
+from .test_console_view_held_checks import by_key, check
 from .test_console_view_turns import BASE, LOGIN, NOW, PAUSED, REFUSED, STATED, DAY, asked_at
 
 TIER = "fast"
@@ -173,6 +174,28 @@ class ProjectHealthTest(unittest.TestCase):
         self.assertEqual(home_of(spoken)["state"], home_of(BASE)["state"])
 
 
+class HeldCheckRowTest(unittest.TestCase):
+    def test_a_sprint_whose_only_owner_wait_is_a_held_check_card_is_not_waiting_for_you_and_one_with_a_question_is(self):
+        # A held check on issue 12 blocks the open issue 7: the sprint's line reads "waiting on you (1)" (the check is a wait of its sprint).
+        sprint = reported(with_manager(started(A)), R, issues=((7, "building"),), inbox=(12,))
+        check_only = by_key(check("p00", "p00/k12", 12, iso(R + MIN), blocking=[7]))
+        asked = {**check_only, ("p00", "k1"): open_item("p00", "k1", 7)}
+
+        def shown(records):
+            frame = derive_view([state("p00", 1, work=1)], records, sprints={A: sprint}, now_ms=R + 5 * MIN, managers=True,
+                                health={"p00": READ}, sessions=[session("s1", "idle", name=NAME)])
+            (project,) = frame["home"]["projects"]["active"]
+            (entry,) = [s for e in frame["entries"] for p in e.get("projects", (e,)) for s in p["sprints"]]
+            return project, entry
+
+        project, entry = shown(check_only)
+        self.assertEqual((entry["state"], entry["state_text"], entry["turn"]), ("waiting", "waiting on you (1)", "owner"))  # the entry's own line is unchanged
+        self.assertEqual((project["state"], project["text"]), ("on_track", "On track"))
+        project, entry = shown(asked)
+        self.assertEqual((entry["state"], entry["turn"]), ("waiting", "owner"))
+        self.assertEqual((project["state"], project["text"]), ("waiting_for_you", "1 waiting for you"))
+
+
 class LiveReadingTest(unittest.TestCase):
     def test_the_seven_sprints_of_the_live_reading_count_under_the_state_their_own_lines_show(self):
         rows = {row["name"]: row for row in home.projects(live_reading())["active"]}
@@ -182,7 +205,7 @@ class LiveReadingTest(unittest.TestCase):
         self.assertEqual((rows["jarbird"]["counts"], rows["nodocom"]["counts"]), ({"may_be_stuck": 1}, {"waiting_for_you": 1}))
 
 
-STATE_KEYS = {"state", "state_text", "turn", "turn_text", "turn_to", "ball"}
+STATE_KEYS = {"state", "state_text", "turn", "turn_text", "turn_to", "ball", "home_line"}
 HOME = Path(home.__file__)
 ALLOWED = {"sprint_state", "_reading_of"}  # the one function and its private helper
 READING_HELPERS = {"_reading_of", "READING_STATE"}  # used by `sprint_state` alone: any other use skips the line's precedence
