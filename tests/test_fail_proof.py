@@ -157,14 +157,18 @@ class ProveFixture:
         return {"paths": ["tests/*"], "run": "prove", "results": {"file": "out/results.json"},
                 **change}
 
+    def commit_all(self, message):
+        """Stage and commit everything in the root; the new head."""
+        git(self.root, "add", "-A")
+        git(self.root, "commit", "-q", "-m", message)
+        return git(self.root, "rev-parse", "HEAD")
+
     def branch_from_main(self, name, *moves):
         """Commit on a new branch off `main` what `moves` does at the root; the new head."""
         git(self.root, "checkout", "-q", "-b", name, "main")
         for move in moves:
             move()
-        git(self.root, "add", "-A")
-        git(self.root, "commit", "-q", "-m", "x")
-        return git(self.root, "rev-parse", "HEAD")
+        return self.commit_all("x")
 
     def hold_the_only_host_slot(self):
         """Declare one host build slot and start a holder of it; the holder's `AGENT_BUILD_SLOT` value."""
@@ -435,30 +439,35 @@ class ProveTest(ProveFixture, unittest.TestCase):
         self.assertIn("not name, passed and seconds", result["reason"])
 
     def test_a_proof_needs_one_test_failing_without_the_change_and_records_the_others_as_documenting(self):
-        def commit(*change):
-            for move in change:
-                move()
-            git(self.root, "add", "-A")
-            git(self.root, "commit", "-q", "-m", "move")
-            self.head = git(self.root, "rev-parse", "HEAD")
-
-        commit(lambda: git(self.root, "rm", "-q", "-f", "tests/indep.sh"))
+        git(self.root, "rm", "-q", "-f", "tests/indep.sh")
+        self.head = self.commit_all("move")
         result = self.prove(self.declared())
         self.assertEqual((result["verdict"], result["passing"]), ("proved", []))
         self.assertEqual([row["name"] for row in result["tests"]], ["tests/dep.sh"])
-        commit(lambda: self.write("tests/indep.sh", "indep\n"))
+        # Passing tests sort on both sides of the failing `tests/dep.sh`.
+        early = ["tests/a_early.sh", "tests/b_early.sh"]
+        late = ["tests/indep.sh", "tests/z_late.sh"]
+        for name in early + late:
+            self.write(name, "passes\n")
+        self.head = self.commit_all("move")
         result = self.prove(self.declared())
         by_name = {row["name"]: row for row in result["tests"]}
+        self.assertEqual(list(by_name), early + ["tests/dep.sh"] + late)
         self.assertEqual((result["verdict"], result["passing"], result["named"]), ("proved", [], []))
         self.assertNotIn("documents", by_name["tests/dep.sh"])
-        self.assertTrue(by_name["tests/indep.sh"]["documents"].strip())
-        self.assertFalse(by_name["tests/indep.sh"]["fails_without_change"])
+        for name in early + late:
+            with self.subTest(name):
+                self.assertFalse(by_name[name]["fails_without_change"])
+                self.assertEqual(by_name[name]["documents"], fail_proof.DOCUMENTING)
         result = self.prove(self.declared(), documents=[{"test": "tests/indep.sh", "behaviour": "it already held"}])
-        self.assertEqual(result["tests"][1]["documents"], "it already held")
-        commit(lambda: git(self.root, "rm", "-q", "-f", "tests/dep.sh"))
+        by_name = {row["name"]: row for row in result["tests"]}
+        self.assertEqual(by_name["tests/indep.sh"]["documents"], "it already held")
+        self.assertEqual(by_name["tests/a_early.sh"]["documents"], fail_proof.DOCUMENTING)
+        git(self.root, "rm", "-q", "-f", "tests/dep.sh")
+        self.head = self.commit_all("move")
         result = self.prove(self.declared())
-        self.assertEqual((result["verdict"], result["passing"]), ("passing", ["tests/indep.sh"]))
-        self.assertNotIn("documents", result["tests"][0])
+        self.assertEqual((result["verdict"], result["passing"]), ("passing", early + late))
+        self.assertTrue(all("documents" not in row for row in result["tests"]))
 
     def test_a_test_the_removed_run_does_not_report_is_an_error_not_a_proof(self):
         self.write("tests/gone.sh", "gone\n")
@@ -910,9 +919,7 @@ class AcceptedProofTest(ProveFixture, unittest.TestCase):
     def commit(self, message, **files):
         for name, text in files.items():
             self.write(name.replace("__", "/").replace("_dot_", "."), text)
-        git(self.root, "add", "-A")
-        git(self.root, "commit", "-q", "-m", message)
-        return git(self.root, "rev-parse", "HEAD")
+        return self.commit_all(message)
 
     def test_an_accepted_failing_test_is_kept_unmeasured_until_a_fix_edits_its_file_or_another_test_fails(self):
         git(self.root, "rm", "-q", "-f", "tests/indep.sh")

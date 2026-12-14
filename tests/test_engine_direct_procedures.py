@@ -782,6 +782,15 @@ class ReviewPromptTest(unittest.TestCase):
                 text = " ".join((PROCEDURES / name).read_text(encoding="utf-8").split())
                 self.assertIn(REVIEWERS_RUN_NO_SUITES, text)
 
+    def test_the_proof_prompts_tell_automatic_documentation_from_the_implementers_behaviour(self):
+        for name in ("direct-review", "direct-review-lite", "direct-rereview-lite", "direct-rereview-full",
+                     "direct-rereview-escalated"):
+            with self.subTest(name):
+                text = " ".join((PROCEDURES / f"{name}.md").read_text(encoding="utf-8").split())
+                self.assertNotIn("and the implementer documented it as covering that existing behaviour", text)
+                self.assertIn("recorded automatically", text)
+                self.assertIn("the implementer gave", text)
+
     def test_the_sentence_names_the_one_test_exception(self):
         self.assertIn("run one named test only when a finding depends on it", REVIEWERS_RUN_NO_SUITES)
 
