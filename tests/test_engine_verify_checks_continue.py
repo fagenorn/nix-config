@@ -39,7 +39,7 @@ SYNCED = ("stack-sync-verify", "free", {"verdict": "free"})  # a run that is not
 PLANNED = {"deliver": [("plan", "planned", {"task_numbers": [1], "tasks": [PLAN_TASK]}), ("plan-read", "read", {"text": "p", "digest": "d"}),
                        ("plan-review", "pass", {"verdict": "pass", "findings": []}), ("plan-note", "posted"),
                        ("stack-sync-build", "free", {"verdict": "free"}), ("direct-lane", "done", ended("done")), SYNCED]}
-OUTLINED = [("outline", "planned", OUTLINE), ("outline-read", "read", {"text": "o", "digest": "d"}),
+OUTLINED = [("outline", "planned", OUTLINE), ("outline-read", "read", {"text": "o", "digest": "d", "questions": [], "risks": [], "files": []}),
             ("design-review", "pass", DESIGN_PASS), ("outline-note", "posted")]
 BUILT = [("build", "done", ended("done")), SYNCED]
 PLANNED |= {"default": [*OUTLINED, ("stack-sync-route", "free", {"verdict": "free"}), *BUILT], "outline": [*OUTLINED, ("stack-sync-build", "free", {"verdict": "free"}), *BUILT]}
@@ -83,7 +83,7 @@ class ChecksContinueTest(RoundCase):
         `verify-rounds verified` answer for the worktree (or `outcome`, an outcome the shell grades with no answer),
         and the walk goes on over what it answers."""
         procedure = json.loads((PROCEDURES / f"{name}.json").read_text("utf-8"))
-        inputs = {"holder": self.holder, "issue": "1", "repo": "o/r", "repo_root": "/r", "answers": []}
+        inputs = {"holder": self.holder, "issue": "1", "repo": "o/r", "repo_root": "/r", "answers": [], "trials": {"plan-review": False}}
         events = stopped_delivery(name, marked, look)
         in_look = look not in (None, "done")
         reverified = "look-reverified" if in_look else "reverified"
@@ -138,7 +138,7 @@ class ChecksContinueTest(RoundCase):
         for name in NAMES:
             with self.subTest(procedure=name):
                 procedure = json.loads((PROCEDURES / f"{name}.json").read_text("utf-8"))
-                inputs = {"holder": "h", "issue": "1", "repo": "o/r", "repo_root": "/r", "answers": []}
+                inputs = {"holder": "h", "issue": "1", "repo": "o/r", "repo_root": "/r", "answers": [], "trials": {"plan-review": False}}
                 events = stopped_delivery(name, True, "checks-fix")
 
                 stop = engine_core.replay(procedure, inputs, events).action

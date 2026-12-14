@@ -130,8 +130,10 @@ The outline route (D6) keeps the outline in the run store of the root run, never
 `--issue <n>` (and nothing longer): no outline or setup text is put on a command line. A holder or issue that names no
 such root run is `error` `run_unknown`; a store lacking what the command reads is `error` `plan_missing`.
 
-`outline-read --holder <h> --issue <n>` prints `{verdict: "read", text, digest}`: the latest outline reply rendered
-(`outline_record.render`) and the digest of that text. It refuses no length: the design review reads any outline.
+`outline-read --holder <h> --issue <n>` prints `{verdict: "read", text, digest, questions, risks, files}`: the latest outline
+reply rendered (`outline_record.render`), the digest of that text, and from the same reply its questions, its risks and
+every slice's files in order (what the `plan-review-gate` grader reads; they are replaced on every read). It refuses no
+length: the design review reads any outline.
 
 `outline-note --repo <owner/name> --issue <n> --holder <h> --digest <d>` renders the latest outline again and refuses
 with `error` `plan_changed` when its digest is not `<d>`, and with `error` `plan_too_large` above `PLAN_LIMIT` (the
@@ -942,8 +944,10 @@ def _post_plan(repo: str, issue: int, holder: str, digest: str, text: str) -> di
 
 def outline_read(args: argparse.Namespace) -> dict:
     """The outline as the run's store holds it now, rendered, with its digest: the one text the review reads."""
-    text = outline_record.render(args.issue, outline_record.outline(outline_record.root_run(args.holder, args.issue)))
-    return {"verdict": "read", "text": text, "digest": plan_digest(text)}
+    reply = outline_record.outline(outline_record.root_run(args.holder, args.issue))
+    text = outline_record.render(args.issue, reply)
+    return {"verdict": "read", "text": text, "digest": plan_digest(text), "questions": reply["questions"],
+            "risks": reply["risks"], "files": [name for item in reply["slices"] for name in item["files"]]}
 
 
 def outline_note(args: argparse.Namespace) -> dict:

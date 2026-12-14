@@ -73,7 +73,8 @@ def criteria(body: str) -> int:
     return count
 
 
-def _under(path: str, lane_paths: Mapping[str, object]) -> str | None:
+def under(path: str, lane_paths: Mapping[str, object]) -> str | None:
+    """The first lane path set (sorted by name) that `path` falls under, by the directory/file rule above, else None."""
     for name in sorted(lane_paths):
         for entry in lane_paths[name]:
             if (path == entry[:-1] or path.startswith(entry)) if entry.endswith("/") else (
@@ -94,7 +95,7 @@ def choose(body: object, *, marked: bool, lane_paths: object, given: str | None 
     text = body if isinstance(body, str) else ""
     paths = _read(text)
     for path in paths:
-        if (name := _under(path, lane_paths)) is not None:
+        if (name := under(path, lane_paths)) is not None:
             return Lane("standard", f"names {path}, under the {name} lane paths")
     n, files = criteria(text), sum(paths.values())
     if n == 0 or n > MAX_CRITERIA:
