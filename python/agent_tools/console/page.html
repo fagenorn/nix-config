@@ -187,7 +187,10 @@ details.project-section > summary.project-head { cursor: pointer; }
 .project-detail .next, .project-detail .milestone { color: var(--sub1); overflow-wrap: anywhere; }
 .project-detail .sprint-more { margin-top: 12px; }
 .project-detail details.sprint-detail { font-size: .875rem; }
-.project-row { cursor: pointer; }
+.project-row, .project-conversation { cursor: pointer; }
+.project-outcome, .project-conversation { flex-direction: column; align-items: flex-start; gap: 4px; }
+.project-line-text { color: var(--text); overflow-wrap: anywhere; }
+.project-line-where, .project-line-day { color: var(--sub1); font-size: .875rem; overflow-wrap: anywhere; }
 .project-row-title { color: var(--text); overflow-wrap: anywhere; }
 .project-card { margin-top: 12px; width: 100%; min-width: 0; }
 .project-card .home-focal { margin: 0; max-width: none; }
@@ -8673,6 +8676,48 @@ function sprintDepth(entry, sprint) {
   fillSprint(host, entry, sprint);
   return host;
 }
+// Below the active sections a project's view draws what the console holds of its past (issue 2844): Recent outcomes (`home.outcomes`, at most five, each with its day) and Conversations, the project's question threads and its sprints' messages to the manager, newest first, at most five, no unread count. A section with nothing is not drawn. A thread opens where it opens on Today's page, in the Ask box; a message opens in its sprint's detail.
+const PROJECT_LINES = 5;
+function openLine(row, open) {
+  row.tabIndex = 0;
+  row.setAttribute("role", "link");
+  row.addEventListener("click", open);
+  row.addEventListener("keydown", (event) => {
+    if (event.key === "Enter" && event.target === row) open();
+  });
+}
+function outcomeLines(view, projectId) {
+  const held = view.home.outcomes !== undefined && view.home.outcomes !== null ? view.home.outcomes[projectId] : undefined;
+  return (Array.isArray(held) ? held : []).slice(0, PROJECT_LINES).map((outcome) => {
+    const row = el("div", "home-row project-outcome");
+    row.append(el("span", "project-line-text", outcome.text), " ", timeEl("day", outcome.at, "project-line-day"));
+    const item = el("li");
+    item.appendChild(row);
+    return item;
+  });
+}
+function conversationLines(entry, sprints) {
+  const found = askThreads(entry).map((thread) => ({
+    at: Date.parse(thread.questions[thread.questions.length - 1].asked_at), stamp: thread.questions[thread.questions.length - 1].asked_at,
+    text: thread.questions[0].question, open: () => { openChatFor(entry.project_id); openChatThread(entry.project_id, thread); } }));
+  for (const sprint of sprints) {
+    for (const message of sprint.messages || []) {
+      if (typeof message.text !== "string" || message.text === "") continue;
+      found.push({ at: Date.parse(message.at), stamp: message.at, text: message.text, where: sprint.title, open: () => openProject(entry.project_id, sprint.sprint_id) });
+    }
+  }
+  const time = (line) => (Number.isNaN(line.at) ? 0 : line.at);
+  return found.map((line, order) => ({ ...line, order })).sort((a, b) => time(b) - time(a) || a.order - b.order).slice(0, PROJECT_LINES).map((line) => {
+    const row = el("div", "home-row project-conversation");
+    row.append(el("span", "project-line-text", cutStatus(line.text)));
+    if (line.where !== undefined) row.append(" ", el("span", "project-line-where", line.where));
+    row.append(" ", timeEl("day", line.stamp, "project-line-day"));
+    openLine(row, line.open);
+    const item = el("li");
+    item.appendChild(row);
+    return item;
+  });
+}
 function renderProject(view) {
   const route = homeRoute();
   const place = document.getElementById("project-view");
@@ -8758,6 +8803,16 @@ function renderProject(view) {
       list.append(...held);
       section.append(el("h2", "project-head", heading), list);
       nodes.push(section);
+    }
+    if (route.sprint === null) {
+      for (const [heading, held] of [["Recent outcomes", outcomeLines(view, route.id)], ["Conversations", conversationLines(entry, sprints)]]) {
+        if (held.length === 0) continue;
+        const section = el("section", "project-section");
+        const list = el("ul", "home-rows");
+        list.append(...held);
+        section.append(el("h2", "project-head", heading), list);
+        nodes.push(section);
+      }
     }
     const ended = route.sprint !== null ? [] : rows("completed");
     if (ended.length > 0) {

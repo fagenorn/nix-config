@@ -9,10 +9,11 @@ which a test serves from a route-fulfilled `http://console.test/` (the page the 
 import dataclasses
 
 from agent_tools.console import service
+from agent_tools.console.deliveries import DeliveryState, IssueStage
 from agent_tools.console.sprints import Manager
 from agent_tools.console.view import InboxRecord, ReadState, derive_view
 
-from .test_console_page import look_of, question
+from .test_console_page import ask, look_of, question, thread
 from .test_console_view import (
     ADOPTION_ITEM, APPLY_ITEM, ASK_A, MIN, R, RELEASE_ITEM, RETRY_ITEM, T0, first_screen_view, item as base_item, iso, open_item,
     permission_item, register_item, reported, session, started, state)
@@ -95,7 +96,7 @@ def with_cards(view: dict, cards: list) -> dict:
     from agent_tools.console import home  # imported here: a tree with no `home` module fails the test that draws Home, not the collection
     decisions = home.decision_order(cards, view["entries"])
     return {**view, "inbox": {**view["inbox"], "open": cards},
-            "home": {"projects": home.projects(view["entries"], ()), "decisions": decisions}}
+            "home": {**view["home"], "projects": home.projects(view["entries"], ()), "decisions": decisions}}
 
 
 def purchase_question() -> dict:
@@ -233,10 +234,10 @@ MIXED_TITLES = {"a" * 16: "Import the invoices", "b" * 16: "Resume after a crash
                 "s" * 16: "Speed up the export", "c" * 16: "Review the new login", "f" * 16: "Move the billing page", "g" * 16: "Fix the empty list"}
 
 
-def project_mixed() -> dict:
+def project_mixed(**extra) -> dict:
     """nix-config holding a sprint in each state a running project shows but waiting for someone else and unable to confirm: two on track, two
     waiting for the owner (one asks its card's question, one has no card yet), one that has stopped progressing and one paused, and one
-    ended sprint, each titled; arcwave has no work."""
+    ended sprint, each titled; arcwave has no work. `extra` is what `derive_view` is also given (its deliveries and their issue titles)."""
     made, records = [], {("p00", "look"): open_item("p00", "look", LOOK_ISSUE)}
     for seq, (sid, issue, mode) in enumerate(MIXED_SPRINTS, 1):
         sprint, held = running_sprint("p00", "nix-config", sid, seq, issue, "going" if mode in ("quiet", "wait") else mode)
@@ -251,8 +252,32 @@ def project_mixed() -> dict:
     projects = [dataclasses.replace(state("p00", 1, work=len(made)), root="/srv/nix-config"),
                 dataclasses.replace(state("p01", 2), root="/srv/arcwave")]
     view = derive_view(projects, records, sprints={sid: sprint for sid, sprint, _ in made}, now_ms=MIXED_NOW,
-                       sessions=[held for _, _, held in made], health={"p00": READ, "p01": READ})
+                       sessions=[run for _, _, run in made], health={"p00": READ, "p01": READ}, **extra)
     return with_cards(view, [repeated_look()])
+
+
+DAY = 24 * 60 * MIN
+HISTORY_LANDED = {n: f"Landed outcome {n}" for n in range(1, 8)}  # issue n landed n days before the run began, so issue 1 is the newest
+
+
+def project_history() -> dict:
+    """`project_mixed` whose nix-config also holds seven landed issues (so `home.outcomes` keeps its five newest), three question threads and
+    three messages to the managers, six conversations in all at 1, 2, 5, 10, 30 and 48 hours before the view; arcwave holds none."""
+    deliveries = {(f"run{n}", "run"): DeliveryState(f"run{n}", "run", R - n * DAY, (IssueStage(n, "landed"),), "p00") for n in HISTORY_LANDED}
+    view = project_mixed(deliveries=deliveries, issue_titles={"p00": {n: f"Outcome {n}" for n in HISTORY_LANDED}})
+    ago = lambda hours: iso(MIXED_NOW - hours * 60 * MIN)  # noqa: E731
+    threads = [thread(ask(id=f"t{n}", question=f"What did the import do {n}?", asked_at=ago(hours), state="answered", state_text="Answered",
+                          answered_at=ago(hours), answer="It imported them."))
+               for n, hours in ((1, 2), (2, 5), (3, 30))]
+    message = lambda n, hours: {"id": f"m{n}", "kind": "text", "version": 1, "text": f"Please check the totals {n}", "at": ago(hours),  # noqa: E731
+                                "state": "picked_up", "state_text": "picked up", "state_until": None, "action_text": None, "read_at": ago(hours),
+                                "reply": None, "reply_at": None, "words": None, "new": False, "by": None, "question": None}
+    for entry in view["entries"]:
+        if entry["project_id"] == "p00":
+            entry["questions"] = {"label": "Questions", "count": len(threads), "threads": threads}
+            entry["sprints"][0]["messages"] = [message(3, 48), message(1, 1)]
+            entry["sprints"][1]["messages"] = [message(2, 10)]
+    return view
 
 
 # Three sprints' manager sentences at the edges of a row's cut at 100 characters: 160 with spaces, 160 whose first 100 hold no space, exactly 100.
@@ -328,7 +353,7 @@ def with_desk_parts(view: dict) -> dict:
     return {**view, "entries": entries, "digest": digest, "new_replies_text": "1 new reply"}
 
 
-FIXTURES = {"home-caught-up": home_caught_up, "home-stuck": home_stuck, "home-reviewed": home_reviewed, "home-one": home_one,
+FIXTURES = {"project-history": project_history, "home-caught-up": home_caught_up, "home-stuck": home_stuck, "home-reviewed": home_reviewed, "home-one": home_one,
             "home-every-kind": home_every_kind, "project-mixed": project_mixed, "project-statuses": project_statuses, "project-rows": project_rows,
             "project-on-track": project_on_track,
             "home-long-question": home_long_question, "home-short-question": home_short_question}

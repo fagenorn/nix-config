@@ -16,11 +16,11 @@ from agent_tools.console.view import encode_view
 from .accounts_sandbox import setUpModule, tearDownModule  # noqa: F401 -- module fixtures
 from .console_browser import LAUNCH_ARGS, chromium_or_skip
 from .console_home_fixtures import (
-    FIXTURES, LONG_QUESTION, LONG_STATUSES, LOOK_SPRINT, NOW, SHORT_QUESTION, STATUS, held_checks, home_caught_up, home_page_text, home_stuck, purchase_question, repeated_look,
+    DAY, FIXTURES, LONG_QUESTION, LONG_STATUSES, LOOK_SPRINT, MIXED_NOW, NOW, SHORT_QUESTION, STATUS, held_checks, home_caught_up, home_page_text, home_stuck, purchase_question, repeated_look,
     reviewed_workload, with_cards, with_desk_parts, work_page_text)
 from .test_console_controls import CONSOLE_URL, PAGE_STUBS, SETTLE
 from .test_console_page import question
-from .test_console_view import first_screen_view
+from .test_console_view import MIN, R, first_screen_view
 
 TIER = "integration"  # it drives Chromium
 
@@ -1241,6 +1241,49 @@ class ProjectViewTest(HomeCase):
                 self.assertEqual(len(from_home), 1, from_home)
                 self.assertTrue(from_home[0][2])  # the request carries the answer, so equal requests are not two empty ones
                 self.assertEqual(from_view, from_home)
+
+    def test_recent_outcomes_and_conversations_follow_active_work_with_no_unread_count_completed_last_and_empty_ones_absent(self):
+        view = FIXTURES["project-history"]()
+        self.assertEqual(len(view["home"]["outcomes"]["p00"]), 5)  # seven landed issues are held; the view keeps the five newest
+        page = self.opened_view(view, 1440, 900, "/project/p00")
+        lines = """() => Object.fromEntries(Array.from(document.querySelectorAll("#project-view .project-section")).map((section) => [
+          section.querySelector(".project-head").textContent.trim(), {
+            folded: section.tagName === "DETAILS" && !section.open,
+            rows: Array.from(section.querySelectorAll(".home-row")).map((row) => ({
+              parts: Array.from(row.querySelectorAll(".project-line-text, .project-line-where")).map((node) => node.textContent),
+              days: Array.from(row.querySelectorAll("time")).map((node) => [node.dataset.form, Date.parse(node.getAttribute("datetime"))]),
+              text: row.textContent.trim().replace(/\\s+/g, " ")}))}]))"""
+        got = page.evaluate(lines)
+        heads = page.evaluate("Array.from(document.querySelectorAll('#project-view .project-head')).map((node) => node.textContent.trim())")
+        # Active work first, then Recent outcomes and Conversations, and Completed last and folded.
+        self.assertEqual(heads, ["Needs an answer", "May be stuck", "In progress", "Paused", "Recent outcomes", "Conversations", "1 completed"])
+        self.assertTrue(got["1 completed"]["folded"])
+        # Five of the seven outcomes, newest first, each one line with its day.
+        self.assertEqual([row["parts"] for row in got["Recent outcomes"]["rows"]], [[f"Landed Outcome {n}"] for n in range(1, 6)])
+        self.assertEqual([row["days"] for row in got["Recent outcomes"]["rows"]], [[["day", R - n * DAY]] for n in range(1, 6)])
+        # The conversations: three threads and the messages to the managers, newest first, at most five (the 48-hour-old message is the sixth), no count.
+        hour = 60 * MIN
+        self.assertEqual([row["parts"] for row in got["Conversations"]["rows"]], [
+            ["Please check the totals 1", "Import the invoices"], ["What did the import do 1?"], ["What did the import do 2?"],
+            ["Please check the totals 2", "Resume after a crash"], ["What did the import do 3?"]])
+        self.assertEqual([row["days"] for row in got["Conversations"]["rows"]],
+                         [[["day", MIXED_NOW - hours * hour]] for hours in (1, 2, 5, 10, 30)])
+        self.assertEqual(page.evaluate("document.querySelectorAll('#project-view .message-new, #project-view .thread-more').length"), 0)
+        self.assertNotRegex(page.evaluate("document.getElementById('project-view').textContent"), r"urchase|new repl|\(\d")
+        # A thread opens where it opens today, in the Ask box; a message opens in its sprint's detail.
+        page.click("#project-view .home-row:has-text('What did the import do 2?')")
+        self.assertTrue(page.evaluate("() => document.getElementById('chat').hasAttribute('data-open')"))
+        self.assertEqual(page.evaluate("() => document.querySelector('#chat .chat-thread[aria-expanded=true] .chat-thread-first').textContent"),
+                         "What did the import do 2?")
+        page.click("#project-view .home-row:has-text('Please check the totals 2')")
+        self.assertEqual(page.evaluate("location.pathname + location.search"), "/project/p00?sprint=" + "b" * 16)
+        # A project with neither draws neither heading: nix-config with no outcome and no thread, and a project that holds nothing at all.
+        for name, bare, address in (("no outcome and no thread", FIXTURES["project-mixed"](), "/project/p00"), ("nothing", view, "/project/p01")):
+            with self.subTest(name):
+                heads = self.opened_view(bare, 1440, 900, address).evaluate(
+                    "Array.from(document.querySelectorAll('#project-view .project-head')).map((node) => node.textContent.trim())")
+                self.assertNotIn("Recent outcomes", heads)
+                self.assertNotIn("Conversations", heads)
 
     def test_at_390_px_the_view_the_depth_and_the_list_scroll_no_wider_than_the_screen_and_draw_no_overlay(self):
         view = FIXTURES["project-mixed"]()
