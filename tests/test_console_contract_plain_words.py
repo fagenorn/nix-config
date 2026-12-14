@@ -58,8 +58,6 @@ class ContractPlainWordsTest(unittest.TestCase):
                 self.assertEqual([f.word for f in sprint.words_found(line)], [])
 
     def test_the_sprint_line_rule_states_its_limits_and_the_reviewers_examples(self):
-        # Replaces the 2843 examples ("Reports are working again" / "Two landings in line"): issue 2866 puts the
-        # reviewer's rewrites in their place, so a manager is taught the business-language line, not the old pair.
         text = run_sprint("contract").stdout
         section = text.partition("\n## Reporting\n")[2].partition("\n## ")[0]
         self.assertNotEqual(section, "")
@@ -84,8 +82,6 @@ class ContractPlainWordsTest(unittest.TestCase):
             self.assertNotIn(bad, span)
 
     def test_the_decision_card_rule_states_each_limit_and_the_reviewers_questions(self):
-        # Replaces the Nodo good/bad pair of the decision card: issue 2866 puts the reviewer's two questions, each
-        # holding its whole decision and cost, in its place. The limits stay pinned.
         text = run_sprint("contract").stdout
         section = text.partition("\n## Questions\n")[2].partition("\n## ")[0]
         self.assertNotEqual(section, "")

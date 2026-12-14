@@ -1,6 +1,5 @@
 """The manager contract asks for impact first in business language, with the reviewer's examples (#2866)."""
 
-import re
 import unittest
 from pathlib import Path
 
