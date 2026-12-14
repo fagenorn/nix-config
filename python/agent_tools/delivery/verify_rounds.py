@@ -147,7 +147,7 @@ from pathlib import Path
 
 from agent_tools.delivery import engine_ledger, land_tally, mechanical_fix
 from agent_tools.delivery.land_tally import TallyError
-from agent_tools.delivery.procedure_terms import VERIFY_UNRELATED
+from agent_tools.delivery.procedure_terms import VERIFY_UNRELATED, WALKED_ON
 from agent_tools.verification import verified_tree
 
 VERIFY = "verify"
@@ -587,13 +587,14 @@ def _early_checks(holder: str, root: Path | None) -> dict | None:
 
 
 def _unrelated_stopped(holder: str, root: Path | None) -> bool:
-    """Whether the delivery's latest verify run that reached a stop or done ended at `verify-unrelated`."""
+    """Whether the delivery's latest verify run that reached a stop (`WALKED_ON` aside) or done ended at `verify-unrelated`."""
     try:
         runs = verify_runs(holder, root)
     except TallyError:
         return False
     for run in reversed(runs):
-        ended = [e for e in _events(run) if e["event"] in ("stop_reached", "run_done")]
+        ended = [e for e in _events(run) if e["event"] == "run_done"
+                 or (e["event"] == "stop_reached" and e["stop"] not in WALKED_ON)]  # as `unrelated_retry_due` reads
         if ended:
             return ended[-1]["event"] == "stop_reached" and ended[-1]["stop"] == VERIFY_UNRELATED
     return False

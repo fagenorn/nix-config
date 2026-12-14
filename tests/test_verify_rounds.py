@@ -801,6 +801,22 @@ class EarlyTest(RoundCase):
 
         self.assertEqual(verify_rounds.early(self.holder, str(self.repo)), {"verdict": "none"})
 
+    def test_a_retry_interrupted_by_an_engine_updated_stop_before_early_still_leaves_no_early_result_current(self):
+        """Issue 2829: an `engine-updated` stop in the retry's verify run is walked on, so it hides no `verify-unrelated`."""
+        stored = self.checked("failed")
+        verified_tree._write_atomically(verified_tree.last_path(self.repo), {
+            "head": self.head, "results": stored["results"], "schema": verified_tree.LAST_SCHEMA, "tree": "t"})
+        stopped = self.verify_run()
+        self.enter(stopped, "fixed")
+        engine_ledger.append_event(stopped, {"event": "stop_reached", "at": "2026-11-24T09:00:00Z", "step": "fixed",
+                                             "stop": "verify-unrelated", "need": "nothing"})
+        retry = self.verify_run()
+        self.enter(retry, "preflight")
+        engine_ledger.append_event(retry, {"event": "stop_reached", "at": "2026-11-24T09:00:01Z", "step": "preflight",
+                                           "stop": "engine-updated", "need": "nothing"})
+
+        self.assertEqual(verify_rounds.early(self.holder, str(self.repo)), {"verdict": "none"})
+
 
 class VerifiedTest(RoundCase):
     """`verified`: a delivery whose verify run passed and reached done, read against the worktree's HEAD."""
