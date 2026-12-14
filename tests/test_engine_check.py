@@ -1558,7 +1558,7 @@ SHIPPED_MEMBERS = {
                "lane_paths": {"secrets": ["secrets/"]}},
               {"text": "t", "body": "", "marked": True, "lane_paths": None}),
     "implement": ({}, {"ineligible": True}, {"sensitive": True}, {"acceptance": []}),
-    **{proof: ({"tests": [], "measured": True, "reason": "", "passing": [], "named": []},)
+    **{proof: ({"tests": [], "measured": True, "reason": "", "passing": [], "named": [], "test_only": False},)
        for proof in ("prove", "lite-reprove", "escalated-reprove", "full-reprove")},
     "lite-review": ({}, {"escalate": True}, CLEAN, UNNAMED),
     "full-review": ({}, CLEAN, UNNAMED),
@@ -1612,6 +1612,8 @@ ANSWER_ENTERED = (*(("stack-sync-answer", outcome) for outcome in (
 # The fail proof's answer route (issue 2139) is entered only by a run continued from the stop `test-passes` or
 # `prove-unresolved` (`run.stopped`), which no walk from the start is; `tests/test_engine_fail_proof_stop_on_dotnet.py` replays it
 # in both `direct` and `outline-build`. `prove` and `prove-gate` never outlast their bound of 2 before `prove-answer` does.
+# The synthesized proofs carry `test_only` false (issue 2875), so no walk from the start answers: the replay of
+# tests/test_engine_direct_procedures.py walks the test-only proof's answer.
 PROVE_ANSWER_ROUTE = (("prove", "exhausted"), ("prove-gate", "answer"), ("prove-gate", "exhausted"),
                       *(("prove-answer", outcome) for outcome in ("done", "blocked", "no-reply", "out-of-bounds", "exhausted")))
 # `SHIPPED_INPUTS` holds no answer, so `prove-failed` never answers and `prove-fix` is never entered (ADR-delivery-050); the

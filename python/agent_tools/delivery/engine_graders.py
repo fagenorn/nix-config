@@ -42,7 +42,7 @@ only its argument, and any value may be `None` (a group member that sent no repl
   stop again. `names` lists, for `stop`, the restated findings of the proof (`prove.named`), so the stop `test-passes` names
   each test that still passes. Issue 2318: from `task` it also answers an `error` verdict or a standing answer to `task`.
   Issue 2339: an `error` with `prove.named` (the proof's sync conflict) is resolve where it would be stop, named the same.
-  Issue 2745: a re-prove that still passes (`<route>-reprove`) reaches its own `<route>-reprove-gate`, which reads that re-prove's `.named`, so the stop names the test the fix just edited and not the empty list of the first proof.
+  Issue 2745: a re-prove that still passes (`<route>-reprove`) reaches its own `<route>-reprove-gate`, which reads that re-prove's `.named`. Issue 2875: a passing proof whose `.test_only` is true answers, as no run without the change can fail a test of a change with no non-test part.
 - `verify-answered` (issues 2331, 2362): a stored `.read` (a suffix) decides alone, so a carried child's replay grades as it first did; else `run.answered` and `run.rounds` -> answer for a verify stop with no round visible, and for a build-route stop (`BUILD_ROUTE_STOPS`) only when `run.stopped` is that stop (`spent-gate` never reads `run.stopped`, so its grading is unchanged, and the build children's `answer-pending` shares the grader), else stop. `names` lists, for `stop`, the restated findings of the spent round (`round.named`).
 - `prove-accepted` (issue 2318): `prove-fix`'s `accepted` -> accepted with `run.answered`, `notes` and `commit` equal to `start_head`, else refused.
 - `outline-proven`: an outline's slices (read by the suffix `.slices`) -> proven when the list is non-empty and every slice carries a non-blank test and a non-blank assertion; else unproven.
@@ -510,7 +510,7 @@ BUILD_ROUTE_STOPS = ("task", "test-passes", "prove-unresolved", "direct-review",
 
 def _prove_gate(results: Mapping[str, object]) -> str:
     stopped, verdict = results.get("run.stopped"), results.get("prove.verdict")
-    answer = stopped in PROVE_STOPS or results.get("run.answered") == "task" or (stopped == "task" and verdict == "error")
+    answer = _suffixed(results, ".test_only") is True or stopped in PROVE_STOPS or results.get("run.answered") == "task" or (stopped == "task" and verdict == "error")
     return "answer" if answer else "resolve" if verdict == "error" and results.get("prove.named") else "stop"
 
 

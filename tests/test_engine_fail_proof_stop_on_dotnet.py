@@ -50,7 +50,7 @@ HELPED = {**IMPLEMENTED, "reply": {**IMPLEMENTED["reply"], "tests": [GUARDS]},
           "commit_again": {"path": GUARDS, "text": HELPER_EDITED}}
 
 NAMED = [{"finding": NEW_TEST, "restates": "a test that passes without the change"}]
-PASSING = {"verdict": "passing", "measured": True, "reason": "", "passing": [NEW_TEST], "named": NAMED,
+PASSING = {"verdict": "passing", "measured": True, "reason": "", "passing": [NEW_TEST], "named": NAMED, "test_only": False,
            "tests": [{"name": NEW_TEST, "passes_with_change": True, "fails_without_change": False, "seconds": 0.5}]}
 PROVED = {**PASSING, "verdict": "proved", "passing": [], "named": []}
 ANSWERED = {"status": "done", "start_head": SHA, "commit": SHA, "notes": "n", "tests": [],

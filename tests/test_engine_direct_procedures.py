@@ -618,7 +618,7 @@ class DirectProcedureTest(unittest.TestCase):
                     self.assertEqual(steps[f"{route}-reprove"]["on"]["passing"], f"{route}-reprove-gate")
                     self.assertEqual(steps[f"{route}-reprove-gate"]["grader"], "prove-gate")
                     self.assertEqual(steps[f"{route}-reprove-gate"]["in"],
-                                     [path.replace("prove.named", f"{route}-reprove.named") for path in steps["prove-gate"]["in"]])
+                                     [path.replace("prove.", f"{route}-reprove.") for path in steps["prove-gate"]["in"]])
                     self.assertEqual(steps[f"{route}-brief"], {
                         "id": f"{route}-brief", "stage": "final review", "kind": "command", "command": "issue-setup",
                         "subcommand": "rereview-brief", "holds": "run",
@@ -682,10 +682,10 @@ class DirectProcedureTest(unittest.TestCase):
 
 EDITED_TEST = "checks/check_farewell.py"
 # what fail-proof reports for a build whose tests all fail without the change: it carries `named`, empty
-PROVED_BUILD = {"verdict": "proved", "measured": True, "reason": "", "passing": [], "named": [],
+PROVED_BUILD = {"verdict": "proved", "measured": True, "reason": "", "passing": [], "named": [], "test_only": False,
                 "tests": [{"name": EDITED_TEST, "passes_with_change": True, "fails_without_change": True, "seconds": 0.5}]}
 # what a re-prove of the fixed head reports when the lite fix edited a documented test and it passes again
-REPROVE_NAMING = {"verdict": "passing", "measured": True, "reason": "", "passing": [EDITED_TEST],
+REPROVE_NAMING = {"verdict": "passing", "measured": True, "reason": "", "passing": [EDITED_TEST], "test_only": False,
                   "named": [{"finding": EDITED_TEST, "restates": "a test that passes without the change"}],
                   "tests": [{"name": EDITED_TEST, "passes_with_change": True, "fails_without_change": False, "seconds": 0.5}]}
 DOCUMENTING_ANSWER = {"status": "done", "start_head": SHA, "commit": SHA, "notes": "n", "tests": [],
@@ -728,6 +728,25 @@ class ReproveNamingTest(unittest.TestCase):
                 reads = {path: value for member in continued.action.members for path, value in member.args}
                 self.assertEqual(continued.action.step, "lite-group")
                 self.assertEqual(reads["prove.tests"], PROVED_DOCUMENTED["tests"])
+
+    def test_a_test_only_passing_proof_goes_on_through_prove_answer_without_a_stop_and_any_other_passing_proof_stops(self):
+        # what fail-proof reports for a change that touches only test files: its test passes without the change (nothing to remove)
+        passing = {**REPROVE_NAMING, "test_only": True}
+        for procedure in ("direct", "outline-build"):
+            with self.subTest(procedure=procedure, test_only=True):
+                asked = self.walk(procedure, None, reported("prove", "passing", passing))
+                self.assertEqual((type(asked.action), asked.action.step), (engine_core.StartSession, "prove-answer"))
+                self.assertEqual([(t.step, t.outcome) for t in asked.transitions][-2:], [("prove", "passing"), ("prove-gate", "answer")])
+                documented = self.walk(procedure, None, reported("prove", "passing", passing),
+                                       reported("prove-answer", "done", DOCUMENTING_ANSWER),
+                                       reported("prove", "proved", {**PROVED_DOCUMENTED, "test_only": True}))
+                self.assertNotIsInstance(documented.action, Stop)
+                self.assertEqual([(t.step, t.outcome) for t in documented.transitions][-3:],
+                                 [("prove-answer", "done"), ("prove", "proved"), ("implemented", "lite")])
+            with self.subTest(procedure=procedure, test_only=False):
+                stopped = self.walk(procedure, None, reported("prove", "passing", {**passing, "test_only": False}))
+                self.assertEqual(stopped.action, Stop("test-passes", "owner-decision", "prove-answer"))
+                self.assertEqual([(t.step, t.outcome) for t in stopped.transitions][-2:], [("prove", "passing"), ("prove-gate", "stop")])
 
 
 class VerifyProcedureTest(unittest.TestCase):
