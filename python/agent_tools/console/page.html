@@ -8744,7 +8744,7 @@ function sprintDepth(entry, sprint, asked, slot) {
   fillSprint(host, entry, sprint);
   return host;
 }
-// Below the active sections a project's view draws what the console holds of its past (issue 2844): Recent outcomes (`home.outcomes`, at most five, each with its day) and Conversations (`home.conversations`, ADR-console-149: the owner's own question threads and the messages typed in a Tell box, each by its subject, newest first, at most five, no unread count). A section with nothing is not drawn. A thread opens where it opens on Today's page, in the Ask box; a message opens in its sprint's detail.
+// Below the active sections a project's view draws what the console holds of its past (issue 2844): Recent outcomes (`home.outcomes`, at most five, each with its day) and Conversations (`home.conversations`, ADR-console-149: the owner's own question threads and the messages typed in a Tell box, each by its subject as the derive sends it (a question once, its first sentence or whole words within 100 characters ended with an ellipsis, ADR-console-150), newest first, at most five, no unread count). A section with nothing is not drawn. A thread opens where it opens on Today's page, in the Ask box; a message opens in its sprint's detail.
 const PROJECT_LINES = 5;
 function outcomeLines(view, projectId) {
   const held = view.home.outcomes !== undefined && view.home.outcomes !== null ? view.home.outcomes[projectId] : undefined;

@@ -680,7 +680,7 @@ def _detail(marker: fm.Marker) -> str:
     return "\n".join(lines)
 
 
-_SENTENCE_END = re.compile(r"[.?!][\"')\]]*(?=\s|$)")
+SENTENCE_END = re.compile(r"[.?!][\"')\]]*(?=\s|$)")
 
 
 def _ask_heading(marker: fm.Marker) -> tuple[str, str, str]:
@@ -694,7 +694,7 @@ def _ask_heading(marker: fm.Marker) -> tuple[str, str, str]:
     first, newline, rest = detail.partition("\n")
     if not check_id or first.strip().startswith(("```", "~~~")):
         return whole
-    cut = _SENTENCE_END.search(first)
+    cut = SENTENCE_END.search(first)
     head, tail = (first[:cut.end()], first[cut.end():]) if cut else (first, "")
     lines = [tail.strip(), *(rest.split("\n") if newline else [])]
     while lines and not lines[0].strip():
@@ -801,7 +801,7 @@ def _what(wait: verify_wait.Wait) -> str:
     text = " ".join(wait.text.split())
     if not text:
         return f"{wait.ac} waits for your approval to run"
-    found = _SENTENCE_END.search(text)
+    found = SENTENCE_END.search(text)
     return cut(text[:found.end()] if found else text, MAX_ASK_CHARS)
 
 
