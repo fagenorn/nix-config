@@ -846,6 +846,14 @@ html:has(#viewer:not([hidden])) { overflow: hidden; }
   .home-queue-line { display: flex; width: 100%; justify-content: flex-start; }
   .home-next:not([data-open]) .home-next-body { display: none; }
   .home-view-all { min-height: 44px; }
+  /* A project's view on a phone (issue 2844): one column in the desk's order with Home's 16 px gutter, long titles and sentences wrapping inside it, the sprint's depth and the list the same width, and nothing fixed or floating. */
+  .project-view { padding: 16px 16px 32px; }
+  .project-bar { margin-bottom: 20px; }
+  .project-name { font-size: 1.75rem; line-height: 2rem; }
+  .project-section { margin-top: 20px; }
+  .project-view :is(.project-row, .project-depth .sprint, .home-row) { min-width: 0; max-width: 100%; }
+  .project-back, .project-view .home-row { min-height: 44px; box-sizing: border-box; }
+  .project-view .project-depth > li { overflow-wrap: anywhere; }
 }
 @media (prefers-reduced-motion: reduce) {
   *, *::before, *::after { animation-duration: .001ms !important; animation-delay: 0s !important; transition-duration: .001ms !important; }
