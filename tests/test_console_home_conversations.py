@@ -59,5 +59,24 @@ class OwnerConversationsTest(unittest.TestCase):
         self.assertEqual([entry["subject"] for entry in view["home"]["conversations"]["p00"]], ["Hold the release until Friday", FIRST])
 
 
+class RepeatedQuestionTest(unittest.TestCase):
+    def test_a_repeated_question_is_listed_once_as_its_newest_thread_and_frees_its_slot(self):
+        # Case 1: two of three threads ask the same question in different letter case; the newer one is listed.
+        view, _ = conversations([], [asked("q1", "Is the build green?", 3), asked("q2", "Who owns billing?", 4),
+                                     asked("q3", "  IS THE build GREEN?  ", 5)])
+        self.assertEqual(view["home"]["conversations"]["p00"], [
+            {"kind": "thread", "subject": "IS THE build GREEN?", "at": message_at(5), "thread_id": "q3"},
+            {"kind": "thread", "subject": "Who owns billing?", "at": message_at(4), "thread_id": "q2"}])
+
+        # Case 2: seven threads, one question asked three times; every repeat frees a slot for an older question.
+        texts = ["Which plan are we on?", "Who owns billing?", "Is the build green?", "When is the release?", "Is the build green?",
+                 "What is left?", "is the BUILD green?\nAnd the tests?"]
+        view, _ = conversations([], [asked(f"q{seq}", text, seq) for seq, text in enumerate(texts, start=1)])
+        listed = view["home"]["conversations"]["p00"]
+        self.assertEqual([entry["thread_id"] for entry in listed], ["q7", "q6", "q4", "q2", "q1"])
+        firsts = [entry["subject"].casefold() for entry in listed]
+        self.assertEqual(len(firsts), len(set(firsts)))
+
+
 if __name__ == "__main__":
     unittest.main()
