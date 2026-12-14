@@ -2,7 +2,7 @@ Issue {{run.issue}} was merged as {{read.merge_commit}} with criteria still open
 The diff to ground them in is the merge commit: git show {{read.merge_commit}}, and git diff {{read.merge_commit}}^1 {{read.merge_commit}}.
 The open criteria, each with its id, kind and text: {{hold-facts.open}}
 The verification command ids a check may run unattended: {{hold-facts.verification}}
-The criterion ids a look approval already answered, which need no check: {{hold-look.answered}}
+The criterion ids already answered, which need no check (the owner's look approved them, or an evidence criterion's posted result was found): {{hold-look.answered}}
 
 For each open criterion not in that answered list, write exactly one check of the verify block grammar of ~/.agents/standards/acceptance-planning.md (its "Verify block fields"), with ac set to the criterion id.
 - A code or evidence criterion gets kind evidence and never an ask or act run, with one exception below. When the check runs a command unattended, prefer one of the verification ids above, or a committed script or a built-in probe. A command the contract declares that is not in that list may be held too, whatever its effects: the runner asks the owner to perform it by hand when its trigger fires. A command the contract does not declare is refused.

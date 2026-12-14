@@ -328,12 +328,19 @@ def build_parser() -> argparse.ArgumentParser:
 
 
 def _project_entry(view_: dict, project: str) -> dict | None:
+    """The project's entry; its `questions` is the overlay member `question_live` holds for it, which a pass has not yet drawn (#2818).
+
+    The owner's state read returns between passes with an accepted question only in `question_live`, the newer drawing of the same
+    member, so the entry returned reads from it and a retried key is found as accepted rather than taken for an expired receipt.
+    """
+    live = view_.get("question_live")
     for entry in view_.get("entries") or []:
         if not isinstance(entry, dict):
             continue
         for candidate in [entry, *(entry.get("projects") or [] if entry.get("type") == "quiet_group" else [])]:
             if isinstance(candidate, dict) and candidate.get("project_id") == project:
-                return candidate
+                member = live.get(project) if isinstance(live, dict) else None
+                return {**candidate, "questions": member} if isinstance(member, dict) else candidate
     return None
 
 

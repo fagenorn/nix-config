@@ -459,6 +459,29 @@ def settle_writes(svc, bound=30):
     wait_drawn(svc, bound)  # a write made before the helper was installed is waited for too
 
 
+def work_page_path(loaded):
+    """The address `loaded` serves today's page at: `/work` for the current service, `/` for the older one a before-image shoots."""
+    return getattr(loaded, "WORK_PAGE_PATH", "/")
+
+
+WORK_PAGE_PATH = work_page_path(console_service)
+TODAYS_PAGE_READING = """() => {
+  const layout = document.querySelector('meta[name="console-layout"]');
+  const projects = document.getElementById('projects');
+  return {layout: layout === null ? null : layout.content, drawn: projects !== null && projects.checkVisibility()};
+}"""
+
+
+def open_todays_page(page, base):
+    """Open today's page of the service at `base` (`WORK_PAGE_PATH`) in the Playwright `page`; raise when what is served is not
+    the desk layout with the desk's `#projects` drawn, so a test that would load Home fails loudly (ADR-console-145)."""
+    page.goto(base + WORK_PAGE_PATH)
+    reading = page.evaluate(TODAYS_PAGE_READING)
+    if reading["layout"] != "desk" or not reading["drawn"]:
+        raise RuntimeError(f"not today's page: {base + WORK_PAGE_PATH} reads layout {reading['layout']!r} "
+                           f"with the desk's #projects {'drawn' if reading['drawn'] else 'not drawn'}")
+
+
 def get_page(address, path, headers=None):
     connection = http.client.HTTPConnection(*address, timeout=5)
     try:

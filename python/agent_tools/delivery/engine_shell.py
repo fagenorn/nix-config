@@ -891,7 +891,7 @@ def _walk(run_dir: Path, table: CommandTable, scope: _Scope,
                     return stopped
                 ran += 1
             elif isinstance(action, engine_core.RunCommand):
-                _visit(run_dir, table, steps[action.step], action, stop, installed=scope.installed, root=scope.root)
+                _visit(run_dir, table, steps[action.step], action, stop, installed=scope.installed, root=scope.root, repository=scope.repo)
                 ran += 1
             elif isinstance(action, engine_core.RunGroup):
                 _group(run_dir, table, steps, action, scope)
@@ -1084,7 +1084,7 @@ def _graded(run_dir: Path, step: dict, visit: int, outcome: str, *, bound: bool 
 
 def _visit(run_dir: Path, table: CommandTable, step: dict, action: engine_core.RunCommand,
            stop: Callable[[], bool], member: bool = False,
-           installed: Mapping[str, str | None] | None = None, root: Path | None = None) -> None:
+           installed: Mapping[str, str | None] | None = None, root: Path | None = None, repository: str | None = None) -> None:
     """Run a command step and grade it; a `heavy` one runs in a build slot, its wait kept in `root`'s (the root run's, by default `run_dir`) ledger. With `installed` (the files the process started with), a step that does not
     mutate and ended while they differ raises `_Updated` before anything is recorded: a check it ran on the changed
     files is not a result, and the reloaded engine runs the step again."""
@@ -1107,7 +1107,7 @@ def _visit(run_dir: Path, table: CommandTable, step: dict, action: engine_core.R
 
     ran = None
     root = run_dir if root is None else root
-    with build_slot.heavy(step.get("heavy") is True, key=root.name, kind=name, stop=stop, ending=engine_session.ending, stopped=engine_stop.Stopped, record=lambda event, **fields: _record(root, event, **fields)) as slot:
+    with build_slot.heavy(step.get("heavy") is True, key=root.name, kind=name, repository=repository, stop=stop, ending=engine_session.ending, stopped=engine_stop.Stopped, record=lambda event, **fields: _record(root, event, **fields)) as slot:
         if action.recheck:
             check = step["check"]
             ran = run(check["command"], check.get("subcommand"), table.wall_seconds(check["command"]))
@@ -1157,7 +1157,7 @@ def _member(run_dir: Path, table: CommandTable, step: dict,
                 line = stopped[1]
                 raise engine_session.EngineStop(line["end"], line["need"], line["detail"], step["id"])
         else:
-            _visit(run_dir, table, step, action, scope.stop, member=True, root=scope.root)
+            _visit(run_dir, table, step, action, scope.stop, member=True, root=scope.root, repository=scope.repo)
     except Exception as error:
         error.fault_at = (run_dir, step["id"])  # `record_fault` names this member, not the sibling that entered last
         raise
@@ -1420,7 +1420,7 @@ def _visit_session(run_dir: Path, table: CommandTable, step: dict, action: engin
             run_dir, session_dir, (name, visit, session), prompt, (role, schema, system, step.get("nonblank"), step["outcome_from"], step.get("refuse"), args,
                                              step.get("grounded"), names_real), scope.stop,
             defer=member, resumed=resumed, answered=answered, worktree=w is not None, hold=lambda stop: build_slot.heavy(
-                build_slot.session_holds(scope.repo), key=scope.root.name, kind=build_slot.session_kind(scope.repo), stop=stop, ending=engine_session.ending, stopped=engine_stop.Stopped, record=lambda event, **fields: _record(scope.root, event, **fields)))
+                build_slot.session_holds(scope.repo), key=scope.root.name, kind=build_slot.session_kind(scope.repo), repository=scope.repo, stop=stop, ending=engine_session.ending, stopped=engine_stop.Stopped, record=lambda event, **fields: _record(scope.root, event, **fields)))
     if stopped is not None:
         return stopped
     wall = launched.wall_seconds if launched.timed_out or reading.wall_seconds is None else reading.wall_seconds

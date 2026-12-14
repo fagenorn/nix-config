@@ -78,11 +78,35 @@ class SyncWorld:
         if not other.exists():
             self.git("worktree", "add", "--detach", str(other), "origin/main")
         for index in range(commits):
+            (other / path).parent.mkdir(parents=True, exist_ok=True)
             (other / path).write_text(f"{text}{index}\n" if commits > 1 else text, encoding="utf-8")
             self.world.git(other, "add", path)
             self.world.git(other, "commit", "-m", f"main change {index}")
         self.world.git(other, "push", "origin", "HEAD:refs/heads/main")
         return self.world.git(other, "rev-parse", "HEAD").strip()
+
+    @staticmethod
+    def record(number: int, slug: str, area: str = "console") -> tuple[str, str]:
+        """(path, text) of the ADR `<number>-<slug>` of `area`, its header naming `ADR-<area>-<number>`."""
+        return (f"docs/areas/{area}/adr/{number:03d}-{slug}.md",
+                f"# ADR-{area}-{number:03d} \u2014 {slug}\n\nThe {slug} decision.\n")
+
+    def main_adds_record(self, number: int, slug: str, area: str = "console") -> str:
+        """Publish the record `<number>-<slug>` on `origin/main`; the new tip."""
+        path, text = self.record(number, slug, area)
+        return self.advance_main(path, text)
+
+    def branch_adds_record(self, number: int, slug: str, area: str = "console") -> str:
+        """Commit the record `<number>-<slug>` on the worktree's branch, with `docs/guides/cite.md` citing it (one commit);
+        the new HEAD."""
+        path, text = self.record(number, slug, area)
+        files = {path: text, "docs/guides/cite.md": f"See ADR-{area}-{number:03d}.\n"}
+        for name, content in files.items():
+            (self.worktree / name).parent.mkdir(parents=True, exist_ok=True)
+            (self.worktree / name).write_text(content, encoding="utf-8")
+            self.worktree_git("add", name)
+        self.worktree_git("commit", "-m", f"add {slug}")
+        return self.head()
 
     def stacked(self) -> str:
         """The holder of a run stacked on a blocker, #41."""
@@ -98,10 +122,10 @@ class SyncWorld:
         self.worktree_git("merge", "--no-ff", "--no-edit", "origin/main")
         return self.head()
 
-    def refused(self, merge: str, root: Path | None = None, visit: int = 1) -> str:
+    def refused(self, merge: str, root: Path | None = None, visit: int = 1, passed: bool = False) -> str:
         """The holder of a delivery (a new `deliver` root, or `root`, whose `land` call is `visit`) whose landing review of
         `merge` was refused: a `land` run, its `land-attempt` with a `merge-of` that read `merge` for review and a
-        `merge-review` that found."""
+        `merge-review` that found, and with `passed` a `merge-rereview` that then passed the mended tree."""
         if self.maker is None:  # one maker, so a second refusal's run ids never repeat the first's
             self.maker = LedgerMaker()
             self.maker.use_home(Path(self.world.home))
@@ -114,6 +138,8 @@ class SyncWorld:
         maker.visit(attempt, "merge-of", 1, "review", {"verdict": "review", "merge_commit": merge, "head": merge})
         maker.visit(attempt, "merge-review", 1, "findings", {"verdict": "findings", "findings": [
             {"severity": "important", "file": "main.txt:1", "failing_input": "x", "finding": "drops a side"}]})
+        if passed:
+            maker.visit(attempt, "merge-rereview", 1, "pass", {"verdict": "pass", "findings": []})
         return f"host-a/{top.name}"
 
     def run(self, argv: list[str]) -> tuple[int, dict]:

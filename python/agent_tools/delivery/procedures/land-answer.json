@@ -29,7 +29,7 @@
             "error": "fix-stopped", "refused": "fix-stopped", "exhausted": "fix-stopped"}},
     {"id": "answer-review", "stage": "landing", "kind": "agent", "role": "reviewer", "prompt": "land-answer-review.md", "reply": "direct-rereview.reply.json",
      "outcome_from": "verdict", "holds": "run", "max_visits": 1,
-     "in": ["answer-placed.worktree_path", "answer-placed.base", "answer-fixed.commit", "answer-fixed.notes"],
+     "in": ["answer-placed.worktree_path", "answer-placed.base", "answer-placed.merge", "answer-fixed.commit", "answer-fixed.notes"],
      "on": {"pass": "answer-graded", "findings": "review-stopped", "no-reply": "review-stopped", "out-of-bounds": "review-stopped", "exhausted": "review-stopped"}},
     {"id": "answer-graded", "stage": "landing", "kind": "decide", "grader": "look-reviewed", "holds": "run", "max_visits": 1,
      "in": ["answer-review.verdict", "answer-review.findings"],

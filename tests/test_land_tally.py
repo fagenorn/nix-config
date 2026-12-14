@@ -202,6 +202,77 @@ class UnpassedMergeTest(LedgerMaker, unittest.TestCase):
             land_tally.held_refusal(holder, git(set(), set(), broken=True), "HEAD")
         self.assertEqual(caught.exception.code, "git_failed")
 
+    def answer_round(self, holder: str, *outcomes: str, merge: str | None = None, sent: bool = True) -> Path:
+        """A `land-answer` round of the delivery (a granted or answered round after a refused merge's stop) whose
+        placement named `merge`, whose review passed (its stored prompt holding `merge` when `sent`, as the engine
+        stores what it sent) and whose `answer-graded` visits answered `outcomes` in order."""
+        (self.procedures / "land-answer.json").write_text("{}", encoding="utf-8")
+        root = Path(self.home / ".agents" / "state" / "engine" / "runs" / holder.partition("/")[2])
+        answer = self.run_of("land-answer", parent=root)
+        self.call(root, answer, 2)
+        self.visit(answer, "answer-placed", 1, "placed", {"verdict": "placed", "merge": merge})
+        self.visit(answer, "answer-review", 1, "pass", {"verdict": "pass", "findings": []})
+        (answer / "sessions").mkdir(exist_ok=True)
+        (answer / "sessions" / "answer-review.1.prompt.md").write_text(
+            f"git diff {merge}^1 {merge}" if sent else "git diff the merge", encoding="utf-8")
+        for visit, outcome in enumerate(outcomes, 1):
+            self.visit(answer, "answer-graded", visit, outcome, {"verdict": outcome})
+        return answer
+
+    def test_an_answer_rounds_clear_settles_the_merge_its_placement_named_and_a_finding_or_no_round_settles_none(self):
+        holder, run = self.attempt()
+        self.read(run, self.M1)
+        self.visit(run, "merge-review", 1, "findings", self.FINDINGS)
+        self.answer_round(holder, "findings", merge=self.M1)
+
+        self.assertEqual(land_tally.unpassed_merges(holder), [self.M1])
+
+        self.answer_round(holder, "clear", merge=self.M1)
+
+        self.assertEqual(land_tally.unpassed_merges(holder), [])
+
+    def test_an_answer_rounds_clear_settles_only_the_merge_its_placement_named_of_two_refused_merges(self):
+        holder, run = self.attempt()
+        self.read(run, self.M1)
+        self.visit(run, "merge-review", 1, "findings", self.FINDINGS)
+        root = Path(self.home / ".agents" / "state" / "engine" / "runs" / holder.partition("/")[2])
+        look = self.run_of("look", parent=root)
+        self.call(root, look, 2)
+        self.read(look, self.M2)
+        self.visit(look, "merge-review", 1, "findings", self.FINDINGS)
+
+        self.answer_round(holder, "clear", merge=self.M1)  # the placement named the earlier one, not the latest
+
+        self.assertEqual(land_tally.unpassed_merges(holder), [self.M2])
+
+    def test_an_answer_rounds_clear_settles_the_merge_its_placement_named_past_the_next_land_attempt(self):
+        def git(held: str):
+            return lambda *args: ((0 if args[2] == held else 1) if args[0] == "merge-base" else 0, "")
+
+        cases = {"cleared, naming the refused merge": ("clear", self.M1, self.M1, []),
+                 "findings": ("findings", self.M1, self.M1, [self.M1]),
+                 "naming another merge": ("clear", self.M1, self.M2, [self.M2])}
+        for label, (outcome, named, refused, left) in cases.items():
+            with self.subTest(label):
+                holder, run = self.attempt()
+                self.read(run, refused)
+                self.visit(run, "merge-review", 1, "findings", self.FINDINGS)
+                self.answer_round(holder, outcome, merge=named)
+                root = Path(self.home / ".agents" / "state" / "engine" / "runs" / holder.partition("/")[2])
+                later = self.run_of("land-attempt", parent=root)
+                self.call(root, later, 3)  # the round is stale now: a later attempt follows it
+
+                self.assertEqual(land_tally.unpassed_merges(holder), left)
+                self.assertEqual(land_tally.held_refusal(holder, git(refused), "HEAD"), (left or [None])[0])
+
+    def test_an_answer_rounds_clear_settles_nothing_when_its_review_was_never_sent_the_merge(self):
+        holder, run = self.attempt()
+        self.read(run, self.M1)
+        self.visit(run, "merge-review", 1, "findings", self.FINDINGS)
+        self.answer_round(holder, "clear", merge=self.M1, sent=False)  # a delivery started before the merge input
+
+        self.assertEqual(land_tally.unpassed_merges(holder), [self.M1])
+
     def test_a_review_result_without_a_merge_commit_is_unreadable(self):
         holder, run = self.attempt()
         self.visit(run, "merge-of", 1, "review", {"verdict": "review"})
@@ -332,6 +403,27 @@ class LedgerTest(LedgerMaker, unittest.TestCase):
                 for at, (step, outcome) in enumerate(visits):
                     self.visit(run, step, 1 + sum(1 for earlier, _ in visits[:at] if earlier == step), outcome, {})
                 self.assertIs(land_tally.answer_unreviewed("host-a/" + root.name), want)
+
+    def test_an_answer_review_is_owed_for_every_unreviewed_commit_it_can_settle_and_not_for_a_verify_fix(self):
+        """`answer_owed`: an answer, owner, check or merge fix commit (and a moved merge) is settled by `answer-graded`
+        `clear`; a verify fix is settled only by its own round, so a verify-only flag owes the answer no review."""
+        cases = (
+            ("look", [("answer-fixed", "committed")], True),
+            ("look", [("owner-fixed", "committed")], True),
+            ("look", [("ci-fixed", "committed")], True),
+            ("land-attempt", [("merge-of", "moved")], True),
+            ("look", [("owner-fixed", "committed"), ("answer-graded", "clear")], False),
+            ("verify", [("fixed", "done")], False),
+            ("verify", [("fixed", "unrelated")], False),
+        )
+        for procedure, visits, want in cases:
+            with self.subTest(procedure=procedure, visits=visits):
+                root = self.run_of("deliver")
+                run = self.run_of(procedure, parent=root)
+                self.call(root, run)
+                for at, (step, outcome) in enumerate(visits):
+                    self.visit(run, step, 1 + sum(1 for earlier, _ in visits[:at] if earlier == step), outcome, {})
+                self.assertIs(land_tally.answer_owed("host-a/" + root.name), want)
 
     def test_a_re_entered_answer_fix_that_changed_nothing_over_an_empty_range_lowers_the_answer_flag(self):
         """A cut fix re-entered and checked `unchanged` over a placement whose base is its head holds no answer commit:

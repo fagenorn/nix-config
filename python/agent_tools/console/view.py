@@ -77,6 +77,9 @@ Wire format, one object:
      "profile_sessions": {"<profile>": <int>, ...},
      "unstopped": [{"project_id", "sprint_id", "title", "text", "failed_at"}, ...],
      "console_faults": [{"kind": "listing_unreadable" | "copy_standing", "text"}, ...],
+     "home": {"projects": {"active": [<project health>, ...], "quiet": <int>},
+              "decisions": {"order": [<key>, ...], "waiting": [{"project_id", "sprint_id"}, ...],
+                           "count": <int>, "projects": {"<project id>": <int>, ...}}},
      "activation": <activation line> | null,
      "spend": <spend view> | null,
      "spend_state": "reading" | "read" | "unreadable" | null,
@@ -87,6 +90,13 @@ Wire format, one object:
                  "state": "off" | "unreadable" | "unchecked" | "not_proxying" | "serving",
                  "last_request": <guest-door reading> | null, "socket": <guest socket path> | null,
                  "other_device_seen": <bool>}}
+
+`home` (issue 2801, ADR-console-144) is on the owner's view only (`owner_view`): `home.projects` is `home.projects` over the entries and
+`console_faults`, each active project's Home state (`home.project_health`, a regrouping of the turn readings, its table in `home.py`) and
+the number of quiet projects, which Home counts for All. `home.decisions` is `home.decision_order` over `inbox.open` and the entries, the one set of the owner's decisions: the keys (`order`) of the
+cards addressed to the owner (a colleague's are not counted, ADR-console-118), blocked work first, then a stated deadline, then age, and
+`waiting`, each running sprint that reads the owner's turn with no card (a wait with no question asked yet); `count` is both and `projects`
+each project's share of it. Each active project's `waiting_for_you` count in `home.projects` is that share, so the two cannot disagree.
 
 `host_alerts` is null without a panel, is never on a guest's view (`guest.scrub`) and never holds the bot token.
 `sharing` is the owner's access list for the guest door and its Serve state (#1237,
@@ -645,6 +655,7 @@ only. `unmanaged` is always present, possibly empty, sorted by `root`.
     `engine_runs` is the `engine_runs` argument's runs of this project as `engine_runs.project_lines` gives them (each with
     its `spend`), in issue order; it is empty without the argument, a run of an unregistered project shows nowhere, and a project with one is active.
     A run stopped with a `need` other than `nothing` shows on its project's run line only and counts nowhere in `inbox_items` or the headline (#2303).
+    A run whose stop is no stopped work (`engine_runs.lapsed`, issue 2770, P18: a merged change waiting for a reading, a claim lost while its engine lives or a newer run of its issue moves) shows on no run line and the page adds no line for it: its held checks already show.
     A stopped run whose issue the tracker reads closed (the `closed_issues` argument: a project id to the issue numbers read closed, None
     by default) shows nowhere: no run line, no active project, no count, and its time in the sprint lane and the host totals ends at its last event
     (`sprint_time.place_task(closed=...)`), keeping what was worked; an open or unknown one shows on its project's run line only (#2357).
@@ -1048,7 +1059,10 @@ open (not finished) sprints `takes_notices`, so the page offers the owner's post
 quiet project, one whose only sprints are finished or stopping, and every entry in a quiet group.
 The view's top level carries `console_questions` (#2626, ADR-console-138): the threads of the questions asked under
 `project_question.ALL_PROJECTS` ("*"), shaped like a project entry's `questions` below (null when none), with no goal,
-sprint message or delivery beside it.
+sprint message or delivery beside it. `derive_view` never writes the top-level `question_live` member (#2818, ADR-console-143): the console's service
+splices it into the owner's served bytes between passes, a map from a project id (or `ALL_PROJECTS`) to that project's `questions` member as
+`question_member` draws it from the progress held at that moment, and drops a project's entry when a pass has drawn the write that made it.
+A guest's view never carries it.
 Every project entry, quiet ones and those inside a quiet group too, carries `questions`
 (`project_questions`, a map from project id to its folded `AskedQuestion`s, default none): null
 when the project has no question, else `{"label": QUESTIONS_LABEL, "count", "threads"}` with one
@@ -1059,7 +1073,8 @@ their number. A thread is `{"id", "questions", "follow_up"}`: `id` is its first 
 A question entry is `{"id", "question", "asked_at",
 "state": "working" | "answered" | "timed_out" | "failed", "state_text", "answered_at": <time> |
 null, "answer": <str> | null, "read_text", "ran_text", "unknown_text", "back_text",
-"back_choices", "production_text", "request_key", "deep", "spend_text", "deep_offer", "deep_text"}`.
+"back_choices", "production_text", "request_key", "deep", "spend_text", "deep_offer", "deep_text", "doing_text",
+"shown_answer", "stopped_text"}`.
 `state_text` is `ASK_WORKING_TEXT` (`ASK_DEEP_WORKING_TEXT` for a working deeper question), `ASK_ANSWERED_TEXT`, or
 for a timed-out or failed question `ASK_TIMED_OUT_TEXT` or `ASK_FAILED_TEXT` and `": "` and the
 reason when the reason is a non-empty string, else the bare text. The last seven members are null unless the question is
@@ -1075,6 +1090,15 @@ last, answered with a non-empty parsed answer, and not deep (and, on the owner's
 over the integer mean tokens and mean dollars of the project's newest `DEEP_ESTIMATE_COUNT` deeper
 questions that are not working and spent above 0 tokens, or `ASK_DEEP_NO_ESTIMATE_TEXT` when none did
 (`DEEP_TIMEOUT_SECONDS // 60` minutes), and null otherwise.
+`question_progress` (#2783, ADR-console-142; a map from question id to `QuestionProgress`, the `project_question.Progress` the console
+holds in memory for a running question and whether the session stopped, default none) adds three members, each null otherwise:
+`doing_text` is the working question's doing-line, one of `project_question.DOING_TEXTS`; `shown_answer` is the answer part of
+`project_question.progress_text` (null when empty) for a working question, or for a failed or timed-out one that kept shown text;
+`stopped_text` is `ASK_STOPPED_MIDWAY_TEXT`, one plain sentence with no reason, on a failed or timed-out question whose session had written anything (shown or still waiting for its pair). An answered question
+ignores its progress: the stored row is drawn, through `project_question.shown_text`, so a secret split over two lines is drawn on
+neither half while the stored answer keeps both (a follow-up and the refusal checks still read the stored text). A colleague's view
+(`guest.scoped` keeps only the progress of their own questions) says a stopped question's `state_text` as it always did, without the stored
+reason, and `stopped_text` never carries it.
 A question is never an inbox item; it changes no count, headline, sentence, `stale`, `quiet` or
 order (#1177, #1178, ADR-console-059).
 Every comparison of `now_ms` with a threshold names the instant it next flips to `clock_due` (#2590, ADR-console-131): the
@@ -1095,10 +1119,11 @@ from dataclasses import dataclass, replace
 from datetime import datetime, timedelta, timezone
 from pathlib import PurePosixPath
 from types import MappingProxyType
+from typing import NamedTuple
 
 from agent_tools.console import (
     card_entries, card_parts, clock_due, contract_draft, cpu_parts, engine_runs as engine_runs_module, held_checks,
-    helper_wait, inbox,
+    helper_wait, home, inbox,
     project_question, question_records, spend as spend_module)
 from agent_tools.console import deliveries as work_words
 from agent_tools.console.activation import Activation
@@ -1314,6 +1339,7 @@ ASK_RAN_TEXT = "Ran: {text}"
 ASK_UNKNOWN_TEXT = "Could not find out: {text}"
 ASK_BACK_TEXT = "Question for you: {text}"
 ASK_DEEP_WORKING_TEXT = "Digging deeper"
+ASK_STOPPED_MIDWAY_TEXT = "It stopped before it finished."
 ASK_SPENT_TEXT = "Spent about ${dollars}"
 ASK_DEEP_ESTIMATE_TEXT = ("Dig deeper asks again on a stronger model for up to {minutes} minutes. "
                           "Earlier deeper answers here spent about ${dollars} each.")
@@ -1786,6 +1812,8 @@ class WaitSignals:
     output_ms: int | None = None
     check_ms: int | None = None
     engine: engine_runs_module.SprintEngine = engine_runs_module.NO_ENGINE
+    unnoticed_ms: int | None = None  # the instant an ended helper's wait nobody picked up reads as needing the manager (`helper_wait.unnoticed`)
+    picked_ms: int | None = None  # the manager's pickup of an ended helper's wait, a movement signal
 
 
 NO_WAITS = WaitSignals()
@@ -1967,7 +1995,8 @@ def sprint_quiet_for(state: SprintState, now_ms: int | None, listed: Collection[
     is no sign of life); a run, a report, an approval or a wait signal inside the window still
     moves the sprint whatever its order against the failure. With no signal left, the sprint reads
     quiet at once, for the time since the goal was stated. A moving engine run of its issues moves it
-    at once whatever its age."""
+    at once whatever its age. A typed wait on an ended helper reads from `waits.unnoticed_ms` as `helper_wait.unnoticed` says
+    (#2753; a session's output or check after the end is the pickup `picked_ms`, one more signal, and one before it moves nothing)."""
     if now_ms is None or WORKING in listed or waits.engine.moves:
         return None
     brief, report = state.brief, state.report
@@ -1979,7 +2008,7 @@ def sprint_quiet_for(state: SprintState, now_ms: int | None, listed: Collection[
     if state.moved_ms is not None:
         signals.append(state.moved_ms)
     signals += [ms for ms in (waits.ci_ms, waits.commit_ms, waits.release_ms, waits.lock_ms,
-                              waits.output_ms, waits.check_ms) if ms is not None]
+                              waits.output_ms, waits.check_ms, waits.picked_ms) if ms is not None]
     failed = state.manager is not None and state.manager.state == FAILED and not listed
     if not failed:
         signals.append(_millis(state.stated_at))
@@ -1987,6 +2016,9 @@ def sprint_quiet_for(state: SprintState, now_ms: int | None, listed: Collection[
         return max(0, now_ms - _millis(state.stated_at))
     elapsed = max(0, now_ms - max(signals))
     clock_due.flips_at(now_ms, max(signals) + QUIET_AFTER_MS)  # the sprint reads quiet from then (#2590)
+    if waits.unnoticed_ms is not None:  # a gone helper's wait nobody picked up: moving until then, quiet from then (#2753)
+        clock_due.flips_at(now_ms, waits.unnoticed_ms)
+        return elapsed if now_ms >= waits.unnoticed_ms else None
     return elapsed if elapsed >= QUIET_AFTER_MS else None
 
 
@@ -1998,8 +2030,8 @@ def sprint_wait(state: SprintState, now_ms: int | None, listed: Collection[str],
     the waits say, it is None. Else the first of CI, a committing delivery, a release step and the
     land lock whose signal is inside `QUIET_AFTER_MS` or whose engine wait is open, then the engine's
     usage limit and free host slot."""
-    base = WaitSignals(output_ms=waits.output_ms, check_ms=waits.check_ms,
-                       engine=replace(waits.engine, waits=frozenset()))
+    base = WaitSignals(output_ms=waits.output_ms, check_ms=waits.check_ms, unnoticed_ms=waits.unnoticed_ms,
+                       picked_ms=waits.picked_ms, engine=replace(waits.engine, waits=frozenset()))
     if (now_ms is None or sprint_quiet_for(state, now_ms, listed, base) is None
             or sprint_quiet_for(state, now_ms, listed, waits) is not None):
         return None
@@ -2870,6 +2902,8 @@ def _sprint_entry(state: SprintState, now_ms: int | None, managers: bool, sessio
     # The helper a typed wait names (#2490): read from every session and engine run the console holds, fresh on each derive.
     alive = helper_wait.liveness(None if report is None else report.wait_helper, registry, runs, gone_sessions)
     helper_gone = alive is False
+    unnoticed, picked = helper_wait.unnoticed(state, registry, runs, sprint_issue_numbers(state), now_ms, (waits.output_ms, waits.check_ms), gone_sessions) if helper_gone else (None, None)
+    waits = replace(waits, unnoticed_ms=unnoticed, picked_ms=picked)
     name, text = sprint_state(state, now_ms, waiting, quota, listed=listed, waits=waits)
     ended = ended_at(state)
     failed = failed_start(state, bool(sessions), managers)
@@ -3167,16 +3201,27 @@ def _deep_text(questions: Sequence[project_question.AskedQuestion], spend: Mappi
                                          dollars=f"{round(mean_dollars, 2):.2f}")
 
 
-def _question_threads(questions: Sequence[project_question.AskedQuestion],
-                      spend: Mapping | None = None, owner_view: bool = True) -> dict | None:
-    """The project's question threads; on the owner's view only a thread the owner asked can be continued.
+class QuestionProgress(NamedTuple):
+    """What a running question has shown (`project_question.Progress`) and whether its session stopped without an answer."""
+    progress: project_question.Progress
+    stopped: bool = False
+
+
+def question_member(questions: Sequence[project_question.AskedQuestion],
+                    spend: Mapping | None = None, owner_view: bool = True,
+                    question_progress: Mapping[str, QuestionProgress] | None = None) -> dict | None:
+    """The project's `questions` member: its question threads; on the owner's view only a thread the owner asked can be continued.
+
+    Public because the service draws it again between passes, for the owner's `question_live` member (#2818, ADR-console-143): the one
+    place `project_questions` and `question_progress` are read, so an overlay member and the pass's are the same drawing of the same inputs.
 
     A follow-up and Dig deeper are refused on a thread another person started (`project_question.THREAD_NOT_YOURS`),
     so a colleague's thread on the owner's page has `follow_up` and its `deep_offer` false. A colleague's view holds
     only their own threads (`guest.own_questions`), so there every thread is theirs to continue. A thread carries its last
     question's log `last_seq`, which orders threads of different projects asked within one millisecond. On a
     colleague's view a failed or timed-out question says only its state: the reason the console stored may name an
-    account (`project_question.PROFILE_GONE`), which stays the owner's (ADR-console-086, ADR-console-136).
+    account (`project_question.PROFILE_GONE`), which stays the owner's (ADR-console-086, ADR-console-136). The same holds
+    for `stopped_text`, which is one plain sentence on both views, and for `question_progress` (ADR-console-142).
     """
     deep_text = _deep_text(questions, spend)
     groups = project_question.threads(questions)
@@ -3185,17 +3230,29 @@ def _question_threads(questions: Sequence[project_question.AskedQuestion],
 
     def one(question: project_question.AskedQuestion) -> dict:
         # A row stored before the lines were withheld at write time may still hold a credential or an address (#2625); what is
-        # drawn withholds again, which changes nothing in a row already withheld. The stored text stays as it is, so a thread that
-        # holds a credential is still refused a follow-up.
-        reason = None if question.reason is None else project_question.withhold(question.reason)[0]
+        # drawn withholds again, which changes nothing in a row already withheld, and also drops a secret split over two lines
+        # (`shown_text`, as for an answer). The stored text stays as it is, so a thread that holds a credential is still
+        # refused a follow-up.
+        reason = None if question.reason is None else project_question.shown_text(question.reason)
         state_text = _ASK_STATE_TEXT[question.state]
         if question.state == project_question.WORKING and question.deep:
             state_text = ASK_DEEP_WORKING_TEXT
         if owner_view and question.state in (project_question.TIMED_OUT, project_question.FAILED) and reason:
             state_text = f"{state_text}: {reason}"
-        parts = (project_question.answer_parts(project_question.withhold(question.answer)[0])
+        parts = (project_question.answer_parts(project_question.shown_text(question.answer))
                  if question.state == project_question.ANSWERED and question.answer is not None
                  else None)
+        held = (question_progress or {}).get(question.question_id)
+        doing = shown = stopped_text = None
+        if held is not None and question.state == project_question.WORKING and not held.stopped:
+            doing = held.progress.doing
+        if held is not None and question.state != project_question.ANSWERED:
+            kept = project_question.answer_parts(project_question.progress_text(held.progress)).answer
+            if kept and (question.state == project_question.WORKING or held.stopped):
+                shown = kept
+            if held.stopped and question.state != project_question.WORKING and (
+                    kept or held.progress.lines or held.progress.partial):
+                stopped_text = ASK_STOPPED_MIDWAY_TEXT  # a line still waiting for its neighbour was written too
         offer = (question.question_id in lasts and parts is not None and bool(parts.answer)
                  and not question.deep)
         spent = None if question.state == project_question.WORKING else question_spend(question, spend)
@@ -3224,6 +3281,9 @@ def _question_threads(questions: Sequence[project_question.AskedQuestion],
                 tokens=f"{figure['tokens']:,}", dollars=f"{figure['dollars']:.2f}")),
             "deep_offer": offer,
             "deep_text": deep_text if offer else None,
+            "doing_text": doing,
+            "shown_answer": shown,
+            "stopped_text": stopped_text,
         }
 
     if not groups:
@@ -3514,6 +3574,13 @@ def named_sentence(one: str, many: str, titles: Iterable[str]) -> str:
     return many.format(n=len(found))
 
 
+def _home(inbox_open: Iterable[Mapping], entries: list, console_faults: Iterable[Mapping], accounts: Mapping[str, str | None]) -> dict:
+    """The owner's `home`: the one set of decisions derived once (`home.decision_order`), and the projects' states counting their
+    "waiting for you" from it (issue 2801, ADR-console-144)."""
+    decisions = home.decision_order(inbox_open, entries)
+    return {"projects": home.projects(entries, console_faults, accounts, decisions["projects"]), "decisions": decisions}
+
+
 def _console_fault_entries(faults: Iterable[Mapping], sprints: Mapping[str, SprintState]) -> list[dict]:
     """The `console_faults` member: one `{"kind", "text"}` per fault, listing faults first (by account, root), then copy faults (by sprint id); a listing fault whose text is already shown is not shown again."""
     faults = list(faults)
@@ -3573,6 +3640,7 @@ def derive_view(
     owner_notices: Mapping[str, tuple[Notice, ...]] | None = None,
     spend: Mapping | None = None, spend_state: str | None = None,
     project_questions: Mapping[str, Sequence[project_question.AskedQuestion]] | None = None,
+    question_progress: Mapping[str, QuestionProgress] | None = None,
     sharing: Mapping | None = None, moves: Mapping[str, MoveNote] | None = None,
     engine_runs: Iterable[engine_runs_module.RunState] | None = None, engine_lines: bool = True,
     issue_titles: Mapping[str, Mapping[int, str]] | None = None, issue_repos: Mapping[str, str] | None = None,
@@ -3726,9 +3794,10 @@ def derive_view(
     overlaps = {pid: card_entries.overlap_entries(drafted.get(pid, []) + finished.get(pid, []), titles, pid)
                 for pid in registered}
     notice_post = {pid: any(takes_notices(s) for s in drafted.get(pid, ())) for pid in registered}
-    asks = {pid: _question_threads((project_questions or {}).get(pid, ()), spend, owner_view) for pid in registered}
-    console_asks = _question_threads(
-        (project_questions or {}).get(project_question.ALL_PROJECTS, ()), spend, owner_view)
+    asks = {pid: question_member(
+        (project_questions or {}).get(pid, ()), spend, owner_view, question_progress) for pid in registered}
+    console_asks = question_member(
+        (project_questions or {}).get(project_question.ALL_PROJECTS, ()), spend, owner_view, question_progress)
 
     sprint_waits: dict[str, list[dict]] = {}
     project_waits: dict[str, list[dict]] = {}
@@ -3974,6 +4043,23 @@ def derive_view(
     # on them and is counted as waiting, not on you, never dropped (#2402). A colleague's view is counted by its page.
     counted = count_line(running, elsewhere=owner_view)
     lap("statement")
+    inbox_open = (brief_cards + stall_cards + start_cards + progress_cards + unwakeable_cards
+                  + account_outs
+                  + held
+                  + [_signin_entry(e, signin_runs) for e in signins]
+                  + adoptions
+                  + releases
+                  + prompt_cards
+                  + question_cards
+                  + retries
+                  + trusts
+                  + registering
+                  + applies
+                  + confirms
+                  + failures
+                  + card_entries_open
+                  + [_inbox_entry(r, health) for r in placed]
+                  + colleague_cards)
     return {
         "statement": {"inbox_items": open_count, "headline": headline,
                       "sentence": sentence, "stale": bool(stale_projects)},
@@ -3986,23 +4072,7 @@ def derive_view(
                              else NEW_REPLIES_TEXT.format(n=len(new_replies))),
         "capacity": capacity,
         "time": time_entry, "host_time": host_spans,
-        "inbox": {"open": brief_cards + stall_cards + start_cards + progress_cards + unwakeable_cards
-                          + account_outs
-                          + held
-                          + [_signin_entry(e, signin_runs) for e in signins]
-                          + adoptions
-                          + releases
-                          + prompt_cards
-                          + question_cards
-                          + retries
-                          + trusts
-                          + registering
-                          + applies
-                          + confirms
-                          + failures
-                          + card_entries_open
-                          + [_inbox_entry(r, health) for r in placed]
-                          + colleague_cards,
+        "inbox": {"open": inbox_open,
                   "answered": [_inbox_entry(r, health) for r in answered] + answered_prompts,
                   "coming_up": [{**_inbox_entry(r, health), "not_ready": {
                       **inbox.not_ready_reason(r.item, drafted.get(r.item["project_id"], ()), sprint_issue_numbers),
@@ -4034,6 +4104,9 @@ def derive_view(
                  if p.reason is not None and p.project_id in registered),
                 key=lambda p: (p.failed_at, p.sprint_id))],
         "console_faults": _console_fault_entries(console_faults, sprints or {}),
+        **({"home": _home(inbox_open, entries, console_faults, {
+            sprint.sprint_id: live_profile(sprint, in_sprint.get(sprint.sprint_id, ())) for group in drafted.values() for sprint in group})}
+           if owner_view else {}),
         "activation": _activation_line(activation, activation_run, now_ms),
         "spend": dict(spend) if spend is not None else None, "spend_state": spend_state,
         "host_alerts": dict(host_alerts) if host_alerts is not None else None,

@@ -71,14 +71,19 @@ Rules, each with the program line it ports:
   `synced` for a clean worktree on that head when `unreviewed(holder)` is false; the gate's required checks on that head
   are its verification. None when there is none.
 - `unpassed_merges(holder)` (issue 2389): the `merge_commit` of every `merge-of` result graded `review`, in `counting`
-  order, that no `merge-review` or `merge-rereview` pass, or `merge-mechanical` hold, settled (a refused merge review,
-  or a route that left it at `land`); a pass settles only the merge its own run's latest `merge-of` review read, so a
-  later refusal never hides an earlier one. A `review` result with no merge commit is `ledger_unreadable`.
-  `held_refusal(holder, git, target)` is the first of them that `target` holds (`git` runs one git command and answers
-  its exit status and text): a merge missing from the object store is held by nothing, and any exit other than 0 or 1 of the ancestry check is `git_failed`.
-  `issue-setup integration-sync`, `landing prepare` and `landing head` refuse a head that holds one.
+  order (a `land-answer` round a later attempt made stale is read too), that no `merge-review` or `merge-rereview` pass, or
+  `merge-mechanical` hold, settled (a refused merge review, or a route that left it at
+  `land`); a pass settles only the merge its own run's latest `merge-of` review read, so a later refusal never hides an
+  earlier one; an `answer-graded` `clear` of a `land-answer` round (the owner's answer, its fix reviewed) settles only the
+  merge the round's latest `answer-placed` result named while it is still pending, and only when the review that passed was sent that
+  merge (its stored prompt holds the sha; a round of a procedure that predates the merge input settles nothing), and that holds past the next land attempt
+  (issue 2823: the round is read though a later attempt makes it stale; `live` is unchanged). A `review` result with no merge commit is `ledger_unreadable`. `held_refusal(holder, git, target)` is the
+  first of them that `target` holds (`git` runs one git command and answers its exit status and text): a merge missing from
+  the object store is held by nothing, and any exit other than 0 or 1 of the ancestry check is `git_failed`.
+  `landing prepare` and `landing head` refuse a head that holds one.
 - `answer_read(holder)`: whether the owner answer standing on the delivery's root run was read by a step (true when
   none stands), as `engine_rounds.unread_standing` reads it.
+- `answer_stop(holder)`: the stop the standing owner answer answered while no step has read it, else None; `issue-setup integration-sync` answers `answered` for one at a refused merge review's stop.
 - `answer_apply_pending(holder)`: whether a build's `answer-apply` step was entered and no transition left it since (a
   session cut before it finished); `landing answer-place` then places the answer as unread, over the edits it left.
 - `recorded(holder, steps)`: the stored result of the latest graded visit among `steps` in the last counting run
@@ -253,6 +258,17 @@ def answer_read(holder: str, root: Path | None = None) -> bool:
     return engine_rounds.unread_standing(delivery_runs(holder, root)[0]) is None
 
 
+def answer_stop(holder: str, root: Path | None = None) -> str | None:
+    """The stop the delivery's standing owner answer answered while no step has read it, else None
+    (`engine_rounds.unread_standing`)."""
+    from agent_tools.delivery import engine_rounds  # local: no import cycle can form
+    try:
+        standing = engine_rounds.unread_standing(delivery_runs(holder, root)[0])
+    except engine_ledger.LedgerError as error:
+        raise TallyError("ledger_unreadable", str(error)) from None
+    return None if standing is None else standing["stop"]
+
+
 def transitions(run_dir: Path) -> list[tuple[str, str]]:
     """`(step, outcome)` of every transition the run took, in ledger order."""
     return [(event["step"], event["outcome"]) for event in _events(run_dir)
@@ -334,6 +350,16 @@ def stored(run_dir: Path, step: str, visit: int) -> dict:
     except (OSError, ValueError) as error:
         raise TallyError("ledger_unreadable", f"cannot read {path.name}: {error}") from None
     return loaded if isinstance(loaded, dict) else {}
+
+
+def _sent(run_dir: Path, step: str, visit: int) -> str:
+    """The prompt the engine stored for a session visit of the run; empty when it stored none."""
+    try:
+        return (Path(run_dir) / "sessions" / f"{step}.{visit}.prompt.md").read_text(encoding="utf-8")
+    except FileNotFoundError:
+        return ""
+    except (OSError, ValueError) as error:
+        raise TallyError("ledger_unreadable", f"cannot read the prompt of {step}.{visit}: {error}") from None
 
 
 def _graded(run_dir: Path) -> list[tuple[str, int, str]]:
@@ -453,12 +479,8 @@ def held_shas(holder: str, root: Path | None = None) -> set[str]:
     return {sha for run in attempts(holder, root) for sha in locked_shas(run)}
 
 
-def unreviewed(holder: str, root: Path | None = None) -> bool:
-    """Whether a run may have left a local commit that no review passed and no push published.
-
-    A `COMMITS` outcome raises its kind's flag and a `REVIEWED` one lowers it; a check or merge fix, a verify fix and
-    a merge main moved past (`MOVES`, settled by `MOVES_SETTLED`) are three kinds, so a passing verify never clears a
-    CI fix its review rejected, nor a clean re-sync a fix no review has passed."""
+def _flags(holder: str, root: Path | None) -> dict[str, bool]:
+    """The three kinds of `unreviewed`'s flag, read from the delivery's transitions in order."""
     flags: dict[str, bool] = {"review": False, "verify": False, "move": False}
     for run in live(delivery_runs(holder, root)):
         procedure = _procedure(run)
@@ -469,7 +491,24 @@ def unreviewed(holder: str, root: Path | None = None) -> bool:
             for kind, table in (("review", REVIEWED), ("verify", VERIFY_REVIEWED), ("move", MOVES_SETTLED)):
                 if (procedure, step, outcome) in table:
                     flags[kind] = False
-    return any(flags.values())
+    return flags
+
+
+def unreviewed(holder: str, root: Path | None = None) -> bool:
+    """Whether a run may have left a local commit that no review passed and no push published.
+
+    A `COMMITS` outcome raises its kind's flag and a `REVIEWED` one lowers it; a check or merge fix, a verify fix and
+    a merge main moved past (`MOVES`, settled by `MOVES_SETTLED`) are three kinds, so a passing verify never clears a
+    CI fix its review rejected, nor a clean re-sync a fix no review has passed."""
+    return any(_flags(holder, root).values())
+
+
+def answer_owed(holder: str, root: Path | None = None) -> bool:
+    """Whether a commit no review passed awaits the look run's answer review: `answer_unreviewed`, or a check, owner or
+    merge fix, or a merge main moved past, that its `answer-graded` `clear` settles. A verify fix is not one: only its
+    own round settles it, so it never makes an unchanged answer a committed one."""
+    flags = _flags(holder, root)
+    return answer_unreviewed(holder, root) or flags["review"] or flags["move"]
 
 
 def answer_unreviewed(holder: str, root: Path | None = None) -> bool:
@@ -558,11 +597,15 @@ def synced_head(holder: str, root: Path | None = None) -> str | None:
 
 def unpassed_merges(holder: str, root: Path | None = None) -> list[str]:
     """The `merge_commit` of each `merge-of` result graded `review` that no `merge-review` or `merge-rereview` pass (or
-    `merge-mechanical` hold) of its run followed, across the delivery's counting runs in order; empty when there is none
-    (see the module docstring)."""
+    `merge-mechanical` hold) of its run followed, across the delivery's `COUNTING` runs in order, a round a later attempt
+    made stale included (it settles only the merge its placement named); empty when there is none (see the module
+    docstring)."""
     pending: list[str] = []
-    for run in counting(holder, root):
+    for run in (run for run in delivery_runs(holder, root) if _procedure(run) in COUNTING):
         read = None  # the merge this run's latest `merge-of` review read: the one a pass of its run settles
+        placed = None  # the merge this round's latest graded `answer-placed` result named: the one its clear settles
+        covered = False  # whether the review that passed was sent that merge: a round of an older procedure's was not
+        answering = _procedure(run) == ROUND
         for step, visit, outcome in _graded(run):
             if (step, outcome) == (MERGE_OF, "review"):
                 read = stored(run, step, visit).get("merge_commit")
@@ -573,6 +616,12 @@ def unpassed_merges(holder: str, root: Path | None = None) -> list[str]:
             elif (step, outcome) in (("merge-review", "pass"), ("merge-rereview", "pass"),
                                      ("merge-mechanical", "held")) and read in pending:
                 pending.remove(read)
+            elif (step, outcome) == ("answer-placed", "placed") and answering:
+                placed, covered = stored(run, step, visit).get("merge"), False
+            elif (step, outcome) == ("answer-review", "pass") and answering:
+                covered = placed is not None and placed in _sent(run, step, visit)
+            elif (step, outcome) == ("answer-graded", "clear") and answering and covered and placed in pending:
+                pending.remove(placed)  # the owner's answer, its fix and the merge its placement named reviewed and passed
     return pending
 
 

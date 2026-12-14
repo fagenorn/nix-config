@@ -16,6 +16,7 @@ import json
 import unittest
 
 from . import console_screenshot_clock as shot_clock
+from . import console_test_support as support
 from . import console_screenshots as shots
 from .accounts_sandbox import setUpModule, tearDownModule  # noqa: F401 -- module fixtures
 from .console_screenshot_controls import PHONE_WIDTH, TARGET_SELECTOR, open_sprint_folds
@@ -135,7 +136,7 @@ class IssueLinkTouchTest(unittest.TestCase):
             host, port = service.address
             page = shot_clock.open_page(browser, PHONE_WIDTH, SCREEN, shot_clock.READING)
             try:
-                page.goto(f"http://{host}:{port}/")
+                support.open_todays_page(page, f"http://{host}:{port}")
                 page.wait_for_selector("#projects li.sprint")
                 open_sprint_folds(page)
                 page.evaluate(OPEN_CLOSED_FOLDS)

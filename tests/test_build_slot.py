@@ -349,7 +349,7 @@ class BuildSlotTest(unittest.TestCase):
                  "orphaned": False, "raises": {"1:ab": 3}, "used": 4, "used_at": 6.0}
         build_slot._write(taken[0][1], json.dumps(older).encode("utf-8"))
         build_slot._write(taken[1][1], b"not json")
-        self.assertEqual(build_slot.held_claims(directory, 2), [build_slot.Claim("o/r just test", 5.5, 7), build_slot.Claim(None, None)])
+        self.assertEqual(build_slot.held_claims(directory, 2), [build_slot.Claim("o/r just test", 5.5, 7, None), build_slot.Claim(None, None)])  # no key in an old claim
 
     def test_an_activation_waiting_in_line_takes_the_first_freed_slot_ahead_of_two_waiting_deliveries_which_keep_their_order(self) -> None:
         directory = build_slot.slot_dir()
@@ -1130,8 +1130,9 @@ class FloorAdmissionTest(unittest.TestCase):
         taken = self.admit(waiting)
         self.assertIsNotNone(taken)
         claim = json.loads(taken[0].read_text(encoding="utf-8"))  # the claim is a label: kind, admission time and arrival
-        self.assertEqual(sorted(claim), ["admitted_at", "arrived", "kind"])
+        self.assertEqual(sorted(claim), ["admitted_at", "arrived", "key", "kind"])
         self.assertEqual(claim["kind"], "lone")
+        self.assertEqual(claim["key"], "lone")  # the waiter's ticket key (`take` makes it the pid when the caller gives none)
         self.assertGreaterEqual(claim["admitted_at"], before)
         self.assertGreaterEqual(float((self.directory / build_slot.LAST_START).read_text(encoding="utf-8")), before)  # the taker stamped the start
 
@@ -1278,6 +1279,86 @@ class EnginePackageTest(unittest.TestCase):
         names = {p.name for p in size_caps.engine_modules(delivery)}
         self.assertEqual(names & {"build_slot.py", "verify_queue.py", "verify_history.py", "verify_slot.py"}, set())
         self.assertEqual(Path(build_slot.__file__).resolve().parent, REPO_ROOT / "python/agent_tools/hosts")
+
+
+class SlotReadingTest(unittest.TestCase):
+    """`read_slots`: the one read-only reading of the declared slots and the waiting line (the `sprint limits` reader)."""
+
+    def setUp(self) -> None:
+        scratch = tempfile.TemporaryDirectory()
+        self.addCleanup(scratch.cleanup)
+        self.directory = Path(scratch.name) / "slots"
+        patched = mock.patch.dict(os.environ, {build_slot.DIR_ENV: str(self.directory)})
+        patched.start()
+        self.addCleanup(patched.stop)
+
+    def declare(self, slots: int | None) -> None:
+        patched = mock.patch.object(build_slot, "declared", lambda: slots)
+        patched.start()
+        self.addCleanup(patched.stop)
+
+    def snapshot(self) -> dict[str, tuple[bytes, int]]:
+        return {path.name: (path.read_bytes(), path.stat().st_mtime_ns) for path in sorted(self.directory.iterdir())}
+
+    def test_each_declared_slot_is_taken_with_its_recorded_holder_or_free_and_the_line_is_in_order_with_ages(self) -> None:
+        self.declare(2)
+        directory = build_slot.slot_dir()
+        taken = build_slot._take(directory, 1, build_slot.Claim("owner/p01 session", 1800000000.0, None, "p01-key"))
+        self.addCleanup(os.close, taken[1])
+        (directory / "slot-1.lock").write_text('{"kind": "left by a kill", "admitted_at": 1.0}', encoding="utf-8")  # unlocked: free
+        second = build_slot.join(directory, "second", False, 2_000_000_000)
+        third = build_slot.join(directory, "third", False, 3_000_000_000)
+        other = build_slot.join(directory, "other", False, 1_000_000_000, repository="owner/p02")  # another project's waiter
+        for waiting in (second, third, other):
+            self.addCleanup(build_slot.leave, waiting)
+        before = self.snapshot()
+
+        reading = build_slot.read_slots(10_000_000_000)
+
+        self.assertEqual(reading.slots, (build_slot.SlotState(0, True, "owner/p01 session", 1800000000.0, "p01-key"),
+                                         build_slot.SlotState(1, False)))
+        self.assertEqual(reading.waiting, (build_slot.LineState("other", "owner/p02", 9.0),
+                                           build_slot.LineState("second", None, 8.0),
+                                           build_slot.LineState("third", None, 7.0)))
+        self.assertEqual(self.snapshot(), before)
+
+    def test_a_later_live_waiter_is_listed_after_an_older_ordinary_one_though_it_is_served_first(self) -> None:
+        self.declare(1)
+        directory = build_slot.slot_dir()
+        ordinary = build_slot.join(directory, "ordinary", False, 1_000_000_000)
+        live = build_slot.join(directory, "live", True, 2_000_000_000)
+        for waiting in (ordinary, live):
+            self.addCleanup(build_slot.leave, waiting)
+        self.assertEqual([waiter.key for waiter in build_slot.line()], ["live", "ordinary"])  # the service order
+
+        reading = build_slot.read_slots(5_000_000_000)
+
+        self.assertEqual(reading.waiting, (build_slot.LineState("ordinary", None, 4.0), build_slot.LineState("live", None, 3.0)))
+
+    def test_a_waiter_that_takes_a_slot_through_take_with_a_repository_is_listed_with_that_project(self) -> None:
+        self.declare(1)
+        taken = build_slot._take(build_slot.slot_dir(), 1)
+        self.addCleanup(os.close, taken[1])
+        seen: list[build_slot.SlotReading] = []
+
+        with self.assertRaises(build_slot.NoBuildSlot):
+            with build_slot.take(1, on_wait=lambda: seen.append(build_slot.read_slots()), on_waited=lambda: None, wait_limit=0,
+                                 key="waiter", repository="owner/p02"):
+                pass
+
+        self.assertEqual([[(waiter.key, waiter.project) for waiter in reading.waiting] for reading in seen],
+                         [[("waiter", "owner/p02")]])
+
+    def test_a_host_with_no_declared_slot_reads_nothing_and_creates_no_directory(self) -> None:
+        self.declare(None)
+        self.assertEqual(build_slot.read_slots(), build_slot.SlotReading((), ()))
+        self.assertFalse(self.directory.exists())
+
+    def test_declared_slots_with_no_directory_read_free_and_create_nothing(self) -> None:
+        self.declare(2)
+        self.assertEqual(build_slot.read_slots(), build_slot.SlotReading(
+            (build_slot.SlotState(0, False), build_slot.SlotState(1, False)), ()))
+        self.assertFalse(self.directory.exists())
 
 
 if __name__ == "__main__":

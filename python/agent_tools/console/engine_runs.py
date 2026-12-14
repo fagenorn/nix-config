@@ -77,18 +77,37 @@ needs a reading of the process table that a console poll does not take. The rule
 
 - P16. A poll reads a run through `engine_ledger.read_state`, as `engine status` does: a run with no final event and no live
   engine reads stopped at `no-record`, need `retry`; an `engine-fault` stop reads as stopped unless a live engine that took
-  the lock after it (its `started` later than the stop) walks on.
+  the lock after it (its `started` later than the stop) walks on. The `no-record` stop has no time of its own, so the poll
+  dates it: `RunState.gone_ms` is the poll clock at the first poll that read the run so (kept across polls, dropped once it reads
+  otherwise), which `helper_wait.unnoticed` reads as the end (#2753). The date is logged as one `engine_run.gone` row
+  (`ENGINE_RUN_GONE`, project column the run's project, payload `{"run_id", "gone_ms"}`) per date, for the issue's older runs too, and a
+  row with `gone_ms` null when the run reads otherwise again; a restart seeds the poll with the latest of each run (`gone_dates`,
+  `EngineRuns.date_gone`), so a restart keeps the date and a run that lived between two deaths is dated afresh.
 
 - P17. The service posts one `sprint.messaged` row with `engine_stop` (`stop_key`, which a housekeeping event such as a
   stray sweep's `process_stopped` does not move, and which carries the ledger position of the last decisive event) and `stop_message`'s text per stop of a
   shown stopped run whose stop waits on someone (need not `nothing`, and not `engine-updated`, which the engine continues
-  itself by reload), to its newest open sprint, once the issue is read open or cannot be read.
+  itself by reload, and not a run `lapsed` names, P18), to its newest open sprint, once the issue is read open or cannot be read.
+
+- P18. Work reads as stopped only when it was being built or checked and no longer is (issue 2770). Two stops of a shown run are
+  no stop of work and show on no run line, count in no sprint's `stopped` and move nothing (`lapsed`; the run's sessions stay the
+  sprint's, as for a closed issue): a merged change waiting for a reading, which is a run whose last stage is `closing out`
+  (the `deliver` procedure enters it only after its landing ended `done`) stopped at `hold` (`HELD_CLOSE_STOPS`: the close-out
+  hold the merged change's criteria wait on); its other stops (`close-out`, a dirty worktree or a failed issue close, `code-unmet`
+  and `close-main-red`) need someone to act and read stopped; and a `claim-lost`
+  stop (the claim renewal failed, as when the manager's session moved to another account) of a run whose engine lives, or of an
+  issue whose newer run (the greater run id of the project and issue) reads moving or waiting. A run whose engine is gone and
+  is not merged, and a claim lost with no live engine and no newer moving run, still read stopped.
+  The page says nothing new where merged changes wait for readings, and adds no count line: those changes already show as held
+  checks (the daily card's checks, `held_checks`) and as their issues the tracker still reads open, so a line of their own
+  would say it twice, and a count beside stopped work would read as stopped work again.
 
 No line says a run is quiet or stuck: a live engine is moving, whatever the time since its last event.
 """
 
 import json
 import os
+import time
 from dataclasses import dataclass, field, replace
 from pathlib import Path
 from typing import BinaryIO, Callable, Collection, Iterable, Mapping, NamedTuple, Sequence
@@ -101,6 +120,7 @@ from agent_tools.delivery import engine_ledger, procedure_terms
 from agent_tools.delivery.engine_ledger import LedgerError, RunState
 
 ENGINE_RUN_ENDED = "engine_run.ended"
+ENGINE_RUN_GONE = "engine_run.gone"
 ATTEMPT = "land-attempt"
 UNRELATED, CI_RERUN = "unrelated", "ci-rerun"
 PROVE = "prove"
@@ -119,6 +139,9 @@ WHO_TEXT = {"request": "held on request", "turn": "waiting for its turn", "you":
 # The `retry` stops that only wait for a shared thing to free; a stop not listed reads as its manager's.
 TURN_STOPS = frozenset({"land-contended", "sync-contention", "checks-pending", "look-checks-pending", "blocker-unlanded",
                         "main-red", "claim", procedure_terms.QUOTA_WAIT, procedure_terms.ENGINE_UPDATED})
+# The stage a run enters only after its change merged, and the one stop there that is a wait for a reading (P18).
+CLOSING_STAGE = "closing out"
+HELD_CLOSE_STOPS = frozenset({"hold"})
 ENDED_SHOWN_MS = 24 * 60 * 60 * 1000
 # How long a run stopped with its manager goes unmoved before its line says since when (P8).
 STOPPED_SINCE_MS = 24 * 60 * 60 * 1000
@@ -286,6 +309,28 @@ def engine_entry(state: RunState, now_ms: int | None, spend: Mapping | None = No
             "tests_reason": state.tests_reason if state.tests_measured is False else None}
 
 
+def _moves(state: RunState) -> bool:
+    return reading(state) in ("moving", "waiting")
+
+
+def lapsed(states: Iterable[RunState]) -> frozenset[str]:
+    """The run ids of `states` whose stopped reading is no stopped work (P18): a merged change waiting for a reading, and a
+    claim lost while the run's engine lives or a newer run of its issue moves."""
+    states = list(states)
+    found: set[str] = set()
+    for state in states:
+        if reading(state) != "stopped":
+            continue
+        name = state.stop["name"]  # type: ignore[index]
+        if state.stage == CLOSING_STAGE and name in HELD_CLOSE_STOPS:
+            found.add(state.run)
+        elif name == procedure_terms.CLAIM_LOST and (state.engine_alive or any(
+                other.project == state.project and other.issue == state.issue and other.run > state.run
+                and _moves(other) for other in states)):
+            found.add(state.run)
+    return frozenset(found)
+
+
 def ended_changes(states: Iterable[RunState], recorded: Collection[str],
                   now_ms: int) -> list[tuple[str, str, dict]]:
     """The `engine_run.ended` rows to append: one per shown run that ended (see P10) and is not in `recorded`."""
@@ -297,6 +342,27 @@ def ended_changes(states: Iterable[RunState], recorded: Collection[str],
         changes.append((ENGINE_RUN_ENDED, state.project,
                         {"run_id": state.run, "issue": state.issue, "stage": state.stage, "done": state.done}))
     return changes
+
+
+def gone_changes(states: Iterable[RunState], recorded: Mapping[str, int]) -> list[tuple[str, str, dict]]:
+    """The `engine_run.gone` rows to append: one per run whose poll date (`RunState.gone_ms`) is not the one `recorded` holds.
+
+    A run that reads otherwise again while `recorded` holds a date gets a row with `gone_ms` null, which drops the date."""
+    return [(ENGINE_RUN_GONE, state.project, {"run_id": state.run, "gone_ms": state.gone_ms})
+            for state in states if recorded.get(state.run) != state.gone_ms]
+
+
+def gone_dates(events: Iterable[Event], known: Mapping[str, int] | None = None) -> dict[str, int]:
+    """The poll date of each run the log holds an `engine_run.gone` row of (the latest row wins, a null one drops it), added to `known`."""
+    found = dict(known or {})
+    for event in events:
+        if event.kind == ENGINE_RUN_GONE and isinstance(event.payload, dict):
+            run, at = event.payload.get("run_id"), event.payload.get("gone_ms")
+            if isinstance(run, str) and type(at) is int:
+                found[run] = at
+            elif isinstance(run, str) and at is None:
+                found.pop(run, None)
+    return found
 
 
 def ended_runs(events: Iterable[Event], known: Collection[str] = frozenset()) -> frozenset[str]:
@@ -318,7 +384,11 @@ def project_lines(states: Iterable[RunState], now_ms: int | None, spend: Mapping
     them (`who`). Without it no run has a card.
     """
     lines: dict[str, list[dict]] = {}
+    states = list(states)
+    skipped = lapsed(states)
     for state in states:
+        if state.run in skipped:
+            continue
         entry = engine_entry(state, now_ms, spend, state.issue in (cards or {}).get(state.project, ()))
         if entry is not None:
             lines.setdefault(state.project, []).append(entry)
@@ -415,11 +485,13 @@ def sprint_engine(states: Iterable[RunState], project: str, issues: Collection[i
     moving, stopped, waits, sessions, shown, limits, stages = False, False, set(), set(), set(), [], []
     building: set[int] = set()
     running: list[tuple[int, str, str | None, str, str | None]] = []
+    states = list(states)
+    skipped = lapsed(state for state in states if state.project == project)
     for state in states:
         if state.project != project or (state.issue not in issues and not _started(state, is_manager)):
             continue
         sessions.update(state.sessions)
-        if engine_entry(state, now_ms) is None:
+        if state.run in skipped or engine_entry(state, now_ms) is None:
             continue
         kind = reading(state)
         if kind == "stopped" and state.issue in closed:
@@ -507,8 +579,10 @@ def _one_per_head(found: Iterable[DeliveryRerun]) -> list[DeliveryRerun]:
 
 class EngineRuns:
     def __init__(self, root: Path, alive: Callable[[int, str], bool] | None = None,
-                 opener: Callable[[Path], BinaryIO] = _open_binary):
+                 opener: Callable[[Path], BinaryIO] = _open_binary, clock: Callable[[], float] = time.time):
         self._root, self._alive, self._opener = Path(root), alive or engine_ledger.process_alive, opener
+        self._clock = clock
+        self._gone: dict[str, int] = {}  # run name -> `RunState.gone_ms`, kept while the run reads with no engine and no recorded end
         self._probe = alive is None  # the lock is probed as `engine status` does; a given `alive` is the whole reading
         self._documents: dict[str, dict] = {}
         self._tails: dict[str, _Tail] = {}
@@ -517,6 +591,11 @@ class EngineRuns:
     @property
     def root(self) -> Path:
         return self._root
+
+    def date_gone(self, dates: Mapping[str, int]) -> None:
+        """Take the poll dates a restart reads back from the log (`gone_dates`) for the runs it has not dated yet."""
+        for run, at in dates.items():
+            self._gone.setdefault(run, at)
 
     def poll(self) -> EnginePoll:
         names = self._names()
@@ -540,7 +619,7 @@ class EngineRuns:
         chosen = {name for _, name in newest.values()}
         descendants = {name: root for name in parents if (root := _root_of(name, parents)) in issue_of}
         older = set(issue_of) - chosen
-        for cache in (self._tails, self._states):
+        for cache in (self._tails, self._states, self._gone):
             for name in [name for name in cache if name not in chosen and name not in descendants and name not in older]:
                 del cache[name]
         for name in sorted(chosen):
@@ -619,9 +698,14 @@ class EngineRuns:
         except (LedgerError, OSError) as error:
             unreadable.append((name, _reason(error) if isinstance(error, OSError) else str(error)))
             return
-        self._states[name] = engine_ledger.read_state(engine_ledger.fold(
+        state = engine_ledger.read_state(engine_ledger.fold(
             self._documents[name], events, self._alive, engine_ledger.read_holder(run_dir)), events,
             not self._probe or engine_ledger.lock_holder(run_dir) is not None)
+        if state.stop is not None and state.stop["name"] == engine_ledger.NO_RECORD:  # its end is unrecorded: the first poll that saw it is its date (#2753)
+            state = replace(state, gone_ms=self._gone.setdefault(name, int(self._clock() * 1000)))
+        else:
+            self._gone.pop(name, None)
+        self._states[name] = state
 
     def _child_events(self, name: str, unreadable: list[tuple[str, str]]) -> tuple[dict, ...]:
         """A child run's events; none for a child it cannot read."""

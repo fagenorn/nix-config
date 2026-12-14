@@ -6,6 +6,8 @@ from __future__ import annotations
 import unittest
 from pathlib import Path
 
+from agent_tools.delivery import engine_ledger
+from tests.land_ledger_support import AT
 from tests.guard_policy_world import install_platform_manifest_in_environ
 from tests.integration_sync_world import SyncWorld
 
@@ -69,6 +71,35 @@ class IntegrationSyncTest(unittest.TestCase):
         self.assertEqual((w.worktree / "shared.txt").read_text(encoding="utf-8"), "half resolved\n")
         self.assertIn("merge is already in progress", answer["named"][0]["restates"])
 
+    RECORD = "docs/areas/console/adr"
+    MOVE = "Renumbered ADR-console-134 to ADR-console-135 after taking in main."
+
+    def last_commit(self) -> tuple[str, list[str]]:
+        """(subject, sorted paths) of the commit at HEAD."""
+        subject = self.w.worktree_git("log", "-1", "--format=%s").stdout.strip()
+        paths = self.w.worktree_git("show", "--name-only", "--no-renames", "--format=").stdout.split()
+        return subject, sorted(paths)
+
+    def test_a_record_main_now_also_numbers_is_renumbered_in_one_commit_and_reported(self):
+        w = self.w
+        w.main_adds_record(134, "a")
+        w.branch_adds_record(134, "b")
+
+        code, answer = w.sync(w.unstacked)
+
+        self.assertEqual((code, answer["verdict"], answer["head"]), (0, "merged", w.head()), answer)
+        self.assertEqual(self.last_commit(), ("Renumber ADR-console-134 to ADR-console-135 after taking in main",
+                                              [f"{self.RECORD}/134-b.md", f"{self.RECORD}/135-b.md", "docs/guides/cite.md"]))
+        self.assertEqual(w.worktree_git("log", "-2", "--format=%s").stdout.splitlines()[1],
+                         "Merge origin/main into issue-7-the-change")
+        self.assertEqual(answer["renumbered"], [{"from": "ADR-console-134", "to": "ADR-console-135", "commit": w.head(),
+                                                 "record": f"{self.RECORD}/135-b.md"}])
+        self.assertEqual(answer["report"], self.MOVE)
+        self.assertIn(self.MOVE.rstrip("."), answer["detail"])
+        self.assertEqual((w.worktree / "docs/guides/cite.md").read_text(encoding="utf-8"), "See ADR-console-135.\n")
+        self.assertTrue((w.worktree / self.RECORD / "135-b.md").read_text(encoding="utf-8").startswith("# ADR-console-135 "))
+        self.assertEqual(self.porcelain(), "")
+
     def test_a_branch_that_holds_the_integration_tip_answers_current_and_commits_nothing(self):
         w = self.w
         before = w.head()
@@ -88,33 +119,6 @@ class IntegrationSyncTest(unittest.TestCase):
 
         self.assertEqual((code, answer["verdict"], answer["blocker"]), (0, "stacked", 41), answer)
         self.assertEqual(w.head(), before)
-
-    def test_a_branch_that_holds_a_merge_no_landing_review_passed_answers_unreviewed_and_fetches_nothing(self):
-        w = self.w
-        merge = w.merged_main()
-        holder = w.refused(merge)
-        w.advance_main("later.txt", "later")
-        tracking = w.worktree_git("rev-parse", "refs/remotes/origin/main").stdout.strip()
-
-        code, answer = w.sync(holder)
-
-        finding = f"the branch holds merge {merge}, which no landing review passed"
-        self.assertEqual((code, answer["verdict"], answer["merge_commit"]), (0, "unreviewed", merge), answer)
-        self.assertEqual(w.head(), merge)
-        self.assertEqual(w.worktree_git("rev-parse", "refs/remotes/origin/main").stdout.strip(), tracking)
-        self.assertEqual(answer["named"], [{"finding": finding,
-                                            "restates": "a refused merge review: no head that holds it lands"}])
-        self.assertEqual(answer["detail"], f"{finding}; reset the branch off it or resolve the merge again, then continue")
-
-    def test_a_stacked_run_that_holds_such_a_merge_answers_unreviewed(self):
-        w = self.w
-        holder = w.stacked()
-        merge = w.merged_main()
-        w.refused(merge, root=w.runs.root / holder.partition("/")[2])
-
-        code, answer = w.sync(holder)
-
-        self.assertEqual((code, answer["verdict"], answer["merge_commit"]), (0, "unreviewed", merge), answer)
 
     def test_a_branch_reset_off_the_refused_merge_takes_main_in_as_before(self):
         w = self.w
@@ -142,23 +146,6 @@ class IntegrationSyncTest(unittest.TestCase):
 
         self.assertEqual((code, answer["verdict"]), (0, "merged"), answer)
 
-    def test_a_later_refusal_never_hides_an_earlier_one_the_branch_is_restored_to(self):
-        w = self.w
-        first = w.merged_main()
-        holder = w.refused(first)
-        w.worktree_git("reset", "--hard", f"{first}^1")  # off the first merge
-        w.advance_main("other.txt", "other")
-        w.worktree_git("fetch", "origin")
-        w.worktree_git("merge", "--no-ff", "--no-edit", "origin/main")
-        second = w.head()
-        w.refused(second, root=w.runs.root / holder.partition("/")[2], visit=2)  # a replacement merge, refused too
-        w.worktree_git("reset", "--hard", first)  # back to the first, whose refusal no pass settled
-
-        code, answer = w.sync(holder)
-
-        self.assertEqual((code, answer["verdict"], answer["merge_commit"]), (0, "unreviewed", first), answer)
-        self.assertEqual(w.head(), first)
-
     def test_a_holder_with_no_run_is_an_error_and_nothing_is_fetched(self):
         w = self.w
         w.advance_main("main.txt", "main")
@@ -168,6 +155,51 @@ class IntegrationSyncTest(unittest.TestCase):
 
         self.assertEqual((code, answer["verdict"], answer["error"]), (1, "error", "no_run"), answer)
         self.assertEqual(w.head(), before)
+
+    def test_a_run_whose_metadata_cannot_be_read_is_an_error_and_nothing_is_fetched(self):
+        # A limit test of the answered route: it states a refusal main already gives, so it passes without the
+        # change. The tests that fail without it, and so prove the route, are in test_engine_continue_sync.py.
+        w = self.w
+        holder = w.unstacked
+        w.advance_main("main.txt", "main")
+        before, tracking = w.head(), w.worktree_git("rev-parse", "refs/remotes/origin/main").stdout.strip()
+        (w.runs.root / holder.partition("/")[2] / "run.json").write_text("{not json", encoding="utf-8")
+
+        code, answer = w.sync(holder)
+
+        self.assertEqual((code, answer["verdict"], answer["error"]), (1, "error", "ledger_unreadable"), answer)
+        self.assertEqual((w.head(), w.worktree_git("rev-parse", "refs/remotes/origin/main").stdout.strip()), (before, tracking))
+
+    def test_an_owner_answer_standing_unread_at_a_refused_merge_stop_makes_the_sync_answer_answered(self):
+        w = self.w
+        merge = w.merged_main()
+        holder = w.refused(merge)
+        tip = w.advance_main("later.txt", "later")
+        root = w.runs.root / holder.partition("/")[2]
+        engine_ledger.append_event(root, {"event": "stop_reached", "at": AT, "step": "landing", "stop": "sync-review",
+                                          "need": "owner-decision"})
+        engine_ledger.append_event(root, {"event": "run_continued", "at": AT, "step": "continue-sync", "answer": "keep both\n"})
+
+        code, answer = w.sync(holder)
+
+        self.assertEqual((code, answer["verdict"], answer["synced"], answer["answered"]), (0, "answered", "merged", "sync-review"))
+        self.assertEqual(w.worktree_git("merge-base", "--is-ancestor", tip, "HEAD", check=False).returncode, 0)
+        self.assertEqual(w.sync(holder)[1]["synced"], "current")  # the sync is idempotent: a re-run takes nothing in
+
+    def test_an_answer_to_another_stop_or_none_leaves_the_sync_answer_as_it_was(self):
+        # A limit test of the answered route: it states a refusal main already gives, so it passes without the
+        # change. The tests that fail without it, and so prove the route, are in test_engine_continue_sync.py.
+        w = self.w
+        w.advance_main("main.txt", "main")
+        self.assertEqual(w.sync(w.unstacked)[1]["verdict"], "merged")  # no answer stands
+        root = w.runs.root / w.unstacked.partition("/")[2]
+        engine_ledger.append_event(root, {"event": "stop_reached", "at": AT, "step": "verification", "stop": "verify",
+                                          "need": "owner-decision"})
+        engine_ledger.append_event(root, {"event": "run_continued", "at": AT, "step": "continue-sync", "answer": "retry\n"})
+
+        code, answer = w.sync(w.unstacked)
+
+        self.assertEqual((code, answer["verdict"]), (0, "current"), answer)
 
     def test_a_failed_fetch_is_an_error(self):
         w = self.w

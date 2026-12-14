@@ -40,7 +40,8 @@ ago on `monotonic` (`_last_pass_end`, set when a pass ends drawn, skipped or fai
 the pass on the releasing thread, the thread skips the wait and drains every stale mark, and `close` joins it before the log
 closes. A pass is claimed only while the view is stale and a reader is connected (`open_reader` and `close_reader`
 around each owner and guest `/api/stream`) or a call asked for one (`need_view`, used by `GET /api/state`, a guest state read, a
-stream before its first frame and `cancel_registration`, which waits for `_drawn` to reach the marks counted at the ask); with
+stream before its first frame and `cancel_registration`, which waits for `_drawn` to reach the marks counted at the ask; the owner's
+state read and stream wait only for `_owner_marked`, the writes the owner's served bytes do not draw between passes, #2818, ADR-console-143); with
 neither, stored changes, hooks and poll rounds (their forced `due` marks too) only mark the view stale (ADR-console-126). The pass
 plans under `_ingest`, releases it, derives and encodes from the unpickled key, and publishes under `_published`, setting `_drawn`
 to the writes it covers; no derive runs inside `_ingest` (ADR-console-126): a key that cannot be pickled is replaced by a
@@ -136,7 +137,8 @@ Routes (every response carries `Cache-Control: no-store`, except a picture read'
 carries `Cache-Control: private`, and `X-Content-Type-Options: nosniff`, and every one but the
 stream `Content-Length`):
 
-    GET /           200 text/html; charset=utf-8, the page, with `Content-Security-Policy: CSP`
+    GET /           200 text/html; charset=utf-8, Home (`HOME_PAGE`: the page with its layout meta set to `home`), with `Content-Security-Policy: CSP`
+    GET /work       200 text/html; charset=utf-8, today's page (`PAGE`, its layout meta `desk`, ADR-console-145), with `Content-Security-Policy: CSP`
     GET /spend      200 text/html; charset=utf-8, the Spend page, with `Content-Security-Policy: CSP`
     GET /api/state  200 application/json, the encoded view (see `view.py`)
     GET /api/stream 200 text/event-stream; charset=utf-8, the update stream (below)
@@ -244,7 +246,7 @@ that admitted it, never a wider one, while a read not yet admitted when the name
 `GET /api/whoami` is answered to any request before admission, except `403` `guest.NAME_UNREAD_TEXT` while
 sharing is on and no name is read: it reports the `Host` and the `X-Forwarded-Host` it saw, how many of each and of the login headers arrived, whether `X-Forwarded-For` did, and whether the login named
 by `X-Console-Probe` arrived as a login header, and never repeats a login. After admission an
-owner-only route (`OWNER_ONLY`: every page write, manager write, hook and reading route, `/spend`,
+owner-only route (`OWNER_ONLY`: every page write, manager write, hook and reading route, `/spend`, `/work`,
 `/api/sprint-status`, `/api/profile`, `/api/excluded`) is `403` `guest.OWNER_ONLY_TEXT` for any method,
 its body never read; the guest reads (`GUEST_READS` and `GET /api/picture/<id>`) answer the guest's
 scoped view (`guest.scoped`, `guest.scrub`; it carries the pool and each running sprint's account label,
@@ -1416,7 +1418,10 @@ Once the connection's peer is admitted (one lookup per connection, ADR-console-0
 registry read, no derivation, no file, no filesystem metadata call, no
 subprocess. The view is rebuilt only by `refresh()`, which reads the fleet
 registry, appends the difference to the event log and publishes the new view;
-the page itself is read once, at import and given its token at construction.
+the page itself is read once, at import and given its token at construction. Home and today's page are that one file served at two
+addresses (ADR-console-145): `GET /` is `HOME_PAGE` and `GET /work` (`WORK_PAGE_PATH`, an owner read: `OWNER_READS`, so `403` for a guest and `405` for any
+other method) is `PAGE` unchanged, each with the install's token in its slot; both meet the loopback `Host` check. A navigation carries no
+header, so neither address asks for the token: the page is what hands it out. The guest door keeps `GUEST_PAGE`, the desk layout.
 `GET /spend` serves the Spend page (`spend.html`) from memory with the page's CSP and no token;
 it writes nothing and reads its data from `/api/stream` (#1135, ADR-console-052).
 
@@ -1620,7 +1625,7 @@ per registered project, the issues of the shown stopped runs in the engine state
 `_forge_read` (`console: issue_states_read_failed <project_id> <Type>: <message>`), at most `MAX_TITLES_PER_CALL` issues a poll across all the project's trackers, the others in the next polls in turn (`movement.states_batch`). Each issue is read in the tracker its run recorded in `run.json` (`RunState.tracker`, `movement.tracker_slug`); a legacy run that recorded none reads as `github:<inputs.repo>` (`engine_runs.run_tracker`), and the checkout's origin is never consulted: a run with no readable tracker leaves its issue unknown (`_stopped_trackers`). One poll reads one tracker of the project, the next the following one in sorted order (`_states_turn`). The cursor is kept per (project, tracker) and advances after every attempted batch, a failed one included, so a batch that keeps failing never keeps the others from being asked. A good read replaces the reading of its batch and keeps the rest of the project's, a failed read keeps the last one, and a read finished after the stop changes
 nothing. A reading is kept with the tracker it was read in and counts only while the issue's run still names that tracker: the poll drops the others, the view ignores them, and a result finished after the run's tracker changed is not kept. `derive_view` gets the closed numbers per project as `closed_issues`, so a stopped run whose issue reads closed shows nowhere. The cost is one forge call per project with a shown stopped run per
 `MOVEMENT_SECONDS`, and while a number of the batch does not resolve up to `2 * MAX_TITLES_PER_CALL - 1` calls (the halving of `movement._read_halving`), repeated each poll; the reading is kept in memory only and never logged, so a restart reads again and the run shows until the first good read.
-Stop messages: after each engine read and each issue-state read, under the ingest lock (`_post_stops`), the console appends one `sprint.messaged` row carrying `engine_stop` (`engine_runs.stop_key`) and `engine_runs.stop_message`'s text for every shown stopped run whose stop waits on someone (`engine_runs.stop_awaited`: its need is not `nothing` and it is not `engine-updated`) in a registered project. A run whose tracker is readable posts only once its issue is read open by a read begun after the console first saw that stop (an earlier stop's reading does not count), never when it reads closed; a run with no readable tracker posts at its first engine read. The row goes to the newest open sprint that names the run's issue or whose manager started the run, and to none when there is no such sprint. A stop posts once per project, found by its key (the run, the stop's name, and the time and ledger position of its last decisive event) among the messages of all the project's sprints, so a re-read, a restart and a newer sprint post nothing and a later stop posts again. The message names the step of the stop's recorded `stop_reached`. The sprint is then reserved and nudged as `send_message` does, after the lock. No owner card is raised.
+Stop messages: after each engine read and each issue-state read, under the ingest lock (`_post_stops`), the console appends one `sprint.messaged` row carrying `engine_stop` (`engine_runs.stop_key`) and `engine_runs.stop_message`'s text for every shown stopped run whose stop waits on someone (`engine_runs.stop_awaited`: its need is not `nothing` and it is not `engine-updated`; a run `engine_runs.lapsed` names is no stopped work and posts nothing) in a registered project. A run whose tracker is readable posts only once its issue is read open by a read begun after the console first saw that stop (an earlier stop's reading does not count), never when it reads closed; a run with no readable tracker posts at its first engine read. The row goes to the newest open sprint that names the run's issue or whose manager started the run, and to none when there is no such sprint. A stop posts once per project, found by its key (the run, the stop's name, and the time and ledger position of its last decisive event) among the messages of all the project's sprints, so a re-read, a restart and a newer sprint post nothing and a later stop posts again. The message names the step of the stop's recorded `stop_reached`. The sprint is then reserved and nudged as `send_message` does, after the lock. No owner card is raised.
 The sessions half (#1185): under the same lock the poll computes, per running project,
 `view.sprint_sessions_of` (the live sessions that carry a running sprint's manager name, are its
 `manager_session` or run a delivery of one of its issues); only for a project with at least one
@@ -2159,7 +2164,7 @@ unreadable, again only after it read successfully in between) and `console: jour
 <session_id> <reason>` (a session's journal listing turned unreadable, likewise).
 Engine runs: right after `poll_deliveries()` the same thread calls `poll_engine_runs()`, which reads the runs
 root with `engine_runs.EngineRuns` outside the ingest lock (none without `engine_runs_root`), holds the states in memory,
-logs only the ending of a run (`engine_run.ended`, once per run, see `engine_runs.py` P10) and publishes. Stderr lines: `console: engine_run_unreadable <run> <reason>` (once, until it reads again)
+logs only the ending of a run (`engine_run.ended`, once per run, see `engine_runs.py` P10) and the poll date of a run with no recorded end (`engine_run.gone`, P16) and publishes. Stderr lines: `console: engine_run_unreadable <run> <reason>` (once, until it reads again)
 and `console: engine_poll_failed <Type>: <message>`.
 
 Spend (#1134): the thread named `SPEND_THREAD`, started by `start()`, calls `poll_spend()` every
@@ -2246,6 +2251,22 @@ the approval workers and before the server and the log close, until no accepted 
 unanswered and then joins the question workers; the stop flag, set first, also cancels a running
 session. Nothing in this path reads the tracker or the forge.
 
+A running question shows what its session is doing (#2783, ADR-console-142). `_question_progress` (question id to `view.QuestionProgress`, a
+`VIEW_INPUTS` member) is in the console's memory only: never written to the log, lost on a restart. An accepted question gets
+`project_question.START_DOING` in the same ingest section as its asked row, so the doing-line is on the page before the job is
+dispatched. The job gives the `Ask` a `report` callback (`_report_question`): it stores the `Progress` each stream line folds to and
+publishes, guests included, only when the doing-line or `project_question.progress_text` changed.
+Between passes the owner's served bytes carry it already (#2818, ADR-console-143): the accept and each such report draw the project's `questions` member
+again (`_draw_question_live`, `view.question_member` over the inputs a pass reads) and splice it into `_view` as the top-level `question_live` member beside
+`_view_base`, the last pass's bytes, with a version bump, so the owner's stream sends a whole-view frame and `GET /api/state` serves it without a pass. These
+two writes are `_publish(drawn_by_overlay=True)`: they count in `_marked` and leave `_owner_marked`, which every other write sets to `_marked`. A pass whose
+`covered` reaches a member's mark drops it (`_publish_derived`, or a skipped pass, `_settle_question_live`; neither takes `_ingest` while it holds `_published`). The answered, failed and timed-out
+row and a delete draw the member again too, as ordinary writes (`_owner_marked` follows them), so the final answer, or a stopped question's kept lines and `stopped_text`, stay served until a pass covers that row. The guests' snapshot is never touched:
+a guest sees the progress a pass gives them. The overlay is in memory only and a restart loses it. `_record_project_answer` still stores
+`project_question.stored_text(outcome.answer)` (`withhold`'s text, unless that would draw half of a split secret), and in the same section as the answered row drops the entry for an answer or keeps it marked
+stopped for any other outcome (the view then keeps the shown lines and adds `view.ASK_STOPPED_MIDWAY_TEXT`);
+`delete_question_thread` drops the thread's entries.
+
 `POST /api/project-question-delete` (#1272, ADR-console-093) carries one JSON body of exactly
 `project_id` and `thread_id` (`MAX_PROJECT_QUESTION_DELETE_BYTES`, 4096), is a page write and so
 owner-only, and deletes one question thread: a body `project_question.parse_delete_request` does
@@ -2323,7 +2344,7 @@ from agent_tools.console.event_log import (
 from agent_tools.console.view import (
     HOST_WEEK_DAYS, INBOX_CHANGED, InboxRecord, ReadState, derive_view, encode_view, fresh_wait, health_change, inbox_changes,
     inbox_past, inbox_records, is_waiting, offers_activate, project_for, project_states, read_states,
-    registry_changes, no_progress_shown, sprint_absent_managers, sprint_issue_numbers, sprint_nudge_replies, sprint_progress,
+    QuestionProgress, question_member, registry_changes, no_progress_shown, sprint_absent_managers, sprint_issue_numbers, sprint_nudge_replies, sprint_progress,
     sprint_sessions_of,
     sprint_waiting, tracker_sprint, wait_signals)
 from agent_tools.project_contract import agent_platform
@@ -2396,6 +2417,9 @@ PAGE: bytes = Path(__file__).with_name("page.html").read_bytes()
 DOOR_OWNER = b'<meta name="console-door" id="console-door" content="owner">'
 DOOR_GUEST = b'<meta name="console-door" id="console-door" content="guest">'
 GUEST_PAGE: bytes = PAGE.replace(DOOR_OWNER, DOOR_GUEST)
+LAYOUT_DESK = b'<meta name="console-layout" id="console-layout" content="desk">'
+LAYOUT_HOME = b'<meta name="console-layout" id="console-layout" content="home">'
+HOME_PAGE: bytes = PAGE.replace(LAYOUT_DESK, LAYOUT_HOME)
 SPEND_PAGE: bytes = Path(__file__).with_name("spend.html").read_bytes()
 BACKLOG = 16
 POLL_SECONDS = 0.25
@@ -2571,10 +2595,11 @@ POST_LIMITS = {HOOK_PATH: MAX_HOOK_BYTES, READINGS_PATH: MAX_READING_BYTES,
                RELEASE_CARD_PATH: MAX_RELEASE_CARD_BYTES,
                RELEASE_ANSWER_PATH: MAX_RELEASE_ANSWER_BYTES}
 PAGE_PATH = "/"
+WORK_PAGE_PATH = "/work"
 STATE_PATH = "/api/state"
 STREAM_PATH = "/api/stream"
 WHOAMI_PATH = "/api/whoami"
-OWNER_READS: frozenset[str] = frozenset({SPEND_PAGE_PATH, STATUS_PATH, PROFILE_PATH, EXCLUDED_PATH})
+OWNER_READS: frozenset[str] = frozenset({WORK_PAGE_PATH, SPEND_PAGE_PATH, STATUS_PATH, PROFILE_PATH, EXCLUDED_PATH})
 GUEST_READS: frozenset[str] = frozenset({PAGE_PATH, STATE_PATH, STREAM_PATH, WHOAMI_PATH})
 GUEST_WRITES: frozenset[str] = frozenset({GOAL_PATH, APPROVE_PATH, REPLY_PATH, ROUND_ANSWER_PATH,
                                           MESSAGE_PATH, LOOK_RETRY_PATH, ANSWER_PATH, CHECK_PATH,
@@ -4570,6 +4595,9 @@ class ConsoleHandler(http.server.BaseHTTPRequestHandler):
             return
         route, _, query = self.path.partition("?")
         if route == PAGE_PATH:
+            self._send(200, "text/html; charset=utf-8", self.server.console.home_page_bytes,
+                       ("Content-Security-Policy", CSP))
+        elif route == WORK_PAGE_PATH:
             self._send(200, "text/html; charset=utf-8", self.server.console.page_bytes,
                        ("Content-Security-Policy", CSP))
         elif route == SPEND_PAGE_PATH:
@@ -4577,7 +4605,7 @@ class ConsoleHandler(http.server.BaseHTTPRequestHandler):
                        ("Content-Security-Policy", CSP))
         elif route == STATE_PATH:
             console = self.server.console
-            drawn = console.need_view(console.state_wait)  # drawn from every stored change, within the bound (ADR-console-126)
+            drawn = console.need_view(console.state_wait, owner=True)  # drawn from every stored change, within the bound (ADR-console-126, -143)
             self._send(200, "application/json", console.view_bytes)
             console.note_state_read(console.thread_cpu_clock() - entered, at_bound=not drawn)
         elif route == STREAM_PATH:
@@ -4652,7 +4680,7 @@ class ConsoleHandler(http.server.BaseHTTPRequestHandler):
         seen = -1
         try:
             with charged("outside", self.door_part):
-                console.need_view()  # the first frame is drawn from every stored change
+                console.need_view(owner=delivered is not None)  # the first frame is drawn from every stored change (the owner's stream alone passes `delivered`, ADR-console-143)
             while not console.closing:
                 change = wait(seen)
                 if change is None:
@@ -5197,7 +5225,7 @@ VIEW_INPUTS: tuple[str, ...] = (
     "_identities_seen", "_inbox", "_inbox_past", "_issue_repos", "_last_listed", "_listed_profiles", "_listing_faults",
     "_looked", "_moments", "_move_notes", "_movement", "_no_room", "_numbers_established", "_other_device_seen",
     "_owner_notices", "_pending", "_pin_launches", "_pinned", "_probe_failed", "_probe_returned", "_probe_started",
-    "_probing", "_profiles_read", "_project_questions", "_project_questions_gone", "_prompt_contact", "_prompts", "_question_zone", "_registering",
+    "_probing", "_profiles_read", "_project_questions", "_project_questions_gone", "_prompt_contact", "_prompts", "_question_progress", "_question_zone", "_registering",
     "_registration", "_release_cards", "_retired_numbers", "_room", "_serve_status", "_sessions", "_shown_under", "_signin_ends",
     "_signin_generation", "_signin_live", "_signins", "_spend_state", "_spend_view", "_sprints", "_states", "_steps", "_suite_time",
     "_tailnet_addresses", "_tailnet_name", "_titles", "_trust_failures", "_unmoved", "_use", "_worked")
@@ -5216,6 +5244,15 @@ class SignatureMissed(BaseException):
     """`verify_signature`: a pass found its inputs unchanged by signature while its full key had changed (ADR-console-130).
 
     A `BaseException`, so that the pass loop's `except Exception` does not turn it into a `rebuild_failed` line."""
+
+
+def _spliced(base: bytes, live: Mapping[str, tuple[dict | None, int]]) -> bytes:
+    """`base`, the bytes of a pass, with the overlay `live` added as its top-level `question_live` member (ADR-console-143).
+
+    With no overlay the result is `base` itself, so a view no question is live in is exactly what the pass encoded."""
+    if not live or len(base) < 3 or not base.endswith(b"}"):
+        return base
+    return base[:-1] + b',"question_live":' + encode_view({pid: member for pid, (member, _) in live.items()}) + b"}"
 
 
 def _pinned(name: str, value: object) -> object:
@@ -5645,7 +5682,7 @@ class ConsoleService(ActionPermit):
         self._session_poll_seconds = session_poll_seconds
         self._repo_of = repo_of
         self._sessions: dict[str, sessions.SessionState] = {}
-        self._gone_sessions: frozenset[str] = frozenset()  # sessions the registry poll confirmed gone (#2490)
+        self._gone_sessions: Mapping[str, int | None] = {}  # sessions the registry poll confirmed gone -> when each ended (#2490, #2753)
         self._use = manager.ProfileUse({}, {})
         self._spend = spend.SpendReader(repo_of=repo_of, record=Path(store).with_name(spend.RECORD_FILE))  # opened by the first read (#2619)
         self._spend_view: dict | None = None
@@ -5653,6 +5690,9 @@ class ConsoleService(ActionPermit):
         self._spend_read_at: float | None = None  # the clock when the last complete read behind `_spend_view` began; None for a view set otherwise or before one
         self._spend_partial = False  # the last read published a view lacking what it could not list or read (`spend.SpendReader.some_root_unreadable`)
         self._question_ended_at: float | None = None  # the clock when the latest question session ended, answered or not
+        # What each running question has shown, by question id (#2783, ADR-console-142): in memory only, never logged, replaced and never
+        # changed in place (so `VIEW_INPUTS` sees it), set under `_ingest`, dropped when the answer is recorded or the thread is deleted.
+        self._question_progress: dict[str, QuestionProgress] = {}
         self._spend_lock = threading.Lock()
         self._spend_profiles: dict[str, str] = {}
         self._spend_questions: dict[str, str] = {}
@@ -5665,10 +5705,11 @@ class ConsoleService(ActionPermit):
         self._finished: set[Path] = set()  # journals whose final record a poll handled (`deliveries.ended_unseen`)
         self._delivery_floor_ms = int(clock() * 1000)
         self._engine_ended: frozenset[str] = frozenset()
+        self._engine_gone: dict[str, int] = {}  # run -> the poll date `engine_run.gone` rows hold (`engine_runs.gone_dates`)
         self._run_ended: dict[tuple[str, int], int] = {}
         self._ended_noted: set[str] = set()
         self._unreadable: set[str] = set()
-        self._engine = None if engine_runs_root is None else engine_runs.EngineRuns(engine_runs_root)
+        self._engine = None if engine_runs_root is None else engine_runs.EngineRuns(engine_runs_root, clock=clock)
         self._engine_states: tuple = ()
         self._engine_events: Mapping[str, tuple] = {}  # the latest poll's family events by shown run id (engine_runs P14)
         self._engine_roots: Mapping[str, tuple] = {}  # the same polls' root-run events by shown run id
@@ -5780,6 +5821,7 @@ class ConsoleService(ActionPermit):
         self._readers = 0  # the owner and guest streams open now (ADR-console-126); set under `_ingest`
         self._page_asked = False  # a call needs the page drawn: a pass is due though no reader is connected; cleared by the plan
         self._marked = 0  # the writes that marked the view stale so far
+        self._owner_marked = 0  # the `_marked` of the last write the owner's served bytes do not draw between passes (#2818, `_publish`)
         self._drawn = 0  # the writes the published view covers (set under `_published`)
         self._rebuild_dispatch = self._on_rebuild_thread if rebuild_dispatch is None else rebuild_dispatch
         self._rebuild_interval = rebuild_interval
@@ -5823,7 +5865,9 @@ class ConsoleService(ActionPermit):
         if self._signin_runs is not None:
             self._signin_runs.named = lambda profile: profile not in self._account_owners
         self._published = threading.Condition()
-        self._view = b""
+        self._view = b""  # the bytes served: `_view_base` with `_question_live` spliced in (under `_published`)
+        self._view_base = b""  # the bytes of the last published pass, as the pass encoded them
+        self._question_live: dict[str, tuple[dict | None, int]] = {}  # project id to its `questions` member and the `_marked` of the write that made it (#2818)
         self._reserved_roots: tuple[str, ...] = ()  # checkouts of registry entries named `project_question.ALL_PROJECTS`
         self._view_at: float | None = None  # the clock of the pass that built `_view` (set under `_published`)
         self._guest_view_at: float | None = None  # the clock of the pass that derived the guests' cached views (an owner-only pass leaves it)
@@ -5852,6 +5896,7 @@ class ConsoleService(ActionPermit):
                 Path(store).with_name(write_guard.TOKEN_FILE) if token_path is None
                 else token_path)
             self._page = PAGE.replace(write_guard.TOKEN_SLOT, self._token.encode("ascii"))
+            self._home_page = HOME_PAGE.replace(write_guard.TOKEN_SLOT, self._token.encode("ascii"))
             if self._guest_server is not None:
                 self._guest_token = write_guard.load_token(
                     Path(store).with_name(write_guard.GUEST_TOKEN_FILE)
@@ -5866,8 +5911,7 @@ class ConsoleService(ActionPermit):
                 self._sweep_pictures(events)
                 self._states = project_states(events)
                 self._rerun_record = permit.rerun_record(events)
-                self._sessions = sessions.session_states(events)
-                self._gone_sessions = sessions.gone_ids(events)
+                self._sessions, self._gone_sessions = sessions.session_and_gone_ends(events)
                 self._use = manager.profile_use(events)
                 self._spend_profiles = spend.session_profiles(events)
                 self._spend_questions = spend.question_sessions(events)
@@ -5894,6 +5938,9 @@ class ConsoleService(ActionPermit):
                 self._derive_digest(events)
                 self._deliveries = deliveries.delivery_states(events)
                 self._engine_ended = engine_runs.ended_runs(events)
+                self._engine_gone = engine_runs.gone_dates(events)
+                if self._engine is not None:
+                    self._engine.date_gone(self._engine_gone)
                 self._run_ended = revive.run_endings(events)
                 self._moved = idle.last_moved(events)
                 self._worked = self._pruned_activity(worked_activity.fold(events))
@@ -6003,8 +6050,13 @@ class ConsoleService(ActionPermit):
 
     @property
     def page_bytes(self) -> bytes:
-        """The page, with this install's token in its slot."""
+        """Today's page (the desk layout), with this install's token in its slot."""
         return self._page
+
+    @property
+    def home_page_bytes(self) -> bytes:
+        """The same page with its layout meta set to home, with this install's token in its slot."""
+        return self._home_page
 
     @property
     def page_token(self) -> str:
@@ -6179,6 +6231,7 @@ class ConsoleService(ActionPermit):
             now_ms=int(self._clock() * 1000), sprints=self._sprints,
             owner_notices=self._owner_notices,
             project_questions=self._project_questions,
+            question_progress=self._question_progress,
             digest=digest.digest(self._moments, self._looked, self._now()),
             spend=self._spend_shown(), spend_state=self._spend_state,
             capacity=cap, activation=self._shown_activation(),
@@ -6247,7 +6300,7 @@ class ConsoleService(ActionPermit):
                 running, profile in self._probe_failed, self._probe_failed.get(profile), due)
         return attempts
 
-    def _publish(self, *, guests: bool = True, cause: str = "write") -> None:
+    def _publish(self, *, guests: bool = True, cause: str = "write", drawn_by_overlay: bool = False) -> None:
         """Mark the views stale; the release of `_ingest` runs one rebuild pass that publishes them (ADR-console-125).
 
         `cause` is `write` for a write, the poll step's own name for a poll step, `hook` for a hook,
@@ -6255,12 +6308,18 @@ class ConsoleService(ActionPermit):
         The mark keeps the first cause since the last plan, ORs the `guests` in and is forced by a `due` cause (a pass
         of a forced mark is never skipped: its change is the clock, which the signature leaves out, ADR-console-131).
         A caller that does not hold `_ingest` is given it for the mark.
+
+        A write `drawn_by_overlay` (a question's accept or a progress report, `_draw_question_live`, #2818) counts in `_marked`, so a
+        guest's read and the pass still wait for their pass, and leaves `_owner_marked` where it was: the owner's served bytes draw it already.
+        Every other write sets `_owner_marked` to `_marked`, and the owner's state read waits for its pass (ADR-console-143).
         """
         if not self._ingest_lock.held_here():
             with self._ingest:
-                self._publish(guests=guests, cause=cause)
+                self._publish(guests=guests, cause=cause, drawn_by_overlay=drawn_by_overlay)
             return
         self._marked += 1
+        if not drawn_by_overlay:
+            self._owner_marked = self._marked
         if cause == "write" and self._readers > 0:
             request_timing.mark(self._marked)  # a write made inside a request is timed from its answer to the view that shows it (#2667)
         forced = cause == "due"
@@ -6299,7 +6358,7 @@ class ConsoleService(ActionPermit):
                 with self._pass_counts_lock:
                     self._pending_writes.clear()  # a write whose desk closed is not timed (#2667)
 
-    def need_view(self, wait: float | None = None) -> bool:
+    def need_view(self, wait: float | None = None, *, owner: bool = False) -> bool:
         """Return once the published view covers every write stored before this call (ADR-console-126).
 
         A stale view asks for a pass, which runs though no reader is connected; the wait holds no lock and ends on
@@ -6307,6 +6366,10 @@ class ConsoleService(ActionPermit):
         The wait is always bounded, by `wait` seconds or else `view_wait`: when the bound passes it writes
         `console: view_wait_expired <seconds>` to stderr and returns False, and the pass goes on. A state read is then
         answered from the published view rather than outlast its caller's timeout.
+
+        The `owner` form (the owner's `GET /api/state` and the owner stream's first frame, #2818, ADR-console-143) still asks for the pass but
+        returns at once when `_drawn` reaches `_owner_marked`: the owner's served bytes draw every write after it between passes (a question's
+        accept and its progress reports, `_draw_question_live`), so for those writes the overlay is the drawing. The guest read keeps `_marked`.
         """
         wait = self.view_wait if wait is None else wait
         if self._stale is None and self._drawn >= self._marked:
@@ -6314,7 +6377,9 @@ class ConsoleService(ActionPermit):
         with self._ingest:
             if self._stale is not None:
                 self._page_asked = True
-            target = self._marked
+            target = self._owner_marked if owner else self._marked
+            if self._drawn >= target:
+                return True
         with self._published:
             drawn = self._published.wait_for(lambda: self._drawn >= target or self._closing, wait)
         if not drawn:
@@ -6448,6 +6513,7 @@ class ConsoleService(ActionPermit):
                         self._count_skipped()
                         self._pass_tally.end("signature")  # ended at the unchanged signature (#2778)
                         with self._published:
+                            self._settle_question_live(covered)
                             self._drawn = covered
                             self._published.notify_all()
                         self._resolve_writes(covered)
@@ -6746,9 +6812,25 @@ class ConsoleService(ActionPermit):
         if ending is not None:
             self._pass_tally.end(ending)
         with self._published:
+            self._settle_question_live(covered)
             self._drawn = covered
             self._published.notify_all()
         self._resolve_writes(covered)
+
+    def _settle_question_live(self, covered: int) -> None:
+        """A pass that is skipped as its inputs are the last drawing's draws the writes it covers in that drawing: drop their members; `_published` held.
+
+        The base is then the pass's drawing of those inputs, so the member whose write the pass covers is served no longer and the
+        served bytes are the base's (ADR-console-143). A pass that failed drops none: its base does not draw the write.
+        """
+        kept = {pid: held for pid, held in self._question_live.items() if held[1] > covered}
+        if len(kept) == len(self._question_live):
+            return
+        self._question_live = kept
+        view = _spliced(self._view_base, kept)
+        if view != self._view:
+            self._view = view
+            self._version += 1
 
     def _check_signature(self, guests: bool, last: tuple[bytes, float]) -> None:
         """`verify_signature`: a signature that says nothing changed must agree with the full key at the last rebuild's clock."""
@@ -6884,10 +6966,14 @@ class ConsoleService(ActionPermit):
     def _publish_derived(self, plan: "_RebuildPlan", derived: tuple[bytes, dict, dict], tailnet: frozenset,
                          epoch: int, guests: bool, covered: int, signature: tuple | None = None) -> None:
         """Publish the derived views under `_published`, mark the writes up to `covered` drawn and remember the plan's key."""
-        view, views, seen_pictures = derived
+        base, views, seen_pictures = derived
         with self._published:
             self._view_at = plan.at
             before_version = self._version
+            # The pass's bytes are the base; a member of the overlay whose write the pass covers is drawn in them and drops out (ADR-console-143).
+            self._view_base = base
+            self._question_live = {pid: held for pid, held in self._question_live.items() if held[1] > covered}
+            view = _spliced(base, self._question_live)
             if not guests:
                 if view != self._view:
                     self._version += 1
@@ -7069,9 +7155,9 @@ class ConsoleService(ActionPermit):
                 self._publish()
             return appended
 
-    def _apply(self, appended: list[Event], *, cause: str = "write") -> None:
+    def _apply(self, appended: list[Event], *, cause: str = "write", drawn_by_overlay: bool = False) -> None:
         self._fold(appended)
-        self._publish(cause=cause)
+        self._publish(cause=cause, drawn_by_overlay=drawn_by_overlay)
 
     def received_ms(self) -> int:
         """The time, in epoch milliseconds, a hook is received; taken before it is answered."""
@@ -7660,10 +7746,18 @@ class ConsoleService(ActionPermit):
                 rows.append((PROJECT_QUESTION_KEYED, project_id,
                              {"request_key": request_key, "question_id": question_id}))
             appended = self.log.append(rows)
-            self._apply(appended)
+            self._apply(appended, drawn_by_overlay=True)  # the owner's served bytes draw the new thread at once, below (ADR-console-143)
             self._project_questions_open += 1
             self._project_questions_running.add(question_id)
+            self._question_progress = {**self._question_progress, question_id: QuestionProgress(project_question.Progress())}
+            drawing = None
+            try:
+                self._draw_question_live(project_id)
+            except Exception as error:  # the accepted question is still answered once, below, so its open count falls
+                drawing = error
         try:
+            if drawing is not None:
+                raise drawing
             self._project_question_dispatch(
                 lambda: self._run_project_question(
                     question_id, project_id, root, text, profile, session_id, thread, deep,
@@ -7693,7 +7787,10 @@ class ConsoleService(ActionPermit):
                 raise project_question.Refused(project_question.THREAD_WORKING)
             facts = project_question.asking_facts(
                 item for item in self._project_questions.get(project_id, ()) if item.question_id in ids)
+            self._question_progress = {one: held for one, held in self._question_progress.items() if one not in ids}
             self._apply([self.log.delete_question_thread(project_id, thread_id, ids, facts)])
+            if project_id in self._question_live:  # a member the pass has not covered would still draw the deleted thread
+                self._draw_question_live(project_id)
 
     def _run_project_question(self, question_id: str, project_id: str, root: str, text: str,
                               profile: str, session_id: str,
@@ -7756,6 +7853,7 @@ class ConsoleService(ActionPermit):
                                         unlisted=(self._every_checkout() if console
                                                   else self._question_unlisted(guest_login)),
                                         console=console)
+                                    ask = dataclasses.replace(ask, report=lambda progress: self._report_question(question_id, progress))
                                     try:
                                         outcome = self._project_asker(ask, self._stop)
                                     except Exception as error:
@@ -7778,6 +7876,43 @@ class ConsoleService(ActionPermit):
             self._record_project_answer(question_id, project_id, outcome)
             if deep or self._spend_read_at is not None or self._spend_partial:
                 self._spend_step(wait=False)  # the session's own spend shows now, not at the next poll; skipped while a read runs (ADR-console-128)
+
+    def _report_question(self, question_id: str, progress: "project_question.Progress") -> None:
+        """Keep what a running question has shown so far and publish, guests included, when its doing-line or shown text changed."""
+        with self._ingest:
+            held = self._question_progress.get(question_id)
+            if held is None or held.stopped:
+                return
+            # The shown text is judged only when the complete lines (or the end of the answer) changed: a delta that only grows
+            # the line under way would otherwise rescan every line of a long answer under the ingest lock.
+            before = held.progress
+            changed = (before.doing != progress.doing
+                       or ((before.lines != progress.lines or before.final != progress.final)
+                           and project_question.progress_text(before) != project_question.progress_text(progress)))
+            self._question_progress = {**self._question_progress, question_id: QuestionProgress(progress)}
+            if changed:
+                self._publish(guests=True, drawn_by_overlay=True)
+                project_id = next((pid for pid, items in self._project_questions.items()
+                                   if any(item.question_id == question_id for item in items)), None)
+                if project_id is not None:
+                    self._draw_question_live(project_id)
+
+    def _draw_question_live(self, project_id: str) -> None:
+        """Draw the project's `questions` member again from the progress held now and serve it to the owner at once; `_ingest` held (#2818).
+
+        The member is `view.question_member` over the same inputs a pass reads (`_project_questions`, `_question_progress` and `_spend_shown`),
+        so a pass that draws the write that made it draws the same member. It is kept with the `_marked` of that write, spliced into the
+        served bytes as the top-level `question_live` member beside `_view_base`, and sent as one whole-view frame (the version bumps). Only
+        the owner's bytes carry it: the guests' snapshot is neither read nor changed (ADR-console-143). The member is built under `_ingest`
+        and spliced under `_published`, the order `_narrow_guest_snapshot` takes them in.
+        """
+        member = question_member(
+            self._project_questions.get(project_id, ()), self._spend_shown(), True, self._question_progress)
+        with self._published:
+            self._question_live = {**self._question_live, project_id: (member, self._marked)}
+            self._view = _spliced(self._view_base, self._question_live)
+            self._version += 1
+            self._published.notify_all()
 
     def _scrub_session(self, session_id: str) -> None:
         """Mask what the answer's withholding drops in the files the finished session left (`project_question.scrub_session_files`)."""
@@ -7944,17 +8079,24 @@ class ConsoleService(ActionPermit):
         try:
             payload = {"question_id": question_id, "outcome": outcome.outcome}
             if outcome.outcome == project_question.ANSWERED:
-                payload["answer"] = project_question.withhold(outcome.answer)[0]
+                payload["answer"] = project_question.stored_text(outcome.answer)
             else:
-                # A failure's reason can carry the client's own error text or stderr: it is withheld like an answer
-                # before it is logged, stored or shown.
-                payload["reason"] = project_question.withhold(outcome.reason)[0]
+                # A failure's reason can carry the client's own error text or stderr: `shown_text` (not `stored_text`) drops a
+                # secret split over two lines from the stored bytes and the log line too, not only at draw time.
+                payload["reason"] = project_question.shown_text(outcome.reason)
                 print(f"console: project_question_unanswered {question_id} {payload['reason']}",
                       file=sys.stderr)
             try:
                 with self._ingest:
+                    held = self._question_progress.get(question_id)
+                    if held is not None:  # the stored answer takes over; what a stopped question showed is kept, marked stopped
+                        self._question_progress = (
+                            {one: kept for one, kept in self._question_progress.items() if one != question_id}
+                            if outcome.outcome == project_question.ANSWERED
+                            else {**self._question_progress, question_id: held._replace(stopped=True)})
                     self._apply(self.log.append(
                         [(PROJECT_QUESTION_ANSWERED, project_id, payload)]))
+                    self._draw_question_live(project_id)  # the answered row, drawn as a pass draws it, stays served until a pass covers it (ADR-console-143)
             except Exception as error:
                 print(f"console: project_question_unrecorded {question_id} "
                       f"{type(error).__name__}: {error}", file=sys.stderr)
@@ -13529,7 +13671,8 @@ class ConsoleService(ActionPermit):
             self._engine_events = poll.events
             self._engine_roots = poll.roots
             self._engine_earlier = poll.earlier
-            appended = self.log.append(engine_runs.ended_changes(poll.states, self._engine_ended, int(self._clock() * 1000)))
+            appended = self.log.append(engine_runs.ended_changes(poll.states, self._engine_ended, int(self._clock() * 1000))
+                                       + engine_runs.gone_changes((*poll.states, *poll.earlier), self._engine_gone))
             if appended:
                 self._fold(appended)
             self._publish(cause="poll_engine_runs")
@@ -13548,8 +13691,9 @@ class ConsoleService(ActionPermit):
         now_ms = int(self._clock() * 1000)
         rows: list[tuple[str, str, dict]] = []
         seen: set[str] = set()  # the keys of the awaited stops now shown, posted or not
+        lapsed = engine_runs.lapsed(self._engine_states)  # a merged change waiting for a reading, a claim the engine took up again: no stopped work (P18)
         for state in self._engine_states:
-            if (state.project not in self._states or engine_runs.engine_entry(state, now_ms) is None
+            if (state.project not in self._states or state.run in lapsed or engine_runs.engine_entry(state, now_ms) is None
                     or not engine_runs.stop_awaited(state)):
                 continue
             events = self._engine_roots.get(state.run, ())
@@ -13663,8 +13807,7 @@ class ConsoleService(ActionPermit):
         self._looked = digest.last_looked(appended, self._looked)
         self._states = project_states(appended, self._states)
         self._rerun_record = permit.rerun_record(appended, self._rerun_record)
-        self._sessions = sessions.session_states(appended, self._sessions)
-        self._gone_sessions = sessions.gone_ids(appended, self._gone_sessions)
+        self._sessions, self._gone_sessions = sessions.session_and_gone_ends(appended, self._sessions, self._gone_sessions)
         self._use = manager.profile_use(appended, self._use)
         self._spend_profiles = spend.session_profiles(appended, self._spend_profiles)
         self._spend_questions = spend.question_sessions(appended, self._spend_questions)
@@ -13690,6 +13833,7 @@ class ConsoleService(ActionPermit):
         self._pin_launches = pin.pin_launches(appended, self._pin_launches)
         self._deliveries = deliveries.delivery_states(appended, self._deliveries)
         self._engine_ended = engine_runs.ended_runs(appended, self._engine_ended)
+        self._engine_gone = engine_runs.gone_dates(appended, self._engine_gone)
         self._moved = idle.last_moved(appended, self._moved)
         self._worked = self._pruned_activity(worked_activity.fold(appended, self._worked))
         self._sprints = sprints.sprint_states(appended, self._sprints)
@@ -13725,8 +13869,7 @@ class ConsoleService(ActionPermit):
             removed = self.log.retain()
             events = self.log.events()
             if removed:
-                self._sessions = sessions.session_states(events)
-                self._gone_sessions = sessions.gone_ids(events)
+                self._sessions, self._gone_sessions = sessions.session_and_gone_ends(events)
                 self._use = manager.profile_use(events)
                 self._spend_profiles = spend.session_profiles(events)
                 self._inbox = inbox_records(events)

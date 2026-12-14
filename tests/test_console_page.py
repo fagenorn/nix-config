@@ -173,7 +173,7 @@ class PageTest(unittest.TestCase):
         self.assertEqual(re.findall(r'\shref="([^"]*)"', header), ["/spend"])
         self.assertEqual(
             re.findall(r'\shref="([^"]*)"', self.text[:self.text.index("<script>")]),
-            ["data:,", "/spend"],
+            ["data:,", "/spend", "/work"],  # the last is Home's own "All" link, which opens today's page (issue 2801)
         )
 
     def test_the_top_bar_fits_480_wide(self) -> None:
@@ -369,8 +369,24 @@ class PageTest(unittest.TestCase):
             [n for n in nodes(snap["inbox"]) if n["tag"] in ("input", "textarea")], [])
 
     def test_the_tracker_sign_in_and_spend_links_are_the_only_hrefs(self) -> None:
-        # Seven: the tracker, the sign-in, the spend links, and the report's small issue links.
-        self.assertEqual(len(re.findall(r"\.href\s*=", self.text)), 7)
+        # Nine: the tracker, the sign-in, the spend links, the report's small issue links, and Home's two links, the menu's
+        # (to Spend and to today's page at /work) and each project row's, which open today's page (issue 2801).
+        self.assertEqual(len(re.findall(r"\.href\s*=", self.text)), 9)
+        # The two Home sinks: the menu's link takes only a string its callers pass, which must be one of two literals,
+        # and each project row's link is the literal /work.
+        self.assertEqual(self.text.count("link.href = choose;"), 1)
+        self.assertEqual(self.text.count('link.href = "/work";'), 1)
+        # Every call, whatever its quotes, in order: a seventh call, or any second argument other than these six, fails here.
+        calls = [row.strip() for row in self.text.splitlines()
+                 if "homeMenuItem(" in row and "function homeMenuItem(" not in row]
+        self.assertEqual(calls, [
+            'homeMenuItem("Spend", "/spend"),',
+            'homeMenuItem("Accounts", () => openTop("accounts")),',
+            'homeMenuItem("Sharing", () => openTop("sharing")),',
+            'homeMenuItem("Registration", showHomeRegister),',
+            'homeMenuItem("Host information", () => openTop("alerts")),',
+            'homeMenuItem("Today\'s page", "/work"));',
+        ])
         self.assertEqual(
             self.text.count('link.href = "/spend#" + kind + "=" + encodeURIComponent(id);'), 1)
         lines = self.text.splitlines()
@@ -1314,12 +1330,13 @@ class PageOwnerNoticeTest(unittest.TestCase):
 
 
 def ask(**fields) -> dict:
-    """One project question as the view carries it (seventeen keys, the unset ones null or false)."""
+    """One project question as the view carries it (twenty-one keys, the unset ones null or false)."""
     base = {"id": "q4", "question": "what does production show?", "asked_at": utc(60000),
             "state": "working", "state_text": "Working on it", "answered_at": None, "answer": None,
             "read_text": None, "ran_text": None, "unknown_text": None, "back_text": None,
             "production_text": None, "back_choices": None, "deep": False, "deep_offer": False,
-            "deep_text": None, "spend_text": None}
+            "deep_text": None, "spend_text": None, "doing_text": None, "shown_answer": None,
+            "stopped_text": None}
     return {**base, **fields}
 
 
@@ -1506,6 +1523,25 @@ class PageAskTest(unittest.TestCase):
         self.assertEqual([full(c) for c in back[3]["children"]], [ASK_BACK["back_text"]])
         self.assertEqual(full(back[1]), NO_PRODUCTION_LINE)
 
+    def test_a_working_question_draws_its_doing_line_and_the_answer_lines_so_far_and_a_stopped_one_says_so(self) -> None:
+        working = ask(doing_text="Reading production")
+        growing = ask(doing_text="Writing the answer", shown_answer="First line\nSecond line")
+        stopped = ask(state="failed", state_text="Failed: the session ended", shown_answer="First line",
+                      stopped_text="It stopped before it finished.")
+        snaps = render([self.begin, {"frame": view([asking(project(0, []), thread(working))])},
+                        {"click": "thread-open"}, {"snapshot": "page"},
+                        {"frame": view([asking(project(0, []), thread(growing))])}, {"snapshot": "page"},
+                        {"frame": view([asking(project(0, []), thread(stopped))])}, {"snapshot": "page"}])
+        (a, b, c) = [self.read(snap, "ask")[0] for snap in snaps]
+        self.assertEqual([(role(n["cls"]), full(n)) for n in a["children"]],
+                         [("ask-state", "Working on it"), ("ask-doing", "Reading production")])
+        self.assertEqual([(role(n["cls"]), full(n)) for n in b["children"]],
+                         [("ask-state", "Working on it"), ("ask-doing", "Writing the answer"),
+                          ("ask-answer", "First line\nSecond line")])
+        self.assertEqual([(role(n["cls"]), full(n)) for n in c["children"]],
+                         [("ask-state", "Failed: the session ended"), ("ask-answer", "First line"),
+                          ("ask-stopped", "It stopped before it finished.")])
+
     def test_a_refused_question_shows_its_reason_and_keeps_the_draft(self) -> None:
         cases = [
             ({"respond": {"status": 409, "text": "this project is not registered\n"}},
@@ -1532,6 +1568,38 @@ class PageAskTest(unittest.TestCase):
         self.assertEqual(self.found(after_frame, "ask"), [])
         (row,) = self.read(after_frame, "ask")
         self.assertEqual(full(self.read(after_frame, "ask-state")[0]), "Working on it")
+
+    def test_a_question_live_member_draws_the_doing_line_and_growing_answer_before_a_pass_draws_the_thread(self) -> None:
+        def live(*questions: dict) -> dict:
+            """A frame as the owner is served between passes: the project entry holds no thread, `question_live` does."""
+            return {**view([asking(project(0, []))]),
+                    "question_live": {"owner/p00": {
+                        "label": "Questions", "count": 1, "threads": [thread(*questions)]}}}
+
+        started = ask(doing_text="Getting ready to read")
+        reading = ask(doing_text="Writing the answer", shown_answer="First line")
+        growing = ask(doing_text="Writing the answer", shown_answer="First line\nSecond line")
+        accepted, a, b, c, drawn = render([
+            *self.sent({"click": "chat-send"}, {"snapshot": "page"},
+                       {"frame": live(started)}, {"snapshot": "page"},
+                       {"frame": live(reading)}, {"snapshot": "page"},
+                       {"frame": live(growing)}, {"snapshot": "page"},
+                       {"frame": view([asking(project(0, []), thread(growing))])}, {"snapshot": "page"})])
+        (pending,) = self.found(accepted, "ask")
+        self.assertEqual([role(n["cls"]) for n in pending["children"]][1:], ["ask-state"])
+        self.assertEqual(self.read(accepted, "ask-doing"), [])
+
+        def drawing(snap: dict) -> list:
+            self.assertEqual(self.found(snap, "ask"), [])  # the pending row has been replaced by the thread's own
+            (row,) = self.read(snap, "ask")
+            return [(role(n["cls"]), full(n)) for n in row["children"] if not has_class(n, "ask-question")]
+
+        self.assertEqual(drawing(a), [("ask-state", "Working on it"), ("ask-doing", "Getting ready to read")])
+        self.assertEqual(drawing(b), [("ask-state", "Working on it"), ("ask-doing", "Writing the answer"),
+                                      ("ask-answer", "First line")])
+        self.assertEqual(drawing(c), [("ask-state", "Working on it"), ("ask-doing", "Writing the answer"),
+                                      ("ask-answer", "First line\nSecond line")])
+        self.assertEqual(drawing(drawn), drawing(c))  # a pass-drawn frame without the member draws the same
 
     def test_a_credential_refusal_reads_plainly_and_clears_the_paste(self) -> None:
         # A synthetic Hugging Face token, split so no scanner reads it as one.
@@ -1979,6 +2047,78 @@ class PageChatChromiumTest(unittest.TestCase):
                         self.assertLessEqual(page.evaluate(box, "#chat")["bottom"], 900)
                         page.fill("#chat textarea.chat-text", "and more?")
                         page.click("#chat .chat-send")
+                        page.close()
+            finally:
+                browser.close()
+
+    def test_the_doing_line_and_growing_answer_draw_without_the_thread_jumping(self) -> None:
+        chromium_or_skip(self)
+        from playwright.sync_api import sync_playwright
+        earlier = ask(id="q1", question="what does the build check?", state="answered", state_text="Answered",
+                      answered_at=utc(30000), answer="The build checks every host. " * 40)
+        lines = ["First line of the answer.", "Second line of the answer.", "Third line of the answer."]
+        stopped_text = "It stopped before it finished."
+        frames = [
+            ("Getting ready to read", None, {}),
+            ("Reading the console's records", None, {}),
+            ("Reading production", None, {}),
+            ("Writing the answer", lines[0], {}),
+            ("Writing the answer", "\n".join(lines[:2]), {}),
+            ("Writing the answer", "\n".join(lines), {}),
+            (None, "\n".join(lines), {"state": "failed", "state_text": "Failed: the session ended",
+                                        "stopped_text": stopped_text}),
+        ]
+        settle = "() => new Promise((done) => requestAnimationFrame(() => requestAnimationFrame(done)))"
+        measure = """() => {
+          const rows = [...document.querySelectorAll('#chat .ask')];
+          const rect = (n) => (n === null ? null : n.getBoundingClientRect().toJSON());
+          const last = rows[rows.length - 1];
+          const doing = last.querySelector('.ask-doing');
+          const answer = last.querySelector('.ask-answer');
+          return {rows: rows.map(rect), doing: rect(doing), doingText: doing === null ? null : doing.textContent,
+                  answer: rect(answer), answerLines: answer === null ? [] : answer.innerText.split('\\n').filter((l) => l !== ''),
+                  stopped: [...last.querySelectorAll('.ask-stopped')].map((n) => n.textContent),
+                  scroll: document.querySelector('#chat').scrollTop};
+        }"""
+        with sync_playwright() as pw:
+            browser = pw.chromium.launch(args=["--no-sandbox", "--disable-dev-shm-usage"])
+            try:
+                for width, height in ((1440, 900), (390, 844)):
+                    with self.subTest(width=width):
+                        page = self.open_page(browser, width, height)
+                        page.click("button.chat-ask")
+                        sent = []
+                        for doing, shown, more in frames:
+                            working = ask(id="q2", question="and more?", doing_text=doing, shown_answer=shown, **more)
+                            frame = view([asking(project(0, []), thread(earlier, working, follow_up=False)),
+                                          *[project(n, []) for n in range(1, 12)]])
+                            page.evaluate("(f) => window.__src.l.view({data: JSON.stringify(f)})", frame)
+                            page.evaluate(settle)
+                            if not sent:
+                                page.locator("#chat .chat-thread").first.click()
+                                page.evaluate("() => { document.querySelector('#chat').scrollTop = 30; }")
+                                page.evaluate(settle)
+                            sent.append(page.evaluate(measure))
+                        first = sent[0]
+                        self.assertEqual(len(first["rows"]), 2)
+                        for index, seen in enumerate(sent):
+                            with self.subTest(frame=index):
+                                self.assertEqual(seen["rows"][:-1], first["rows"][:-1])  # the earlier rows have not moved or changed size
+                                self.assertEqual(seen["rows"][-1]["top"], first["rows"][-1]["top"])  # the question row starts where it did
+                                self.assertEqual(seen["scroll"], first["scroll"])
+                        for seen, (doing, shown, _) in zip(sent[:-1], frames):
+                            self.assertEqual(seen["doingText"], doing)
+                            self.assertEqual(seen["doing"]["height"], first["doing"]["height"])  # one fixed line
+                            self.assertEqual(seen["doing"]["top"], first["doing"]["top"])
+                            self.assertEqual(seen["answerLines"], [] if shown is None else shown.split("\n"))
+                            if shown is not None:
+                                self.assertGreaterEqual(seen["answer"]["top"], seen["doing"]["bottom"])
+                        grown = [seen["answer"]["bottom"] for seen in sent[3:6]]
+                        self.assertEqual(grown, sorted(set(grown)))  # each line added below the last
+                        last = sent[-1]
+                        self.assertIsNone(last["doing"])
+                        self.assertEqual(last["answerLines"], lines)
+                        self.assertEqual(last["stopped"], [stopped_text])
                         page.close()
             finally:
                 browser.close()

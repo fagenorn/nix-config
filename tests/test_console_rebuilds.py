@@ -1249,9 +1249,9 @@ class PassCountTest(Case):
         svc._pass_reasons.clear()
         original = svc.need_view
 
-        def read_costing_a_quarter(wait=None):  # the processor seconds the handler thread spends inside one read
+        def read_costing_a_quarter(wait=None, **kwargs):  # the processor seconds the handler thread spends inside one read
             thread[0] += 0.25
-            return original(wait)
+            return original(wait, **kwargs)
 
         noted, both_noted = [0], threading.Event()
         original_note = svc.note_state_read

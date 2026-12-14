@@ -77,15 +77,27 @@ aborted, `conflict` with the unmerged `files`. A blocker that was dropped is `dr
 
 `integration-sync --holder <h> --issue <n> --branch <b> --worktree-path <p>` is the re-entry sync of a continued verification
 (issue 2301): it takes `origin/<integration>` into the branch when the branch is behind it. It is also the re-entry sync of a refused
-merge review (`sync-review`, `sync-fix`): first, before the stacked read and any fetch, a branch that holds the merge
-`land_tally.held_refusal` names is `unreviewed` with `merge_commit` and one `named` entry, merging and fetching nothing
-(issue 2389); a ledger it cannot read, or a holder naming no run, is `error`. A stacked run is `stacked`, with its
+merge review (`sync-review`, `sync-fix`) and refuses no branch for holding that merge (issues 2389, 2759): an owner answer standing
+unread at either stop (`land_tally.answer_stop`) makes a `stacked`, `current` or `merged` verdict `answered`, with `synced` the verdict
+and `answered` the stop; the walk then takes the blocker sync and runs the answer round. `landing prepare` and `landing head` keep the
+refusal. A holder naming no run, or an unreadable ledger, is `error`, before any fetch or merge. A stacked run is `stacked`, with its
 `blocker`, read before any fetch and left to `stack-sync`. A worktree not on `<b>` is `error`, before any fetch. Else the
 integration branch is fetched by an explicit refspec (a failed fetch is `error`, never `current`); HEAD already holding
 `origin/<integration>` is `current`; else `fail_proof.sync_branch` merges it in (`--no-ff --commit`, its result checked):
 `merged` with `head`, and `behind`, the commits the branch was behind. A conflict is aborted, leaving HEAD, the index and the
 tree as they were; a merge in progress is left untouched; an ignored local file at a path main adds is never overwritten; each
 is `behind`, with `files` (empty unless a conflict) and one `named` entry (`finding` the gap, `restates` the reason).
+After a `merged` or `current` answer (never after a conflict) the branch's own ADR numbers are made distinct from main's: each
+record HEAD added whose number `origin/<integration>` also uses (`adr_number.taken`, read from git on each visit, never stored, so
+a run cut after the merge renumbers on its next `current`) is renumbered by `adr_number.renumber` in one commit, `Renumber
+<from> to <to> after taking in main` (`branch_renumber`). It runs from a clean tree only: no uncommitted change, untracked files
+included whatever `status.showUntrackedFiles` says, and no merge in progress. It is all or nothing: a refusal or a failed
+commit puts the worktree back at the HEAD it started from. The answer then gains `renumbered` (`{from, to, record, commit}`
+of each move made now), the new `head` and the same sentences in `detail`; its `report` names every renumber commit the
+branch holds beyond main, so a move whose answer a cut run never stored is still reported. A refusal of the tool, a dirty tree
+or a merge in progress is `error` `renumber_refused` (nothing committed), with one `named` entry (`finding` the record that
+shares its number with main's, `restates` `adr-number refused: <code> (<detail>)`, or the dirty tree) that a procedure's `error`
+route reads into the stop, so continue-sync stops at out-of-date naming the tool's reason.
 
 `worktree-check` takes the same flags (the holder changes nothing it judges) and makes the same judgement with no fetch and no
 change: `absent`, `adopted`, `dirty` or `mismatch`. A clean detached HEAD at the branch tip is
@@ -179,8 +191,8 @@ from, and a lane that merged main shows no main change. When that merge-tree con
 of the lane's own non-merge commits.
 
 `outline-together --holder <h> --issue <n> [--repo-root <path>]` is the read of the one session the `one-builder` switch
-gives the build: `{verdict: "built"}` when every approved slice is in `outline_record.built` under the approved digest
-(with an entry for each criterion assigned to it, as for `outline-slice`) and its commit is in the issue branch, else `{verdict: "read", digest,
+gives the build: `{verdict: "built"}` when every approved slice is in `outline_record.built_by` under the approved digest
+and its commit is in the issue branch (an entry short of a criterion counts when the session now walking recorded it), else `{verdict: "read", digest,
 worktree_path, branch, integration_branch, slices, outline, merged_refs, routed, route_detail, reads, diff, commits,
 fail_proof}`: `slices` the unbuilt approved slices in outline order, the rest as `outline-slice`'s single-lane read of the
 issue worktree.
@@ -270,7 +282,7 @@ from collections.abc import Collection, Mapping, Sequence
 from pathlib import Path
 
 from agent_tools.claims import issue_body
-from agent_tools.delivery import (blocker_reading, engine_graders, engine_ledger, engine_trials, holding, issue_branch,issue_reads, land_tally, lane_rule, look_marker, outline_builds, outline_lanes,
+from agent_tools.delivery import (blocker_reading, branch_renumber, engine_graders, engine_ledger, engine_trials, holding, issue_branch,issue_reads, land_tally, lane_rule, look_marker, outline_builds, outline_lanes,
                                   outline_record, planner_reads, rereview_brief, router, session_spend, stacked_branch, stdin_args)
 from agent_tools.delivery import fail_proof as proof  # `fail_proof` is this module's own function
 from agent_tools.project_contract import agent_platform, resolve_project
@@ -299,13 +311,15 @@ REPOSITORY_ENV = ("GIT_DIR", "GIT_WORK_TREE", "GIT_COMMON_DIR", "GIT_INDEX_FILE"
 
 
 class Failure(Exception):
-    """A closed failure: the code, its detail and whether a retry may succeed."""
+    """A closed failure: the code, its detail, whether a retry may succeed and, when given, the `named` restated findings
+    `main` emits with the error (`engine_rounds.stop_names` reads them off the stored result)."""
 
-    def __init__(self, code: str, detail: object, transient: bool = False) -> None:
+    def __init__(self, code: str, detail: object, transient: bool = False, named: list[dict] | None = None) -> None:
         super().__init__(code)
         self.code = code
         self.detail = detail
         self.transient = transient
+        self.named = named
 
 
 class _Parser(argparse.ArgumentParser):
@@ -530,27 +544,34 @@ def stack_landed(args: argparse.Namespace) -> dict:
     return {**out, **_merge_in(path, target, f"Merge {target} into {{here}}", f"{target}, which holds #{stack.blocker}")}
 
 
+def _with_renumber(answer: dict, path: str, base_ref: str) -> dict:
+    """`answer` with the renumber of the branch's colliding records taken into it (`branch_renumber.with_renumber`); a
+    renumber that cannot be made is `error` `renumber_refused`, with its `named` entry."""
+    try:
+        return branch_renumber.with_renumber(answer, path, base_ref)
+    except branch_renumber.Refused as refused:
+        raise Failure("renumber_refused", refused.detail, named=refused.named) from None
+
+
+def _answering(answer: dict, answered: str | None) -> dict:
+    """`answer` of the re-entry sync, as the verdict `answered` (with `synced` the verdict it reached) when an owner answer
+    stands unread at a refused merge review's stop, which the walk's answer round then applies."""
+    if answered not in ("sync-review", "sync-fix"):
+        return answer
+    return {**answer, "verdict": "answered", "synced": answer["verdict"], "answered": answered}
+
+
 def integration_sync(args: argparse.Namespace) -> dict:
     """Take `origin/<integration>` into the worktree's branch when it is behind (see `integration-sync`)."""
     path = args.worktree_path
-
-    def git(*git_args: str) -> tuple[int, str]:
-        done = _git(path, *git_args, check=False)
-        return done.returncode, done.stderr.strip()
-
     try:
-        merge = land_tally.held_refusal(args.holder, git, f"refs/heads/{args.branch}")
+        answered = land_tally.answer_stop(args.holder)  # no run, or an unreadable ledger: an error before any git
     except land_tally.TallyError as error:
         raise Failure(error.code, error.detail) from None
-    if merge is not None:
-        named = land_tally.refusal_named(merge)
-        return {"verdict": "unreviewed", "merge_commit": merge,
-                "detail": f"{named[0]['finding']}; reset the branch off it or resolve the merge again, then continue",
-                "named": named}
     stack = run_stack(args.holder)
     if stack is not None:
-        return {"verdict": "stacked", "blocker": stack.blocker,
-                "detail": f"the run is stacked on #{stack.blocker}: its blocker sync takes the integration branch in"}
+        return _answering({"verdict": "stacked", "blocker": stack.blocker,
+                           "detail": f"the run is stacked on #{stack.blocker}: its blocker sync takes the integration branch in"}, answered)
     integration = _resolve(path)["bindings"]["vcs"]["integration_branch"]
     if _git(path, "branch", "--show-current").stdout.strip() != args.branch:
         raise Failure("git_failed", f"{path} is not checked out on the branch {args.branch}")
@@ -561,7 +582,8 @@ def integration_sync(args: argparse.Namespace) -> dict:
         raise Failure("git_failed", str(error)) from None
     behind = int(_git(path, "rev-list", "--count", f"HEAD..{target}").stdout.strip())
     if behind == 0:
-        return {"verdict": "current", "behind": 0, "detail": f"HEAD holds {target}"}
+        return _answering(_with_renumber({"verdict": "current", "behind": 0, "detail": f"HEAD holds {target}"}, path, target),
+                          answered)
     gap = f"the branch is {behind} {'commit' if behind == 1 else 'commits'} behind {target}"
     files: list[str] = []
     try:
@@ -571,7 +593,8 @@ def integration_sync(args: argparse.Namespace) -> dict:
     except proof.ProofError as error:
         reason = str(error)
     else:
-        return {"verdict": "merged", "head": head, "behind": behind, "detail": f"merged {target}"}
+        return _answering(_with_renumber({"verdict": "merged", "head": head, "behind": behind,
+                                         "detail": f"merged {target}"}, path, target), answered)
     return {"verdict": "behind", "behind": behind, "files": files, "detail": f"{gap}; {reason}",
             "named": [{"finding": gap, "restates": reason}]}
 
@@ -1186,15 +1209,14 @@ def _issue_view(args: argparse.Namespace, path: str, integration: str) -> tuple[
 def outline_together(args: argparse.Namespace) -> dict:
     """The approved slices not yet on the issue branch, in outline order, for the one session of the one-builder switch.
 
-    A slice built on a lane branch by a run that recorded no switch counts only once its commit is in the issue branch
-    (`outline-built` takes it in): the session builds it again rather than the run skipping the merge."""
+    A slice counts only once its commit is in the issue branch. An entry the session now walking recorded counts
+    whichever criteria it names (`outline-built` owes the acceptance); any other entry short of one is built again."""
     run = outline_record.root_run(args.holder, args.issue)
     record = outline_record.approved(run)
     path, integration = record["worktree_path"], record["integration_branch"]
     _on_approved_branch(record)  # a commit counts as built only on the approved branch, not on another one checked out
-    built = {n: result for n, result in outline_record.built(run, record["digest"]).items()
-             if _contains(path, result["commit"])}
-    unbuilt = outline_builds.unbuilt(record, built)
+    every, walking = outline_record.built_by(run, record["digest"])
+    unbuilt = outline_builds.unbuilt_together(record, every, walking, lambda commit: _contains(path, commit))
     if not unbuilt:
         return {"verdict": "built"}
     diff, commits = _issue_view(args, path, integration)
@@ -1583,7 +1605,7 @@ def main(argv: list[str] | None = None) -> int:
         emit(COMMANDS[args.command](args))
     except Failure as failure:
         emit({"verdict": "error", "error": failure.code, "transient": failure.transient,
-              "detail": failure.detail})
+              "detail": failure.detail, **({"named": failure.named} if failure.named else {})})
         return 1
     except outline_record.RecordError as error:
         emit({"verdict": "error", "error": error.code, "transient": False, "detail": error.detail})

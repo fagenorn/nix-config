@@ -108,19 +108,21 @@ directory, the file 0600, written atomically) and is removed when the run ends.
 
 Argv. `launch_command` is None on a host `manager.supported` refuses, else `claude-account run -p --model sonnet
 --session-id <id> --permission-mode dontAsk --setting-sources "" --strict-mcp-config --tools <tools>
---output-format json --settings <file> <prompt>`. `--tools` is variadic: it is always followed by
+--output-format stream-json --verbose --include-partial-messages --settings <file> <prompt>`. `--tools` is variadic: it is always followed by
 another option, so the prompt, which is last, is never swallowed into the tool list. The session id
 is a fresh UUID per question, which the service records in the asked row so the Spend page can tell
 the question's transcript (ADR-console-059). No `systemd-run` scope is used. A deeper ask names
 `--model opus`.
 
-Runner. `run_question` never raises for these cases and removes the settings file once written, in
+Runner. `run_question` runs the session with `manager.run_streaming` (#2783, ADR-console-142): each stdout line is folded by
+`progress_after` and handed to the ask's `report` callback (a field equality and repr ignore, None by default) while
+the session runs. `run_question` never raises for these cases and removes the settings file once written, in
 this order: no launch command (`UNAVAILABLE_TEXT`); a root that is not a directory; a settings
 write that fails; a records write that fails (`RECORDS_UNWRITABLE`, only with records, after the
 settings write); the run itself with `timeout_of(ask)` (`TIMEOUT_SECONDS`, or `DEEP_TIMEOUT_SECONDS` for a deeper ask), the `cancel` event, `stdin` closed and
 stderr to a temporary file; `TimeoutExpired` (`TIMED_OUT`); a missing `claude-account`; a set
-`cancel` (`STOPPED_TEXT`); a non-zero exit (the last non-empty stderr line); then the JSON on
-stdout: not an object with a string `result` (`UNREADABLE_TEXT`), `is_error` true (the result text),
+`cancel` (`STOPPED_TEXT`); a non-zero exit (the last non-empty stderr line); then the last non-empty
+stdout line, the stream's `result` event: not an object with a string `result` (`UNREADABLE_TEXT`), `is_error` true (the result text),
 else `ANSWERED` with `answer_text`, which adds `NO_PRODUCTION_LINE` when no route is declared (D5).
 `asker_for(platform)` is `run_question` on Linux and macOS (what `manager.supported` admits), else None
 (ADR-console-058: a project question runs wherever a manager does).
@@ -218,8 +220,8 @@ import threading
 import time
 import uuid
 import re
-from collections.abc import Callable, Collection, Iterable, Mapping, Sequence
-from dataclasses import dataclass, replace
+from collections.abc import Callable, Collection, Iterable, Iterator, Mapping, Sequence
+from dataclasses import dataclass, field, replace
 from pathlib import Path
 from typing import Protocol
 
@@ -404,22 +406,27 @@ class _Searchable(Protocol):
 class _LinearShape:
     """A shape judged by code in time linear in the text, where one regex would backtrack.
 
-    `search` answers like `re.Pattern.search`: something truthy when the text holds the shape."""
+    `spans` yields the `(start, end)` of each place the text holds the shape; `search` answers like
+    `re.Pattern.search`: something truthy when it holds the shape."""
 
-    def __init__(self, search: Callable[[str], bool]) -> None:
-        self.search = search
+    def __init__(self, spans: Callable[[str], Iterator[tuple[int, int]]]) -> None:
+        self.spans = spans
+
+    def search(self, text: str, /) -> bool:
+        return next(self.spans(text), None) is not None
 
 
 _JWT_HEAD = re.compile(r"\beyJ[A-Za-z0-9_-]*", re.ASCII)
 _JWT_TAIL = re.compile(r"\.[A-Za-z0-9_-]{8,}\.[A-Za-z0-9_-]{8,}", re.ASCII)
 
 
-def _jwt_search(text: str) -> bool:
+def _jwt_spans(text: str) -> Iterator[tuple[int, int]]:
     # Every `eyJ` head in one run of token characters ends at the same place, so the first one,
     # which has the most characters, decides for the run: each run is read once as a head.
-    return any(
-        head.end() - head.start() >= 11 and _JWT_TAIL.match(text, head.end())
-        for head in _JWT_HEAD.finditer(text))
+    for head in _JWT_HEAD.finditer(text):
+        tail = _JWT_TAIL.match(text, head.end()) if head.end() - head.start() >= 11 else None
+        if tail:
+            yield head.start(), tail.end()
 
 
 _ASSIGNMENT_NAME = re.compile(
@@ -454,7 +461,7 @@ class _ValueRun:
             self.last[kind] = start + found.start(1) if found else -1
 
 
-def _assignment_search(text: str) -> bool:
+def _assignment_spans(text: str) -> Iterator[tuple[int, int]]:
     run = None
     for name in _ASSIGNMENT_NAME.finditer(text):
         for kind, opening in _ASSIGNMENT_VALUES:
@@ -472,14 +479,15 @@ def _assignment_search(text: str) -> bool:
             if last["letter"] < value:
                 continue
             if kind in ("quoted", "json"):
-                return True
-            if kind == "colon":
-                if last["digit"] >= value:
-                    return True
-            elif (last["digit_or_hyphen"] >= value and last["bracket"] < value
-                  and not (last["dot_word"] >= value and last["digit"] < value)):
-                return True
-    return False
+                found = True
+            elif kind == "colon":
+                found = last["digit"] >= value
+            else:
+                found = (last["digit_or_hyphen"] >= value and last["bracket"] < value
+                         and not (last["dot_word"] >= value and last["digit"] < value))
+            if found:
+                yield name.start(), run.end
+                break
 
 
 _BASE64_RUN = re.compile(
@@ -497,7 +505,7 @@ def _path_part(part: str) -> bool:
             or (len(part) <= 10 and _SHORT_CAMEL.fullmatch(part) is not None))
 
 
-def _base64_run_search(text: str) -> bool:
+def _base64_run_spans(text: str) -> Iterator[tuple[int, int]]:
     for found in _BASE64_RUN.finditer(text):
         run = found.group(1)
         if not (_TWO_UPPER.match(run) and _TWO_LOWER.match(run) and _TWO_DIGITS.match(run)):
@@ -506,8 +514,7 @@ def _base64_run_search(text: str) -> bool:
         # A path is parts separated by slashes that are each a word, a short label or a short CamelCase
         # name, with no padding after it; the last part is not one when padding follows the run.
         if found.group(2) or len(parts) < 2 or not all(_path_part(part) for part in parts):
-            return True
-    return False
+            yield found.span()
 
 
 CREDENTIAL_SHAPES: tuple[tuple[str, _Searchable], ...] = (
@@ -521,12 +528,12 @@ CREDENTIAL_SHAPES: tuple[tuple[str, _Searchable], ...] = (
     ("aws_key_id", re.compile(r"\b(?:AKIA|ASIA)[0-9A-Z]{16}\b", re.ASCII)),
     ("slack", re.compile(r"\bxox[abposr]-[A-Za-z0-9-]{10,}", re.ASCII)),
     ("gitlab", re.compile(r"\bglpat-[A-Za-z0-9_-]{20,}", re.ASCII)),
-    ("jwt", _LinearShape(_jwt_search)),
-    ("assignment", _LinearShape(_assignment_search)),
+    ("jwt", _LinearShape(_jwt_spans)),
+    ("assignment", _LinearShape(_assignment_spans)),
     ("console_token", re.compile(
         r"(?<![A-Za-z0-9_-])(?=(?:[A-Za-z0-9_-]*?[A-Z]){2})(?=(?:[A-Za-z0-9_-]*?[a-z]){2})"
         r"[A-Za-z0-9_-]{43}(?![A-Za-z0-9_-])", re.ASCII)),
-    ("base64_run", _LinearShape(_base64_run_search)),
+    ("base64_run", _LinearShape(_base64_run_spans)),
 )
 
 
@@ -572,6 +579,274 @@ def withhold(text: str) -> tuple[str, int]:
     if count:
         kept.append(WITHHELD_TEXT)
     return "\n".join(kept), count
+
+def _shape_kinds(text: str) -> frozenset[str]:
+    """The names of the shapes `text` holds: each `CREDENTIAL_SHAPES` name that matches, and `email` for an address."""
+    kinds = {name for name, pattern in CREDENTIAL_SHAPES if pattern.search(text)}
+    if _has_email(text):
+        kinds.add("email")
+    return frozenset(kinds)
+
+
+def _shape_spans(text: str) -> Iterator[tuple[str, int, int]]:
+    """Each place `text` holds a shape: its name and where it starts and ends (an address from the character before its `@`)."""
+    for name, pattern in CREDENTIAL_SHAPES:
+        spans = pattern.spans(text) if isinstance(pattern, _LinearShape) else (m.span() for m in pattern.finditer(text))
+        for start, end in spans:
+            yield name, start, end
+    at = text.find("@")
+    while at != -1:
+        domain = _EMAIL_DOMAIN.match(text, at + 1)
+        if at > 0 and _EMAIL_LOCAL_END.match(text, at - 1) and domain:
+            yield "email", at - 1, domain.end()
+        at = text.find("@", at + 1)
+
+
+_PLAIN_WORD = re.compile(r"[A-Za-z][a-z]*|[A-Z]{2,}", re.ASCII)
+_LETTERS = re.compile(r"[A-Za-z]+", re.ASCII)
+_FIRST_WORD = re.compile(r"\s*\S+", re.ASCII)
+
+
+def _ends_in_credential(line: str) -> bool:
+    """Whether a credential shape (not an address) runs to the very end of `line`, nothing but white space after it."""
+    end = len(line.rstrip())
+    return any(name != "email" and span_end >= end > start for name, start, span_end in _shape_spans(line))
+
+
+def _without_first_word(line: str) -> str:
+    """`line` without its first word (the run up to the first white space) and the white space after it; a blank line is as it is."""
+    found = _FIRST_WORD.match(line)
+    return line if found is None else line[found.end():].lstrip()
+
+
+def _split_pair(first: str, second: str) -> bool:
+    """Whether two lines, joined by nothing or by a space, hold a shape that runs across the join.
+
+    A shape that starts in `first` where `first` alone holds the same shape is that line's own, only read on into the next, so
+    it does not count: a line withheld on its own does not take its neighbour with it. Whatever else crosses the join does, even
+    when `second` holds a shape of the same kind beside it. Two exceptions. A credential that runs to the end of `first` is never
+    a pair: `_shown_lines` withholds the first word of `second` instead (ADR-console-142). Any other shape read on into `second`
+    by more than a plain word (a word, a capitalised word or an acronym: the next sentence) counts: its extra digits, capitals or separators
+    are the rest of the secret. An address read on by letters alone (`GitHub`, `iPhone`) is still the next sentence.
+    """
+    if not first.strip() or not second.strip():
+        return False
+    own = None
+    for gap in ("", " "):
+        seam = len(first) + len(gap)
+        joined = first + gap + second
+        for name, start, end in _shape_spans(joined):
+            if start < len(first) and end > seam:
+                if own is None:
+                    own = {(found, begin): span_end for found, begin, span_end in _shape_spans(first)}
+                if (name, start) not in own:
+                    return True
+                if name != "email" and own[(name, start)] >= len(first.rstrip()):
+                    continue
+                if (_LETTERS if name == "email" else _PLAIN_WORD).fullmatch(joined[seam:end]) is None:
+                    return True
+    return False
+
+
+def _shown_lines(text: str) -> tuple[list[str], bool, bool]:
+    """The lines `shown_text` keeps, whether the last line is kept and so still waiting for a neighbour, and whether any went.
+
+    The judging is `_judged`'s; this keeps the lines it did not drop.
+    """
+    lines, dropped, left, noted = _judged(text)
+    shown = [line for line, gone in zip(lines, dropped) if not gone]
+    return shown, bool(left) and not dropped[left[-1]], noted
+
+
+def _judged(text: str) -> tuple[list[str], list[bool], list[int], bool]:
+    """Each line of `text` (the first word of one trimmed), whether it is dropped, which lines held no shape alone, and whether any went.
+
+    The line endings are made `\\n` first, so a `\\r` between two halves never hides their join. A line is dropped when it holds a
+    shape alone (`withhold`'s rule) or is half of a neighbouring raw pair with a shape running across the join (`_split_pair`), even
+    when the other half also goes for a shape of its own, of any kind. The lines left after the ones that hold a shape alone are
+    also paired with each other, so a line `withhold` drops never decides what the stored text draws (ADR-console-142). A
+    `WITHHELD_TEXT` line ending the text is the note `withhold` wrote, not a line of the answer, so it never pairs and is written
+    again once, at the end.
+    """
+    lines = text.replace("\r\n", "\n").replace("\r", "\n").split("\n")
+    noted = lines[-1] == WITHHELD_TEXT
+    if noted:
+        lines.pop()
+    kinds = [_shape_kinds(line) for line in lines]
+    alone = [bool(one) for one in kinds]
+    dropped = list(alone)
+    for index in range(len(lines) - 1):
+        if not (dropped[index] and dropped[index + 1]) and _split_pair(lines[index], lines[index + 1]):
+            dropped[index] = dropped[index + 1] = True
+    left = [index for index, gone in enumerate(alone) if not gone]
+    for before, after in zip(left, left[1:]):
+        if after > before + 1 and not (dropped[before] and dropped[after]) and _split_pair(lines[before], lines[after]):
+            dropped[before] = dropped[after] = True
+    # A credential that ends its line cannot be told from the first word of the next line, so that word goes (ADR-console-142).
+    trimmed = False
+    ends = [_ends_in_credential(line) if one else False for line, one in zip(lines, alone)]
+    for index in range(1, len(lines)):
+        if not dropped[index] and lines[index].strip() and ends[index - 1]:
+            lines[index] = _without_first_word(lines[index])
+            trimmed = True
+            dropped[index] = not lines[index]
+    return lines, dropped, left, noted or trimmed or any(dropped)
+
+
+def _with_note(shown: Sequence[str], noted: bool) -> str:
+    return "\n".join([*shown, WITHHELD_TEXT] if noted else shown)
+
+
+def shown_text(text: str) -> str:
+    """`text` as the page draws it: no line that holds a shape, and none that is half of a secret or address split over two lines.
+
+    Two neighbouring lines whose join, with nothing between or a space, holds a shape that neither holds alone are both
+    dropped, and `WITHHELD_TEXT` ends the text once. This is the draw-time check only: the store keeps `withhold`'s text, so
+    a split secret is stored as it is today and shown on neither half (ADR-console-142). It reads each line in at most two
+    pairs, so it takes time linear in the text.
+    """
+    shown, _, noted = _shown_lines(text)
+    return _with_note(shown, noted)
+
+
+def stored_text(text: str) -> str:
+    """`withhold(text)`'s text, or `shown_text(text)` when dropping lines one by one would leave half of a split secret drawn.
+
+    A line `withhold` drops for an address of its own can be the neighbour that made the next line half of a split secret: the
+    kept half then draws as a fragment the stream had hidden. When drawing `withhold`'s text differs from drawing `text`, the
+    drawing is stored, so the end view and the stream agree. Otherwise the stored text is `withhold`'s, unchanged (ADR-console-142).
+    """
+    kept = withhold(text)[0]
+    shown = shown_text(text)
+    return kept if shown_text(kept) == shown else withhold(shown)[0]
+
+
+def released_text(lines: Sequence[str], final: bool = False) -> str:
+    """`shown_text` of the complete `lines`, up to the last kept line but one unless the answer is `final`.
+
+    The last kept line waits for the next line, which may be its other half (a line that holds a shape alone between them
+    is not its next), so each line released here has already been judged together with the line after it and a later line
+    never takes it back. A final answer has no next line.
+    """
+    if not lines:
+        return ""
+    # A line the stream cut at `\n` that ends `\r` was ended by CRLF: the `\r` is no line of its own, or a blank one would wait in its place.
+    shown, waiting, noted = _shown_lines("\n".join(line.removesuffix("\r") for line in lines))
+    return _with_note(shown[:-1] if waiting and not final else shown, noted)
+
+
+START_DOING = "Getting ready to read"
+RECORDS_DOING = "Reading the console's records"
+PRODUCTION_DOING = "Reading production"
+RELEASES_DOING = "Reading the releases"
+TRACKER_DOING = "Reading the tracker"
+HISTORY_DOING = "Reading the project's history"
+FILES_DOING = "Reading the project's files"
+THINKING_DOING = "Thinking it over"
+WRITING_DOING = "Writing the answer"
+FALLBACK_DOING = "Reading the project"
+DOING_TEXTS = (
+    START_DOING, RECORDS_DOING, PRODUCTION_DOING, RELEASES_DOING, TRACKER_DOING, HISTORY_DOING, FILES_DOING,
+    THINKING_DOING, WRITING_DOING, FALLBACK_DOING)
+_RELEASE_GIT = ("log", "tag", "describe")
+_TRACKER_GH = ("issue", "pr")
+
+
+@dataclass(frozen=True)
+class Progress:
+    """What a running question has shown so far: the doing-line, the complete answer lines, the line under way, and whether the
+    session's `result` event has ended the answer."""
+    doing: str = START_DOING
+    lines: tuple[str, ...] = ()
+    partial: str = ""
+    final: bool = False
+
+
+def _bash_doing(command: object, routes: Sequence[Route]) -> str:
+    if not isinstance(command, str):
+        return FALLBACK_DOING
+    try:
+        words = tuple(shlex.split(command))
+    except ValueError:
+        words = ()
+    if any(words == route.argv or command == " ".join(route.argv) for route in routes):
+        return PRODUCTION_DOING
+    if len(words) >= 2 and words[0] == "git":
+        return RELEASES_DOING if words[1] in _RELEASE_GIT else HISTORY_DOING
+    if len(words) >= 2 and words[0] == "gh":
+        if words[1] == "release":
+            return RELEASES_DOING
+        if words[1] in _TRACKER_GH:
+            return TRACKER_DOING
+    return FALLBACK_DOING
+
+
+def _tool_doing(name: object, tool_input: object, routes: Sequence[Route], records: Path) -> str:
+    """The doing-line for one tool call, by its kind: never the tool's name, path or argv."""
+    if not isinstance(tool_input, dict):
+        tool_input = {}
+    if name in READ_RULES:
+        target = tool_input.get("file_path") or tool_input.get("path")
+        if isinstance(target, str) and os.path.normpath(target) == os.path.normpath(records):
+            return RECORDS_DOING
+        return FILES_DOING
+    if name == "Bash":
+        return _bash_doing(tool_input.get("command"), routes)
+    return FALLBACK_DOING
+
+
+def _with_text(progress: Progress, text: str) -> Progress:
+    *whole, partial = (progress.partial + text).split("\n")
+    return Progress(WRITING_DOING, (*progress.lines, *whole), partial)
+
+
+def progress_after(progress: Progress, line: str | bytes, routes: Sequence[Route], records_path: Path) -> Progress:
+    """`progress` after one line of the client's stream-json output; a line it cannot read changes nothing.
+
+    A tool call sets the doing-line by its kind from `DOING_TEXTS` and drops the answer text written before it (only the
+    final turn is the answer); thinking and a text delta set their own members, and a text delta grows the lines. No tool
+    name, path or command is ever copied into the result (ADR-console-142).
+    """
+    try:
+        event = json.loads(line)
+    except (ValueError, RecursionError):
+        return progress
+    if not isinstance(event, dict):
+        return progress
+    if event.get("type") == "result":
+        if event.get("is_error") is True or progress.final:
+            return progress
+        return replace(progress, lines=(*progress.lines, progress.partial) if progress.partial else progress.lines,
+                       partial="", final=True)
+    if event.get("type") == "assistant":
+        message = event.get("message")
+        blocks = message.get("content") if isinstance(message, dict) else None
+        for block in blocks if isinstance(blocks, list) else ():
+            if isinstance(block, dict) and block.get("type") == "tool_use":
+                doing = _tool_doing(block.get("name"), block.get("input"), routes, records_path)
+                progress = Progress(doing)
+        return progress
+    inner = event.get("event") if event.get("type") == "stream_event" else None
+    if not isinstance(inner, dict):
+        return progress
+    kind = inner.get("type")
+    if kind == "content_block_start":
+        block = inner.get("content_block")
+        if isinstance(block, dict) and block.get("type") == "thinking":
+            return replace(progress, doing=THINKING_DOING)
+    elif kind == "content_block_delta":
+        delta = inner.get("delta")
+        if isinstance(delta, dict) and delta.get("type") == "thinking_delta":
+            return replace(progress, doing=THINKING_DOING)
+        if isinstance(delta, dict) and delta.get("type") == "text_delta" and isinstance(delta.get("text"), str):
+            return _with_text(progress, delta["text"])
+    return progress
+
+
+def progress_text(progress: Progress) -> str:
+    """The answer text `progress` may show: `released_text` of its complete lines, the last one too once the result event came."""
+    return released_text(progress.lines, progress.final)
+
 
 _JSON_STRING = re.compile(rb'"(?:[^"\\\x00-\x1f]|\\.)*"')
 
@@ -689,6 +964,7 @@ class Ask:
     roots: tuple[str, ...] = ()
     unlisted: tuple[str, ...] = ()
     console: bool = False
+    report: Callable[[Progress], object] | None = field(default=None, compare=False, repr=False)
 
 
 @dataclass(frozen=True)
@@ -970,7 +1246,7 @@ def launch_command(ask: Ask, platform: str) -> list[str] | None:
         return None
     return ["claude-account", "run", "-p", "--model", model_of(ask), "--session-id", ask.session_id,
             "--permission-mode", PERMISSION_MODE, "--setting-sources", "", "--strict-mcp-config", "--tools", tools(ask.routes, ask.console),
-            "--output-format", "json", "--settings", str(ask.settings),
+            "--output-format", "stream-json", "--verbose", "--include-partial-messages", "--settings", str(ask.settings),
             prompt(ask.question, ask.routes, ask.thread, repo=ask.repo,
                    records=str(records_path(ask)) if ask.records is not None else None,
                    sections=(question_records.section_lines(
@@ -1050,11 +1326,15 @@ def _last_line(stderr) -> str | None:
     stderr.seek(0)
     lines = [line.strip() for line in stderr.read().decode("utf-8", "replace").splitlines()]
     lines = [line for line in lines if line]
-    return lines[-1] if lines else None
+    if not lines:
+        return None
+    # The last line is judged with the lines before it, so a secret over the last two lines is not half served (ADR-console-142).
+    judged, dropped, _, _ = _judged("\n".join(lines))
+    return WITHHELD_TEXT if not judged or dropped[-1] else judged[-1]
 
 
 def run_question(ask: Ask, cancel: threading.Event | None = None, *, platform: str = sys.platform,
-                 run=manager.run_in_own_group,
+                 run=manager.run_streaming,
                  environ: Mapping[str, str] = os.environ) -> Outcome:
     if ask.deep and ask.records is None:
         return Outcome(FAILED, reason=DEEP_NEEDS_RECORDS)
@@ -1080,9 +1360,18 @@ def run_question(ask: Ask, cancel: threading.Event | None = None, *, platform: s
             except OSError as error:
                 return Outcome(
                     FAILED, reason=RECORDS_UNWRITABLE.format(detail=error.strerror or error))
+        progress = Progress()
+        records = records_path(ask)
+
+        def on_line(line: bytes) -> None:
+            nonlocal progress
+            if ask.report is not None:
+                progress = progress_after(progress, line, ask.routes, records)
+                ask.report(progress)
+
         with tempfile.TemporaryFile() as stderr:
             try:
-                done = run(argv, timeout=timeout_of(ask), cancel=cancel, cwd=ask.root,
+                done = run(argv, timeout=timeout_of(ask), cancel=cancel, on_line=on_line, cwd=ask.root,
                            env=session_environment(ask, environ),
                            stdin=subprocess.DEVNULL, stdout=subprocess.PIPE, stderr=stderr,
                            start_new_session=True)
@@ -1105,8 +1394,10 @@ def run_question(ask: Ask, cancel: threading.Event | None = None, *, platform: s
 
 
 def _outcome_of(stdout: bytes | None, routes: Sequence[Route], console: bool = False) -> Outcome:
+    """The outcome of the session's stdout: its last non-empty line, the one `result` object (json or stream-json)."""
+    lines = [line for line in (stdout or b"").splitlines() if line.strip()]
     try:
-        value = json.loads((stdout or b"").decode("utf-8"))
+        value = json.loads(lines[-1].decode("utf-8") if lines else "")
     except (ValueError, RecursionError):
         return Outcome(FAILED, reason=UNREADABLE_TEXT)
     if not isinstance(value, dict) or not isinstance(value.get("result"), str):
