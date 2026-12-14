@@ -51,7 +51,7 @@ class HeldContractTest(unittest.TestCase):
             ("a manual test of the product is never asked of the owner",
              "A manual check of the product is never the owner's: "
              "do it yourself or bring the lead one business question"),
-            ("Home shows no held check", "Home shows none"),
+            ("Home shows the checks that are no command (home.py _shown)", "Home shows only the checks that are no command"),
         ):
             with self.subTest(rule=rule):
                 self.assertIn(needle, flat)

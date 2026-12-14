@@ -104,7 +104,7 @@ class EngineDeliveryContractTest(unittest.TestCase):
         for needle in ("`fix` or `changes`", "records it itself", "never post it again", "only for a card without them",
                        "`approve`, `fix` and `changes`",
                        "that carries no words is recorded by you with the lead's own words through `look-approval post` "
-                       "before the run continues"):
+                       "before the run continues, a clarification and never a repost"):
             with self.subTest(give=needle):
                 self.assertIn(needle, give)
 
@@ -138,7 +138,7 @@ class EngineDeliveryContractTest(unittest.TestCase):
         after = _flat(self.after)
         for needle in (
             "A change green at its head that merges cleanly into main is one line to the lead naming the pull request and head",
-            "the lead merges it",
+            "the lead merges it, but never one awaiting its look",
             "not synced only because main moved",
             "no card is sent for it",
         ):
