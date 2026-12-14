@@ -15,7 +15,7 @@ from agent_tools.console.view import InboxRecord, ReadState, derive_view
 from .test_console_page import look_of, question
 from .test_console_view import (
     ADOPTION_ITEM, APPLY_ITEM, ASK_A, MIN, R, RELEASE_ITEM, RETRY_ITEM, T0, first_screen_view, item as base_item, iso, open_item,
-    permission_item, register_item, reported, session, started, state)
+    out, permission_item, register_item, reported, session, started, state)
 
 
 def home_page_text() -> str:
@@ -49,20 +49,21 @@ def home_caught_up() -> dict:
 # track, one waiting for the owner, one paused and one done; Jarbird and Nodo hold one each, Nodo's waiting for the owner.
 FOLDERS = (("p00", "nix-config"), ("p01", "jarbird"), ("p02", "nodo"), ("p03", "arcwave"), ("p04", "engine-fixture"))
 STATUS = {"going": "The importer's first two slices are building and the third waits for review.",
-          "paused": "Paused until the lead has looked at the checks that failed on the pull request.",
+          "paused": "Paused until the account's allowance returns.",
           "asking": "A question about the next step is waiting for you.",
           "done": "Every slice landed and the closing report is written."}
 LOOK_SPRINT, NODO_SPRINT = "e" * 16, "n" * 16
+PAUSED_PROFILE = "reserve"  # the account of the paused sprints' managers; the views below read it out of quota
 LOOK_ISSUE, NODO_ISSUE = 41, 60
 
 
 def running_sprint(project_id: str, folder: str, sprint_id: str, seq: int, issue: int, mode: str, reported_at: int = R):
     """A sprint of `project_id` and its idle manager session; `mode` is `going`, `asking`, `paused` or `done`, and its manager last reported at `reported_at`."""
     name = f"{folder} sprint {sprint_id[:4]}"
-    sprint = dataclasses.replace(started(sprint_id), project_id=project_id, manager=Manager("started", T0, "work", name))
+    # A paused sprint is a genuine pause, its manager's account out of quota: a stated pause beside a line that reads on track is counted on track (issue 2855).
+    profile = PAUSED_PROFILE if mode == "paused" else "work"
+    sprint = dataclasses.replace(started(sprint_id), project_id=project_id, manager=Manager("started", T0, profile, name))
     sprint = reported(sprint, reported_at, issues=((issue, "building"),), status=STATUS[mode])
-    if mode == "paused":
-        sprint = dataclasses.replace(sprint, report=dataclasses.replace(sprint.report, paused="the lead paused it"))
     if mode == "done":
         sprint = dataclasses.replace(sprint, stopped_at=iso(R + MIN))
     return sprint, session(f"s{seq}", "idle", repo=f"/srv/{folder}", seq=seq, name=name)
@@ -81,7 +82,8 @@ def reviewed_workload(checks: dict | None = None) -> dict:
     records = {("p00", "look"): open_item("p00", "look", LOOK_ISSUE), ("p02", "buy"): open_item("p02", "buy", NODO_ISSUE),
                **(checks or {})}
     return derive_view(projects, records, sprints={sid: sprint for sid, sprint, _ in made}, now_ms=NOW,
-                       sessions=[session for _, _, session in made], health={pid: READ for pid, _ in FOLDERS})
+                       sessions=[session for _, _, session in made], health={pid: READ for pid, _ in FOLDERS},
+                       capacity=out(PAUSED_PROFILE))
 
 
 def with_cards(view: dict, cards: list) -> dict:
@@ -192,7 +194,7 @@ def home_stuck() -> dict:
     projects = [dataclasses.replace(state(pid, seq, work=1), root=f"/srv/{folders[pid]}") for seq, (pid, _, _) in enumerate(made, 1)]
     return derive_view(projects, sprints={sprint.sprint_id: sprint for _, sprint, _ in made}, now_ms=STUCK_NOW,
                        sessions=[session for _, _, session in made],
-                       health={"p00": READ, "p01": READ, "p02": UNREAD})
+                       health={"p00": READ, "p01": READ, "p02": UNREAD}, capacity=out(PAUSED_PROFILE))
 
 
 def _published(sprint_id: str, state: str, state_text: str, turn: str, turn_text: str, issues: tuple, turn_to: str | None = None) -> dict:
