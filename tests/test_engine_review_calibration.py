@@ -137,7 +137,8 @@ class CalibrationReportTest(unittest.TestCase):
     def arms(self):
         """The report over three issues."""
         history = self.root / "history.jsonl"
-        on, off = engine_trials.read({engine_trials.ENV: SWITCH}), engine_trials.read({})
+        off = engine_trials.read({})
+        on = {**off, SWITCH: True}  # a run made while the switch ran recorded it on
         history.write_text("".join(json.dumps(history_line(run, issue, trials)) + "\n"
                                    for run, issue, trials in (
             (RUN_ON, 301, on), (RUN_ON_2, 302, on), (RUN_OFF, 303, off))), encoding="utf-8")

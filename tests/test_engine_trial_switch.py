@@ -23,7 +23,7 @@ from tests.guard_policy_world import install_platform_manifest_in_environ
 TIER = "integration"  # one case runs the engine on the fixture project; the full runs are in the `_on_dotnet` sibling
 
 FIXTURES = AdoptedFixtures()
-ALL_OFF = {name: False for name in engine_trials.SWITCHES}
+ALL_OFF: dict[str, bool] = {}  # no trial declares a switch, so a new run records none
 
 
 def setUpModule() -> None:
@@ -32,7 +32,7 @@ def setUpModule() -> None:
 
 
 NOW = datetime(2026, 12, 9, 10, tzinfo=timezone.utc)
-ON_NAME = "mechanical-fix"  # a switch a trial still declares
+ON_NAME = "plan-review"  # an ended switch: a run made while it ran recorded it
 
 
 class ReadTest(unittest.TestCase):
@@ -40,12 +40,6 @@ class ReadTest(unittest.TestCase):
         self.assertEqual(engine_trials.read({}), ALL_OFF)
         self.assertEqual(engine_trials.read({engine_trials.ENV: ""}), ALL_OFF)
         self.assertEqual(set(ALL_OFF), set(engine_trials.SWITCHES))
-        self.assertGreaterEqual(len(ALL_OFF), 1)
-
-    def test_a_named_switch_reads_on_and_the_others_stay_off(self):
-        name = engine_trials.SWITCHES[0]
-
-        self.assertEqual(engine_trials.read({engine_trials.ENV: name}), {**ALL_OFF, name: True})
 
     def test_a_name_no_trial_declares_is_refused_not_read_as_off(self):
         with self.assertRaises(engine_trials.TrialError):
@@ -56,9 +50,19 @@ class ReadTest(unittest.TestCase):
         with self.assertRaises(engine_trials.TrialError):
             engine_trials.read({engine_trials.ENV: "one-builder"})
 
-    def test_a_list_of_switches_is_refused_because_only_one_is_on_at_a_time(self):
+    def test_the_ended_mechanical_fix_and_plan_review_trials_declare_no_switch_and_a_host_naming_either_is_refused(self):
+        self.assertEqual(engine_trials.SWITCHES, ())
+        for name in ("mechanical-fix", "plan-review"):
+            with self.subTest(name):
+                self.assertIn(name, engine_trials.ENDED)
+                with self.assertRaises(engine_trials.TrialError) as refused:
+                    engine_trials.read({engine_trials.ENV: name})
+                self.assertIn(engine_trials.ENV, str(refused.exception))
+        self.assertEqual(engine_trials.read({}), {})
+
+    def test_a_list_of_names_is_refused_because_only_one_is_named_at_a_time(self):
         with self.assertRaises(engine_trials.TrialError):
-            engine_trials.read({engine_trials.ENV: ",".join(engine_trials.SWITCHES * 2)})
+            engine_trials.read({engine_trials.ENV: ",".join(engine_trials.ENDED)})
 
 
 class RefusalTest(unittest.TestCase):

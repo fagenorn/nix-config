@@ -3,29 +3,29 @@
 A trial changes one part of how the engine delivers an issue, behind a switch that is off unless the lead turns it on for
 a host. The host sets at most one switch, by naming it in the environment variable `ENV` (`ENGINE_TRIAL_SWITCH`), so the
 arms of a comparison do not mix; with the variable unset or empty every switch reads off. `SWITCHES` lists every switch a
-trial declares: a trial adds its name there with the behaviour it switches. A value that is not one name of `SWITCHES` is
-refused (`TrialError`), never read as every switch off, because a typo would otherwise put a run in the wrong arm.
+trial declares: a trial adds its name there with the behaviour it switches. No trial is running, so `SWITCHES` is empty.
+A value that is not one name of `SWITCHES` is refused (`TrialError`), never read as every switch off, because a typo would
+otherwise put a run in the wrong arm; with no switch declared, every name is refused.
 
-`read` answers `{switch: bool}` for every switch of `SWITCHES`; a run records that answer on its first ledger event
-(`run_started`) and in its history line (`trials`). A child run records its root run's answer. This module changes no
-delivery behaviour itself. `recorded` reads that record back from a run's events, so a switch decides a step from what its
-run was created under, never from what the host has set since. A record may name a switch that `SWITCHES` no longer lists
-(a run made while `one-builder` or `review-calibration` was one): `recorded` hands it back as written and only the trial report reads it (to compare the arms of such runs).
+`read` answers `{switch: bool}` for every switch of `SWITCHES` (`{}` while none is declared); a run records that answer on
+its first ledger event (`run_started`) and in its history line (`trials`). A child run records its root run's answer. This
+module changes no delivery behaviour itself. `recorded` reads that record back from a run's events, so a switch decides a
+step from what its run was created under, never from what the host has set since. A record may name a switch that
+`SWITCHES` no longer lists, one of `ENDED` (a run made while `one-builder`, `review-calibration`, `mechanical-fix` or
+`plan-review` was one): `recorded` hands it back as written, a run that recorded one still loads, and only the trial report
+reads it (to compare the arms of such runs). An older run's record is never rewritten.
 Review calibration (#2484) was a switch until #2848 and is what every run does: the independent review holds back its
-non-fault critical and important findings (`independent_review.calibrate`), with no switch.
-The `mechanical-fix` switch (a skipped-test lint in place of the review of a mechanical fix) is ended: no route reads it, and
-its name stays in `SWITCHES` until it moves to `ENDED`. `plan-review` (#2487) gates the design review of the outline route: with it
-on, an outline listing no question, no risk and no path under a lane path set is posted and built with no design review
-(`engine_graders`, `plan-review-gate`, read from `recorded` through the `trials` input of the `outline` procedure); a run that
-recorded the switch off, or none, reviews every outline as before."""
+non-fault critical and important findings (`independent_review.calibrate`), with no switch. The `mechanical-fix` switch
+(#2486, a skipped-test lint in place of the review of a mechanical fix) and the `plan-review` switch (#2487, a gate that
+skipped the design review of a plain outline) ended with their routes, which no procedure holds any more."""
 
 from __future__ import annotations
 
 from typing import Mapping, Sequence
 
 ENV = "ENGINE_TRIAL_SWITCH"
-SWITCHES = ("mechanical-fix", "plan-review")
-ENDED = ("one-builder", "review-calibration")  # switches a host can no longer set, still named by the history lines of runs made while they ran
+SWITCHES: tuple[str, ...] = ()
+ENDED = ("one-builder", "review-calibration", "mechanical-fix", "plan-review")  # switches a host can no longer set, still named by the history lines of runs made while they ran
 
 
 class TrialError(Exception):
@@ -36,7 +36,8 @@ def read(environ: Mapping[str, str]) -> dict[str, bool]:
     """Every switch of `SWITCHES` with whether the host has it on."""
     named = environ.get(ENV, "").strip()
     if named and named not in SWITCHES:
-        raise TrialError(f"{ENV} is {named!r}: it must name one of {', '.join(SWITCHES)} or be unset")
+        declared = ", ".join(SWITCHES) if SWITCHES else "none: no trial is running"
+        raise TrialError(f"{ENV} is {named!r}: it must name one of the declared switches ({declared}) or be unset")
     return {name: name == named for name in SWITCHES}
 
 
