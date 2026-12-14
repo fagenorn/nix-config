@@ -102,6 +102,12 @@ def fixture_tier(case: unittest.TestCase, **files: str) -> tuple[Path, Path, Pat
     return root, root / "marker", root / "report.json"
 
 
+class RepositoryFilesTest(unittest.TestCase):
+    def test_every_console_file_that_drives_chromium_through_a_base_class_is_run_by_the_tier(self):
+        found = browser_tier.files(Path(__file__).resolve().parents[1])
+        self.assertIn("tests/test_console_home_page.py", found)
+
+
 class RetryTest(unittest.TestCase):
     def tier(self, **files: str):
         root, marker, report = fixture_tier(self, **files)

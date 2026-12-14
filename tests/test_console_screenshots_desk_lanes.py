@@ -23,6 +23,7 @@ import unittest
 
 from .accounts_sandbox import setUpModule, tearDownModule  # noqa: F401 -- module fixtures
 from . import console_screenshot_clock as shot_clock
+from . import console_test_support as support
 from . import console_screenshots as shots
 from .console_screenshot_desk_rows import DESK_LANE_PAUSES_STATE, DESK_LANES_STATE, open_paused_fold
 from .console_browser import LAUNCH_ARGS, chromium_or_skip
@@ -186,7 +187,7 @@ class DeskLanesColourTest(unittest.TestCase):
                 browser = pw.chromium.launch(args=LAUNCH_ARGS)
                 try:
                     page = shot_clock.open_page(browser, width, SCREEN, shot_clock.READING)
-                    page.goto(f"http://{host}:{port}/")
+                    support.open_todays_page(page, f"http://{host}:{port}")
                     page.wait_for_selector("span.lane-stretch")
                     page.click(shots.SPRINT_FOLD)  # the opened row's enlarged lane is drawn beside the closed ones, as in the shot
                     page.wait_for_selector(".lane-big span.lane-stretch")
@@ -432,7 +433,7 @@ def on_pauses_pages(test: unittest.TestCase, width: int, script: str, mutations:
             browser = pw.chromium.launch(args=LAUNCH_ARGS)
             try:
                 page = shot_clock.open_page(browser, width, SCREEN, shot_clock.READING)
-                page.goto(f"http://{host}:{port}/")
+                support.open_todays_page(page, f"http://{host}:{port}")
                 page.wait_for_selector("#projects li.sprint span.lane-stretch")
                 open_paused_fold(page)  # at 390 px the paused sprints sit in the phone's closed fold, where their summaries cannot be tapped
                 readings = []

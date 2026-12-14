@@ -137,7 +137,8 @@ Routes (every response carries `Cache-Control: no-store`, except a picture read'
 carries `Cache-Control: private`, and `X-Content-Type-Options: nosniff`, and every one but the
 stream `Content-Length`):
 
-    GET /           200 text/html; charset=utf-8, the page, with `Content-Security-Policy: CSP`
+    GET /           200 text/html; charset=utf-8, Home (`HOME_PAGE`: the page with its layout meta set to `home`), with `Content-Security-Policy: CSP`
+    GET /work       200 text/html; charset=utf-8, today's page (`PAGE`, its layout meta `desk`, ADR-console-145), with `Content-Security-Policy: CSP`
     GET /spend      200 text/html; charset=utf-8, the Spend page, with `Content-Security-Policy: CSP`
     GET /api/state  200 application/json, the encoded view (see `view.py`)
     GET /api/stream 200 text/event-stream; charset=utf-8, the update stream (below)
@@ -245,7 +246,7 @@ that admitted it, never a wider one, while a read not yet admitted when the name
 `GET /api/whoami` is answered to any request before admission, except `403` `guest.NAME_UNREAD_TEXT` while
 sharing is on and no name is read: it reports the `Host` and the `X-Forwarded-Host` it saw, how many of each and of the login headers arrived, whether `X-Forwarded-For` did, and whether the login named
 by `X-Console-Probe` arrived as a login header, and never repeats a login. After admission an
-owner-only route (`OWNER_ONLY`: every page write, manager write, hook and reading route, `/spend`,
+owner-only route (`OWNER_ONLY`: every page write, manager write, hook and reading route, `/spend`, `/work`,
 `/api/sprint-status`, `/api/profile`, `/api/excluded`) is `403` `guest.OWNER_ONLY_TEXT` for any method,
 its body never read; the guest reads (`GUEST_READS` and `GET /api/picture/<id>`) answer the guest's
 scoped view (`guest.scoped`, `guest.scrub`; it carries the pool and each running sprint's account label,
@@ -1417,7 +1418,10 @@ Once the connection's peer is admitted (one lookup per connection, ADR-console-0
 registry read, no derivation, no file, no filesystem metadata call, no
 subprocess. The view is rebuilt only by `refresh()`, which reads the fleet
 registry, appends the difference to the event log and publishes the new view;
-the page itself is read once, at import and given its token at construction.
+the page itself is read once, at import and given its token at construction. Home and today's page are that one file served at two
+addresses (ADR-console-145): `GET /` is `HOME_PAGE` and `GET /work` (`WORK_PAGE_PATH`, an owner read: `OWNER_READS`, so `403` for a guest and `405` for any
+other method) is `PAGE` unchanged, each with the install's token in its slot; both meet the loopback `Host` check. A navigation carries no
+header, so neither address asks for the token: the page is what hands it out. The guest door keeps `GUEST_PAGE`, the desk layout.
 `GET /spend` serves the Spend page (`spend.html`) from memory with the page's CSP and no token;
 it writes nothing and reads its data from `/api/stream` (#1135, ADR-console-052).
 
@@ -1621,7 +1625,7 @@ per registered project, the issues of the shown stopped runs in the engine state
 `_forge_read` (`console: issue_states_read_failed <project_id> <Type>: <message>`), at most `MAX_TITLES_PER_CALL` issues a poll across all the project's trackers, the others in the next polls in turn (`movement.states_batch`). Each issue is read in the tracker its run recorded in `run.json` (`RunState.tracker`, `movement.tracker_slug`); a legacy run that recorded none reads as `github:<inputs.repo>` (`engine_runs.run_tracker`), and the checkout's origin is never consulted: a run with no readable tracker leaves its issue unknown (`_stopped_trackers`). One poll reads one tracker of the project, the next the following one in sorted order (`_states_turn`). The cursor is kept per (project, tracker) and advances after every attempted batch, a failed one included, so a batch that keeps failing never keeps the others from being asked. A good read replaces the reading of its batch and keeps the rest of the project's, a failed read keeps the last one, and a read finished after the stop changes
 nothing. A reading is kept with the tracker it was read in and counts only while the issue's run still names that tracker: the poll drops the others, the view ignores them, and a result finished after the run's tracker changed is not kept. `derive_view` gets the closed numbers per project as `closed_issues`, so a stopped run whose issue reads closed shows nowhere. The cost is one forge call per project with a shown stopped run per
 `MOVEMENT_SECONDS`, and while a number of the batch does not resolve up to `2 * MAX_TITLES_PER_CALL - 1` calls (the halving of `movement._read_halving`), repeated each poll; the reading is kept in memory only and never logged, so a restart reads again and the run shows until the first good read.
-Stop messages: after each engine read and each issue-state read, under the ingest lock (`_post_stops`), the console appends one `sprint.messaged` row carrying `engine_stop` (`engine_runs.stop_key`) and `engine_runs.stop_message`'s text for every shown stopped run whose stop waits on someone (`engine_runs.stop_awaited`: its need is not `nothing` and it is not `engine-updated`) in a registered project. A run whose tracker is readable posts only once its issue is read open by a read begun after the console first saw that stop (an earlier stop's reading does not count), never when it reads closed; a run with no readable tracker posts at its first engine read. The row goes to the newest open sprint that names the run's issue or whose manager started the run, and to none when there is no such sprint. A stop posts once per project, found by its key (the run, the stop's name, and the time and ledger position of its last decisive event) among the messages of all the project's sprints, so a re-read, a restart and a newer sprint post nothing and a later stop posts again. The message names the step of the stop's recorded `stop_reached`. The sprint is then reserved and nudged as `send_message` does, after the lock. No owner card is raised.
+Stop messages: after each engine read and each issue-state read, under the ingest lock (`_post_stops`), the console appends one `sprint.messaged` row carrying `engine_stop` (`engine_runs.stop_key`) and `engine_runs.stop_message`'s text for every shown stopped run whose stop waits on someone (`engine_runs.stop_awaited`: its need is not `nothing` and it is not `engine-updated`; a run `engine_runs.lapsed` names is no stopped work and posts nothing) in a registered project. A run whose tracker is readable posts only once its issue is read open by a read begun after the console first saw that stop (an earlier stop's reading does not count), never when it reads closed; a run with no readable tracker posts at its first engine read. The row goes to the newest open sprint that names the run's issue or whose manager started the run, and to none when there is no such sprint. A stop posts once per project, found by its key (the run, the stop's name, and the time and ledger position of its last decisive event) among the messages of all the project's sprints, so a re-read, a restart and a newer sprint post nothing and a later stop posts again. The message names the step of the stop's recorded `stop_reached`. The sprint is then reserved and nudged as `send_message` does, after the lock. No owner card is raised.
 The sessions half (#1185): under the same lock the poll computes, per running project,
 `view.sprint_sessions_of` (the live sessions that carry a running sprint's manager name, are its
 `manager_session` or run a delivery of one of its issues); only for a project with at least one
@@ -2413,6 +2417,9 @@ PAGE: bytes = Path(__file__).with_name("page.html").read_bytes()
 DOOR_OWNER = b'<meta name="console-door" id="console-door" content="owner">'
 DOOR_GUEST = b'<meta name="console-door" id="console-door" content="guest">'
 GUEST_PAGE: bytes = PAGE.replace(DOOR_OWNER, DOOR_GUEST)
+LAYOUT_DESK = b'<meta name="console-layout" id="console-layout" content="desk">'
+LAYOUT_HOME = b'<meta name="console-layout" id="console-layout" content="home">'
+HOME_PAGE: bytes = PAGE.replace(LAYOUT_DESK, LAYOUT_HOME)
 SPEND_PAGE: bytes = Path(__file__).with_name("spend.html").read_bytes()
 BACKLOG = 16
 POLL_SECONDS = 0.25
@@ -2588,10 +2595,11 @@ POST_LIMITS = {HOOK_PATH: MAX_HOOK_BYTES, READINGS_PATH: MAX_READING_BYTES,
                RELEASE_CARD_PATH: MAX_RELEASE_CARD_BYTES,
                RELEASE_ANSWER_PATH: MAX_RELEASE_ANSWER_BYTES}
 PAGE_PATH = "/"
+WORK_PAGE_PATH = "/work"
 STATE_PATH = "/api/state"
 STREAM_PATH = "/api/stream"
 WHOAMI_PATH = "/api/whoami"
-OWNER_READS: frozenset[str] = frozenset({SPEND_PAGE_PATH, STATUS_PATH, PROFILE_PATH, EXCLUDED_PATH})
+OWNER_READS: frozenset[str] = frozenset({WORK_PAGE_PATH, SPEND_PAGE_PATH, STATUS_PATH, PROFILE_PATH, EXCLUDED_PATH})
 GUEST_READS: frozenset[str] = frozenset({PAGE_PATH, STATE_PATH, STREAM_PATH, WHOAMI_PATH})
 GUEST_WRITES: frozenset[str] = frozenset({GOAL_PATH, APPROVE_PATH, REPLY_PATH, ROUND_ANSWER_PATH,
                                           MESSAGE_PATH, LOOK_RETRY_PATH, ANSWER_PATH, CHECK_PATH,
@@ -4587,6 +4595,9 @@ class ConsoleHandler(http.server.BaseHTTPRequestHandler):
             return
         route, _, query = self.path.partition("?")
         if route == PAGE_PATH:
+            self._send(200, "text/html; charset=utf-8", self.server.console.home_page_bytes,
+                       ("Content-Security-Policy", CSP))
+        elif route == WORK_PAGE_PATH:
             self._send(200, "text/html; charset=utf-8", self.server.console.page_bytes,
                        ("Content-Security-Policy", CSP))
         elif route == SPEND_PAGE_PATH:
@@ -5885,6 +5896,7 @@ class ConsoleService(ActionPermit):
                 Path(store).with_name(write_guard.TOKEN_FILE) if token_path is None
                 else token_path)
             self._page = PAGE.replace(write_guard.TOKEN_SLOT, self._token.encode("ascii"))
+            self._home_page = HOME_PAGE.replace(write_guard.TOKEN_SLOT, self._token.encode("ascii"))
             if self._guest_server is not None:
                 self._guest_token = write_guard.load_token(
                     Path(store).with_name(write_guard.GUEST_TOKEN_FILE)
@@ -6038,8 +6050,13 @@ class ConsoleService(ActionPermit):
 
     @property
     def page_bytes(self) -> bytes:
-        """The page, with this install's token in its slot."""
+        """Today's page (the desk layout), with this install's token in its slot."""
         return self._page
+
+    @property
+    def home_page_bytes(self) -> bytes:
+        """The same page with its layout meta set to home, with this install's token in its slot."""
+        return self._home_page
 
     @property
     def page_token(self) -> str:
@@ -13674,8 +13691,9 @@ class ConsoleService(ActionPermit):
         now_ms = int(self._clock() * 1000)
         rows: list[tuple[str, str, dict]] = []
         seen: set[str] = set()  # the keys of the awaited stops now shown, posted or not
+        lapsed = engine_runs.lapsed(self._engine_states)  # a merged change waiting for a reading, a claim the engine took up again: no stopped work (P18)
         for state in self._engine_states:
-            if (state.project not in self._states or engine_runs.engine_entry(state, now_ms) is None
+            if (state.project not in self._states or state.run in lapsed or engine_runs.engine_entry(state, now_ms) is None
                     or not engine_runs.stop_awaited(state)):
                 continue
             events = self._engine_roots.get(state.run, ())
