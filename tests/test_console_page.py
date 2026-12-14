@@ -375,7 +375,7 @@ class PageTest(unittest.TestCase):
         # The two Home sinks: the menu's link takes only a string its callers pass, which must be one of two literals,
         # and each project row's link is /project/ and the encoded project id.
         self.assertEqual(self.text.count("link.href = choose;"), 1)
-        self.assertEqual(self.text.count('link.href = "/project/" + encodeURIComponent(project.project_id);'), 1)
+        self.assertEqual(self.text.count('const path = "/project/" + encodeURIComponent(project.project_id);\n    link.href = path;'), 1)
         # Every call, whatever its quotes, in order: a seventh call, or any second argument other than these six, fails here.
         calls = [row.strip() for row in self.text.splitlines()
                  if "homeMenuItem(" in row and "function homeMenuItem(" not in row]
