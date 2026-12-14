@@ -375,6 +375,9 @@ class PageTest(unittest.TestCase):
         # The two Home sinks: the menu's link takes only a string its callers pass, which must be one of two literals,
         # and each project row's link is /project/ and the encoded project id.
         self.assertEqual(self.text.count("link.href = choose;"), 1)
+        # A project view's rows (issue 2844) are real links: one constructor sets their href, from the path its caller gives, and none is a div with a link role.
+        self.assertEqual(self.text.count('link.setAttribute("href", path);'), 1)
+        self.assertNotIn('"role", "link"', self.text)
         self.assertEqual(self.text.count('const path = "/project/" + encodeURIComponent(project.project_id);\n    link.href = path;'), 1)
         # Every call, whatever its quotes, in order: a seventh call, or any second argument other than these six, fails here.
         calls = [row.strip() for row in self.text.splitlines()

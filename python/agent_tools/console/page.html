@@ -183,20 +183,24 @@ body.layout-home .home-menu > button:hover:not(:disabled):not([aria-disabled="tr
 h2.home-head[data-state="may_be_stuck"] { color: #f3e5bd; }
 .project-sentence { color: #f3e5bd; font-size: 1rem; line-height: 1.5rem; overflow-wrap: anywhere; margin: 0; }
 details.project-section > summary.project-head { cursor: pointer; }
-.project-row { flex-direction: column; align-items: flex-start; gap: 4px; }
+/* a row that opens something is one link as wide as its list: its words in the first column, the chevron alone in the second */
+.project-link { display: grid; grid-template-columns: minmax(0, 1fr) auto; column-gap: 16px; row-gap: 0; align-items: baseline; }
+.project-link > :not(.project-chevron) { grid-column: 1; min-width: 0; }
+.project-link > :not(.project-chevron) ~ :not(.project-chevron) { margin-top: 4px; }
+.project-chevron { color: var(--sub1); font-size: 1.25rem; line-height: 1; }
+.project-link > .project-chevron { grid-column: 2; grid-row: 1 / span 3; align-self: center; }
 .project-detail { display: flex; flex-direction: column; align-items: stretch; gap: 16px; margin: 0; padding: 0; min-width: 0; }
 .project-detail .report-status { color: var(--text); font-size: 1rem; overflow-wrap: anywhere; }
 .project-detail .next, .project-detail .milestone { color: var(--sub1); overflow-wrap: anywhere; }
 .project-detail .sprint-more { margin-top: 12px; }
 .project-detail details.sprint-detail { font-size: .875rem; }
-.project-row, .project-conversation { cursor: pointer; }
-.project-outcome, .project-conversation { flex-direction: column; align-items: flex-start; gap: 4px; }
+.project-outcome { flex-direction: column; align-items: flex-start; gap: 4px; }
 .project-line-text { color: var(--text); overflow-wrap: anywhere; }
 .project-line-where, .project-line-day { color: var(--sub1); font-size: .875rem; overflow-wrap: anywhere; }
 .project-row-title { color: var(--text); overflow-wrap: anywhere; }
 .project-card { margin-top: 12px; width: 100%; min-width: 0; }
 .project-card .home-focal { margin: 0; max-width: none; }
-.project-row-ask { text-align: left; }
+.project-row-ask { text-align: left; margin: 0 0 12px; }
 .project-row-ask, .project-row-status, .project-row-pause { color: var(--sub1); font-size: .875rem; overflow-wrap: anywhere; }
 .home-left #inbox { margin-top: 0; max-width: none; }
 .home-left #inbox[hidden] { display: none; }
@@ -8517,7 +8521,7 @@ function cutStatus(text) {
 // Home is only hidden while a project's view is drawn and never redrawn by moving, so the featured decision and an unfinished answer are there when it is shown again.
 // An entry this page pushed carries `{app: true}` in its state; the back action goes through the history only from such an entry, so it never leaves the page, or does nothing in a new tab, from the first entry of a document it did not push.
 function routeTo(path) {
-  history.pushState({ app: true }, "", path);
+  history.pushState({ app: true, prev: location.pathname + location.search }, "", path);
   window.scrollTo(0, 0);
   renderProject(lastView);
 }
@@ -8527,16 +8531,41 @@ function replaceTo(path) {
   window.scrollTo(0, 0);
   renderProject(lastView);
 }
-function openProject(id, sprint) {
-  routeTo("/project/" + encodeURIComponent(id) + (sprint === null ? "" : "?sprint=" + encodeURIComponent(sprint)));
+function projectPath(id, sprint = null) {
+  return "/project/" + encodeURIComponent(id) + (sprint === null ? "" : "?sprint=" + encodeURIComponent(sprint));
 }
-// A link of the layout opens its address in place; a modified click or a middle click keeps the browser's own.
-function appLink(link, path) {
+function openProject(id, sprint) {
+  routeTo(projectPath(id, sprint));
+}
+// A link of the layout opens its address in place (or does what `open` says); a modified click or a middle click keeps the browser's own.
+function appLink(link, path, open = () => routeTo(path)) {
   link.addEventListener("click", (event) => {
     if (event.defaultPrevented || event.button !== 0 || event.metaKey || event.ctrlKey || event.shiftKey || event.altKey) return;
     event.preventDefault();
-    routeTo(path);
+    open();
   });
+}
+// A row that opens something is one link as wide as its list, its text ending in a chevron (issue 2844): `path` is where it opens, so a middle click or a copied address works.
+function rowLink(cls, path, open) {
+  const link = el("a", cls);
+  link.setAttribute("href", path);
+  appLink(link, path, open);
+  return link;
+}
+function chevron() {
+  const mark = el("span", "project-chevron", "\u203a");
+  mark.setAttribute("aria-hidden", "true");
+  return mark;
+}
+// The back action names the level it returns to. From a page this one pushed whose previous address is that level it goes back through the history; otherwise it replaces this entry with the level, so the history gains none.
+function backAction(path, label) {
+  const back = el("button", "project-back btn-quiet btn-bare", "\u2039 " + label);
+  back.type = "button";
+  back.addEventListener("click", () => {
+    if (history.state !== null && history.state.app === true && history.state.prev === path) history.back();
+    else replaceTo(path);
+  });
+  return back;
 }
 if (homeLayout) appLink(document.getElementById("home-all"), "/projects");
 // The card open in a project's view (issue 2844): the key of one card of `home.decisions.order`, drawn by `drawInbox` under its sprint's row with the answer controls Home gives it. One is open at a time; selecting its question again, or another's, closes it.
@@ -8544,32 +8573,26 @@ let projectOpen = null;
 // Home's own #inbox is not redrawn while a card is open in a project's view (the two draw by the same constructors, and a card built twice would be taken from the one place by the other), so it is stale until the owner is back on Home, which then draws it again.
 let homeStale = false;
 function projectRow(sprint, card, projectId) {
-  const row = el("div", "home-row project-row");
-  row.dataset.sprintId = sprint.sprint_id;
-  row.tabIndex = 0;
-  row.setAttribute("role", "link");
-  row.addEventListener("click", () => openProject(projectId, sprint.sprint_id));
-  row.addEventListener("keydown", (event) => {
-    if (event.key === "Enter" && event.target === row) openProject(projectId, sprint.sprint_id);
-  });
+  const item = el("li");
+  item.dataset.sprintId = sprint.sprint_id;
+  const row = rowLink("home-row project-row project-link", projectPath(projectId, sprint.sprint_id));
   row.appendChild(el("span", "project-row-title", sprint.title));
+  // A row says nothing it was not told: the manager's status, and for a paused sprint the console's own pause line (the entry's turn words and its stated until).
+  if (typeof sprint.status === "string" && sprint.status !== "") row.append(" ", el("span", "project-row-status", cutStatus(sprint.status)));
+  if (sprint.turn === "paused" && typeof sprint.stated_until === "string" && typeof sprint.turn_text === "string") {
+    row.append(" ", phrase("span", "project-row-pause", sprint.turn_text + " ", timeEl("weekday", sprint.stated_until, "")));
+  }
+  row.append(" ", chevron());
+  item.appendChild(row);
   if (card !== undefined) {
-    // The card's own question opens that card here, in place; its answer is Home's own request.
+    // The card's own question opens that card here, in place; its answer is Home's own request. It is a button beside the row's link, not inside it.
     const ask = actionButton("project-row-ask btn-quiet", homeTitle(card), () => {
       projectOpen = projectOpen === card.key ? null : card.key;
       renderProject(lastView);
     });
     ask.setAttribute("aria-expanded", projectOpen === card.key ? "true" : "false");
-    ask.addEventListener("click", (event) => event.stopPropagation());
-    row.append(" ", ask);
+    item.appendChild(ask);
   }
-  if (typeof sprint.status === "string" && sprint.status !== "") row.append(" ", el("span", "project-row-status", cutStatus(sprint.status)));
-  // A row says nothing it was not told: the manager's status, and for a paused sprint the console's own pause line (the entry's turn words and its stated until).
-  if (sprint.turn === "paused" && typeof sprint.stated_until === "string" && typeof sprint.turn_text === "string") {
-    row.append(" ", phrase("span", "project-row-pause", sprint.turn_text + " ", timeEl("weekday", sprint.stated_until, "")));
-  }
-  const item = el("li");
-  item.appendChild(row);
   return item;
 }
 // A sprint opened on its own (issue 2844): its title is the page's heading (`renderProject`), then the manager's whole status, notes and next step, Tell the manager, a closed Details fold with the report, issues, runs and history, and End the sprint apart, last. It reuses today's parts and none of the desk row's: no `li.sprint` wrapper, head, lane, legend or progress figure. A finished sprint has the same shape without Tell and End.
@@ -8680,14 +8703,6 @@ function sprintDepth(entry, sprint) {
 }
 // Below the active sections a project's view draws what the console holds of its past (issue 2844): Recent outcomes (`home.outcomes`, at most five, each with its day) and Conversations, the project's question threads and its sprints' messages to the manager, newest first, at most five, no unread count. A section with nothing is not drawn. A thread opens where it opens on Today's page, in the Ask box; a message opens in its sprint's detail.
 const PROJECT_LINES = 5;
-function openLine(row, open) {
-  row.tabIndex = 0;
-  row.setAttribute("role", "link");
-  row.addEventListener("click", open);
-  row.addEventListener("keydown", (event) => {
-    if (event.key === "Enter" && event.target === row) open();
-  });
-}
 function outcomeLines(view, projectId) {
   const held = view.home.outcomes !== undefined && view.home.outcomes !== null ? view.home.outcomes[projectId] : undefined;
   return (Array.isArray(held) ? held : []).slice(0, PROJECT_LINES).map((outcome) => {
@@ -8701,20 +8716,19 @@ function outcomeLines(view, projectId) {
 function conversationLines(entry, sprints) {
   const found = askThreads(entry).map((thread) => ({
     at: Date.parse(thread.questions[thread.questions.length - 1].asked_at), stamp: thread.questions[thread.questions.length - 1].asked_at,
-    text: thread.questions[0].question, open: () => { openChatFor(entry.project_id); openChatThread(entry.project_id, thread); } }));
+    text: thread.questions[0].question, path: projectPath(entry.project_id), open: () => { openChatFor(entry.project_id); openChatThread(entry.project_id, thread); } }));
   for (const sprint of sprints) {
     for (const message of sprint.messages || []) {
       if (typeof message.text !== "string" || message.text === "") continue;
-      found.push({ at: Date.parse(message.at), stamp: message.at, text: message.text, where: sprint.title, open: () => openProject(entry.project_id, sprint.sprint_id) });
+      found.push({ at: Date.parse(message.at), stamp: message.at, text: message.text, where: sprint.title, path: projectPath(entry.project_id, sprint.sprint_id), open: () => openProject(entry.project_id, sprint.sprint_id) });
     }
   }
   const time = (line) => (Number.isNaN(line.at) ? 0 : line.at);
   return found.map((line, order) => ({ ...line, order })).sort((a, b) => time(b) - time(a) || a.order - b.order).slice(0, PROJECT_LINES).map((line) => {
-    const row = el("div", "home-row project-conversation");
+    const row = rowLink("home-row project-conversation project-link", line.path, line.open);
     row.append(el("span", "project-line-text", cutStatus(line.text)));
     if (line.where !== undefined) row.append(" ", el("span", "project-line-where", line.where));
-    row.append(" ", timeEl("day", line.stamp, "project-line-day"));
-    openLine(row, line.open);
+    row.append(" ", timeEl("day", line.stamp, "project-line-day"), " ", chevron());
     const item = el("li");
     item.appendChild(row);
     return item;
@@ -8738,24 +8752,14 @@ function renderProject(view) {
     : null;
   const fresh = view !== lastView;
   const slots = [];
-  const back = el("button", "project-back btn-quiet btn-bare", "Back");
-  back.type = "button";
-  back.addEventListener("click", () => {
-    if (history.state !== null && history.state.app === true) history.back();
-    else if (route.kind === "project" && route.sprint !== null) replaceTo("/project/" + encodeURIComponent(route.id));
-    else replaceTo("/");
-  });
   if (route.kind === "projects") {
     const bar = el("div", "project-bar");
-    bar.append(back, el("h1", "project-name", "All projects"));
+    bar.append(backAction("/", "Home"), el("h1", "project-name", "All projects"));
     const list = el("ul", "home-rows");
     for (const project of view.home.projects.all) {
-      const link = el("a", "home-row");
-      const path = "/project/" + encodeURIComponent(project.project_id);
-      link.setAttribute("href", path);
-      appLink(link, path);
+      const link = rowLink("home-row", projectPath(project.project_id));
       link.dataset.state = project.state;
-      link.append(el("span", "home-row-name", project.name), " ", homeRowState(project));
+      link.append(el("span", "home-row-name", project.name), " ", homeRowState(project), " ", chevron());
       const item = el("li");
       item.appendChild(link);
       list.appendChild(item);
@@ -8767,7 +8771,8 @@ function renderProject(view) {
   const listed = view.home.projects.all.find((project) => project.project_id === route.id);
   const bar = el("div", "project-bar");
   const heading = el("h1", "project-name", found !== undefined ? found.name : listed !== undefined ? listed.name : route.id);
-  bar.append(back, heading);
+  const named = heading.textContent;
+  bar.append(route.sprint !== null ? backAction(projectPath(route.id), named) : backAction("/projects", "Projects"), heading);
   const nodes = [bar];
   // A stalled project says so above its sections, in Home's own sentence (`home.project_health`'s `sentence`, set only for a project that may be stuck).
   if (found !== undefined && typeof found.sentence === "string") nodes.push(el("p", "project-sentence", found.sentence));
