@@ -21,7 +21,7 @@ import types
 import unittest
 from unittest import mock
 
-from agent_tools.console import card_entries, engine_runs, guest, held_checks, hours_keep, peer, service, signin, spend, suite_time, view
+from agent_tools.console import card_entries, engine_runs, guest, held_checks, hours_keep, movement, peer, service, signin, spend, suite_time, view
 from agent_tools.console.event_log import (
     GOAL_STATED, PROJECT_QUESTION_ANSWERED, PROJECT_QUESTION_ASKED, SHARING_COLLEAGUE, SHARING_TAILNET, EventLog)
 
@@ -1795,13 +1795,14 @@ class OnePlanServedTest(Case):
 
 
 class HomeSettledServiceTest(Case):
-    """Home's `settled` flag is the console's own first complete read after a start (issue 2837, ADR-console-144)."""
+    """Home's `settled` flag is the console's own first complete read after a start: a poll round, and every project's tracker and movement read (issues 2837 and 2845, ADR-console-144)."""
 
     SLUGS = {"/srv/p00": "owner/p00", "/srv/p01": "owner/p01"}
 
-    def opened(self, store=None, on_read=None, no_tracker=False):
-        """A service built and not started (no thread reads the tracker or rounds the polls, so the test orders them itself),
-        over two registered active projects and a tracker that succeeds for the first and raises for the second."""
+    def opened(self, store=None, on_read=None, no_tracker=False, on_pull=None, now=None, forge_down="owner/p01"):
+        """A service built and not started (no thread reads the tracker, the movement or rounds the polls, so the test orders them itself),
+        over two registered active projects, a tracker that raises for `forge_down` and succeeds for the other, and a movement reader
+        (local, session and pull reads that find nothing; `on_pull` is told each project whose pulls are read)."""
         support.write_registry(self.registry, support.entries(2))
         calls = []
 
@@ -1809,17 +1810,25 @@ class HomeSettledServiceTest(Case):
             calls.append(project_id)
             if on_read is not None:
                 on_read(project_id)
-            if project_id == "owner/p01":
+            if project_id == forge_down:
                 raise RuntimeError("the forge is down")
             return []
 
+        def pulls(slug, pattern, *, cancelled):
+            if on_pull is not None:
+                on_pull(slug)
+            return ()
+
+        clock = {} if now is None else {"clock": lambda: now[0]}
         runs = pathlib.Path(tempfile.mkdtemp(prefix="console-engine-runs-"))
         self.addCleanup(shutil.rmtree, runs, True)
         svc = service.ConsoleService(store or self.store, self.registry, port=0, tracker=None if no_tracker else tracker,
                                      activity=lambda root: time.time(), slug_of=self.SLUGS.get, session_dirs=lambda: [], repo_of=lambda cwd: cwd,
                                      branch_pattern_of=lambda repo: "issue-<num>-<slug>", peer_reader=support.OWNER_PEER,
-                                     ping_log=lambda: None, memory_reader=lambda: 0,
-                                     engine_runs_root=runs, **support.SYNC_REBUILD)
+                                     ping_log=lambda: None, memory_reader=lambda: 0, pull_reader=pulls,
+                                     local_reader=lambda root, pattern: movement.LocalReading((), False),
+                                     session_reader=lambda dirs, targets: (),
+                                     engine_runs_root=runs, **clock, **support.SYNC_REBUILD)
         self.addCleanup(svc.close)
         support.settle_writes(svc)
         return svc, calls
@@ -1864,6 +1873,34 @@ class HomeSettledServiceTest(Case):
         cut._poll_round()
         cut.poll_tracker()  # the stop arrives while the first project is read: the pass returns early
         self.assertIs(self.settled(cut), False)
+        self.assertEqual(cut._home_tracker_read, set())  # the project the stop cut was not read
+
+    def test_with_two_projects_of_which_one_is_read_home_is_not_settled_and_marks_nothing_stuck_and_once_both_are_read_it_is(self):
+        now = [time.time()]
+        pulled = []
+        stopped = []
+        svc, _ = self.opened(now=now, forge_down=None, on_pull=lambda slug: (pulled.append(slug), stopped[0]._stop.set() if slug == "owner/p01" and pulled.count(slug) == 1 else None))
+        stopped.append(svc)
+        for project in ("owner/p00", "owner/p01"):
+            svc.state_goal(project, GOAL_TEXT)  # a running sprint of each project
+        now[0] += 20 * MINUTE  # both sprints have been quiet for twenty minutes in the log
+
+        def rows():
+            support.wait_drawn(svc)
+            home = json.loads(svc.view_bytes)["home"]
+            return home["settled"], {row["project_id"]: row["state"] for row in home["projects"]["active"]}
+
+        svc._poll_round()
+        svc.poll_tracker()  # a whole pass
+        self.assertEqual(rows(), (False, {"owner/p00": "on_track", "owner/p01": "on_track"}))  # the movement was never read: nothing is stuck yet
+        svc.poll_movement()  # the stop arrives while the second project's pulls are read: the pass is cut short after the first
+        self.assertEqual(pulled, ["owner/p00", "owner/p01"])
+        settled, states = rows()
+        self.assertIs(settled, False)
+        self.assertNotIn("may_be_stuck", states.values())
+        svc._stop.clear()
+        svc.poll_movement()  # a whole pass
+        self.assertEqual(rows(), (True, {"owner/p00": "may_be_stuck", "owner/p01": "may_be_stuck"}))
 
 
 if __name__ == "__main__":

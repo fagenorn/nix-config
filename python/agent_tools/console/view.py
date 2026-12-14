@@ -100,7 +100,7 @@ each project's number of them. A project's row in `home.projects` counts sprints
 of its own line (`state` quiet is may be stuck, waiting is waiting for you or for the colleague `turn_to` names, any other state its turn), so a sprint on the owner's turn is one `waiting_for_you` with a card or without; a run stopped with its manager is no state of a sprint (ADR-console-144). No held check is a Home decision (ADR-console-146): `inbox.open` keeps every daily card whole, and a sprint entry reads its own `turn` on the
 desk and on Home alike. The row does not read `home.decisions`: "For you" counts questions, a row counts sprints, and the two differ by design.
 `home.settled` is `derive_view`'s `settled` (default True, so a caller that passes none is unchanged): the service passes `ConsoleService._home_settled`, False from a start until
-one `_poll_round` has returned and one whole `poll_tracker` pass has run to its end since (the console's own first complete read, held in memory and never logged).
+one `_poll_round` has returned and every served project's tracker and movement have been read since (the console's own first complete read, per-project marks held in memory and never logged; a failed read counts as read).
 While it is False no project is `may_be_stuck`: a sprint that reads may be stuck counts as on track.
 
 `host_alerts` is null without a panel, is never on a guest's view (`guest.scrub`) and never holds the bot token.

@@ -1478,10 +1478,11 @@ replace by its card) and has a GitHub checkout (`slug_of`), one project after an
 `inbox.MAX_CALLS` calls. The stop flag is checked between projects and, through `cancelled`, before every page, so
 `close()` waits for at most the one `gh` call already running and a read cancelled or finished after the stop appends
 and publishes nothing.
-Settled (issue 2837, ADR-console-144): `_home_settled` (not `_settled`, the sprints' settle times), a `VIEW_INPUTS` member held in memory only (never in the log), is False at each construction and set True once,
-under `_ingest`, when both have happened since the start (a console with no tracker counts the tracker pass as run from its construction, since it starts no tracker thread): a `_poll_round` has returned (it notes it at its end), and a `poll_tracker` pass has run to its end
-without returning early on the stop (it notes it after its loop over the projects, and also when there is no tracker; each registered project was read, succeeded
-or failed, or passed over as inactive or slug-less). It never goes back to False until a restart. `derive_view` takes it as `settled` and publishes `home.settled`;
+Settled (issues 2837 and 2845, ADR-console-144): `_home_settled` (not `_settled`, the sprints' settle times), a `VIEW_INPUTS` member held in memory only (never in the log), is False at each construction and set True once,
+under `_ingest`, when since the start a `_poll_round` has returned (it notes it at its end, `_round_ran`) and every project in `_states` has been read: its tracker mark (`_home_tracker_read`, set by `poll_tracker`
+when the project's read succeeded or failed, or it was passed over as inactive or slug-less, so a pass the stop cuts short keeps the marks it made) and its movement mark (`_home_movement_read`, set by `poll_movement`
+once the project's reading is stored, after a failed local, session or pull read too, which store an empty reading). A project with no running sprint, and every project when no movement pass runs (no `pull_reader`) or no tracker is given, counts as read for that part.
+The marks are sets of project ids, cleared at each construction, never logged, and only added to until Home settles. A failed read is Unable to confirm on its row and holds no other project back. It never goes back to False until a restart. `derive_view` takes it as `settled` and publishes `home.settled`;
 while it is False no project reads may be stuck. The read also lists held issues (#1129): the due evaluation's forge reads are outside
 `inbox.MAX_CALLS`, and `cancelled` is asked before each of them too, so `close()` still waits for at most the one `gh`
 call already running. What a read finds is appended as the four inbox events (`inbox.seen`, `inbox.changed`,
@@ -5611,10 +5612,12 @@ class ConsoleService(ActionPermit):
         self._room: frozenset[str] = frozenset()
         self._no_room: frozenset[str] = frozenset()
         self._unmoved: frozenset[str] = frozenset()
-        # Home's `settled` (issue 2837): False at each start, True once one `_poll_round` and one whole `poll_tracker` pass have both run since; memory only, never logged.
+        # Home's `settled` (issues 2837 and 2845): False at each start, True once a `_poll_round` has returned and every project has been read since
+        # (its tracker and its movement); the marks are ids of projects, in memory only, never logged.
         self._home_settled = False
         self._round_ran = False
-        self._tracker_ran = tracker is None  # no tracker thread is started without one: its pass is counted as run
+        self._home_tracker_read: set[str] = set()
+        self._home_movement_read: set[str] = set()
         self._moved: dict[str, int] = {}
         self._worked = worked_activity.Fold()
         self._absences: dict[str, presence.Absence] = {}
@@ -13769,12 +13772,25 @@ class ConsoleService(ActionPermit):
                 print(f"console: {label}_failed {type(error).__name__}: {error}", file=sys.stderr)
         self._note_settled(poll_round=True)
 
-    def _note_settled(self, *, poll_round: bool = False, tracker_pass: bool = False) -> None:
-        """Note a poll round returned or a whole tracker pass run to its end; the second of the two settles Home, once, until a restart (issue 2837)."""
+    def _note_settled(self, *, poll_round: bool = False, tracker: str | None = None, movement: str | None = None) -> None:
+        """Note a poll round returned, a project's tracker read (succeeded, failed or passed over) or its movement stored (issues 2837 and 2845).
+        Home settles, once, until a restart, when a round has returned and every project in `_states` holds both marks; a console with no tracker
+        counts every tracker as read, and one with no pull reader (so no movement pass) or a project with no running sprint counts its movement as read.
+        The caller does not hold `_ingest`."""
         with self._ingest:
+            if self._home_settled:
+                return
             self._round_ran = self._round_ran or poll_round
-            self._tracker_ran = self._tracker_ran or tracker_pass
-            if self._round_ran and self._tracker_ran and not self._home_settled:
+            if tracker is not None:
+                self._home_tracker_read.add(tracker)
+            if movement is not None:
+                self._home_movement_read.add(movement)
+            if not self._round_ran:
+                return
+            running = {sprint.project_id for sprint in self._sprints.values() if sprints.ended_at(sprint) is None}
+            if all((self._tracker is None or project_id in self._home_tracker_read)
+                   and (self._pull_reader is None or project_id not in running or project_id in self._home_movement_read)
+                   for project_id in self._states):
                 self._home_settled = True
                 self._publish(cause="settled")
 
@@ -14024,9 +14040,11 @@ class ConsoleService(ActionPermit):
             if self._stop.is_set():
                 return
             if project_id not in waiting and not inbox.is_active(state.last_at, self._activity(state.root), now):
+                self._note_settled(tracker=project_id)
                 continue
             slug = self._slug_of(state.root)
             if slug is None:
+                self._note_settled(tracker=project_id)
                 continue
             generation = self._answer_generation
             began = utc_now()
@@ -14045,7 +14063,8 @@ class ConsoleService(ActionPermit):
                 if self._stop.is_set():
                     return
                 self._read_succeeded(project_id, items, generation, began)
-        self._note_settled(tracker_pass=True)
+            self._note_settled(tracker=project_id)
+        self._note_settled()  # a pass over no project at all has read them all
 
     def _with_pictures(self, project_id: str, root: str, items: list[dict]) -> list[dict]:
         """Each verification item with its pictures attached; one that fails is kept without them."""
@@ -14731,6 +14750,8 @@ class ConsoleService(ActionPermit):
                     self._movement.get(project_id), pulls, int(self._clock() * 1000), local,
                     locking=locking, live=live)
                 self._publish(cause="poll_movement")
+            self._note_settled(movement=project_id)  # a failed local, session or pull read stored an empty reading: the project is read
+        self._note_settled()  # a pass over no project with a running sprint reads them all
 
     def poll_suite_time(self) -> None:
         """One local read of the suite time of every registered project; see the module docstring."""

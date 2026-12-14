@@ -27,7 +27,8 @@ has a state (`READING_STATE`), so a reading added there without one fails `tests
   only (issue 2837), each once, in the state `sprint_state` gives it, so its numbers add up to its running sprints. A sprint on the
   owner's turn is one `waiting_for_you`, with a card or without. `text` is "On track" when every one is on track (or none is running),
   else the distribution in that order, as "4 on track · 1 waiting for you · 1 paused".
-- `settled` (default True) is the console's own first complete read since its start (`ConsoleService._home_settled`). While it is False a sprint
+- `settled` (default True) is the console's own first complete read since its start (`ConsoleService._home_settled`, issue 2845): a poll round
+  has returned and every served project's tracker, runs and sessions have been read once since (a failed read is Unable to confirm and holds no one back). While it is False a sprint
   that reads `may_be_stuck` counts as on track, so no project is `may_be_stuck` and no stuck sentence is drawn.
 - `state` is the first of `ATTENTION` the project holds (the one that most needs a look), `on_track` with nothing running.
 - `sentence` is `STUCK_SENTENCE` naming the project for `may_be_stuck`, else None.
@@ -125,7 +126,7 @@ def project_health(project: Mapping, faults: Iterable[Mapping] = (), accounts: M
                    settled: bool = True) -> dict:
     """The Home state of one project entry of the view, with the console `faults` (the `console_faults` argument).
 
-    While `settled` is False (the console has not yet made its first complete read since its start, issue 2837) a sprint reading
+    While `settled` is False (the console has not yet read every served project since its start, issues 2837 and 2845) a sprint reading
     may be stuck counts as on track, so no project is `may_be_stuck`.
 
     `accounts` is the account each sprint's manager runs under now (`manager.live_profile`, issue 2539): after a move the
