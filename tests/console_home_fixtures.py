@@ -66,7 +66,7 @@ LOOK_ISSUE, NODO_ISSUE = 41, 60
 def running_sprint(project_id: str, folder: str, sprint_id: str, seq: int, issue: int, mode: str, reported_at: int = R):
     """A sprint of `project_id` and its idle manager session; `mode` is `going`, `asking`, `paused` or `done`, and its manager last reported at `reported_at`."""
     name = f"{folder} sprint {sprint_id[:4]}"
-    # A paused sprint is a genuine pause, its manager's account out of quota: a stated pause beside a line that reads on track is counted on track (issue 2855).
+    # A paused sprint is a genuine pause, its manager's account out of quota: its turn reads paused until the reset, which Home counts paused whatever its line reads (ADR-console-149).
     profile = PAUSED_PROFILE if mode == "paused" else "work"
     sprint = dataclasses.replace(started(sprint_id), project_id=project_id, manager=Manager("started", T0, profile, name))
     sprint = reported(sprint, reported_at, issues=((issue, "building"),), status=STATUS[mode])
@@ -242,7 +242,7 @@ def project_mixed(**extra) -> dict:
     ended sprint, each titled; arcwave has no work. `extra` is what `derive_view` is also given (its deliveries and their issue titles)."""
     made, records = [], {("p00", "look"): open_item("p00", "look", LOOK_ISSUE)}
     for seq, (sid, issue, mode) in enumerate(MIXED_SPRINTS, 1):
-        # A paused sprint is a quota pause (its manager's account is out, `capacity` below): a pause the lead states beside an on track line reads on track (issue 2855).
+        # A paused sprint is a quota pause (its manager's account is out, `capacity` below): its turn reads paused until the reset, which Home counts paused whatever its line reads (ADR-console-149).
         sprint, held = running_sprint("p00", "nix-config", sid, seq, issue, "going" if mode in ("quiet", "wait") else mode)
         at = R if mode == "quiet" else MIXED_NOW - MIN
         sprint = reported(sprint, at, issues=((issue, "building"),), status=STATUS[{"quiet": "going", "wait": "asking"}.get(mode, mode)])

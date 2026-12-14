@@ -103,6 +103,7 @@ cards addressed to the owner (a colleague's are not counted, ADR-console-118; no
 each project's number of them. `home.outcomes` is `outcomes.recent` (issue 2844, ADR-console-148): for every project, quiet ones too, at most five outcomes the console holds, newest first, each `{kind, text, at}` (`kind` `issue` for an issue its delivery runs landed, `activation` for the host's activation of a merged change at the project's root, `sprint` for a finished sprint; `at` the UTC instant, which the page draws as its day), read from `deliveries`, `issue_titles`, `activation_run` and the entries' finished sprints and from nothing else: no release is attributed (a release card names no project) and no purchase row exists (the console holds no purchase record). A guest's view has no `home`, so none. A project's row in `home.projects` counts sprints only (issue 2837): each running sprint once, in the state
 of its own line (`state` quiet is may be stuck, waiting is waiting for you or for the colleague `turn_to` names, any other state its turn), so a sprint on the owner's turn is one `waiting_for_you` with a card or without; a run stopped with its manager is no state of a sprint (ADR-console-144). No held check is a Home decision (ADR-console-146): `inbox.open` keeps every daily card whole, and a sprint entry keeps its own `state` and `turn` on the
 desk. On the owner's view only, a sprint those cards' owner members hold up carries `home_line` (`state`, `turn`, `turn_text`, `turn_to`: its line read again without them, set only when it differs, issue 2855), which `home.sprint_state` reads in their place. The row does not read `home.decisions`: "For you" counts questions, a row counts sprints, and the two differ by design.
+A sprint whose turn reads paused until a time after `now_ms` is `paused` on any line, in Home's row, its counts and `home.projects` sprints, and raises no stuck sentence; its end is named to `clock_due` (`home.sprint_state`, ADR-console-149).
 `home.settled` is `derive_view`'s `settled` (default True, so a caller that passes none is unchanged): the service passes `ConsoleService._home_settled`, False from a start until
 one `_poll_round` has returned and every served project's tracker and movement have been read since (the console's own first complete read, per-project marks held in memory and never logged; a failed read counts as read).
 While it is False no project is `may_be_stuck`: a sprint that reads may be stuck counts as on track.
@@ -3621,11 +3622,12 @@ def named_sentence(one: str, many: str, titles: Iterable[str]) -> str:
 
 
 def _home(inbox_open: Iterable[Mapping], entries: list, console_faults: Iterable[Mapping], accounts: Mapping[str, str | None],
-          settled: bool = True, recent: Mapping[str, list] | None = None) -> dict:
+          settled: bool = True, recent: Mapping[str, list] | None = None, now_ms: int | None = None) -> dict:
     """The owner's `home`: the one set of decisions derived once (`home.decision_order`), and the projects' states, which count
     each project's sprints and read nothing of that set (issues 2801 and 2837, ADR-console-144). `settled` is published as `home.settled`,
-    and `recent` (`outcomes.recent`, issue 2844) as `home.outcomes`."""
-    return {"projects": home.projects(entries, console_faults, accounts, settled), "decisions": home.decision_order(inbox_open, entries),
+    and `recent` (`outcomes.recent`, issue 2844) as `home.outcomes`. `now_ms` reaches `home.sprint_state`, which reads a pause until a later time as paused (ADR-console-149)."""
+    return {"projects": home.projects(entries, console_faults, accounts, settled, now_ms),
+            "decisions": home.decision_order(inbox_open, entries, now_ms),
             "settled": settled, "outcomes": recent or {}}
 
 
@@ -4157,7 +4159,7 @@ def derive_view(
         "console_faults": _console_fault_entries(console_faults, sprints or {}),
         **({"home": _home(inbox_open, entries, console_faults, {
             sprint.sprint_id: live_profile(sprint, in_sprint.get(sprint.sprint_id, ())) for group in drafted.values() for sprint in group}, settled,
-            outcomes.recent(entries, deliveries, issue_titles, activation_run))}
+            outcomes.recent(entries, deliveries, issue_titles, activation_run), now_ms)}
            if owner_view else {}),
         "activation": _activation_line(activation, activation_run, now_ms),
         "spend": dict(spend) if spend is not None else None, "spend_state": spend_state,

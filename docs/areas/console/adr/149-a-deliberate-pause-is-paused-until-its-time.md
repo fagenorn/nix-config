@@ -1,0 +1,7 @@
+# ADR-console-149 — A deliberate pause is paused until its time
+
+Issue 2865, superseding ADR-console-144's issue 2855 rule for a pause that has not run out. `home.sprint_state(sprint, now_ms=None)` reads a sprint as `paused` when its turn reads `paused_until` (the line it reads, `home_line` or the entry) and its `turn_until` is later than `now_ms`, before the quiet, waiting and on-track-line rules: a sprint paused until a stated time is paused whether its own line reads quiet or on track, so it leaves May be stuck and On track, raises no stuck sentence and reads `paused` in `home.projects` and in `project_health.sprints`. The instant the pause ends is named to `clock_due.flips_at`, so the view is published again then. A time that has passed, or one that does not parse, falls through to today's rules, and so does a plain `paused` reading with no time. With no clock (`now_ms` None) the stated pause stands. `project_health`, `projects` and `decision_order` take `now_ms`, and `view._home` and `derive_view` pass the view's own.
+
+Issue 2855 had made an on-track line on track whatever its turn's word, because a lead's pause beside work that moved was not a stop. That stays for a pause with no time and for one that has run out; a pause the lead dated is deliberate, and Home's row and the project's page must say so with one voice.
+
+Rejected: deciding the pause in the page from `turn_until` (Home's row counts and stuck sentence would disagree with the page), and reading the pause in the turn (`turns.sprint_turn`), which has no clock of its own for a line.
