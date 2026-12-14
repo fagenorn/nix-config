@@ -2402,8 +2402,10 @@ class AnswerRulesTest(unittest.TestCase):
             "and what it printed, and never ask the owner to retry it or to arrange a tool.",
             "Never ask the owner about the console's tools, commands, environment or whether to "
             "retry: that is the console's to arrange, not the owner's.",
-            "When you answer a status or what-is-live question, say as of when, from the time the "
-            "console gathered it.",
+            'A status or what-is-live answer opens with "As of" and the date and HH:MM in UTC the '
+            "console gathered it, even one that leads with a release.",
+            "Its Question for you is none: name each decision waiting on the owner as waiting, with "
+            "where to answer it (the card on the console page, or the issue), and never ask it again.",
             "When the question covers a time window, count every release, pull request or deploy "
             "dated inside it from the dates you read: raise the list limit (for example --limit) "
             "until a list returns fewer items than the limit, so you have read every item, never "
@@ -2429,9 +2431,10 @@ class AnswerRulesTest(unittest.TestCase):
             "what is live?", (), repo="owner/p01", records=records,
             sections={"status": (2, 40), "spend": (50, 9)})
         status = ("Read the status part whole and first for any status or what-is-live question: the "
-                  "console read production itself, and you run no production command. Say as of "
-                  "when, from gathered_at, and name a read the console could not make once, under "
-                  "Could not find out.")
+                  "console read production itself, and you run no production command. Open the "
+                  "answer with \"As of\" and the date and HH:MM in UTC from gathered_at, name a read "
+                  "the console could not make once, under Could not find out, and close with no "
+                  "question: its Question for you is none.")
         self.assertIn(status, status_text)
         self.assertIn(status, project_question.STATUS_TEXT)
         self.assertLess(status_text.index(status), status_text.index(records))
