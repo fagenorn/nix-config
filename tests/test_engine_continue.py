@@ -542,20 +542,19 @@ class InPlaceContinueTest(unittest.TestCase):
                          [("r", 1)])
         self.assertEqual(project.calls("a"), 2)
 
-
-    def test_a_reload_after_engine_updated_continues_at_its_step_though_an_earlier_live_result_is_stale(self):
-        project = EngineProject(self)
-        procedures = project.procedures([
-            step("a", "count-a", "b", holds="live"), step("b", "standin-block", "c"),
-            step("c", "count-c", "done")])
-        active = project.tmp / "active"  # the `engine` the reload execs: this tree's, never the host's
-        active.mkdir()
-        (active / "engine").write_text(
-            f"#!{sys.executable}\nimport os\nimport sys\nos.environ['PYTHONPATH'] = {str(REPO_ROOT / 'python')!r}\n"
-            "os.execv(sys.executable, [sys.executable, '-m', 'agent_tools.delivery.engine', *sys.argv[1:]])\n",
-            encoding="utf-8")
-        (active / "engine").chmod(0o755)
-        project.env["PATH"] = f"{active}{os.pathsep}{project.env['PATH']}"
+    def engine_updated_at_b(self, project, procedures, *, active: bool):
+        """Run the three steps of `procedures` (a, b, c; b blocks) until an installed file changes under b and b is released:
+        the process ends at `engine-updated` or, with an `engine` on PATH (`active`, this tree's), is exec'd into the reload."""
+        path = [d for d in project.env["PATH"].split(os.pathsep) if not os.access(os.path.join(d, "engine"), os.X_OK)]
+        if active:
+            engine = project.tmp / "active" / "engine"
+            engine.parent.mkdir()
+            engine.write_text(f"#!{sys.executable}\nimport os\nimport sys\nos.environ['PYTHONPATH'] = {str(REPO_ROOT / 'python')!r}\n"
+                              "os.execv(sys.executable, [sys.executable, '-m', 'agent_tools.delivery.engine', *sys.argv[1:]])\n",
+                              encoding="utf-8")
+            engine.chmod(0o755)
+            path.insert(0, str(engine.parent))
+        project.env["PATH"] = os.pathsep.join(path)
         process = start_deliver(self, project, procedures)
         deadline = time.monotonic() + 30
         while not (project.runs() and any(e["event"] == "process_started" and e["step"] == "b"
@@ -565,8 +564,19 @@ class InPlaceContinueTest(unittest.TestCase):
         project.declaration_path.write_text(project.declaration_path.read_text(encoding="utf-8") + "\n",
                                             encoding="utf-8")
         project.release.write_text("go", encoding="utf-8")
-        stdout, stderr = process.communicate(timeout=60)  # the stop is continued by the exec of the engine on PATH
-        self.assertEqual((process.returncode, json.loads(stdout)["end"]), (0, "done"), stdout + stderr)
+        return process.communicate(timeout=60), process.returncode
+
+    def abc(self, project):
+        return project.procedures([
+            step("a", "count-a", "b", holds="live"), step("b", "standin-block", "c"),
+            step("c", "count-c", "done")])
+
+    def test_a_reload_after_engine_updated_continues_at_its_step_though_an_earlier_live_result_is_stale(self):
+        project = EngineProject(self)
+
+        (stdout, stderr), code = self.engine_updated_at_b(project, self.abc(project), active=True)
+
+        self.assertEqual((code, json.loads(stdout)["end"]), (0, "done"), stdout + stderr)
         (root,) = project.runs()
         events = project.events(root)
         updated = next(i for i, e in enumerate(events) if e["event"] == "stop_reached" and e["stop"] == "engine-updated")
@@ -575,3 +585,18 @@ class InPlaceContinueTest(unittest.TestCase):
         self.assertEqual([(e["step"], e["visit"]) for e in run_continued(after)], [("b", 1)])
         self.assertEqual([e["event"] for e in after if e["event"] == "run_reloaded"], ["run_reloaded"])
         self.assertEqual([project.calls(n) for n in ("a", "c")], [1, 1])
+
+    def test_an_owners_continue_of_an_engine_updated_stop_that_stood_rewinds_to_the_stale_live_result(self):
+        project = EngineProject(self)
+        procedures = self.abc(project)
+        (stdout, stderr), code = self.engine_updated_at_b(project, procedures, active=False)
+        self.assertEqual((code, json.loads(stdout)["end"]), (3, "engine-updated"), stdout + stderr)
+
+        later = project.deliver(procedures)  # a new process, with the installed files still those of the stop's `to`
+
+        self.assertEqual((later.returncode, json.loads(later.stdout)["end"]), (0, "done"), later.stdout + later.stderr)
+        (root,) = project.runs()
+        events = project.events(root)
+        updated = next(i for i, e in enumerate(events) if e["event"] == "stop_reached" and e["stop"] == "engine-updated")
+        self.assertEqual([(e["step"], e["visit"]) for e in run_continued(events[updated + 1:])][:1], [("a", 1)])
+        self.assertEqual(project.calls("a"), 2)

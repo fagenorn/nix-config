@@ -453,7 +453,7 @@ def deliver(issue: int, procedures_dir: Path, *, entry: str = ENTRY,
     slots = _admitted()
     holder = {"pid": os.getpid(), "started": _now()}
     held: list[int] = []
-    continued = False
+    continued = adopted = reloaded = False
     moved = None
     replaced: Path | None = None
 
@@ -515,7 +515,7 @@ def deliver(issue: int, procedures_dir: Path, *, entry: str = ENTRY,
             if open_runs and replaced is None:
                 run_dir = open_runs[0]
                 recorded = engine_ledger.read_run(run_dir)
-                _adopt_started(run_dir, holder)
+                adopted = _adopt_started(run_dir, holder)
                 held.append(_take_run_lock(run_dir, holder["started"]))
                 if answer is not None and grant is None:  # after the swap is finished: the run's last event is the stop it answers
                     engine_rounds.refuse_answer(open_runs, replaced)
@@ -563,9 +563,9 @@ def deliver(issue: int, procedures_dir: Path, *, entry: str = ENTRY,
         if continued:
             origin = engine_resume.reload_origin(run_dir)
             parked = _parked_stop(run_dir)
+            reloaded = adopted and engine_resume.reload_stop(run_dir, installed)  # the exec of `_reload`, not an owner's continue
             try:
-                _continue(run_dir, table, inputs, answer, grant,
-                          reloaded=answer is None and grant is None and engine_resume.reload_stop(run_dir, installed))
+                _continue(run_dir, table, inputs, answer, grant, reloaded=reloaded)
             except (engine_session.EngineStop, engine_stop.Stopped):
                 raise
             except Exception as error:  # a recovery grading that raises ends the run at the stop, as a walk's error does
@@ -580,7 +580,7 @@ def deliver(issue: int, procedures_dir: Path, *, entry: str = ENTRY,
         return _parked(table, guard, run_dir, supplied["repo"], issue,
                        _walk_recorded(run_dir, table,
                                       _Scope(run_dir, holder, slots, installed, run_dir if batch is None else Path(batch),
-                                              tuple(snapshot["bindings"]["paths"]["standards"]), supplied["repo"]),
+                                              tuple(snapshot["bindings"]["paths"]["standards"]), supplied["repo"], reloaded),
                                       clock, renew_first=continued and parked, retry_unrelated=True))
     except _WALK_ERRORS as error:
         raise Fault(str(error)) from error
@@ -603,8 +603,8 @@ def _parked_stop(run_dir: Path) -> bool:
     return bool(stops) and stops[-1]["need"] == OWNER_DECISION
 
 
-def _adopt_started(run_dir: Path, holder: dict[str, object]) -> None:
-    """Keep the last lock holder's `started` when that holder is this process: the exec of `engine._reload` keeps its pid.
+def _adopt_started(run_dir: Path, holder: dict[str, object]) -> bool:
+    """Keep the last lock holder's `started` when that holder is this process (true): the exec of `engine._reload` keeps its pid.
 
     The holder's `started` may be taken any time after this process began, so `engine_stop.began_by` decides: a pid
     another process reused began after that `started` and is refused, so only the exec'd process is adopted."""
@@ -612,6 +612,8 @@ def _adopt_started(run_dir: Path, holder: dict[str, object]) -> None:
     if (previous is not None and previous["pid"] == holder["pid"]
             and engine_stop.began_by(previous["pid"], previous["started"])):
         holder["started"] = previous["started"]
+        return True
+    return False
 
 
 def _stop_moved(run_dir: Path, moved: engine_migrate.Moved, holder: Mapping[str, object],
@@ -758,6 +760,7 @@ class _Scope:
     slot_root: Path  # whose `slots/` the sessions hold: the root run's directory, or a batch's directory
     standards: tuple[str, ...] = ()  # the contract's `paths.standards`, as the run resolved it
     repo: str | None = None  # the tracker's `repo_slug`
+    reloaded: bool = False  # this process is the exec of `engine._reload`: a child's `engine-updated` stop goes on in place
 
     def stop(self) -> bool:
         return engine_stop.requested(self.root, self.holder)
@@ -1260,7 +1263,7 @@ def _child(run_dir: Path, table: CommandTable, run: dict, step: dict,
             end = engine_resume.ended(child_dir) if named is not None else None
             if end is not None:
                 return {"end": end, "item": item, "run": named}
-            _reenter_child(run_dir, table, run, child_dir, held, engine_resume.reload_stop(child_dir, scope.installed))
+            _reenter_child(run_dir, table, run, child_dir, held, scope.reloaded and engine_resume.reload_stop(child_dir, scope.installed))
             if adopted is not None:  # named only now: a kill before this leaves the carry in force, none after it
                 _record(run_dir, "call", step=action.step, visit=action.visit, child=adopted, index=0, items=count)
         else:
