@@ -1429,3 +1429,95 @@ class ProjectViewTest(HomeCase):
                     self.assertLessEqual(above["bottom"], below["top"])
                 for each in sections:
                     self.assertTrue(0 <= each["left"] and each["right"] <= 390, each)
+
+
+class ProjectViewFaultsTest(HomeCase):
+    """Faults the review found in a project's view (issue 2844): a card found by its key alone, a stale frame kept on All projects, a check
+    line that opens nothing, a Tell box that loses its focus, a shortcut that skips the viewed project, a paused project's words."""
+    maxDiff = None
+
+    def test_a_card_is_found_by_its_project_and_key_when_two_projects_share_a_key(self):
+        look = repeated_look()
+        login_sprint = "c" * 16
+        shared = f"question/{login_sprint}/104/0"
+        login = question(0, "Which login page keeps the old header?", ["the first", "the second"], "the first",
+                         key=shared, project_id="p00", sprint_id=login_sprint, title="Review the new login", issue=104,
+                         waiting_since="2026-11-12T08:00:00+00:00")
+        twin = question(0, "Does the other project want a dark theme?", ["dark", "light"], "dark",
+                        key=shared, project_id="p01", sprint_id="z" * 16, title="Theme", issue=900,
+                        waiting_since="2026-11-12T08:00:00+00:00")  # listed after the login card: the last of a key wins a lookup by key alone
+        view = with_cards(FIXTURES["project-mixed"](), [look, login, twin])
+        self.assertEqual(view["home"]["decisions"]["asked"][login_sprint], shared)
+        page = self.opened_view(view, 1440, 900, "/project/p00")
+        row = f"#project-view li[data-sprint-id='{login_sprint}']"
+        self.assertEqual(page.inner_text(f"{row} .project-row-ask").strip(), login["headline"])
+        page.click(f"{row} .project-row-ask")
+        opened = page.evaluate("""() => Array.from(document.querySelectorAll('#project-view .home-focal')).map((node) => ({
+          key: node.dataset.key, options: Array.from(node.querySelectorAll('.opt .ot')).map((o) => o.textContent.trim())}))""")
+        self.assertEqual(opened, [{"key": shared, "options": login["questions"][0]["options"]}])
+
+    def test_all_projects_leaves_no_card_open_so_a_later_frame_reaches_home(self):
+        look, login_sprint = repeated_look(), "c" * 16
+        login = question(0, "Which login page keeps the old header?", ["the first", "the second"], "the first",
+                         key=f"question/{login_sprint}/104/0", project_id="p00", sprint_id=login_sprint,
+                         title="Review the new login", issue=104, waiting_since="2026-11-12T08:00:00+00:00")
+        view = with_cards(FIXTURES["project-mixed"](), [look, login])
+        order = view["home"]["decisions"]["order"]
+        self.assertEqual(len(order), 2)
+        first = next(item for item in view["inbox"]["open"] if item["key"] == order[0])
+        page = self.opened_view(view, 1440, 900, "/project/p00")
+        page.click(f"#project-view li[data-sprint-id='{first['sprint_id']}'] .project-row-ask")
+        self.assertEqual(page.evaluate("document.querySelectorAll('#project-view .home-focal').length"), 1)
+        page.click("#project-view .project-back")
+        page.wait_for_function("() => location.pathname === '/projects'")
+        # The first decision is answered elsewhere while the owner reads All projects; the next frame no longer holds it.
+        page.evaluate("(view) => window.__step({ frame: view })", later_frame(view, order[1:], order[0]))
+        page.evaluate(SETTLE)
+        page.click("#project-view .project-back")
+        page.wait_for_function("() => location.pathname === '/'")
+        self.assertEqual(page.evaluate(FOCAL), [order[1]])
+        self.assertEqual(page.inner_text("#home-for-you"), "For you \u00b7 1")  # the old frame still held both
+
+    def test_a_check_line_in_a_sprints_detail_is_a_plain_line_since_no_card_can_open_there(self):
+        view = FIXTURES["project-mixed"]()
+        sprint = next(s for s in view["entries"][0]["sprints"] if s["sprint_id"] == "a" * 16)
+        sprint["checks"] = [{"project_id": "p00", "key": "p00/manual-check/100", "issue": 100, "question": "Is the list easy to read?",
+                             "text": "Check: is the list easy to read?"}]  # a held check's card is no decision: Home never draws it
+        page = self.opened_view(view, 1440, 900, "/project/p00?sprint=" + "a" * 16)
+        self.assertEqual(page.evaluate("document.querySelectorAll('#project-view .sprint-check').length"), 0)
+        self.assertIn("easy to read", page.inner_text("#project-view .sprint-checks"))
+
+    def test_a_words_box_keeps_its_focus_and_selection_when_a_frame_arrives(self):
+        view = FIXTURES["project-mixed"]()
+        page = self.opened_view(view, 1440, 900, "/project/p00?sprint=" + "a" * 16)
+        page.click("#project-view button.tell-open")
+        page.fill("#project-view textarea.tell", "keep these words")
+        page.evaluate("() => document.querySelector('#project-view textarea.tell').setSelectionRange(5, 10)")
+        page.evaluate("(frame) => window.__step({ frame })", json.loads(encode_view(view)))
+        page.evaluate(SETTLE)
+        self.assertEqual(page.evaluate("""() => { const area = document.querySelector('#project-view textarea.tell');
+          return {focused: document.activeElement === area, value: area.value, start: area.selectionStart, end: area.selectionEnd}; }"""),
+                         {"focused": True, "value": "keep these words", "start": 5, "end": 10})
+
+    def test_the_new_goal_shortcut_selects_the_viewed_project_as_its_button_does(self):
+        view = FIXTURES["project-mixed"]()
+        self.assertEqual(view["recent_projects"][0], "p01")  # unasked, the box would choose p01
+        for address in ("/project/p00", "/project/p00?sprint=" + "a" * 16):
+            with self.subTest(address):
+                page = self.opened_view(view, 1440, 900, address)
+                page.evaluate("() => document.activeElement && document.activeElement.blur()")
+                page.keyboard.press("g")
+                self.assertEqual(page.evaluate("""() => Array.from(document.querySelectorAll("#goal .goal-project[aria-pressed='true']")).map((b) => b.textContent)"""),
+                                 ["p00"])
+
+    def test_a_project_with_only_a_paused_sprint_reads_paused_in_all_as_on_home(self):
+        view = FIXTURES["project-mixed"]()
+        for listing in (view["home"]["projects"]["active"], view["home"]["projects"]["all"]):
+            row = next(each for each in listing if each["project_id"] == "p00")
+            row.update(state="paused", text="1 paused")  # the console's own words for it: Home's page words a lone pause "Paused"
+        row = next(each for each in view["home"]["projects"]["active"] if each["project_id"] == "p00")
+        row["counts"] = {"paused": 1}
+        words = "(root) => document.querySelector(`${root} .home-row[href='/project/p00'] .home-row-state`).textContent.trim()"
+        on_home = self.opened_view(view, 1440, 900).evaluate(words, "#home-rows")
+        listed = self.opened_view(view, 1440, 900, "/projects").evaluate(words, "#project-view")
+        self.assertEqual((on_home, listed), ("Paused", "Paused"))

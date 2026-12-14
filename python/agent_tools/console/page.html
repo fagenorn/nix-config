@@ -6509,12 +6509,12 @@ function pageSignins(view, named) {
   return made;
 }
 // `guest` is null on the owner's door; on the guest's it is { fresh }, the guest's own cards only: renderGuest alone assigns lastView, to the whole frame.
-// `only` is the key of the one item Home seats (issue 2801; "" seats none): every item still holds its state, but nothing else is drawn but the words of a question that left before they were sent, and the key hint, the answered lines and the Coming up lines are left out. An item is matched by its key, as the sign-ins `pageSignins` makes anew on each call have no identity to match.
+// `only` is the key of the one item Home seats (issue 2801; "" seats none), or { project, key } for the one card a project's view seats (issue 2844): every item still holds its state, but nothing else is drawn but the words of a question that left before they were sent, and the key hint, the answered lines and the Coming up lines are left out. An item is matched by its key, as the sign-ins `pageSignins` makes anew on each call have no identity to match.
 // `whole` is the real frame when `view` is a copy of it (Home's narrowed cards): lastView and the newness of the frame are the real frame's.
 // `place` is the element the cards are seated in: the inbox, or the one open card of a project's view (issue 2844).
 function drawInbox(view, guest = null, only = null, whole = view, place = document.getElementById("inbox")) {
   const fresh = guest === null ? whole !== lastView : guest.fresh;
-  const seated = (items) => only === null ? items : items.filter((item) => item.key === only);
+  const seated = (items) => only === null ? items : items.filter((item) => typeof only === "string" ? item.key === only : item.project_id === only.project && item.key === only.key);
   if (guest === null) lastView = whole;
   const section = place;
   const active = document.activeElement;
@@ -8069,6 +8069,12 @@ function openGoal() {
   renderGoal();
   goalText.focus();
 }
+// New goal as its button opens it and as the `g` key does: about the project whose view is open, else as the box chooses.
+function openGoalHere() {
+  const route = homeLayout ? homeRoute() : null;
+  if (route !== null && route.kind === "project") openGoalFor(route.id);
+  else openGoal();
+}
 function openGoalFor(projectId) {
   closeTopPanels();
   draft.filter = "";
@@ -8304,10 +8310,8 @@ if (homeLayout) {
     }
   });
   document.getElementById("home-goal").addEventListener("click", () => {
-    const route = homeRoute();
     if (draft.open) closeGoal();
-    else if (route.kind === "project") openGoalFor(route.id);
-    else openGoal();
+    else openGoalHere();
   });
 }
 // Home's decisions (issue 2801): the published order plus the sign-ins the page makes, the featured one drawn whole by the desk's own card constructors, and the others as titles.
@@ -8587,10 +8591,10 @@ function projectRow(sprint, card, projectId) {
   if (card !== undefined) {
     // The card's own question opens that card here, in place; its answer is Home's own request. It is a button beside the row's link, not inside it.
     const ask = actionButton("project-row-ask btn-quiet", homeTitle(card), () => {
-      projectOpen = projectOpen === card.key ? null : card.key;
+      projectOpen = projectOpen === itemId(card) ? null : itemId(card);
       renderProject(lastView);
     });
-    ask.setAttribute("aria-expanded", projectOpen === card.key ? "true" : "false");
+    ask.setAttribute("aria-expanded", projectOpen === itemId(card) ? "true" : "false");
     item.appendChild(ask);
   }
   return item;
@@ -8637,11 +8641,8 @@ function drawSprintDepth(host, entry, sprint) {
   if (faults.length > 0 || checks.length > 0 || waits.length > 0) {
     const list = el("ul", "sprint-checks");
     liveFaultLines(list, sprint, entry.project_id, () => redrawSprint(id));
-    for (const check of checks) {
-      const line = el("li", "");
-      line.appendChild(actionButton("sprint-check btn-quiet btn-bare", ownerWords(check.text), () => openCheckCard(check)));
-      list.appendChild(line);
-    }
+    // A held check's card is no decision of Home's and no card is seated in a sprint's detail: its line is read, not a button that opens nothing.
+    for (const check of checks) list.appendChild(el("li", "wait", ownerWords(check.text)));
     for (const wait of waits) list.appendChild(waitLine(wait, "li"));
     nodes.push(list);
   }
@@ -8751,12 +8752,20 @@ function renderProject(view) {
     ? { key: document.activeElement.dataset.draft, start: document.activeElement.selectionStart, end: document.activeElement.selectionEnd }
     : null;
   const fresh = view !== lastView;
+  // The words being written in a sprint's Tell box are kept, with the cursor, across the redraw as the desk keeps them.
+  const active = document.activeElement;
+  const heldTell = active !== null && active.tagName === "TEXTAREA" && place.contains(active) && active.dataset.tell !== undefined
+    ? { id: active.dataset.tell, start: active.selectionStart, end: active.selectionEnd }
+    : null;
   const slots = [];
   if (route.kind === "projects") {
     const bar = el("div", "project-bar");
     bar.append(backAction("/", "Home"), el("h1", "project-name", "All projects"));
     const list = el("ul", "home-rows");
-    for (const project of view.home.projects.all) {
+    for (const listed of view.home.projects.all) {
+      // A project with work reads as Home's own row reads it (`homeProject`), "No active work" and the rest as the console words them.
+      const live = view.home.projects.active.find((each) => each.project_id === listed.project_id);
+      const project = live !== undefined && live.text === listed.text ? { ...listed, ...homeProject(live) } : listed;
       const link = rowLink("home-row", projectPath(project.project_id));
       link.dataset.state = project.state;
       link.append(el("span", "home-row-name", project.name), " ", homeRowState(project), " ", chevron());
@@ -8765,6 +8774,9 @@ function renderProject(view) {
       list.appendChild(item);
     }
     place.replaceChildren(bar, list);
+    // No card is open here, and this frame is the page's own.
+    if (projectOpen !== null) lastView = view;
+    projectOpen = null;
     return;
   }
   const found = view.home.projects.active.find((project) => project.project_id === route.id);
@@ -8784,11 +8796,13 @@ function renderProject(view) {
     const asked = view.home.decisions.asked || {};
     // The question of a row is the card Home draws: one of `home.decisions.order`, which names no held check (ADR-console-146).
     // A card the owner has answered leaves its row at once, as it leaves Home's focal place.
-    const cards = new Map(homeDecisions(view, view.home.decisions.order).filter((item) => !homeAnswered(item, fresh)).map((item) => [item.key, item]));
+    // A card is found by its project and key: two projects of one repository can hold the same key.
+    const published = new Set(view.home.decisions.order);
+    const cards = new Map(view.inbox.open.filter((item) => item.project_id === route.id && published.has(item.key) && !homeAnswered(item, fresh)).map((item) => [item.key, item]));
     const rows = (state) => sprints.filter((sprint) => states[sprint.sprint_id] === state).map((sprint) => {
       const card = state === "waiting_for_you" && Object.hasOwn(asked, sprint.sprint_id) ? cards.get(asked[sprint.sprint_id]) : undefined;
       const item = projectRow(sprint, card, route.id);
-      if (card !== undefined && card.key === projectOpen) {
+      if (card !== undefined && itemId(card) === projectOpen) {
         const slot = el("div", "project-card");
         item.appendChild(slot);
         slots.push([card, slot]);
@@ -8836,6 +8850,11 @@ function renderProject(view) {
     }
   }
   place.replaceChildren(...nodes);
+  const tellAgain = heldTell === null ? undefined : tellField(heldTell.id);
+  if (tellAgain !== undefined) {
+    tellAgain.focus();
+    tellAgain.setSelectionRange(heldTell.start, heldTell.end);
+  }
   if (slots.length === 0) {
     // The card is gone from the view, or the route is no longer the project's sections: nothing is open, and this frame is the page's own.
     if (projectOpen !== null) lastView = view;
@@ -8845,7 +8864,7 @@ function renderProject(view) {
   // The one open card is drawn by Home's own constructors into its slot, then dressed as Home dresses its focal card.
   const [card, slot] = slots[0];
   homeStale = true;
-  holdPictures(() => drawInbox(view, null, card.key, view, slot));
+  holdPictures(() => drawInbox(view, null, { project: card.project_id, key: card.key }, view, slot));
   const focal = Array.from(slot.children).find((node) => !node.classList.contains("kept-words"));
   for (const node of Array.from(slot.children)) if (node !== focal) node.remove();
   if (focal !== undefined) dressHomeCard(focal, card);
@@ -9489,7 +9508,7 @@ document.addEventListener("keydown", (event) => {
     return;
   }
   if (event.key === "g") {
-    openGoal();
+    openGoalHere();
     event.preventDefault();
     return;
   }
