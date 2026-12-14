@@ -52,7 +52,6 @@ only its argument, and any value may be `None` (a group member that sent no repl
 
 from __future__ import annotations
 
-import re
 from dataclasses import dataclass
 from typing import Callable, Mapping
 
@@ -421,6 +420,13 @@ def _blank_list(value: object) -> bool:
     return isinstance(value, list) and all(isinstance(item, str) and not item.strip() for item in value)
 
 
+def _unprefixed(name: str) -> str:
+    """`name` without leading `./` segments."""
+    while name.startswith("./"):
+        name = name[2:]
+    return name
+
+
 def _plan_review_gate(results: Mapping[str, object]) -> str:
     """`skip` only for a run that recorded `plan-review` as exactly true, an outline with no non-blank question or risk,
     and no slice file or path of the rendered text (line references dropped) under a lane path set; anything else, an
@@ -440,7 +446,7 @@ def _plan_review_gate(results: Mapping[str, object]) -> str:
     if not (isinstance(lane_paths, Mapping) and lane_paths and all(
             isinstance(v, (list, tuple)) and all(isinstance(e, str) for e in v) for v in lane_paths.values())):
         return "review"
-    named = (re.sub(r"^(\./)+", "", name) for name in files)
+    named = (_unprefixed(name) for name in files)
     return "review" if any(
         lane_rule.under(path, lane_paths) is not None for path in (*named, *lane_rule.planning_paths(text))) else "skip"
 
