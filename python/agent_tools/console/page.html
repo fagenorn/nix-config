@@ -5467,6 +5467,11 @@ function redraw() {
   else if (lastView !== null) {
     drawDecisions(lastView);
     if (!guestDoor) renderAccounts(lastView);
+    else {
+      // A guest's account forms are redrawn by the click that changes them, as the owner's are (`redrawAccounts`).
+      renderPool(lastView);
+      renderOwnAccount(lastView);
+    }
   }
 }
 // The decisions: the desk's inbox, or in home layout Home's one card and its queue.
@@ -8275,6 +8280,12 @@ if (homeLayout) {
   next.id = "home-next";
   next.hidden = true;
   document.getElementById("home-left").append(forYou, inbox, next);
+  if (guestDoor) {
+    const held = el("div", "home-held");
+    held.id = "home-held";
+    held.hidden = true;
+    document.getElementById("home-left").appendChild(held);
+  }
   home.prepend(lines);
   const place = el("div", "home-register");
   place.id = "home-register";
@@ -8982,6 +8993,30 @@ function homeRowState(project) {
   state.append(project.text);
   return state;
 }
+// What a guest may answer and Home does not count (issue 2894): a held check or a failed check (`home.owner_decision`), and a card of his own sprint that has come to the owner but stays his to answer. His door has no desk to list them, so each is drawn whole here, by the desk's own constructors, beneath Home's decisions.
+function renderGuestHeld(view, order, fresh) {
+  const place = document.getElementById("home-held");
+  if (place === null) return;
+  const active = document.activeElement;
+  const typing = place.contains(active) && active.dataset.draft !== undefined
+    ? { key: active.dataset.draft, start: active.selectionStart, end: active.selectionEnd }
+    : null;
+  const cards = view.inbox.open.filter((item) => item.steer === true && !order.has(item.key) && !homeTaken.has(item.key));
+  place.hidden = cards.length === 0;
+  const slots = cards.map((card) => [card, el("div", "home-held-card")]);
+  place.replaceChildren(...(cards.length === 0 ? [] : [el("h2", "home-head", "Also yours to answer")]), ...slots.map(([, slot]) => slot));
+  for (const [card, slot] of slots) {
+    holdPictures(() => drawInbox(view, { fresh }, { project: card.project_id, key: card.key }, view, slot));
+    const focal = Array.from(slot.children).find((node) => !node.classList.contains("kept-words"));
+    for (const node of Array.from(slot.children)) if (node !== focal) node.remove();
+    if (focal !== undefined) dressHomeCard(focal, card, true);
+    const again = typing === null ? undefined : fields.get(typing.key);
+    if (again !== undefined) {
+      again.focus();
+      again.setSelectionRange(typing.start, typing.end);
+    }
+  }
+}
 function renderHome(view) {
   // `drawInbox` assigns lastView and reads whether this frame is new: a redraw of the same view (a click, a draft) is not.
   const fresh = view !== lastView;
@@ -9010,7 +9045,11 @@ function renderHome(view) {
   // Every item keeps its state; the card of the featured one alone is seated, but not while a card is open in a project's view (`homeStale`).
   const away = projectOpen !== null && homeRoute().kind !== "home";
   if (away) homeStale = true;
-  else holdPictures(() => drawInbox(view, null, featured === undefined ? "" : featured.key, view));
+  else {
+    // The guest's own cards come first: each is drawn into its own place and leaves the shared card state to the featured card, drawn last.
+    if (guestDoor) renderGuestHeld(view, new Set(home.decisions.order), fresh);
+    holdPictures(() => drawInbox(view, null, featured === undefined ? "" : featured.key, view));
+  }
   // Words a question left unsent stay on Home, whole, until the owner dismisses them: they are not a card of the order, and Home is not caught up while they are there.
   const kept = Array.from(inbox.children).some((node) => node.classList.contains("kept-words"));
   inbox.hidden = featured === undefined && !kept;

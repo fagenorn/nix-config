@@ -14,6 +14,7 @@ from .console_browser import LAUNCH_ARGS, chromium_or_skip
 from .test_console_controls import CONSOLE_URL, SETTLE
 from .test_console_reports import REPORT
 from .test_console_guest_service import COLLEAGUE, JSON, PARTS, TAILNET
+from .test_console_page import check_item
 
 NO_PROJECT = "carol@example.com"  # a listed colleague scoped to no project
 FAULT = {"issue": 12, "observed": "saving the settings form drops the billing address", "when": "12:10 UTC today",
@@ -81,8 +82,9 @@ class GuestDoorHomeTest(guest_service.GuestCase):
             sprint_ids.append(sid)
         return svc, sprint_ids[0]
 
-    def through_the_socket(self, svc, errors: list, login: str = COLLEAGUE):
-        """A page of `http://console.test/` whose every request is answered by the guest socket (as `login`), as it answers."""
+    def through_the_socket(self, svc, errors: list, login: str = COLLEAGUE, reshape=None):
+        """A page of `http://console.test/` whose every request is answered by the guest socket (as `login`), as it answers; `reshape`,
+        when given, is applied to the decoded view of `/api/state` and of the stream's one event."""
         page = self.browser.new_page(viewport={"width": 1440, "height": 900})
         self.addCleanup(page.close)
         page.on("pageerror", lambda err: errors.append(str(err)))
@@ -90,11 +92,14 @@ class GuestDoorHomeTest(guest_service.GuestCase):
         def answer(route) -> None:
             target = route.request.url.removeprefix(CONSOLE_URL) or "/"
             if urlsplit(target).path == "/api/stream":  # the stream never ends: one event of the socket's own state stands for it
-                state = self.guest(svc, "GET", "/api/state", logins=(login,))[2]
-                route.fulfill(status=200, content_type="text/event-stream",
-                              body="event: view\ndata: " + state.decode("utf-8") + "\n\n")
+                state = self.guest(svc, "GET", "/api/state", logins=(login,))[2].decode("utf-8")
+                if reshape is not None:
+                    state = json.dumps(reshape(json.loads(state)))
+                route.fulfill(status=200, content_type="text/event-stream", body="event: view\ndata: " + state + "\n\n")
                 return
             status, headers, body = self.guest(svc, "GET", target, logins=(login,))
+            if reshape is not None and urlsplit(target).path == "/api/state":
+                body = json.dumps(reshape(json.loads(body))).encode("utf-8")
             route.fulfill(status=status, headers=headers, body=body)
 
         page.route(f"{CONSOLE_URL}/**", answer)
@@ -219,6 +224,46 @@ class GuestDoorHomeTest(guest_service.GuestCase):
         self.assertEqual(errors, [])
         self.assertNotIn("New goal", controls)
         self.assertNotIn("Ask", controls)
+
+    def test_the_guests_account_forms_open_and_close_at_once_from_his_menu(self):
+        svc, _ = self.seeded()
+        errors = []
+        page = self.through_the_socket(svc, errors)
+        page.goto(CONSOLE_URL + "/")
+        page.evaluate(SETTLE)
+        page.click("#home-menu-open")
+        page.click("text=Accounts")
+        form = '() => { const n = document.querySelector("#own-account .guest-consent"); return n !== null && n.checkVisibility(); }'
+        self.assertFalse(page.evaluate(form))
+        page.click("#own-account .pool-add")  # the consent form is drawn by this click, with no frame between
+        self.assertTrue(page.evaluate(form))
+        page.click("#own-account .pool-add")
+        self.assertFalse(page.evaluate(form))
+        self.assertEqual(errors, [])
+
+    def test_a_card_the_guest_may_answer_that_home_does_not_count_is_drawn_with_its_answer_form(self):
+        svc, sid = self.seeded()
+        key = "owner/p01#30/9001"
+        # a tracker approval of his own sprint's issue: his to answer, yet no Home decision (a held check or a card the owner holds is the same)
+        card = check_item(key, "approval", project_id="owner/p01", to=COLLEAGUE, steer=True, waits_on_you=True, headline="Approve the importer?")
+        errors = []
+        page = self.through_the_socket(svc, errors, reshape=lambda state: {**state, "inbox": {**state["inbox"], "open": [*state["inbox"]["open"], card]}})
+        page.goto(CONSOLE_URL + "/")
+        page.evaluate(SETTLE)
+        page.evaluate(SETTLE)
+        drawn = page.evaluate("""() => {
+          const shown = (node) => node.checkVisibility({checkOpacity: true, checkVisibilityCSS: true});
+          const held = document.getElementById("home-held");
+          return {held: held !== null && shown(held), keys: held === null ? [] : Array.from(held.querySelectorAll(".home-focal")).filter(shown).map((n) => n.dataset.key),
+                  buttons: held === null ? [] : Array.from(held.querySelectorAll("button, input")).filter(shown).map((n) => (n.textContent || n.placeholder || "").trim()),
+                  forYou: document.getElementById("home-for-you").textContent, focal: Array.from(document.querySelectorAll("#home-left #inbox .home-focal")).map((n) => n.dataset.key)};
+        }""")
+        self.assertEqual(errors, [])
+        self.assertTrue(drawn["held"])
+        self.assertEqual(drawn["keys"], [key])
+        self.assertIn("Approve", drawn["buttons"])
+        self.assertEqual(drawn["focal"], ["brief/" + sid])  # Home's own focal card and count are what they were
+        self.assertEqual(drawn["forYou"], "For you \u00b7 1")
 
 
 if __name__ == "__main__":
