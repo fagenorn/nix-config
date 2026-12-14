@@ -772,14 +772,22 @@ class EarlyTest(RoundCase):
         (self.procedures / "direct.json").write_text("{}", encoding="utf-8")
         self.head = self.git("rev-parse", "HEAD")
 
-    def checked(self, verdict: str) -> dict:
-        """A direct run whose `lite-checks` ended `verdict` at the current head; returns the stored results."""
-        results = [LINT_PASS] if verdict == "passed" else [LINT_PASS, failing("s")]
+    def checked(self, verdict: str, results: list | None = None) -> dict:
+        """A direct run whose `lite-checks` ended `verdict` at the current head; returns the stored results.
+
+        A passed result also leaves the covering `verified-tree.json` record, as the run that passed it does."""
+        results = results or ([LINT_PASS] if verdict == "passed" else [LINT_PASS, failing("s")])
         run = self.run_of("direct", parent=self.root)
         self.call(self.root, run, 1)
         self.visit(run, "lite-checks", 1, verdict, {"verdict": verdict, "head": self.head, "clean": True,
                                                     "results": results, "tree": "t"})
+        if verdict == "passed":
+            self.record(verified_tree.current_tree(self.repo))
         return {"results": results}
+
+    def record(self, tree: str) -> None:
+        verified_tree._write_atomically(verified_tree.record_path(self.repo), {
+            "schema": verified_tree.SCHEMA, "tree": tree, "verification": ["lint", "test"]})
 
     def fixed(self) -> str:
         (self.repo / "fix.txt").write_text("a fix\n")
@@ -802,9 +810,28 @@ class EarlyTest(RoundCase):
 
         self.assertEqual(verify_rounds.early(self.holder, str(self.repo)), {"verdict": "none"})
 
+    def test_reverify_and_prepare_read_one_flaky_pass_alike_and_an_uncovered_tree_is_retested(self):
+        """Issue 2675: a flaky pass in last.json is `current` only while the record covers the tree, as for prepare."""
+        flaky = {"id": "test", "status": "pass", "exit": 0, "summary": "passed", "flaky": "flaked",
+                 "flaky_members": ["deploy/ci/throwaway-postgres-interrupt.test.sh"]}
+        stored = self.checked("passed", [LINT_PASS, flaky])
+        verified_tree._write_atomically(verified_tree.last_path(self.repo), {
+            "head": self.head, "results": stored["results"], "schema": verified_tree.LAST_SCHEMA, "tree": "t"})
+
+        self.assertTrue(verified_tree.covers(self.repo))
+        self.assertEqual(verify_rounds.early(self.holder, str(self.repo))["verdict"], "current")
+
+        verified_tree.record_path(self.repo).unlink()
+        self.assertFalse(verified_tree.covers(self.repo))
+        self.assertEqual(verify_rounds.early(self.holder, str(self.repo)), {"verdict": "none"})
+
+        self.record("0" * 40)
+        self.assertFalse(verified_tree.covers(self.repo))
+        self.assertEqual(verify_rounds.early(self.holder, str(self.repo)), {"verdict": "none"})
+
     def test_a_verify_run_that_stopped_unrelated_leaves_no_early_result_current_for_the_retry(self):
         """Issue 2829: the retry after `verify-unrelated` must run the checks again, though HEAD is unchanged."""
-        stored = self.checked("failed")
+        stored = self.checked("passed")
         verified_tree._write_atomically(verified_tree.last_path(self.repo), {
             "head": self.head, "results": stored["results"], "schema": verified_tree.LAST_SCHEMA, "tree": "t"})
         self.assertEqual(verify_rounds.early(self.holder, str(self.repo))["verdict"], "current")
@@ -836,9 +863,14 @@ class EarlyTest(RoundCase):
 class VerifiedTest(RoundCase):
     """`verified`: a delivery whose verify run passed and reached done, read against the worktree's HEAD."""
 
-    def done_at_head(self, head: str | None = None) -> Path:
+    def done_at_head(self, head: str | None = None, covered: bool = True) -> Path:
+        """A verify run that passed and reached done; it leaves the covering record a passed run leaves, unless `covered` is False."""
         run = self.verified(document("passed", head=head or self.git("rev-parse", "HEAD")))
         engine_ledger.append_event(run, {"event": "run_done", "at": "2026-11-24T09:00:00Z"})
+        if covered:
+            verified_tree._write_atomically(verified_tree.record_path(self.repo), {
+                "schema": verified_tree.SCHEMA, "tree": verified_tree.current_tree(self.repo),
+                "verification": ["lint", "test"]})
         return run
 
     def test_a_done_verify_run_at_the_worktrees_head_answers_current_and_a_later_commit_answers_moved(self):
@@ -853,6 +885,18 @@ class VerifiedTest(RoundCase):
 
         self.assertEqual(verify_rounds.verified(self.holder, str(self.repo)),
                          {"verdict": "moved", "head": head, "commit": self.git("rev-parse", "HEAD")})
+
+    def test_a_done_verify_run_at_a_tree_no_record_covers_answers_none_so_it_is_verified_again(self):
+        """Issue 2675: `verified` reads the covering record as `early` and `landing prepare` do."""
+        self.done_at_head(covered=False)
+        self.assertEqual(verify_rounds.verified(self.holder, str(self.repo)), {"verdict": "none"})
+
+        self.done_at_head()
+        self.assertEqual(verify_rounds.verified(self.holder, str(self.repo))["verdict"], "current")
+
+        verified_tree._write_atomically(verified_tree.record_path(self.repo), {
+            "schema": verified_tree.SCHEMA, "tree": "0" * 40, "verification": ["lint", "test"]})
+        self.assertEqual(verify_rounds.verified(self.holder, str(self.repo)), {"verdict": "none"})
 
     def test_a_dirty_tree_at_the_verified_head_answers_moved(self):
         head = self.git("rev-parse", "HEAD")

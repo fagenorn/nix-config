@@ -264,46 +264,89 @@ class SameTreeSkipTest(base.RunCase):
         self.assertIsNone(self.recorded())
         self.assertFalse(base.verified_tree.run_record_path(self.worktree).exists())
 
-    def test_a_flaky_command_leaves_no_pre_pull_request_record(self):
+    def flaking(self, name, failed):
+        """A `_run_command` stub: `name` fails once outside the diff, naming `failed`, then passes."""
+        ran = []
+
+        def stub(verification_id, command, changed, root):
+            ran.append(verification_id)
+            if (verification_id, ran.count(verification_id)) == (name, 1):
+                return {"id": name, "status": "fail", "exit": 1, "summary": "flaked", "named": [],
+                        "outside_diff": True, "failed": list(failed)}
+            return {"id": verification_id, "status": "pass", "exit": 0, "summary": "passed"}
+
+        return ran, stub
+
+    def run_flaking(self, stub):
+        with mock.patch.dict(os.environ, self.env, clear=True), \
+                mock.patch.object(base.verified_tree, "_run_command", stub):
+            code, answer = base.verified_tree.run(self.worktree)
+        self.assertEqual((code, answer["verdict"]), (0, "passed"))
+        return answer
+
+    def last_results(self):
+        document = json.loads(base.verified_tree.last_path(self.worktree).read_text())
+        return {entry["id"]: entry for entry in document["results"]}
+
+    def test_a_flaky_command_that_names_no_member_writes_the_pre_pull_request_record_naming_its_id(self):
         self.declare({"lint": "", "test": ""}, before=["lint", "test"])
-        ran = []
-
-        def flaky(verification_id, command, changed, root):
-            ran.append(verification_id)
-            if (verification_id, ran.count(verification_id)) == ("lint", 1):
-                return {"id": "lint", "status": "fail", "exit": 1, "summary": "flaked", "named": [],
-                        "outside_diff": True, "failed": []}
-            return {"id": verification_id, "status": "pass", "exit": 0, "summary": "passed"}
-
-        with mock.patch.dict(os.environ, self.env, clear=True), \
-                mock.patch.object(base.verified_tree, "_run_command", flaky):
-            code, answer = base.verified_tree.run(self.worktree)
-        self.assertEqual((code, answer["verdict"]), (0, "passed"))
-        self.assertFalse(base.verified_tree.run_record_path(self.worktree).exists())
-        answer, calls = self.run_stubbed()
-        self.assertEqual([call[0] for call in calls], ["lint"])
-        self.assertNotIn("synced_since", answer)
-
-    def test_a_command_that_fails_and_passes_on_its_rerun_stores_no_pass(self):
-        self.declare({"lint": "", "test": ""})
-        ran = []
-
-        def flaky(verification_id, command, changed, root):
-            ran.append(verification_id)
-            if (verification_id, ran.count(verification_id)) == ("lint", 1):
-                return {"id": "lint", "status": "fail", "exit": 1, "summary": "flaked", "named": [],
-                        "outside_diff": True, "failed": []}
-            return {"id": verification_id, "status": "pass", "exit": 0, "summary": "passed"}
-
-        with mock.patch.dict(os.environ, self.env, clear=True), \
-                mock.patch.object(base.verified_tree, "_run_command", flaky):
-            code, answer = base.verified_tree.run(self.worktree)
-        self.assertEqual((code, answer["verdict"]), (0, "passed"))
+        ran, flaky = self.flaking("lint", [])
+        answer = self.run_flaking(flaky)
         self.assertEqual(ran, ["lint", "test", "lint"])
-        self.assertEqual([entry["id"] for entry in base.verified_tree._read_passes(self.ledger_path())], ["test"])
-        answer, calls = self.run_stubbed()
-        self.assertEqual([call[0] for call in calls], ["lint"])
-        self.assertEqual([r["status"] for r in answer["results"]], ["pass", "skipped"])
+        self.assertEqual(json.loads(self.recorded()),
+                         {"schema": "verified-tree/v1", "tree": answer["tree"], "verification": ["lint", "test"]})
+        self.assertTrue(base.verified_tree.run_record_path(self.worktree).exists())
+        self.assertEqual(self.last_results()["lint"]["flaky_members"], ["lint"])
+        passes = {entry["id"]: entry for entry in base.verified_tree._read_passes(self.ledger_path())}
+        self.assertEqual(sorted(passes), ["lint", "test"])
+        self.assertEqual(passes["lint"]["flaky_members"], ["lint"])
+        self.assertNotIn("flaky_members", passes["test"])
+
+    def test_a_test_that_passes_only_on_its_retry_leaves_one_covering_record_with_its_flaky_name(self):
+        script = "deploy/ci/throwaway-postgres-interrupt.test.sh"
+        self.declare({"lint": "", "test": ""}, before=["lint", "test"])
+        ran, flaky = self.flaking("test", [script])
+        answer = self.run_flaking(flaky)
+        self.assertEqual(ran, ["lint", "test", "test"])
+        self.assertEqual(self.last_results()["test"]["flaky_members"], [script])
+        self.assertNotIn("flaky_members", self.last_results()["lint"])
+        passes = {entry["id"]: entry for entry in base.verified_tree._read_passes(self.ledger_path())}
+        self.assertEqual(sorted(passes), ["lint", "test"])
+        self.assertEqual(passes["test"]["flaky_members"], [script])
+        self.assertEqual(self.last_results()["test"]["status"], "pass")
+        self.assertEqual(json.loads(self.recorded()),
+                         {"schema": "verified-tree/v1", "tree": answer["tree"], "verification": ["lint", "test"]})
+        run_record = base.verified_tree.run_record_path(self.worktree)
+        self.assertTrue(run_record.exists())
+        run_record.unlink()  # the run record's sync skip would answer first; this reads the ledger's pass
+        second, calls = self.run_stubbed()
+        self.assertEqual(calls, [])
+        self.assertEqual([(r["id"], r["status"]) for r in second["results"]],
+                         [("lint", "skipped"), ("test", "skipped")])
+        self.assertNotIn("synced_since", second)
+        self.assertEqual(second["results"][1]["flaky_members"], [script])
+        self.assertNotIn("flaky_members", second["results"][0])
+
+    def test_a_flaky_pass_whose_covering_record_is_gone_is_covered_again_by_the_next_run_and_stays_named(self):
+        script = "deploy/ci/throwaway-postgres-interrupt.test.sh"
+        self.declare({"lint": "", "test": ""}, before=["lint", "test"])
+        _, flaky = self.flaking("test", [script])
+        answer = self.run_flaking(flaky)
+        record = base.verified_tree.record_path(self.worktree)
+        record.unlink()
+        self.assertFalse(base.verified_tree.covers(self.worktree))
+        second, _ = self.run_stubbed()
+        self.assertEqual(second["verdict"], "passed")
+        self.assertTrue(base.verified_tree.covers(self.worktree))
+        self.assertEqual(json.loads(record.read_text())["tree"], answer["tree"])
+        self.assertEqual(self.last_results()["test"]["flaky_members"], [script])
+        record.unlink()  # with the run record gone too, the ledger's pass stands in and last.json keeps the name
+        base.verified_tree.run_record_path(self.worktree).unlink()
+        third, calls = self.run_stubbed()
+        self.assertEqual((calls, third["results"][1]["status"]), ([], "skipped"))
+        self.assertTrue(base.verified_tree.covers(self.worktree))
+        self.assertEqual(self.last_results()["test"]["flaky_members"], [script])
+        self.assertEqual(self.last_results()["test"]["status"], "skipped")
 
     def test_a_different_command_runs_again_at_the_same_tree(self):
         self.declare({"lint": "", "test": ""})

@@ -134,8 +134,10 @@ nothing else reruns. The outcome has this precedence over the whole batch. (1) W
 answered `no_slot`, each such result replaces its first one and every other result stays the first
 one, whatever the tree or the head. (2) Else, when the tree is dirty or HEAD moved after the reruns,
 every first result stays. (3) Else per id: a `pass` replaces the result with the rerun's plus
-`"flaky"`, the first run's `summary`; any other outcome keeps the first result and adds
-`"reran": true`.
+`"flaky"`, the first run's `summary`, and `"flaky_members"`, the first result's `failed` members
+(its id when it named none); any other outcome keeps the first result and adds `"reran": true`. A check
+that fails once and passes on its retry counts as a pass: it is stored, recorded and written as any pass,
+with its `flaky_members` (issue 2675, which reverses the issue 2442 rule that withheld every record).
 
 One head per run: the verdict is `failed` when any result is `fail`, else `dirty` when the tree is
 not clean after the runs or HEAD differs from the head read before them, else `passed`; `clean`
@@ -237,7 +239,8 @@ about to run. A run that left the tree clean and HEAD unmoved appends each comma
 that ran and passed to `<git rev-parse --absolute-git-dir>/verified-tree-passes.json`, exactly
 {"passes": [{"changed": "<hex>", "command": {"argv": [...], "cwd": "<relative to the root>"},
 "contract": "<hex>", "head": "<full sha>", "id": "<id>", "tree": "<tree id>"}, ...], "schema":
-"verified-tree-passes/v1"}, the newest `MAX_PASSES` kept (every pass of the latest run when it has
+"verified-tree-passes/v1"}, a pass kept after a retry also holding `"flaky_members"` (a non-empty list
+of strings), the newest `MAX_PASSES` kept (every pass of the latest run when it has
 more, so no id of the run just made is dropped), a carried or narrowed result never stored and a pass
 stored at the tree the commands ran at, not the one a timings commit then makes. `contract`
 is the SHA-256 of the canonical JSON of the snapshot's `bindings.commands` (each `cwd` relative to
@@ -250,7 +253,7 @@ another merge base is not the same input, even when the changed names are the sa
 that the new base lacks is an added one). Before running a planned id when no narrowing binds (a narrowed run that binds
 decides its ids as above), `run` looks for a stored pass with the same `id`, `tree`, `command`, `contract` and `changed`; found, the id is
 `skipped` with the summary and reason `passed at <head> at this same tree <tree>; same command and
-contract, not rerun`, one stderr line `verified-tree: <id> skipped: <reason>` and no `verify-slot`.
+contract, not rerun` (and the stored pass's `flaky_members`, when it has them), one stderr line `verified-tree: <id> skipped: <reason>` and no `verify-slot`.
 A run whose `changed` is the unknown digest never finds a pass, whatever is stored (a pass stored then
 is kept for the record, never matched). A failed id is never stored, so it runs again, and an id that ran and failed (a narrowed run's too; not a
 carried failure, not a `no_slot` one) removes the stored passes of the same `id`, `tree`, `command`,
@@ -271,8 +274,9 @@ ran): an untracked file or dirty submodule the configuration hides from the clea
 `bindings.workflow.tests.paths` glob (in a submodule too), or git failing to say, since the commands read their
 tests from files the tree does not hold; stderr prints `verified-tree: no same-tree pass stored: <reason>`, the
 verdict is unchanged, and no stored pass or sync record is read while the reason holds. An id that failed at any
-point of a run, then passed on its rerun, stores no pass from that run either, and drops the pass stored for its
-input, so it runs again until a run passes it with no failure. A ledger that cannot be read or parsed counts as
+point of a run, then passed on its rerun, is stored as a pass with its `flaky_members` and refutes nothing; an id
+that failed and did not pass on its rerun (or whose rerun found no slot) stores no pass and drops the pass stored
+for its input, so it runs again. A ledger that cannot be read or parsed counts as
 empty and is replaced by the next write; one that cannot be written prints `verified-tree: cannot record the
 passes: <error>` on stderr and changes no verdict.
 
@@ -290,7 +294,8 @@ The record is one latest-pass file per worktree,
 `tree` is 40 or 64 lowercase hex characters and `verification` is a non-empty
 list of non-empty strings, the ids that ran and passed on that tree. It
 carries no run, attempt or launch identity. `verified-tree-run.json`, written by `run` only,
-sits beside it.
+sits beside it. `covers(root)` (a clean worktree whose current tree the record names) is the one rule
+`landing prepare` and `verify-rounds early` both read the record by (issue 2675).
 
 The persisted plan is parsed as strictly as the record: `tree` is a tree id
 and `run` is a non-empty list of non-empty strings.
@@ -517,6 +522,15 @@ def _read_ids_file(path: Path, kind: str, schema: str, ids_key: str) -> dict | N
 def read_record(path: Path) -> dict | None:
     """The validated record, or None only when the file does not exist."""
     return _read_ids_file(path, "record", SCHEMA, "verification")
+
+
+def covers(root: Path) -> bool:
+    """True when the worktree is clean (`git status --porcelain --untracked-files=no` prints nothing) and its
+    `verified-tree.json` record names its current tree: the one rule `landing prepare` and `verify-rounds early` share."""
+    if _git(["status", "--porcelain", "--untracked-files=no"], root):
+        return False
+    recorded = read_record(record_path(root))
+    return recorded is not None and recorded["tree"] == current_tree(root)
 
 
 def read_plan(path: Path) -> dict | None:
@@ -996,18 +1010,22 @@ def _record_passes(root: Path, head: str, tree: str, contract: str, changed: str
     failed for the same input; a failure is reported on stderr, never raised.
 
     `observed` are failures seen earlier in the run that `results` no longer shows (a retry that found no
-    slot replaced one): each still refutes the pass stored for its input."""
+    slot replaced one): each still refutes the pass stored for its input, unless a pass kept after a retry
+    (its result carries `flaky_members`) replaced it, which is stored with those members."""
     def key(entry: Mapping, command: Mapping) -> tuple:
         return (entry["id"], tree, command, contract, changed)
 
     ran = [entry for entry in results if "carried_from" not in entry]
-    refuted = {entry["id"] for entry in [*ran, *observed] if entry["status"] == "fail" and not entry.get("no_slot")}
+    kept_flaky = {entry["id"] for entry in ran if entry["status"] == "pass" and "flaky_members" in entry}
+    refuting = [entry for entry in [*ran, *observed] if entry["status"] == "fail" and not entry.get("no_slot")
+                and entry["id"] not in kept_flaky]  # a failure a flaky pass replaced refutes nothing
+    refuted = {entry["id"] for entry in refuting}
     fresh = [{"changed": changed, "command": _command_key(root, commands[entry["id"]]),
-              "contract": contract, "head": head, "id": entry["id"], "tree": tree}
+              "contract": contract, "head": head, "id": entry["id"], "tree": tree,
+              **({"flaky_members": entry["flaky_members"]} if "flaky_members" in entry else {})}
              for entry in ran if store and entry["status"] == "pass" and "narrowed" not in entry
-             and entry["id"] not in refuted]  # an id that failed earlier in the run and then passed is flaky
-    failed = [key(entry, _command_key(root, commands[entry["id"]]))
-              for entry in [*ran, *observed] if entry["status"] == "fail" and not entry.get("no_slot")]
+             and entry["id"] not in refuted]
+    failed = [key(entry, _command_key(root, commands[entry["id"]])) for entry in refuting]
     if not fresh and not failed:
         return
     path = record_path(root).with_name(PASSES_NAME)
@@ -1149,7 +1167,8 @@ def _rerun_outside(root: Path, head: str, commands: Mapping, results: list[dict]
         if second is None:
             kept.append(entry)
         elif second["status"] == "pass":
-            kept.append({**second, "flaky": entry["summary"]})
+            kept.append({**second, "flaky": entry["summary"],
+                         "flaky_members": list(entry.get("failed") or [entry["id"]])})
         else:
             kept.append({**entry, "reran": True})
     return kept
@@ -1244,8 +1263,9 @@ def run(worktree: Path, narrowing: Narrowing | None = None) -> tuple[int, dict]:
                 reason = SAME_TREE_REASON.format(head=earlier["head"], tree=tree)
                 print(f"verified-tree: {verification_id} skipped: {reason}", file=sys.stderr)
                 repeated.add(verification_id)
+                carried = {"flaky_members": earlier["flaky_members"]} if "flaky_members" in earlier else {}
                 results.append({"id": verification_id, "status": "skipped",
-                                "summary": reason, "reason": reason})
+                                "summary": reason, "reason": reason, **carried})
         if report_file is not None and not report_file.exists():  # a skipped check may be the one that writes it
             for position, entry in enumerate(results):
                 if entry["id"] in repeated:
@@ -1280,7 +1300,7 @@ def run(worktree: Path, narrowing: Narrowing | None = None) -> tuple[int, dict]:
         passed = [entry["id"] for entry in results
                   if entry["status"] == "pass" or entry["id"] in repeated]
         hidden = hidden_before or (hidden_from_status(root, tests) if not selecting and not moved and clean else None)
-        withheld = hidden is not None or bool(observed)  # a run that failed an id at any point proves no tree
+        withheld = hidden is not None  # a pass kept after a retry proves the tree; only a hidden file withholds
         if verdict == "passed" and passed and not selecting and not withheld:
             _write_atomically(record_path(root), {"schema": SCHEMA, "tree": tree,
                                                   "verification": passed})
