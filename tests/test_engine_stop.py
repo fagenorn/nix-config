@@ -1032,11 +1032,19 @@ class EngineStopTest(unittest.TestCase):
                          ("stop_reached", "stopped-by-request", "retry"))
         self.assertNotIn("run_done", {e["event"] for e in events})
         self.assertFalse((run / "stop-request").exists())
+        return run
 
     def test_a_request_accepted_as_the_run_reaches_done_is_honored_not_left_behind(self):
         project_ = EngineProject(self)
-        self.accepted_at(project_, project_.procedures([step("a", "standin-json", "done")]),
-                         engine_core.Done)
+        procedures = project_.procedures([step("a", "standin-json", "done")])
+        run = self.accepted_at(project_, procedures, engine_core.Done)
+        # issue 2785: an answer at that stop has no step to read it; the continue ends the run done, records none, no `Fault`
+        with project_.inside():
+            code, line = engine_shell.deliver(1512, procedures, answer="the owner's answer")
+        events = project_.events(run)
+        self.assertEqual((code, line["end"]), (engine_shell.EXIT_DONE, "done"))
+        self.assertEqual(events[-1]["event"], "run_done")
+        self.assertEqual([e for e in events if e["event"] == "run_continued" and "answer" in e], [])
 
     def test_a_request_accepted_as_the_run_reaches_a_procedure_stop_is_honored(self):
         project_ = EngineProject(self)
