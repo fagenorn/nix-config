@@ -32,6 +32,7 @@ def setUpModule() -> None:
 
 
 NOW = datetime(2026, 12, 9, 10, tzinfo=timezone.utc)
+ON_NAME = "mechanical-fix"  # a switch a trial still declares
 
 
 class ReadTest(unittest.TestCase):
@@ -49,6 +50,11 @@ class ReadTest(unittest.TestCase):
     def test_a_name_no_trial_declares_is_refused_not_read_as_off(self):
         with self.assertRaises(engine_trials.TrialError):
             engine_trials.read({engine_trials.ENV: "no-such-trial"})
+
+    def test_the_ended_one_builder_trial_declares_no_switch_and_a_host_naming_it_is_refused(self):
+        self.assertNotIn("one-builder", engine_trials.SWITCHES)
+        with self.assertRaises(engine_trials.TrialError):
+            engine_trials.read({engine_trials.ENV: "one-builder"})
 
     def test_a_list_of_switches_is_refused_because_only_one_is_on_at_a_time(self):
         with self.assertRaises(engine_trials.TrialError):
@@ -80,16 +86,16 @@ class CreateTest(unittest.TestCase):
         self.root = Path(directory.name) / "runs"
 
     def test_a_run_created_with_the_trial_record_has_it_as_its_first_event_and_in_its_history_line(self):
-        run = create(self.root, trials={**ALL_OFF, "one-builder": True})
+        run = create(self.root, trials={**ALL_OFF, ON_NAME: True})
 
         events = engine_ledger.replay(run / "events.jsonl")
         self.assertEqual(events, [{"event": "run_started", "at": "2026-12-09T10:00:00Z",
-                                   "trials": {**ALL_OFF, "one-builder": True}}])
+                                   "trials": {**ALL_OFF, ON_NAME: True}}])
         engine_ledger.append_event(run, {"event": "run_done", "at": "2026-12-09T11:00:00Z"})
         state = engine_ledger.fold(engine_ledger.read_run(run), engine_ledger.replay(run / "events.jsonl"),
                                    lambda pid, started: False)
         line = engine_housekeeping.history_line(state, NOW)
-        self.assertEqual(line["trials"], {**ALL_OFF, "one-builder": True})
+        self.assertEqual(line["trials"], {**ALL_OFF, ON_NAME: True})
         self.assertTrue(set(engine_housekeeping.HISTORY_MEMBERS) <= set(line))
 
     def test_a_run_created_without_the_record_has_no_first_event_and_a_line_without_trials(self):
@@ -104,15 +110,47 @@ class CreateTest(unittest.TestCase):
     def test_a_child_of_a_run_made_before_the_record_records_every_switch_off_whatever_the_host_has_now(self):
         run = create(self.root)
 
-        for named in ("one-builder", "no-such-switch"):
+        for named in (ON_NAME, "no-such-switch"):
             with self.subTest(named), mock.patch.dict(os.environ, {engine_trials.ENV: named}):
                 self.assertEqual(engine_shell._trials_of(run), ALL_OFF)
 
     def test_a_child_of_a_run_with_the_record_records_its_switches(self):
-        run = create(self.root, trials={**ALL_OFF, "one-builder": True})
+        run = create(self.root, trials={**ALL_OFF, ON_NAME: True})
 
         with mock.patch.dict(os.environ, {engine_trials.ENV: ""}):
-            self.assertEqual(engine_shell._trials_of(run), {**ALL_OFF, "one-builder": True})
+            self.assertEqual(engine_shell._trials_of(run), {**ALL_OFF, ON_NAME: True})
+
+    def test_a_run_whose_first_event_records_the_ended_one_builder_switch_still_loads_and_keeps_its_record(self):
+        legacy = {**ALL_OFF, "one-builder": True}
+        run = create(self.root, trials=legacy)
+        engine_ledger.append_event(run, {"event": "run_done", "at": "2026-12-09T11:00:00Z"})
+
+        events = engine_ledger.replay(run / "events.jsonl")
+        state = engine_ledger.fold(engine_ledger.read_run(run), events, lambda pid, started: False)
+
+        self.assertEqual(events[0]["trials"], legacy)
+        self.assertEqual(engine_trials.recorded(events), legacy)
+        self.assertEqual(dict(state.trials), legacy)
+        self.assertEqual(engine_shell._trials_of(run), legacy)
+        self.assertEqual(engine_housekeeping.history_line(state, NOW)["trials"], legacy)
+
+    def test_review_calibration_is_no_trial_switch_and_a_run_that_recorded_it_still_loads_and_continues(self):
+        self.assertNotIn("review-calibration", engine_trials.SWITCHES)
+        with self.assertRaises(engine_trials.TrialError):
+            engine_trials.read({engine_trials.ENV: "review-calibration"})
+        old = {**ALL_OFF, "review-calibration": True}
+        run = create(self.root, trials=old)
+
+        events = engine_ledger.replay(run / "events.jsonl")
+        self.assertEqual(engine_trials.recorded(events), old)
+        state = engine_ledger.fold(engine_ledger.read_run(run), events, lambda pid, started: False)
+        self.assertEqual(state.trials, old)
+        with mock.patch.dict(os.environ, {engine_trials.ENV: ""}):
+            self.assertEqual(engine_shell._trials_of(run), old)   # a child of the run records it, and runs
+        engine_ledger.append_event(run, {"event": "run_done", "at": "2026-12-09T11:00:00Z"})
+        self.assertEqual(engine_housekeeping.history_line(
+            engine_ledger.fold(engine_ledger.read_run(run), engine_ledger.replay(run / "events.jsonl"),
+                               lambda pid, started: False), NOW)["trials"], old)
 
     def test_the_issue_read_baseline_is_still_found_behind_the_trial_record(self):
         run = create(self.root, trials=ALL_OFF)

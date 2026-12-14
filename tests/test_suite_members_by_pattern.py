@@ -38,6 +38,8 @@ NEW_MEMBER = f"tests/test_{TAIL}.py"
 NEW_SKILL_MEMBER = f"home/common/agent-skills/tests/test_{TAIL}.py"
 NON_ASCII_MEMBER = f"tests/test_caf\u00e9_{TAIL}.py"
 NEW_COVERED = f"tests/test_engine_{TAIL}.py"
+# A member that lists every module under `tests/` reads a new test file, so a touched run selects it beside the new member.
+TESTS_LISTER = "tests/test_process_programs_" + "by_path.py"
 ENGINE_SOURCE = "python/agent_tools/delivery/engine.py"
 
 
@@ -129,7 +131,7 @@ class MembersByPatternTest(unittest.TestCase):
         write(self.root, NEW_MEMBER)
         git(self.root, "add", "-A")
         git(self.root, "commit", "-q", "-m", "work")
-        self.assertEqual(touched_selection(self.root, self.scratch), [NEW_MEMBER])
+        self.assertEqual(sorted(touched_selection(self.root, self.scratch)), sorted([NEW_MEMBER, TESTS_LISTER]))
 
     def test_a_touched_run_selects_a_new_test_file_with_a_non_ascii_name(self):
         write(self.root, "README", "x")
@@ -140,7 +142,7 @@ class MembersByPatternTest(unittest.TestCase):
         write(self.root, NON_ASCII_MEMBER)
         git(self.root, "add", "-A")
         git(self.root, "commit", "-q", "-m", "work")
-        self.assertEqual(touched_selection(self.root, self.scratch), [NON_ASCII_MEMBER])
+        self.assertEqual(sorted(touched_selection(self.root, self.scratch)), sorted([NON_ASCII_MEMBER, TESTS_LISTER]))
 
     def test_a_cover_rule_selects_a_new_test_file_with_no_edit_to_any_list(self):
         write(self.root, ENGINE_SOURCE, "x = 1\n")

@@ -526,6 +526,12 @@ CASES = [
          [("toy", None, "invalid_field")]),
     Case("unknown_need", editing("toy", _unknown_need),
          [("toy", None, "invalid_field")]),
+    Case("claim_lost_stop_that_waits_on_someone",
+         editing("toy", lambda toy: toy["stops"]["claim-lost"].update(need="owner-decision")),
+         [("toy", None, "invalid_field")]),
+    Case("claim_lost_stop_that_is_a_round_stop",
+         editing("toy", lambda toy: toy["stops"]["claim-lost"].update(round="draft.keys")),
+         [("toy", None, "invalid_field")]),
     Case("group_member_with_on",
          editing("toy", _set(lambda toy: step(toy, "review-a"), "on", {"approve": "tally"})),
          [("toy", "review-a", "invalid_field")]),
@@ -1526,7 +1532,7 @@ class UsageTest(unittest.TestCase):
 
 PLAN_TASK = {"n": 1, "title": "t", "file": "task-1.md", "decided_in": "d", "extends": "none", "expensive_reason": ""}
 SHIPPED_INPUTS = {"holder": "h/41-20261122T000000Z-abcd", "issue": 41, "repo": "o/r", "repo_root": "/r", "root_dir": "/runs/r",
-                 "documents": [], "accepted": [], "stopped": None, "answered": None, "trials": {"review-calibration": False},
+                 "documents": [], "accepted": [], "stopped": None, "answered": None, "trials": {"one-builder": False},
                  **ROUND_INPUTS}
 
 CLEAN ={"findings": [], "acceptance": [{"id": "x", "met": True, "evidence": "e"}]}
@@ -1572,6 +1578,9 @@ SHIPPED_MEMBERS = {
     "ws-check": ({"start_head": "s", "commit": "c", "whitespace_only": True, "changed_paths": ["a.json"],
                   "notes": "n", "outside_diff": []},),
     "fix": ({}, {"unrelated": {"test": "", "evidence": ""}}),
+    "fix-lint": ({"findings": []},
+                 {"findings": [{"severity": "important", "file": "t.py", "failing_input": "B23", "summary": "s"}]},
+                 {"findings": [{"severity": "important", "file": "", "failing_input": "", "summary": "s"}]}),
     **{review: ({}, {"findings": []}, UNNAMED,
                 {"findings": [], "whitespace_insignificant": True, "whitespace_evidence": "e"})
        for review in ("fix-review", "fix-review-again")},
@@ -1582,12 +1591,12 @@ SHIPPED_MEMBERS = {
 # re-review it follows never outlasts that step's equal bound, so its `exhausted` edge is no walk's. A `publish` or
 # `repush` call step, entered once per visit of its group or re-review, is bounded the same way.
 #
-# A walk starts at the first step, so a step only a continue re-enters (`reverified` and `look-reverified`, which a checks stop
+# A walk starts at the first step, so a step only a continue re-enters (`reverified`, which a checks stop
 # names as its `reenter`, and `continue-sync`, which a verification stop names) is on no walk, and `verification`, entered
 # once per walk, never outlasts its bound of 4 (the landing gate's `merged` answer sends a walk back to it, and so back to
 # `look-gate`, which is why that one is walked); `tests/test_engine_verify_checks_continue.py` replays the continue through
-# the first two steps and `tests/test_engine_continue_sync.py` through the third.
-CONTINUE_ENTERED = (*((step, outcome) for step in ("reverified", "look-reverified")
+# the first step and `tests/test_engine_continue_sync.py` through the second.
+CONTINUE_ENTERED = (*(("reverified", outcome)
                       for outcome in ("current", "moved", "none", "error", "refused", "out-of-bounds", "exhausted")),
                     *(("continue-sync", outcome)
                       for outcome in ("stacked", "current", "merged", "answered", "behind", "error", "refused",
@@ -1631,7 +1640,7 @@ UNREACHABLE_EXHAUSTED = {
         ("repush", ("lite", "escalated", "full")), ("reprove", ("lite", "escalated", "full")),
         ("settled", ("lite", "escalated", "full"))) for route in routes) + REPROVE_CYCLE,
     "verify": tuple((name, "exhausted") for name in (
-        "early", "narrowed", "checks", "round", "fix", "fixed", "ws-check", "fix-review", "narrowing", "fix-review-again",
+        "early", "narrowed", "checks", "round", "fix", "fixed", "ws-check", "fix-lint", "lint-narrowing", "fix-review", "narrowing", "fix-review-again",
         "narrowing-again", "rerun", "retested")) + (("spent-gate", "answer"), ("spent-gate", "exhausted")),  # `SHIPPED_INPUTS` holds no answer
 }
 
@@ -1800,8 +1809,25 @@ class ShippedProcedureTest(unittest.TestCase):
 
     def test_each_setup_outcome_reaches_the_programs_stop(self):
         setup = load(PROCEDURES, "setup")
-        for outcome in ("closed", "parked", "duplicate", "open-pr"):
+        for outcome in ("closed", "parked", "open-pr"):
             self.assertEqual(step(setup, "preflight")["on"][outcome], "setup")
+        # a change already merged ends the run at `merged-already`, which asks no one, and every call of such a child maps it on by name
+        preflights = {"setup": "preflight", "verify": "preflight", "restack": "preflight", "direct": "preflight",
+                      "default": "plan-preflight", "deliver": "plan-preflight", "outline": "plan-preflight"}
+        for name, preflight in preflights.items():
+            procedure = load(PROCEDURES, name)
+            self.assertEqual(step(procedure, preflight)["on"]["duplicate"], "merged-already", name)
+            self.assertEqual(procedure["stops"]["merged-already"]["need"], "nothing", name)
+            for outcome in ("closed", "parked", "open-pr"):
+                self.assertEqual(step(procedure, preflight)["on"][outcome], "setup", (name, outcome))
+        declaring = {path.stem for path in PROCEDURES.glob("*.json") if "merged-already" in load(PROCEDURES, path.stem).get("stops", {})}
+        self.assertEqual(declaring, {"setup", "verify", "restack", "direct", "look", "default", "deliver", "outline"})
+        for path in sorted(PROCEDURES.glob("*.json")):
+            procedure = load(PROCEDURES, path.stem)
+            for each in procedure.get("steps", []):
+                if each.get("kind") == "call" and each["procedure"] in declaring:
+                    self.assertEqual(each["on"].get("merged-already"), "merged-already", (path.stem, each["id"]))
+                    self.assertEqual(procedure["stops"]["merged-already"]["need"], "nothing", (path.stem, each["id"]))
         self.assertEqual(step(setup, "existing")["on"]["mismatch"], "setup")
         self.assertEqual([step(setup, "existing")["on"][o] for o in ("absent", "adopted", "dirty")], ["acquire"] * 3)
         for name, first in FIRST_AGENTS.items():  # the route's first agent answers an issue that no longer applies

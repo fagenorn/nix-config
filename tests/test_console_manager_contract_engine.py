@@ -101,9 +101,49 @@ class EngineDeliveryContractTest(unittest.TestCase):
         self.assertIn("the only one in `needs_words`", card)
         self.assertNotIn("the last two in `needs_words`", card)
         give = _flat(look.partition("\n4. ")[2].partition("\n\n")[0])
-        for needle in ("`fix` or `changes`", "records it itself", "never post it again", "only for a card without them"):
+        for needle in ("`fix` or `changes`", "records it itself", "never post it again", "only for a card without them",
+                       "`approve`, `fix` and `changes`",
+                       "that carries no words is recorded by you with the lead's own words through `look-approval post` "
+                       "before the run continues, a clarification and never a repost"):
             with self.subTest(give=needle):
                 self.assertIn(needle, give)
+
+    def test_a_look_is_kept_across_a_main_sync_and_asked_again_in_seven_cases(self) -> None:
+        """Issue 2781, ADR-delivery-048: after a main sync the manager reads `look-approval status` at the new head and
+        asks the lead only when it says needed; a kept approval is named in the status or reply; seven cases ask again."""
+        look = _flat(self.text.partition("## A look before merge")[2].partition("\n## ")[0])
+        for needle in (
+            "After a main sync, read `look-approval status` at the new head first, and send the lead a card only when it says needed.",
+            "say `kept_from` and the comment id in the status or the reply, not on a card",
+        ):
+            with self.subTest(line=needle):
+                self.assertIn(needle, look)
+        again = look.partition("A look is asked again only when: ")[2].partition(". ")[0]
+        self.assertNotEqual(again, "")
+        for case in (
+            "the change itself touched a look file after the approval",
+            "a clash in a look file was resolved by hand",
+            "a look file was renamed",
+            "a later answer said changes",
+            "more than 10 commits passed",
+            "the answer was approve with one fix",
+            "the pictures show the page differently",
+        ):
+            with self.subTest(case=case):
+                self.assertIn(case, again)
+
+    def test_a_green_change_is_one_line_to_the_lead_and_is_not_synced_because_main_moved(self) -> None:
+        """Issue 2843 (lead 1016153, 1025543): a change green at its head that merges cleanly into main is one line
+        to the lead and the lead merges it; the manager neither syncs it because main moved nor sends a card."""
+        after = _flat(self.after)
+        for needle in (
+            "A change green at its head that merges cleanly into main is one line to the lead naming the pull request and head",
+            "the lead merges it, but never one awaiting its look",
+            "not synced only because main moved",
+            "no card is sent for it",
+        ):
+            with self.subTest(rule=needle):
+                self.assertIn(needle, after)
 
     def test_a_look_stop_puts_its_pictures_on_the_card_and_is_read_from_the_engine_status(self) -> None:
         step = self.look_step()

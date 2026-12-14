@@ -44,7 +44,7 @@ class ForcedWaitTest(MovedMain):
         self.assertIn(("fresh", "forced"), walk)
         self.assertLess(walk.index(("fresh", "forced")), walk.index(("lock-sync", "done")))
         self.assertIn(("gate", "green"), walk[walk.index(("lock-sync", "done")):])
-        self.assertEqual(len(self.rollup_heads(run)), 2)
+        self.assertEqual(len(run.rollup_heads()), 2)
         since = self.stamped(run, attempt, "fresh", "forced")[0]
         until = [at for at in self.stamped(run, attempt, "gate", "green") if at > since][0]
         minutes = round((datetime.fromisoformat(until) - datetime.fromisoformat(since)).total_seconds() / 60, 1)

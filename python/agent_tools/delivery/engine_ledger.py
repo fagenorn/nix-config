@@ -77,7 +77,7 @@ from typing import Callable, Mapping, Sequence
 from agent_tools.canonical import parse_rfc3339_utc, reject_duplicate_keys, reject_nonfinite_literal
 from agent_tools.delivery import engine_stop
 from agent_tools.delivery.procedure_terms import (
-    BUILD_WAIT, ENGINE_FAULT, INPUT_RE, NAME_RE, NEEDS, NO_RECORD, ROLES, STAGES, WAITS, _inside)
+    BUILD_WAIT, ENGINE_FAULT, INPUT_RE, NAME_RE, NEEDS, NO_RECORD, ROLES, STAGES, VERIFY_UNRELATED, WAITS, WALKED_ON, _inside)
 from agent_tools.project_contract import agent_platform
 
 RUN_ID_RE = re.compile(r"^([1-9][0-9]*)-([0-9]{8}T[0-9]{6}Z)-([a-z0-9]{4})$")
@@ -96,6 +96,21 @@ NOT_DECISIVE = frozenset(("procedure_migrated", "procedure_reentered", "process_
 def last_decisive(events: Sequence[Mapping]) -> Mapping | None:
     """The last of `events` not in `NOT_DECISIVE` and not a `host-build` wait, or None."""
     return next((e for e in reversed(events) if e["event"] not in NOT_DECISIVE and e.get("wait") != BUILD_WAIT), None)
+
+
+def unrelated_retry_due(events: Sequence[Mapping]) -> bool:
+    """Whether the run stands at a `verify-unrelated` stop its engine continues itself once, so it asks no one.
+
+    The retry is spent when the stop before that one (`WALKED_ON` aside) is `verify-unrelated` too and no answered
+    `run_continued` came between them: any other stop in between, or an answer, starts a fresh retry."""
+    last = last_decisive(events)
+    if last is None or last["event"] != "stop_reached" or last["stop"] != VERIFY_UNRELATED:
+        return False
+    stops = [i for i, e in enumerate(events) if e["event"] == "stop_reached" and e["stop"] not in WALKED_ON]
+    if len(stops) < 2 or events[stops[-2]]["stop"] != VERIFY_UNRELATED:
+        return True
+    return any(e["event"] == "run_continued" and e.get("answer") is not None for e in events[stops[-2]:stops[-1]])
+
 
 GRANTERS = ("lead", "owner")  # who may give a landing grant (`run_continued.grant.by`)
 REPEAT_ENTRIES = 3  # the build entries in a row at one stop that make it repeated (`stop_reached.repeated`)
@@ -948,6 +963,9 @@ class RunState:
     tests_measured: bool | None = None  # the console's reading of the run's latest `prove` result (issue 2139); not in `as_json`
     tests_reason: str | None = None  # why it measured nothing, when `tests_measured` is false; not in `as_json`
     tracker: str | None = None  # the tracker identity of the run's issue, set by the console poll; not in `as_json`
+    started_at: str | None = None  # the `started` of the run's latest `process_started`, kept once its result is stored; not in `as_json`
+    decided_at: str | None = None  # the `at` of the run's last decisive event (not `NOT_DECISIVE`, not a host build wait); not in `as_json`
+    gone_ms: int | None = None  # the console clock (epoch ms) at the first poll that read the run with no engine and no recorded end, until it reads otherwise; not in `as_json`
 
     def as_json(self) -> dict:
         return {"run": self.run, "project": self.project, "issue": self.issue,
@@ -966,7 +984,7 @@ def fold(run: Mapping[str, object], events: Sequence[Mapping[str, object]],
     `steps` is one per visit; `engine` is the `lock`'s deliver process (`holder`); `sessions` are in first-seen order;
     `answer_unread` is the stop of an `answer_unread` that no later answered `run_continued` follows, else None.
     """
-    stage = step = last_event = fanout = None
+    stage = step = last_event = fanout = started_at = decided_at = None
     wait = stop = None
     open_processes: dict[tuple[str, int], dict] = {}
     done = False
@@ -993,8 +1011,10 @@ def fold(run: Mapping[str, object], events: Sequence[Mapping[str, object]],
     for event in events:
         kind = event["event"]
         last_event = event["at"]
-        if kind not in NOT_DECISIVE and event.get("wait") != BUILD_WAIT and stop and stop["name"] == ENGINE_FAULT:
-            stop = None  # an engine fault is walked on: the next decisive event ends it
+        if kind not in NOT_DECISIVE and event.get("wait") != BUILD_WAIT:
+            decided_at = event["at"]
+            if stop and stop["name"] == ENGINE_FAULT:
+                stop = None  # an engine fault is walked on: the next decisive event ends it
         visit = (event["step"], event["visit"]) if "visit" in event else None
         if kind in ("step_entered", "transition_taken") and visit not in entries:
             entries[visit] = {"step": visit[0], "visit": visit[1], "outcome": None,
@@ -1050,6 +1070,7 @@ def fold(run: Mapping[str, object], events: Sequence[Mapping[str, object]],
             trials = dict(event["trials"])
         elif kind == "process_started":
             key = (event["step"], event["visit"])
+            started_at = event["started"]
             open_processes.pop(key, None)
             open_processes[key] = {"pid": event["pid"], "started": event["started"],
                                    "step": event["step"], "visit": event["visit"]}
@@ -1070,17 +1091,21 @@ def fold(run: Mapping[str, object], events: Sequence[Mapping[str, object]],
                     steps=tuple(entries.values()), engine=engine,
                     engine_alive=engine_running, fanout=fanout,
                     sessions=tuple(sessions), answer_unread=answer_unread, grants=tuple(grants),
-                    starter=run.get(STARTER_MEMBER), trials=trials)  # type: ignore[arg-type]
+                    starter=run.get(STARTER_MEMBER), trials=trials,  # type: ignore[arg-type]
+                    started_at=started_at, decided_at=decided_at)
 
 
 def read_state(state: RunState, events: Sequence[Mapping], locked: bool = True) -> RunState:
     """What `engine status` and the console show: no live holder and no end reads `no-record`; an `engine-fault` stop
-    is hidden only by a live holder that `started` strictly after it (a retry), never the faulting process's own.
+    is hidden only by a live holder that `started` strictly after it (a retry), never the faulting process's own; so is a first
+    `verify-unrelated` stop under a live holder (`unrelated_retry_due`), which continues it itself.
     Not `locked` (no process holds the run's lock) reads no live holder, whatever pid the lock document names."""
     state = state if locked else replace(state, engine_alive=False)
     stop = state.stop
     if stop is None and not state.done and not state.engine_alive:
         return replace(state, stop={"name": NO_RECORD, "need": "retry"})
+    if state.engine_alive and unrelated_retry_due(events):
+        return replace(state, stop=None)  # a first `verify-unrelated` stop is no stop while its engine continues it
     if stop and stop["name"] == ENGINE_FAULT and state.engine_alive:
         at = next(e["at"] for e in reversed(events) if e["event"] == "stop_reached")
         if parse_rfc3339_utc(state.engine["started"]) > parse_rfc3339_utc(at):  # type: ignore[index]

@@ -98,6 +98,9 @@ def round_given(findings, review=(NAMED,), rounds=None, acceptance=CRITERIA, ver
 LANE_RESULTS = {"issue.body": "x\n\n## Acceptance criteria\n\n- [ ] a\n", "issue.marked": False,
                 "issue.lane_paths": {"s": ["secrets/"]}}
 
+GATE_RESULTS = {"run.trials": {"plan-review": True}, "issue.lane_paths": {"s": ["secrets/"]}, "outline-read.text": "an outline\n",
+                "outline-read.questions": [], "outline-read.risks": [], "outline-read.files": ["src/greet.py"]}
+
 OUTLINE_ISSUE = ("# t\n\nbody\n\n## Acceptance criteria\n\n- [ ] [code] one\n- [ ] [code] two\n\n"
                  "## Comment 1\n\n- [ ] [code] not a criterion\n")
 COLON_ISSUE = "# t\n\nbody\n\n## Acceptance criteria:\n\n- [ ] [code] one\n"
@@ -251,6 +254,8 @@ class GraderTest(unittest.TestCase):
         ("direct-round-settled", settled("findings", [MINOR]), "clean"),
         ("lane-rule", LANE_RESULTS, "direct"),
         ("lane-rule", dict(LANE_RESULTS, **{"issue.marked": True}), "standard"),
+        ("plan-review-gate", GATE_RESULTS, "skip"),
+        ("plan-review-gate", dict(GATE_RESULTS, **{"run.trials": {"plan-review": False}}), "review"),
         ("look-marked", {"issue.marked": False}, "unmarked"),
         ("look-marked", {"issue.marked": True}, "marked"),
         ("look-marked", {"issue.marked": None}, "marked"),
@@ -280,9 +285,13 @@ class GraderTest(unittest.TestCase):
         answerable = {name for name, stop in look["stops"].items()
                       if stop["need"] == "owner-decision" and stop.get("answerable") is not False}
         looking = next(step for step in default["steps"] if step["id"] == "looking")
-        composite = {target for target in looking["on"].values() if target.startswith("look-checks")
-                     and default["stops"][target]["need"] == "owner-decision"}
-        self.assertEqual(answerable | composite, set(engine_graders.LOOK_ROUTE_STOPS))
+        self.assertEqual(sorted(name for name in look["stops"] if name.startswith("checks")), [])  # ADR-delivery-056
+        self.assertEqual([target for target in looking["on"].values() if target.startswith("look-checks")], [])
+        # the checks stops a run parked before ADR-delivery-056 holds still take an answer,
+        # at the composite and at the child
+        parked = {"look-checks", "look-checks-fix", "look-checks-fix-review", "checks", "checks-fix", "checks-fix-review"}
+        self.assertTrue({name for name in parked if name.startswith("look-")} <= set(default["stops"]))
+        self.assertEqual(answerable | parked, set(engine_graders.LOOK_ROUTE_STOPS))
         for name in engine_graders.LOOK_ROUTE_STOPS:
             with self.subTest(answered=name):
                 self.assertEqual(GRADERS["look-answer"].grade({"run.answered": name}), "answer")

@@ -20,7 +20,7 @@ from agent_tools.delivery import engine_ledger, trial_report
 
 TIER = "fast"
 
-SWITCH = "one-builder"
+SWITCH = "plan-review"
 ON = {SWITCH: True}
 OFF = {SWITCH: False}
 
@@ -167,6 +167,18 @@ class ReportTest(unittest.TestCase):
         self.assertEqual(arm["fix_round_spend_usd"], 1.0)                       # (2 + 0 + 1) over three issues
         self.assertEqual(arm["after_merge_faults"], 2)
 
+    def test_the_fix_round_spend_counts_the_verify_and_landing_fix_and_review_sessions_the_mechanical_trial_removes(self):
+        steps = [step("implement", "implementer", 5.0, 9), step("fix", "implementer", 1.0, 2),
+                 step("fix-review", "reviewer", 0.5, 2), step("fix-review-again", "reviewer", 0.25, 2),
+                 step("retest", "implementer", 2.0, 4), step("ci-review", "reviewer", 0.75, 2),
+                 step("merge-rereview", "reviewer", 1.5, 3), step("review", "reviewer", 9.0, 4)]
+        self.history.write_text(json.dumps(line("301-a", 301, "2026-12-09T10:00:00Z", steps, ON)) + "\n",
+                                encoding="utf-8")
+
+        arm = self.arms(f"on=on:{SWITCH}", evidence=False)["on"]
+
+        self.assertEqual(arm["fix_round_spend_usd"], 6.0)                       # 1 + 0.5 + 0.25 + 2 + 0.75 + 1.5
+
     def test_the_switch_off_arm_holds_the_runs_with_it_off_and_those_with_no_record(self):
         arm = self.arms(f"off=off:{SWITCH}")["off"]
 
@@ -208,7 +220,7 @@ class ReportTest(unittest.TestCase):
                 build("outline-slice", "build", 50.0, role=None),    # no session: not a build session
                 build("direct", "build", 60.0),                      # another procedure's step of that name
                 build("outline-slice", "prove", 70.0)], ON),         # another step of the procedure
-            line("502-a", 502, "2026-12-09T11:00:00Z", [build("outline-together", "build-all", 6.0)], ON))
+            line("502-a", 502, "2026-12-09T11:00:00Z", [build("outline-together", "build-all", 6.0)], ON))  # an ended run's build step
 
         arm = self.arms(f"on=on:{SWITCH}", evidence=False)["on"]
 
@@ -308,6 +320,54 @@ class ReportTest(unittest.TestCase):
                 self.assertEqual((code, out), (2, ""))
                 self.assertIn("403-a", err)
                 self.assertIn("trial_arm", err)
+
+    def test_a_line_recording_the_ended_one_builder_arm_is_read_and_its_arm_can_still_be_named(self):
+        old = line("9-a", 9, "2026-12-03T10:00:00Z", [step("implement", "implementer", 2.0, 4)],
+                   {"one-builder": True, SWITCH: False})
+        old["trial_arm"] = {"switch": "one-builder", "arm": "trial"}
+        self.write_history(old, line("8-a", 8, "2026-12-04T10:00:00Z", [step("implement", "implementer", 1.0, 1)], OFF))
+
+        code, out, err = self.main("--history", str(self.history), "--arm", "all=2026-12-01..2026-12-31",
+                                   "--arm", "old=on:one-builder")
+        found = {each["arm"]: each for each in json.loads(out)["arms"]}
+
+        self.assertEqual((code, err), (0, ""))
+        self.assertEqual((found["all"]["issues"], found["old"]["issues"]), (2, 1))
+
+    def test_a_line_recording_only_the_ended_one_builder_switch_is_placed_by_it(self):
+        self.write_history(
+            line("9-a", 9, "2026-12-03T10:00:00Z", [step("implement", "implementer", 2.0, 4)], {"one-builder": True}),
+            line("8-a", 8, "2026-12-04T10:00:00Z", [step("implement", "implementer", 1.0, 1)], {"one-builder": False}))
+
+        code, out, err = self.main("--history", str(self.history), "--arm", "on=on:one-builder",
+                                   "--arm", "off=off:one-builder")
+        found = {each["arm"]: each for each in json.loads(out)["arms"]}
+
+        self.assertEqual((code, err), (0, ""))
+        self.assertEqual((found["on"]["issues"], found["off"]["issues"]), (1, 1))
+        self.assertEqual(found["on"]["spend_usd"], {"median": 2.0, "mean": 2.0})
+
+    def test_an_ended_review_calibration_arm_places_an_issue_whose_review_was_never_calibrated_in_the_off_arm(self):
+        recorded_on = {"review-calibration": True, "mechanical-fix": False, SWITCH: False}
+        steps = [step("implement", "implementer", 2.0, 4)]
+        kept, unlabelled, swept = "301-20261201T000000Z-aaaa", "302-20261201T010000Z-bbbb", "303-20261201T020000Z-cccc"
+        results = self.runs / unlabelled / "results"   # an outline-build review stored a result with no `calibrated`
+        results.mkdir(parents=True)
+        (results / "lite-independent.1.json").write_text('{"findings": [], "held": []}', encoding="utf-8")
+        kept_results = self.runs / kept / "results"
+        kept_results.mkdir(parents=True)
+        (kept_results / "lite-independent.1.json").write_text('{"findings": [], "held": [], "calibrated": true}', encoding="utf-8")
+        self.write_history(
+            line(kept, 301, "2026-12-03T10:00:00Z", steps, recorded_on),
+            line(unlabelled, 302, "2026-12-03T10:00:00Z", steps, recorded_on),
+            {**line(swept, 303, "2026-12-03T10:00:00Z", steps, recorded_on), "calibrated": False})  # its run directory is swept
+
+        code, out, err = self.main("--history", str(self.history), "--arm", "on=on:review-calibration",
+                                   "--arm", "off=off:review-calibration")
+        found = {each["arm"]: each for each in json.loads(out)["arms"]}
+
+        self.assertEqual((code, err), (0, ""))
+        self.assertEqual((found["on"]["issues"], found["off"]["issues"]), (1, 2))
 
     def test_a_malformed_trial_arm_refuses_the_report_only_when_the_line_is_one_the_report_reads(self):
         bad = line("6-a", 6, "2026-12-03T10:00:00Z", [step("implement", "implementer", 1.0, 1)], ON)

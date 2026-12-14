@@ -20,9 +20,6 @@ Rules, each with the program line it ports:
   wait while the lock is held (never reset) and as a read before it otherwise (reset by any other outcome of a
   `CHECK_STEPS` step before the lock). Spent when the counter the last such pending incremented is
   `PENDING_WAITS` or more; none at all is not spent.
-- `look_pending_spent(trans)`: a look run counts every pending read of a `CHECK_STEPS` step, whether the branch
-  was up to date or behind (a read that found it behind is counted before it syncs), and never resets: a red read,
-  a fix or a sync between them resets nothing. Spent at `PENDING_WAITS` or more.
 - `stale_eligible(trans)` (`deliver-standard.js:3612-3619`): only the poll after a rerun of the failed jobs may
   answer stale: the last `RERUN_FROM` rerun answered `unchanged` or `silent`, no `STALE` follows it, every
   `CHECK_STEPS` poll after it but the last is pending and the last is red. The `(UNRELATED, "rerun-done")` transition (the
@@ -42,10 +39,8 @@ Rules, each with the program line it ports:
 - `locked_shas(run_dir)`: the `lock.lock_sha` of every result graded in `HOLDS`: the shas this landing held.
 - `held_shas(holder)`: the union of `locked_shas` over every attempt run of the delivery: a continue after a stop
   that left the lock makes a new attempt that took none, and a release must still free the earlier one's.
-- `selection_rules(holder)`: the `rules` of the touched-tests selection the latest stored result across the
-  delivery's runs carries in one of its `results` entries (the verification's check results), or None.
 - `forced_waits(holder)`: for each `fresh` result graded `forced`, or `merge-state` result graded `behind` (the merge
-  refused by the up-to-date rule after a fresh read that let it through), across the delivery's attempt runs, the first
+  refused by the up-to-date rule after a fresh read that answered `disjoint`), across the delivery's attempt runs, the first
   `CHECK_STEPS` result graded `green` stored after it, as `{rule, minutes, since, until}` (`since` and `until` the
   two `result_stored` times, `minutes` their gap to one decimal); a forced result with no green after it is not paired,
   nor is a green naming the head the last `expect` result named then (a sync that stopped before its push).
@@ -65,14 +60,19 @@ Rules, each with the program line it ports:
   across its counting runs (the latest first): the `head` of a `merge-of` result graded `clean` (a merge commit with no
   commit of its own on it), or of an `expect` result graded `clean` that the graded step before it in its run led
   to: a `merge-of` that was `clean`, or a `merge-review` or `merge-rereview` that passed (a sync fix or merge fix tree
-  the review passed) or a `ci-review` that passed (a check fix the review passed). A fix no review passed is no such
-  `expect`'s predecessor. `landing prepare --holder` answers `synced` for a clean worktree on that head when
-  `unreviewed(holder)` is false; the gate's required checks on that head are its verification. None when there is none.
+  the review passed) or a `ci-review` that passed (a check fix the review passed), or a `ci-mechanical` or
+  `merge-mechanical` that held (a check fix or merge fix the skipped-test lint of the `mechanical-fix` trial passed in
+  the review's place). A fix no review passed is no such `expect`'s predecessor. `landing prepare --holder` answers
+  `synced` for a clean worktree on that head when `unreviewed(holder)` is false; the gate's required checks on that head
+  are its verification. None when there is none.
 - `unpassed_merges(holder)` (issue 2389): the `merge_commit` of every `merge-of` result graded `review`, in `counting`
-  order, that no `merge-review` or `merge-rereview` pass settled (a refused merge review, or a route that left it at
+  order (a `land-answer` round a later attempt made stale is read too), that no `merge-review` or `merge-rereview` pass, or
+  `merge-mechanical` hold, settled (a refused merge review, or a route that left it at
   `land`); a pass settles only the merge its own run's latest `merge-of` review read, so a later refusal never hides an
-  earlier one; an `answer-graded` `clear` of a `land-answer` round (the owner's answer, its fix reviewed) settles the latest one
-  still named, never an earlier one (issue 2759). A `review` result with no merge commit is `ledger_unreadable`. `held_refusal(holder, git, target)` is the
+  earlier one; an `answer-graded` `clear` of a `land-answer` round (the owner's answer, its fix reviewed) settles only the
+  merge the round's latest `answer-placed` result named while it is still pending, and only when the review that passed was sent that
+  merge (its stored prompt holds the sha; a round of a procedure that predates the merge input settles nothing), and that holds past the next land attempt
+  (issue 2823: the round is read though a later attempt makes it stale; `live` is unchanged). A `review` result with no merge commit is `ledger_unreadable`. `held_refusal(holder, git, target)` is the
   first of them that `target` holds (`git` runs one git command and answers its exit status and text): a merge missing from
   the object store is held by nothing, and any exit other than 0 or 1 of the ancestry check is `git_failed`.
   `landing prepare` and `landing head` refuse a head that holds one.
@@ -87,11 +87,11 @@ Rules, each with the program line it ports:
 - `review_fallback(holder)`: the `fallback` member of the newest `INDEPENDENT_STEPS` result across the delivery's
   runs when it names a reason, else None; a later result without one clears an earlier fallback.
 - `review_held(holder)`: every finding the `held` list of a graded `INDEPENDENT_STEPS` visit's stored result holds (issue
-  2484, `review-calibration`), over the delivery's runs in `delivery_runs` order and each run's visits in graded order; a
+  2484, review calibration), over the delivery's runs in `delivery_runs` order and each run's visits in graded order; a
   finding repeated across rounds (same severity, class, rule and summary) is listed once, and a result with no `held`
   adds nothing. A `held` that is not a list of findings (`held_findings.read`) is `ledger_unreadable`.
 - `review_calibrated(holder)`: whether a graded `INDEPENDENT_STEPS` result of the delivery's runs has `calibrated` true,
-  that is, the switch reached a review (an outline-build run records the switch but is given none).
+  that is, a reviewer answered and its findings were split.
 - Per-delivery counts (`entered` over `counting`): one red-check fix and one sync-review fix a delivery, whether it
   was entered in a look run or a land attempt.
 """
@@ -110,7 +110,7 @@ LOOK = "look"
 ROUND = "land-answer"
 COUNTING = (ATTEMPT, LOOK, ROUND)
 GATE = "gate"
-REQUIRED = "required"
+REQUIRED = "required"  # no step of a procedure is named so now (ADR-delivery-056); kept so the ledger of a look run from before still tallies
 CHECK_STEPS = (GATE, "retake", "policy", REQUIRED)
 LOCK_WAIT_STEPS = ("lock", "relock")
 CI_FIX = "ci-fix"
@@ -123,7 +123,8 @@ EXPECT = "expect"
 # The `(step, outcome)` of a graded step that leads straight to an `expect` of a head the landing itself made and a review
 # passed (or no commit of its own is on): `synced_head` takes that `expect`'s head.
 SYNCED_BY = frozenset({(MERGE_OF, "clean"), ("merge-review", "pass"), ("merge-rereview", "pass"),
-                       ("ci-review", "pass")})
+                       ("ci-review", "pass"), ("ci-mechanical", "held"),
+                       ("merge-mechanical", "held")})
 RERUN_FROM = "ci-fixed"
 UNRELATED = "unrelated"
 CI_RERUN = "ci-rerun"
@@ -143,7 +144,7 @@ INDEPENDENT_STEPS = ("lite-independent", "full-independent")
 # pass is graded again by `answer-graded` before the look run takes the commit. An answer fix whose check failed
 # (`error`, `refused`) or never ran (`exhausted`) may still have committed, so it raises the flag too: only its
 # `unchanged` does not.
-FIX_STOPS = ("committed", "untested", "not-done", "silent")
+FIX_STOPS = ("committed", "untested", "not-done", "silent", "mechanical")
 COMMITS = frozenset([(proc, "merge-of", "review") for proc in COUNTING]
                     + [(proc, step, outcome) for proc in COUNTING
                        for step in ("ci-fixed", "owner-fixed", "merge-fixed", "answer-fixed")
@@ -153,7 +154,8 @@ COMMITS = frozenset([(proc, "merge-of", "review") for proc in COUNTING]
 REVIEWED = frozenset((proc, step, outcome) for proc in COUNTING
                      for step, outcome in (("ci-review", "pass"), ("owner-graded", "clear"),
                                            ("answer-graded", "clear"),
-                                           ("merge-review", "pass"), ("merge-rereview", "pass")))
+                                           ("merge-review", "pass"), ("merge-rereview", "pass"),
+                                           ("ci-mechanical", "held"), ("merge-mechanical", "held")))
 # a `moved` merge-of may leave a resolved conflict no review passed (a flag of its own); a `clean` one grades every
 # merge since the published head, so it settles that flag and no other, and a review pass settles the merge it covers
 MOVES = frozenset((proc, "merge-of", "moved") for proc in COUNTING)
@@ -163,6 +165,7 @@ VERIFY_REVIEWED = frozenset({(VERIFY, "round", "passed"), (VERIFY, "retested", "
 STALE = "stale"
 COUNTED_STEPS = (ATTEMPT, *CHECK_STEPS, *LOCK_WAIT_STEPS, CI_FIX, SYNC_FIX, RERUN_FROM, STALE)
 HOLDS = ("held", "retaken")
+LINTS = ("ci-mechanical", "merge-mechanical")  # their `held` verdict is the lint's, not the lock's
 FREES = ("released", "contended")
 PENDING_WAITS = 3
 MAIN = "main-wait"
@@ -271,8 +274,8 @@ def transitions(run_dir: Path) -> list[tuple[str, str]]:
 def held(trans: Sequence[tuple[str, str]]) -> bool:
     """Whether the transitions leave the land lock held."""
     holding = False
-    for _, outcome in trans:
-        if outcome in HOLDS:
+    for step, outcome in trans:
+        if outcome in HOLDS and step not in LINTS:
             holding = True
         elif outcome in FREES:
             holding = False
@@ -295,16 +298,11 @@ def pending_spent(trans: Sequence[tuple[str, str]]) -> bool:
                     spent = pends >= PENDING_WAITS
             elif not holding:
                 pends = 0
-        if outcome in HOLDS:
+        if outcome in HOLDS and step not in LINTS:
             holding = True
         elif outcome in FREES:
             holding = False
     return spent
-
-
-def look_pending_spent(trans: Sequence[tuple[str, str]]) -> bool:
-    """Whether a look run read its checks pending `PENDING_WAITS` times; no outcome resets the count."""
-    return sum(1 for step, outcome in trans if step in CHECK_STEPS and outcome == "pending") >= PENDING_WAITS
 
 
 def stale_eligible(trans: Sequence[tuple[str, str]]) -> bool:
@@ -328,6 +326,12 @@ def entered(runs: Sequence[Path], step: str) -> int:
                if event["event"] == "step_entered" and event["step"] == step)
 
 
+def latest_step(run_dir: Path, steps: Sequence[str]) -> str | None:
+    """The step of the latest graded visit among `steps`; None when none was graded."""
+    graded = [step for step, _, _ in _graded(run_dir) if step in steps]
+    return graded[-1] if graded else None
+
+
 def stored(run_dir: Path, step: str, visit: int) -> dict:
     path = Path(run_dir) / "results" / f"{step}.{visit}.json"
     try:
@@ -337,6 +341,16 @@ def stored(run_dir: Path, step: str, visit: int) -> dict:
     except (OSError, ValueError) as error:
         raise TallyError("ledger_unreadable", f"cannot read {path.name}: {error}") from None
     return loaded if isinstance(loaded, dict) else {}
+
+
+def _sent(run_dir: Path, step: str, visit: int) -> str:
+    """The prompt the engine stored for a session visit of the run; empty when it stored none."""
+    try:
+        return (Path(run_dir) / "sessions" / f"{step}.{visit}.prompt.md").read_text(encoding="utf-8")
+    except FileNotFoundError:
+        return ""
+    except (OSError, ValueError) as error:
+        raise TallyError("ledger_unreadable", f"cannot read the prompt of {step}.{visit}: {error}") from None
 
 
 def _graded(run_dir: Path) -> list[tuple[str, int, str]]:
@@ -443,7 +457,7 @@ def locked_shas(run_dir: Path) -> set[str]:
     """The `lock.lock_sha` of every result of the run graded in `HOLDS`."""
     shas: set[str] = set()
     for step, visit, outcome in _graded(run_dir):
-        if outcome in HOLDS:
+        if outcome in HOLDS and step not in LINTS:
             lock = stored(run_dir, step, visit).get("lock")
             sha = lock.get("lock_sha") if isinstance(lock, dict) else None
             if isinstance(sha, str):
@@ -573,11 +587,15 @@ def synced_head(holder: str, root: Path | None = None) -> str | None:
 
 
 def unpassed_merges(holder: str, root: Path | None = None) -> list[str]:
-    """The `merge_commit` of each `merge-of` result graded `review` that no `merge-review` or `merge-rereview` pass of its
-    run followed, across the delivery's counting runs in order; empty when there is none (see the module docstring)."""
+    """The `merge_commit` of each `merge-of` result graded `review` that no `merge-review` or `merge-rereview` pass (or
+    `merge-mechanical` hold) of its run followed, across the delivery's `COUNTING` runs in order, a round a later attempt
+    made stale included (it settles only the merge its placement named); empty when there is none (see the module
+    docstring)."""
     pending: list[str] = []
-    for run in counting(holder, root):
+    for run in (run for run in delivery_runs(holder, root) if _procedure(run) in COUNTING):
         read = None  # the merge this run's latest `merge-of` review read: the one a pass of its run settles
+        placed = None  # the merge this round's latest graded `answer-placed` result named: the one its clear settles
+        covered = False  # whether the review that passed was sent that merge: a round of an older procedure's was not
         answering = _procedure(run) == ROUND
         for step, visit, outcome in _graded(run):
             if (step, outcome) == (MERGE_OF, "review"):
@@ -586,10 +604,15 @@ def unpassed_merges(holder: str, root: Path | None = None) -> list[str]:
                     raise TallyError("ledger_unreadable", f"the {MERGE_OF} result {visit} of {run.name} names no merge commit")
                 if read not in pending:
                     pending.append(read)
-            elif (step, outcome) in (("merge-review", "pass"), ("merge-rereview", "pass")) and read in pending:
+            elif (step, outcome) in (("merge-review", "pass"), ("merge-rereview", "pass"),
+                                     ("merge-mechanical", "held")) and read in pending:
                 pending.remove(read)
-            elif (step, outcome) == ("answer-graded", "clear") and pending and answering:
-                pending.pop()  # the owner's answer to the latest refusal, its fix reviewed and passed
+            elif (step, outcome) == ("answer-placed", "placed") and answering:
+                placed, covered = stored(run, step, visit).get("merge"), False
+            elif (step, outcome) == ("answer-review", "pass") and answering:
+                covered = placed is not None and placed in _sent(run, step, visit)
+            elif (step, outcome) == ("answer-graded", "clear") and answering and covered and placed in pending:
+                pending.remove(placed)  # the owner's answer, its fix and the merge its placement named reviewed and passed
     return pending
 
 
@@ -704,7 +727,7 @@ def review_held(holder: str, root: Path | None = None) -> list[dict]:
 
 
 def review_calibrated(holder: str, root: Path | None = None) -> bool:
-    """Whether any independent review result of the delivery says `review-calibration` reached its review."""
+    """Whether any independent review result of the delivery says its review was calibrated."""
     return any(held_findings.calibrated(result) for *_, result in _independent_results(holder, root))
 
 
@@ -719,36 +742,6 @@ def recorded(holder: str, steps: Sequence[str], root: Path | None = None,
         if found is not None:
             return found
     return None
-
-
-def _rules_of(result: object) -> Mapping | None:
-    """The `rules` of the last `results` entry of the stored result that carries a selection with rules."""
-    entries = result.get("results") if isinstance(result, dict) else None
-    found = None
-    for entry in entries if isinstance(entries, list) else ():
-        picked = entry.get("selection") if isinstance(entry, dict) else None
-        rules = picked.get("rules") if isinstance(picked, dict) else None
-        if isinstance(rules, dict) and rules:
-            found = rules
-    return found
-
-
-def selection_rules(holder: str, root: Path | None = None) -> Mapping | None:
-    """The `rules` of the latest stored result of the delivery's runs that carries a selection with rules."""
-    found = None
-    for run in delivery_runs(holder, root):
-        for event in _events(run):
-            if event["event"] != "result_stored":
-                continue
-            path = Path(run) / event["result"]
-            try:
-                loaded = json.loads(path.read_text(encoding="utf-8"))
-            except FileNotFoundError:
-                continue
-            except (OSError, ValueError) as error:
-                raise TallyError("ledger_unreadable", f"cannot read {path.name}: {error}") from None
-            found = _rules_of(loaded) or found
-    return found
 
 
 FRESH = "fresh"

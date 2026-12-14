@@ -1181,16 +1181,48 @@ class AllowedSkipsTest(RunnerCase):
                 suite_runner.main(["--jobs", "1", member])
             self.assertEqual(refused.exception.code, 2)
 
-    def test_the_committed_list_allows_the_117_browser_skips_of_a_run_without_playwright(self):
-        # The list's JSON is strict (reason, where, count, host), so the allowance is exactly this count: one more is refused.
-        # Main allows 116 (113, the chat box's two Chromium tests that skip without Playwright (the 390 px Ask button and the wide Ask bar), and the look recipe's two-run Chromium test (#2708)); the question session read as it runs adds one skip without Playwright: the doing-line draw test (#2783).
+    def test_the_committed_list_allows_any_number_of_browser_skips_of_a_run_without_playwright(self):
+        # The playwright entry holds no count, so a new Chromium-backed test needs no change to the list.
         committed = allowed_skips.load()
+        browser = [known for known in committed if known.reason == "playwright is not installed" and known.host == "eleven-m5"]
+        self.assertEqual([None], [known.count for known in browser])
         for place in allowed_skips.PLACES:
-            with self.subTest(place=place):
-                self.assertEqual([], allowed_skips.judge([{"reason": "playwright is not installed", "count": 117}],
-                                                         committed, place, "eleven-m5"))
-                self.assertNotEqual([], allowed_skips.judge([{"reason": "playwright is not installed", "count": 118}],
-                                                            committed, place, "eleven-m5"))
+            for number in (1, 117, 118, 5000):
+                with self.subTest(place=place, number=number):
+                    self.assertEqual([], allowed_skips.judge([{"reason": "playwright is not installed", "count": number}],
+                                                             committed, place, "eleven-m5"))
+            for other in ("playwright is not installed: boom", "playwright", "playwright is installed"):
+                with self.subTest(place=place, other=other):  # the entry is that one reason, not a wildcard for its family
+                    self.assertEqual([f"{other}: not allowed at {place}"],
+                                     allowed_skips.judge([{"reason": other, "count": 1}], committed, place, "eleven-m5"))
+
+    def test_an_entry_without_a_count_has_no_cap_and_a_count_that_is_given_must_still_be_a_whole_number_above_0(self):
+        uncapped = allowed_skips.parse('[{"reason": "r", "where": "both", "host": "h"}]')
+        self.assertEqual([None], [entry.count for entry in uncapped])
+        self.assertEqual([], allowed_skips.judge([{"reason": "r", "count": 10**6}], uncapped, "local", "h"))
+        self.assertEqual(["x: not allowed at local"], allowed_skips.judge([{"reason": "x", "count": 1}], uncapped, "local", "h"))
+        for count in ("0", "null", "true", "1.5", "-1"):
+            text = '[{"reason": "r", "where": "both", "host": "h", "count": %s}]' % count
+            with self.subTest(text=text), self.assertRaises(allowed_skips.AllowedSkipsError):
+                allowed_skips.parse(text)
+        self.assertEqual([2], [entry.count for entry in allowed_skips.parse(
+            '[{"reason": "r", "where": "both", "host": "h", "count": 2}]')])
+
+    def test_an_entry_to_commit_has_no_count_when_the_entry_that_covers_its_reason_holds_none(self):
+        allowed = allowed_skips.parse('[{"reason": "r *", "where": "both", "host": "h"},'
+                                      ' {"reason": "s", "where": "local", "host": "h", "count": 1}]')
+        table = [{"reason": reason, "count": count, "members": []} for reason, count in (("r 1", 4), ("r 2", 3), ("s", 2))]
+        self.assertEqual([{"reason": "r *", "where": "local", "host": "g"},
+                          {"reason": "s", "where": "local", "host": "g", "count": 2}],
+                         allowed_skips.to_commit(table, allowed, "g"))
+
+    def test_an_entry_to_commit_takes_its_count_policy_from_the_entry_it_reuses_not_from_another_hosts_entry(self):
+        # Host a lists "r" with a cap and host b lists "r" with none; the first match, a's, is the one reused for host c.
+        allowed = allowed_skips.parse('[{"reason": "r", "where": "local", "host": "a", "count": 2},'
+                                      ' {"reason": "r", "where": "local", "host": "b"}]')
+        table = [{"reason": "r", "count": 3, "members": []}]
+        self.assertEqual([{"reason": "r", "where": "local", "host": "c", "count": 3}],
+                         allowed_skips.to_commit(table, allowed, "c"))
 
     def test_the_committed_list_loads_and_a_malformed_list_is_refused(self):
         committed = allowed_skips.load()
@@ -1199,7 +1231,7 @@ class AllowedSkipsTest(RunnerCase):
         for text in ("{}", "[1]", '[{"reason": "", "where": "both", "count": 1}]',
                      '[{"reason": "x", "where": "elsewhere", "count": 1}]',
                      '[{"reason": "x", "where": "both", "count": 0}]',
-                     '[{"reason": "x", "where": "both", "count": true}]',
+                     '[{"reason": "x", "where": "both", "host": "h", "count": true}]',
                      '[{"reason": "x", "where": "both", "count": 1, "extra": 1}]',
                      '[{"reason": "<no reason printed>", "where": "both", "count": 1}]',
                      '[{"reason": "x", "where": "both", "count": 1}, {"reason": "x", "where": "both", "count": 2}]'):

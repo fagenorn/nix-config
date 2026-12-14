@@ -47,7 +47,7 @@ def unguarded_playwright_functions(tree: ast.AST) -> list:
     functions = [n for n in ast.walk(tree) if isinstance(n, (ast.FunctionDef, ast.AsyncFunctionDef))]
     first_call = {}
     for fn in functions:
-        calls = sorted((n.lineno, called_name(n)) for n in own_nodes(fn) if isinstance(n, ast.Call))
+        calls = sorted(((n.lineno, called_name(n)) for n in own_nodes(fn) if isinstance(n, ast.Call)), key=lambda call: call[0])
         first_call[fn] = calls
 
     def helper_line(fn):

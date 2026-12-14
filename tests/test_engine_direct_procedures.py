@@ -146,8 +146,7 @@ class DirectProcedureTest(unittest.TestCase):
         self.assertEqual(direct, {"answer-apply": named, "implement": named, "prove-fix": named, "prove-answer": named, "lite-fix": named,
                                   "escalated-fix": named, "full-fix": named})
         outline = {"outline-build.json": {name: named for name in ("answer-apply", "prove-answer", "prove-fix", "prove-resolve", "lite-fix", "escalated-fix", "full-fix")},
-                   "outline-slice.json": {"build": {"path": "slice.worktree_path", "branch": "slice.branch"}},
-                   "outline-together.json": {"build-all": {"path": "read.worktree_path", "branch": "read.branch"}}}
+                   "outline-slice.json": {"build": {"path": "slice.worktree_path", "branch": "slice.branch"}}}
         for path in sorted(PROCEDURES.glob("*.json")):
             if path.name in ("direct.json", "command_verdicts.json"):
                 continue
@@ -322,7 +321,8 @@ class DirectProcedureTest(unittest.TestCase):
     def test_the_direct_stops_keep_the_programs_names_and_needs(self):
         self.assertEqual(load(PROCEDURES, "direct")["stops"], {
             "setup": {"need": "owner-decision", "reenter": "preflight", "answerable": False},
-            "claim-lost": {"need": "owner-decision", "reenter": "preflight", "answerable": False},
+            "merged-already": {"need": "nothing", "reenter": "preflight"},
+            "claim-lost": {"need": "nothing", "reenter": "preflight"},
             "ineligible": {"need": "owner-decision", "reenter": "preflight", "answerable": False},
             "gone": {"need": "owner-decision", "reenter": "implement", "again": ["implement"]},
             "task": {"need": "owner-decision", "reenter": "implement"},
@@ -339,7 +339,8 @@ class DirectProcedureTest(unittest.TestCase):
             "full-round": {"need": "nothing", "reenter": "full-mark", "round": "full-rereview.findings"}})
         self.assertEqual(load(PROCEDURES, "verify")["stops"], {
             "setup": {"need": "owner-decision", "reenter": "preflight", "answerable": False},
-            "claim-lost": {"need": "owner-decision", "reenter": "preflight", "answerable": False},
+            "merged-already": {"need": "nothing", "reenter": "preflight"},
+            "claim-lost": {"need": "nothing", "reenter": "preflight"},
             "verify": {"need": "owner-decision", "reenter": "checks", "answerable": False},
             "verify-unrelated": {"need": "owner-decision", "reenter": "checks", "answerable": False},
             "verify-fix": {"need": "owner-decision", "reenter": "checks", "answerable": False},
@@ -779,6 +780,15 @@ class ReviewPromptTest(unittest.TestCase):
             with self.subTest(name):
                 text = " ".join((PROCEDURES / name).read_text(encoding="utf-8").split())
                 self.assertIn(REVIEWERS_RUN_NO_SUITES, text)
+
+    def test_the_proof_prompts_tell_automatic_documentation_from_the_implementers_behaviour(self):
+        for name in ("direct-review", "direct-review-lite", "direct-rereview-lite", "direct-rereview-full",
+                     "direct-rereview-escalated"):
+            with self.subTest(name):
+                text = " ".join((PROCEDURES / f"{name}.md").read_text(encoding="utf-8").split())
+                self.assertNotIn("and the implementer documented it as covering that existing behaviour", text)
+                self.assertIn("recorded automatically", text)
+                self.assertIn("the implementer gave", text)
 
     def test_the_sentence_names_the_one_test_exception(self):
         self.assertIn("run one named test only when a finding depends on it", REVIEWERS_RUN_NO_SUITES)

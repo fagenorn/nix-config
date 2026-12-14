@@ -421,7 +421,7 @@ class LedgerContractTest(unittest.TestCase):
                              "to": {"host-declaration.json": "b" * 64, "platform-revision.json": "c" * 64}},
             "review_round": {"stop": "x", "findings": []},
             "issue_read": {"state": "open", "digest": "0123456789abcdef"},
-            "run_started": {"trials": {"one-builder": False}},
+            "run_started": {"trials": {"review-calibration": False}},
             "answer_unread": {"stop": "x"},
             "run_done": {},
         }
@@ -436,6 +436,8 @@ class LedgerContractTest(unittest.TestCase):
             ("process_started", {"answered": True}), ("process_started", {"cwd": "/w"}))]
         samples += [("call", {"event": "call", "at": at, **valid["call"], "index": 1}),
                     ("run_continued", {"event": "run_continued", "at": at, "visit": 1}),
+                    # a run made while the ended one-builder switch ran: both readers still accept its record
+                    ("run_started", {"event": "run_started", "at": at, "trials": {"one-builder": True}}),
                     ("wait_started", {"event": "wait_started", "at": at, "wait": "lock", "until": None})]
         cases = list(samples)
         for kind, document in samples:

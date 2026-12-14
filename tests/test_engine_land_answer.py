@@ -14,7 +14,7 @@ import json
 import sys
 import unittest
 
-from agent_tools.delivery import engine_core
+from agent_tools.delivery import engine_core, engine_session
 from agent_tools.delivery.engine_core import Done, RunCall, StartSession, Stop
 from tests.engine_look_support import HEAD, edges_of, ended, events_of
 from tests.engine_procedure_copies import PROCEDURES
@@ -32,8 +32,9 @@ STEPS = StepCoverage(PROCEDURES, ("land-answer", "deliver", "default", "outline"
                      only=("deliver.answer-round", "default.answer-round", "outline.answer-round",
                            *(f"land-answer.{step['id']}" for step in ROUND["steps"])))
 H2 = "b" * 40
+MERGE = "c" * 40
 PLACED = ("answer-placed", "placed", {"worktree_path": "/w", "branch": "b", "integration_branch": "main",
-                                      "head": HEAD, "base": HEAD, "read": False})
+                                      "head": HEAD, "base": HEAD, "read": False, "merge": MERGE})
 PULLED = ("pull", "open", {"pr": 7})
 FREED = ("free", "released")
 FIXED = ("answer-fix", "done", {"status": "done", "notes": "n", "declines": [], "tests": ["checks/check_greet.py"],
@@ -98,6 +99,18 @@ class LandAnswerReplayTest(Replaying, Walk):
 
         self.assertIsInstance(result.action, Done)
 
+    def test_the_answer_review_reads_the_refused_merge_its_placement_named(self):
+        action = self.replay(PLACED, PULLED, FREED, FIXED, COMMITTED).action
+
+        self.assertIsInstance(action, StartSession)
+        self.assertEqual(action.step, "answer-review")
+        self.assertIn(("answer-placed.merge", MERGE), action.args)
+        prompt = engine_session.render_prompt((PROCEDURES / action.prompt).read_text("utf-8"), action.args)
+        self.assertIn(f"diff {MERGE}^1 {MERGE}", prompt)
+        self.assertIn(f"diff {MERGE}^2 {MERGE}", prompt)
+        self.assertIn(f"rev-list --first-parent --merges {MERGE}..{H2}", prompt)  # a later merge may hold the refusal
+        self.assertIn(f"still missing at {H2}", prompt)  # a drop the fix restored is no finding
+
     def test_the_answer_fix_check_is_told_the_integration_branch_to_grade_a_clean_sync_with_main(self):
         fixed = next(step for step in ROUND["steps"] if step["id"] == "answer-fixed")
 
@@ -149,7 +162,7 @@ class DeliverAnswerRoundTest(Replaying):
                 stopped = self.replay(("answer-round", outcome, ended(outcome))).action
                 self.assertEqual(stopped, Stop("land-answer", "owner-decision", "answer-round"))
         self.assertEqual(self.replay(("answer-round", "claim-lost", ended("claim-lost"))).action,
-                         Stop("claim-lost", "owner-decision", "start"))
+                         Stop("claim-lost", "nothing", "start"))
 
 
 if __name__ == "__main__":

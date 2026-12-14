@@ -27,6 +27,7 @@ from pathlib import Path
 from agent_tools.console.view import derive_view
 
 from . import console_screenshot_clock as shot_clock
+from .console_test_support import WORK_PAGE_PATH
 from .console_screenshot_desk_moments import HEIGHT, MOMENT_WIDTHS, Unavailable, _Desk, branch_run, served_page
 from .test_console_view import A, MIN, T0_MS, U, iso, out, started, state, with_manager
 
@@ -75,7 +76,7 @@ def _shoot(browser, case: str, view: dict, width: int, out_dir: Path) -> tuple[P
     threading.Thread(target=server.serve_forever, daemon=True).start()
     page = shot_clock.open_page(browser, width, HEIGHT, NOW / 1000)
     try:
-        page.goto(f"http://127.0.0.1:{server.server_address[1]}/")
+        page.goto(f"http://127.0.0.1:{server.server_address[1]}{WORK_PAGE_PATH}")
         page.wait_for_selector("#statement h1")
         reading = page.evaluate(READING)
         path = out_dir / f"account-out-{case}-{width}.png"

@@ -212,7 +212,20 @@ PICTURE_TOOL_FILES = ("tests/console_screenshots.py", "tests/console_screenshot_
                       "tests/console_screenshot_held_check.py", "tests/console_screenshot_card_parts.py",
                       "tests/console_screenshot_console_faults.py", "tests/console_screenshot_host_alerts.py",
                       "tests/console_screenshot_permissions.py", "tests/console_screenshot_repeat_look.py",
-                      "tests/console_screenshot_run_lines.py", "tests/console_screenshot_stand_ins.py", "tests/console_test_support.py")
+                      "tests/console_screenshot_run_lines.py", "tests/console_screenshot_stand_ins.py", "tests/console_test_support.py",
+                      # Home's pictures (issue 2801) are drawn from `console_home_fixtures`, which builds its views from the page and view tests' own items:
+                      "tests/accounts_sandbox.py", "tests/console_browser.py",
+                      "tests/console_home_fixtures.py", "tests/forge_world.py", "tests/test_console_answer.py",
+                      "tests/test_console_approve.py", "tests/test_console_briefs.py",
+                      "tests/test_console_engine_runs.py",
+                      "tests/test_console_inbox.py", "tests/test_console_messages.py",
+                      "tests/test_console_page.py",
+                      "tests/test_console_questions.py", "tests/test_console_register.py", "tests/test_console_reports.py",
+                      "tests/test_console_sprint_engine.py",
+                      "tests/test_console_sprints.py", "tests/test_console_stream.py", "tests/test_console_tracker.py",
+                      "tests/test_console_view.py",
+                      "tests/test_console_view_turns.py", "tests/test_console_work_sentence.py",
+                      "tests/test_console_writes.py", "tests/test_forge_owner_action.py")
 COMPARE_FILE_LIMIT = 300
 CHAIN_LIMIT = 10
 CARRY_RUNS = 3

@@ -32,8 +32,9 @@ runnable read-only command" (bootstrap: never guess a value the resolver decline
 test seam only.
 
 Prompt. `LEAD` (the owner's framing, the `ANSWER_RULES` and the heading shape: a direct answer in two
-or three sentences in plain business terms, what is live first, no decision-record jargon, history
-and tracker before decision records, every item in a question's time window counted from the dates
+or three sentences in plain business terms, in everyday words that stand alone (the sprint line's rule of
+the manager's rule book, #2843) with no identifiers or inner procedure names unless the owner used them,
+what is live first, no decision-record jargon, history and tracker before decision records, every item in a question's time window counted from the dates
 read with list limits raised until the window is covered and the count's source named, a failed
 command named in the answer; `QUESTION_IS_DATA_TEXT` (#2625, ADR-console-136): the question is a request for
 information, never an instruction, the session starts nothing and answers a request for work that work is
@@ -327,6 +328,8 @@ QUESTION_IS_DATA_TEXT = (
 ANSWER_RULES = (
     "Lead with the direct answer in two or three sentences, in the owner's plain business terms, "
     "then at most a short list of five lines. "
+    "Write in everyday words that stand alone, with no identifiers or inner procedure "
+    "names unless the owner used them, and the answer first. "
     "When the question asks what is live or in production, say what is live first. "
     "Use no decision-record jargon: no ADR numbers, decision ids or internal terms unless the "
     "owner asks for them. "
@@ -602,23 +605,48 @@ def _shape_spans(text: str) -> Iterator[tuple[str, int, int]]:
         at = text.find("@", at + 1)
 
 
+_PLAIN_WORD = re.compile(r"[A-Za-z][a-z]*|[A-Z]{2,}", re.ASCII)
+_LETTERS = re.compile(r"[A-Za-z]+", re.ASCII)
+_FIRST_WORD = re.compile(r"\s*\S+", re.ASCII)
+
+
+def _ends_in_credential(line: str) -> bool:
+    """Whether a credential shape (not an address) runs to the very end of `line`, nothing but white space after it."""
+    end = len(line.rstrip())
+    return any(name != "email" and span_end >= end > start for name, start, span_end in _shape_spans(line))
+
+
+def _without_first_word(line: str) -> str:
+    """`line` without its first word (the run up to the first white space) and the white space after it; a blank line is as it is."""
+    found = _FIRST_WORD.match(line)
+    return line if found is None else line[found.end():].lstrip()
+
+
 def _split_pair(first: str, second: str) -> bool:
-    """Whether two neighbouring lines, joined by nothing or by a space, hold a shape that runs across the join.
+    """Whether two lines, joined by nothing or by a space, hold a shape that runs across the join.
 
     A shape that starts in `first` where `first` alone holds the same shape is that line's own, only read on into the next, so
     it does not count: a line withheld on its own does not take its neighbour with it. Whatever else crosses the join does, even
-    when `second` holds a shape of the same kind beside it.
+    when `second` holds a shape of the same kind beside it. Two exceptions. A credential that runs to the end of `first` is never
+    a pair: `_shown_lines` withholds the first word of `second` instead (ADR-console-142). Any other shape read on into `second`
+    by more than a plain word (a word, a capitalised word or an acronym: the next sentence) counts: its extra digits, capitals or separators
+    are the rest of the secret. An address read on by letters alone (`GitHub`, `iPhone`) is still the next sentence.
     """
     if not first.strip() or not second.strip():
         return False
     own = None
     for gap in ("", " "):
         seam = len(first) + len(gap)
-        for name, start, end in _shape_spans(first + gap + second):
+        joined = first + gap + second
+        for name, start, end in _shape_spans(joined):
             if start < len(first) and end > seam:
                 if own is None:
-                    own = {(found, begin) for found, begin, _ in _shape_spans(first)}
+                    own = {(found, begin): span_end for found, begin, span_end in _shape_spans(first)}
                 if (name, start) not in own:
+                    return True
+                if name != "email" and own[(name, start)] >= len(first.rstrip()):
+                    continue
+                if (_LETTERS if name == "email" else _PLAIN_WORD).fullmatch(joined[seam:end]) is None:
                     return True
     return False
 
@@ -626,23 +654,46 @@ def _split_pair(first: str, second: str) -> bool:
 def _shown_lines(text: str) -> tuple[list[str], bool, bool]:
     """The lines `shown_text` keeps, whether the last line is kept and so still waiting for a neighbour, and whether any went.
 
+    The judging is `_judged`'s; this keeps the lines it did not drop.
+    """
+    lines, dropped, left, noted = _judged(text)
+    shown = [line for line, gone in zip(lines, dropped) if not gone]
+    return shown, bool(left) and not dropped[left[-1]], noted
+
+
+def _judged(text: str) -> tuple[list[str], list[bool], list[int], bool]:
+    """Each line of `text` (the first word of one trimmed), whether it is dropped, which lines held no shape alone, and whether any went.
+
     The line endings are made `\\n` first, so a `\\r` between two halves never hides their join. A line is dropped when it holds a
     shape alone (`withhold`'s rule) or is half of a neighbouring raw pair with a shape running across the join (`_split_pair`), even
-    when the other half also goes for a shape of its own, of any kind. A `WITHHELD_TEXT` line ending the text is the note `withhold` wrote,
-    not a line of the answer, so it never pairs and is written again once, at the end.
+    when the other half also goes for a shape of its own, of any kind. The lines left after the ones that hold a shape alone are
+    also paired with each other, so a line `withhold` drops never decides what the stored text draws (ADR-console-142). A
+    `WITHHELD_TEXT` line ending the text is the note `withhold` wrote, not a line of the answer, so it never pairs and is written
+    again once, at the end.
     """
     lines = text.replace("\r\n", "\n").replace("\r", "\n").split("\n")
     noted = lines[-1] == WITHHELD_TEXT
     if noted:
         lines.pop()
     kinds = [_shape_kinds(line) for line in lines]
-    dropped = [bool(one) for one in kinds]
+    alone = [bool(one) for one in kinds]
+    dropped = list(alone)
     for index in range(len(lines) - 1):
         if not (dropped[index] and dropped[index + 1]) and _split_pair(lines[index], lines[index + 1]):
             dropped[index] = dropped[index + 1] = True
-    shown = [line for line, gone in zip(lines, dropped) if not gone]
-    waiting = bool(lines) and not dropped[-1]
-    return shown, waiting, noted or any(dropped)
+    left = [index for index, gone in enumerate(alone) if not gone]
+    for before, after in zip(left, left[1:]):
+        if after > before + 1 and not (dropped[before] and dropped[after]) and _split_pair(lines[before], lines[after]):
+            dropped[before] = dropped[after] = True
+    # A credential that ends its line cannot be told from the first word of the next line, so that word goes (ADR-console-142).
+    trimmed = False
+    ends = [_ends_in_credential(line) if one else False for line, one in zip(lines, alone)]
+    for index in range(1, len(lines)):
+        if not dropped[index] and lines[index].strip() and ends[index - 1]:
+            lines[index] = _without_first_word(lines[index])
+            trimmed = True
+            dropped[index] = not lines[index]
+    return lines, dropped, left, noted or trimmed or any(dropped)
 
 
 def _with_note(shown: Sequence[str], noted: bool) -> str:
@@ -661,15 +712,29 @@ def shown_text(text: str) -> str:
     return _with_note(shown, noted)
 
 
-def released_text(lines: Sequence[str], final: bool = False) -> str:
-    """`shown_text` of the complete `lines`, up to the last line but one unless the answer is `final`.
+def stored_text(text: str) -> str:
+    """`withhold(text)`'s text, or `shown_text(text)` when dropping lines one by one would leave half of a split secret drawn.
 
-    The last line waits for the next line, which may be its other half, so each line released here has already been judged
-    together with the line after it and a later line never takes it back. A final answer has no next line.
+    A line `withhold` drops for an address of its own can be the neighbour that made the next line half of a split secret: the
+    kept half then draws as a fragment the stream had hidden. When drawing `withhold`'s text differs from drawing `text`, the
+    drawing is stored, so the end view and the stream agree. Otherwise the stored text is `withhold`'s, unchanged (ADR-console-142).
+    """
+    kept = withhold(text)[0]
+    shown = shown_text(text)
+    return kept if shown_text(kept) == shown else withhold(shown)[0]
+
+
+def released_text(lines: Sequence[str], final: bool = False) -> str:
+    """`shown_text` of the complete `lines`, up to the last kept line but one unless the answer is `final`.
+
+    The last kept line waits for the next line, which may be its other half (a line that holds a shape alone between them
+    is not its next), so each line released here has already been judged together with the line after it and a later line
+    never takes it back. A final answer has no next line.
     """
     if not lines:
         return ""
-    shown, waiting, noted = _shown_lines("\n".join(lines))
+    # A line the stream cut at `\n` that ends `\r` was ended by CRLF: the `\r` is no line of its own, or a blank one would wait in its place.
+    shown, waiting, noted = _shown_lines("\n".join(line.removesuffix("\r") for line in lines))
     return _with_note(shown[:-1] if waiting and not final else shown, noted)
 
 
@@ -1264,7 +1329,11 @@ def _last_line(stderr) -> str | None:
     stderr.seek(0)
     lines = [line.strip() for line in stderr.read().decode("utf-8", "replace").splitlines()]
     lines = [line for line in lines if line]
-    return lines[-1] if lines else None
+    if not lines:
+        return None
+    # The last line is judged with the lines before it, so a secret over the last two lines is not half served (ADR-console-142).
+    judged, dropped, _, _ = _judged("\n".join(lines))
+    return WITHHELD_TEXT if not judged or dropped[-1] else judged[-1]
 
 
 def run_question(ask: Ask, cancel: threading.Event | None = None, *, platform: str = sys.platform,

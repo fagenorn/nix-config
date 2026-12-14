@@ -557,7 +557,8 @@ class ForgeCommandTest(unittest.TestCase):
             return json.dumps({"version": version, "sets": {"a": ["x/"]} if sets is None else sets, **extra})
 
         self.assertEqual(read(file()), {"a": ["x/"]})
-        bad = {"no file": None, "version 2": file(2), "version true": file(True),
+        self.assertIsNone(read(None))  # no file declares none; a file the reader refuses is `{}`, which the gate reviews
+        bad = {"version 2": file(2), "version true": file(True),
                "extra key": file(extra=1), "empty sets": file(sets={}),
                "set name": file(sets={"A": ["x/"]}), "absolute": file(sets={"a": ["/abs"]}),
                "dotdot": file(sets={"a": ["a/../b"]}), "space": file(sets={"a": ["a b"]}),
@@ -565,7 +566,7 @@ class ForgeCommandTest(unittest.TestCase):
                "null": "null", "number": "1", "list of keys": '["version", "sets"]', "nested list": "[[1]]"}
         for name, text in bad.items():
             with self.subTest(name):
-                self.assertIsNone(read(text))
+                self.assertEqual(read(text), {})
 
     def test_the_shipped_lane_paths_file_declares_guard_release_and_secrets(self):
         paths = issue_setup.lane_paths(str(REPO_ROOT))
@@ -894,8 +895,6 @@ OUTLINE_STEPS = [
 ]
 SLICE_STEPS = [{"id": "slice", "kind": "command", "command": "issue-setup", "subcommand": "outline-slice"},
                {"id": "build", "kind": "command", "command": "issue-setup", "subcommand": "outline-slice"}]
-TOGETHER_STEPS = [{"id": "read", "kind": "command", "command": "issue-setup", "subcommand": "outline-together"},
-                  {"id": "build-all", "kind": "agent", "role": "implementer", "reply": "outline-together.reply.json"}]
 OUTLINE_SLICES = [{"n": 1, "change": "first", "files": ["a.py"], "test": "t1", "assertion": "a1", "carries": ""},
                   {"n": 2, "change": "second", "files": ["b.py"], "test": "t2", "assertion": "a2", "carries": "a cache",
                    "depends": [1]}]  # one lane: the slices build in the issue worktree
@@ -1156,140 +1155,6 @@ class OutlineCommandsTest(unittest.TestCase):
             self.assertEqual(git(path, "rev-parse", f"{branch}-lane-d-{k}").strip(), head, k)
         self.assertEqual(self.command("outline-lanes", *self.holder_issue()), (0, report))
         self.assertEqual(git(path, "rev-parse", "HEAD").strip(), head)
-
-    def root_run_recording(self, trials):
-        """A root run whose `run_started` recorded `trials`, holding the outline note of `self.record`: its holder."""
-        root = self.tree.run("outline", OUTLINE_STEPS, issue=7, inputs={"issue": 7}, trials=trials)
-        self.tree.result(root, "outline-note", 1, self.record)
-        return f"host-a/{root.name}"
-
-    def test_outline_lanes_answers_together_and_makes_no_lane_when_the_run_recorded_one_builder_on(self):
-        git = self.world.git
-        slices = [OUTLINE_SLICES[0], {**OUTLINE_SLICES[1], "depends": []}]  # disjoint files: two lanes
-        self.record = {**self.record, "outline": {**REPLY, "slices": slices}}
-
-        code, report = self.command("outline-lanes", *self.holder_issue(self.root_run_recording({"one-builder": True})))
-
-        self.assertEqual((code, report), (0, {"verdict": "together"}))
-        self.assertNotIn("-lane-", git(self.root, "worktree", "list"))
-        self.assertEqual(git(self.root, "branch", "--list", f"{OUTLINE_BRANCH}-lane-*").strip(), "")
-
-        code, report = self.command("outline-lanes", *self.holder_issue(self.root_run_recording({"one-builder": False})))
-
-        self.assertEqual((code, report), (0, {"verdict": "several", "lanes": [1, 2]}))
-
-    def test_outline_together_reads_the_unbuilt_slices_once_and_answers_built_when_none_is_left(self):
-        self.built_parents = []
-        self.store_note()
-        code, report = self.command("outline-together", *self.holder_issue(), "--repo-root", str(self.root))
-        self.assertEqual((code, report["verdict"]), (0, "read"), report)
-        self.assertEqual(report["slices"], OUTLINE_SLICES)
-        self.assertEqual((report["worktree_path"], report["branch"], report["digest"]),
-                         (str(self.worktree), OUTLINE_BRANCH, "d"))
-        self.assertIn("fixture/one.txt", report["diff"])
-        self.assertEqual(report["fail_proof"], "builder")
-        head = self.world.git(self.worktree, "rev-parse", "HEAD").strip()
-        build = {"status": "done", "start_head": head, "commit": head, "holds": head, "notes": "", "tests": [],
-                 "acceptance": [{"id": "AC1"}], "sensitive": False, "ineligible": False}
-        self.build_slice(1, build)
-        code, report = self.command("outline-together", *self.holder_issue(), "--repo-root", str(self.root))
-        self.assertEqual([s["n"] for s in report["slices"]], [2])
-        self.build_slice(2, build)
-        self.assertEqual(self.command("outline-together", *self.holder_issue(), "--repo-root", str(self.root)),
-                         (0, {"verdict": "built"}))
-
-    def test_outline_together_reads_a_slice_again_while_its_recorded_commit_is_not_on_the_issue_branch(self):
-        """A lane build of an earlier run is not in the issue branch until `outline-built` takes it in."""
-        git = self.world.git
-        self.built_parents = []
-        self.store_note()
-        lane = self.world.tmp / "lane-worktree"
-        git(self.root, "worktree", "add", "--no-track", "-b", f"{OUTLINE_BRANCH}-lane-d-1", str(lane), OUTLINE_BRANCH)
-        (lane / "fixture" / "lane.txt").write_text("lane\n", encoding="utf-8")
-        git(lane, "add", "fixture/lane.txt")
-        git(lane, "commit", "--quiet", "-m", "lane")
-        lane_head = git(lane, "rev-parse", "HEAD").strip()
-        built = {"status": "done", "start_head": lane_head, "commit": lane_head, "holds": lane_head, "notes": "",
-                 "tests": [], "acceptance": [{"id": "AC1"}], "sensitive": False, "ineligible": False}
-        self.build_slice(1, built)
-        self.build_slice(2, {**built, "commit": git(self.worktree, "rev-parse", "HEAD").strip()})
-
-        code, report = self.command("outline-together", *self.holder_issue(), "--repo-root", str(self.root))
-
-        self.assertEqual((code, report["verdict"], [s["n"] for s in report["slices"]]), (0, "read", [1]), report)
-        git(self.worktree, "merge", "--no-ff", "--quiet", "-m", "merge", built["commit"])
-        self.assertEqual(self.command("outline-together", *self.holder_issue(), "--repo-root", str(self.root)),
-                         (0, {"verdict": "built"}))
-
-    def together_build(self, entries, trials=None):
-        """A root run (recording `trials`) holding the approved outline and one `outline-together` child whose read
-        assigned both slices and whose `build-all` reply gave `entries`: the run's holder."""
-        holder = self.root_run_recording(trials or {"one-builder": True})
-        root = self.tree.root / holder.partition("/")[2]
-        build = self.tree.run("outline-build", OUTLINE_STEPS, issue=7, inputs={"issue": 7}, parent=root.name)
-        self.tree.call(root, "build", 1, build, 0, 1)
-        child = self.tree.run("outline-together", TOGETHER_STEPS, issue=7, parent=build.name, inputs={"issue": 7})
-        self.tree.result(child, "read", 1, {"verdict": "read", "digest": "d", "slices": [{"n": 1}, {"n": 2}]})
-        self.tree.result(child, "build-all", 1, {"status": "done", "notes": "", "slices": entries})
-        self.tree.done(child)
-        self.tree.call(build, "build-together", 1, child, 0, 1)
-        return holder
-
-    def together_entry(self, n, commit):
-        return {"n": n, "status": "done", "start_head": "a" * 40, "commit": commit, "holds": "b" * 40, "notes": f"n{n}",
-                "acceptance": [{"id": "AC1", "text": "one", "kind": "code", "result": "r"}] if n == 1 else [],
-                "sensitive": False, "ineligible": False, "tests": []}
-
-    def test_outline_built_of_a_one_builder_run_refuses_a_slice_whose_commit_is_not_on_the_issue_branch(self):
-        git = self.world.git
-        head = git(self.worktree, "rev-parse", "HEAD").strip()
-        elsewhere = self.world.tmp / "elsewhere"
-        git(self.root, "worktree", "add", "--no-track", "-b", "elsewhere", str(elsewhere), "origin/main")
-        (elsewhere / "else.txt").write_text("else\n", encoding="utf-8")
-        git(elsewhere, "add", "else.txt")
-        git(elsewhere, "commit", "--quiet", "-m", "else")
-        foreign = git(elsewhere, "rev-parse", "HEAD").strip()  # a commit of another branch, not of the issue's
-
-        holder = self.together_build([self.together_entry(1, head), self.together_entry(2, foreign)])
-        code, report = self.command("outline-built", *self.holder_issue(holder))
-
-        self.assertEqual((code, report["error"]), (1, "slice_unbuilt"), report)
-        self.assertIn("2", report["detail"])
-        holder = self.together_build([self.together_entry(1, head), self.together_entry(2, head)])
-        code, report = self.command("outline-built", *self.holder_issue(holder))
-        self.assertEqual((code, report["verdict"], report["commit"]), (0, "built", head), report)
-
-    def test_outline_together_reads_a_slice_again_whose_recorded_commit_names_no_object(self):
-        git = self.world.git
-        head = git(self.worktree, "rev-parse", "HEAD").strip()
-        holder = self.together_build([self.together_entry(1, head), self.together_entry(2, "f" * 40)])
-
-        code, report = self.command("outline-together", *self.holder_issue(holder), "--repo-root", str(self.root))
-
-        self.assertEqual((code, report["verdict"], [s["n"] for s in report["slices"]]), (0, "read", [2]), report)
-
-    def test_outline_together_reads_a_slice_again_whose_recorded_commit_is_a_moving_name_not_a_commit_id(self):
-        git = self.world.git
-        head = git(self.worktree, "rev-parse", "HEAD").strip()
-        holder = self.together_build([self.together_entry(1, head), self.together_entry(2, "HEAD")])
-
-        code, report = self.command("outline-together", *self.holder_issue(holder), "--repo-root", str(self.root))
-
-        self.assertEqual((code, report["verdict"], [s["n"] for s in report["slices"]]), (0, "read", [2]), report)
-
-    def test_outline_together_and_outline_built_refuse_a_worktree_on_another_branch_though_it_holds_the_commit(self):
-        git = self.world.git
-        git(self.worktree, "checkout", "--quiet", "-b", "unrelated")
-        (self.worktree / "other.txt").write_text("other\n", encoding="utf-8")
-        git(self.worktree, "add", "other.txt")
-        git(self.worktree, "commit", "--quiet", "-m", "other")
-        elsewhere = git(self.worktree, "rev-parse", "HEAD").strip()  # on `unrelated` only
-        holder = self.together_build([self.together_entry(1, elsewhere), self.together_entry(2, elsewhere)])
-
-        for command, extra in (("outline-together", ["--repo-root", str(self.root)]), ("outline-built", [])):
-            with self.subTest(command=command):
-                code, report = self.command(command, *self.holder_issue(holder), *extra)
-                self.assertEqual((code, report["error"]), (1, "branch_mismatch"), report)
 
     def lane_commit(self, k, files):
         """Lane `k`'s worktree and branch, made from the issue head as `outline-lanes` makes them, with one commit

@@ -1,5 +1,5 @@
-"""The review-calibration trial (#2484) on the engine's tallies: with the switch on, only an important fault in the
-independent review's findings starts a fix round. Pure calls: the calibration step, the switch reading and the graders."""
+"""Review calibration (#2484, every run since #2848) on the engine's tallies: only an important fault in the independent
+review's findings starts a fix round, with no trial switch set. Pure calls: the calibration step and the graders."""
 
 from __future__ import annotations
 
@@ -10,10 +10,9 @@ import shutil
 import tempfile
 import unittest
 from unittest import mock
-from datetime import datetime, timezone
 from pathlib import Path
 
-from agent_tools.delivery import (calibration_body, engine, engine_housekeeping, engine_ledger, engine_rounds,
+from agent_tools.delivery import (calibration_body, engine_ledger,
                                   engine_trials, held_findings, independent_review, land_tally, landing, trial_report)
 from agent_tools.delivery.engine_commands import PLATFORM_MODULES, CommandTable
 from agent_tools.delivery.engine_graders import GRADERS
@@ -36,11 +35,9 @@ RULE = {"class": "rule", "failing_input": "", "file": "src/d.py:6", "rule": "P17
 TALLIES = (("direct-lite-tally", "lite"), ("direct-full-tally", "full"))
 
 
-def independent(findings, switch):
-    """The independent result of a run recorded with `switch` on ('' for none), as the command's production
-    disposition of one slice's findings builds it."""
-    trials = engine_trials.read({engine_trials.ENV: switch})
-    answer = independent_review.disposition("base", "head", None, [None], [findings], trials)
+def independent(findings):
+    """The independent result of a run, as the command's production disposition of one slice's findings builds it."""
+    answer = independent_review.disposition("base", "head", None, [None], [findings])
     return {"verdict": answer["verdict"], "findings": answer["findings"]}
 
 
@@ -55,20 +52,14 @@ def grade(tally, prefix, result):
 
 
 class CalibrationTallyTest(unittest.TestCase):
-    def test_with_the_switch_on_only_an_important_fault_starts_a_fix_round_in_the_light_and_full_tallies(self):
-        on, off = "review-calibration", ""
+    def test_with_no_switch_set_only_an_important_fault_starts_a_fix_round_in_the_light_and_full_tallies(self):
         for tally, prefix in TALLIES:
             with self.subTest(tally=tally):
-                both_on = independent([STYLE, FAULT], on)
-                self.assertEqual(grade(tally, prefix, both_on), "findings")
-                self.assertEqual(both_on["findings"], [FAULT])
-                self.assertEqual(grade(tally, prefix, independent([STYLE], on)), "clean")
-                self.assertEqual(grade(tally, prefix, independent([RULE], on)), "clean")
-                self.assertEqual(grade(tally, prefix, independent([RULE], off)), "findings")
-                self.assertEqual(grade(tally, prefix, independent([STYLE], off)), "findings")
-                both_off = independent([STYLE, FAULT], off)
-                self.assertEqual(grade(tally, prefix, both_off), "findings")
-                self.assertEqual(both_off["findings"], [STYLE, FAULT])
+                both = independent([STYLE, FAULT])
+                self.assertEqual(grade(tally, prefix, both), "findings")
+                self.assertEqual(both["findings"], [FAULT])
+                self.assertEqual(grade(tally, prefix, independent([STYLE])), "clean")
+                self.assertEqual(grade(tally, prefix, independent([RULE])), "clean")
 
 
 def step_in(procedure, step):
@@ -77,60 +68,43 @@ def step_in(procedure, step):
 
 
 class CalibrationWiringTest(unittest.TestCase):
-    """The switches a run recorded reach the independent review steps of the direct procedure only, through the run's
-    ledger input `trials`, and so the command's `--trials`."""
+    """No trial switch reaches the independent review steps: neither procedure gives them the run's `trials`, so the
+    command is called with no `--trials`."""
 
-    def setUp(self):
-        self.root = Path(tempfile.mkdtemp(prefix="calibration-wiring-"))
-        self.addCleanup(shutil.rmtree, self.root, ignore_errors=True)
-
-    def start(self, procedure, trials):
-        return engine_ledger.create_run(
-            project="project", issue=7, procedure=procedure, procedures_dir=PROCEDURES, platform_revision="revision",
-            host="host", inputs={}, now=datetime(2026, 12, 2, tzinfo=timezone.utc), token="abcd", root=self.root,
-            trials=trials)
-
-    def invocation(self, run, procedure, step):
-        document = json.loads((PROCEDURES / f"{procedure}.json").read_text(encoding="utf-8"))
-        inputs = engine_rounds.run_inputs(run, document, {})
-        args = [(path, inputs[path.split(".", 1)[1]] if path.startswith("run.") and path.split(".", 1)[1] in inputs
-                 else "x") for path in step_in(procedure, step)]
+    def invocation(self, procedure, step):
+        args = [(path, "x") for path in step_in(procedure, step)]
         return CommandTable(PLATFORM_MODULES, {}, "/root").invocation("independent-review", "code", args)
 
-    @staticmethod
-    def flags(invocation):
-        """Each flag the command receives with its word: on the command line, or on standard input for a word the
-        shell would read (`--stdin-args`), as the independent-review command expands them."""
-        argv = invocation.argv
-        words = {argv[i]: argv[i + 1] for i, word in enumerate(argv) if word.startswith("--") and i + 1 < len(argv)}
-        words.update(dict(json.loads(invocation.stdin)) if invocation.stdin else {})
-        return words
+    def test_no_independent_review_step_is_given_the_run_trials(self):
+        for procedure in ("direct", "outline-build"):
+            for step in ("lite-independent", "full-independent"):
+                with self.subTest(procedure=procedure, step=step):
+                    self.assertNotIn("run.trials", step_in(procedure, step))
+                    invocation = self.invocation(procedure, step)
+                    self.assertNotIn("--trials", invocation.argv)
+                    self.assertNotIn("--trials", dict(json.loads(invocation.stdin)) if invocation.stdin else {})
 
-    def test_every_direct_independent_review_step_is_given_the_switches_its_run_recorded(self):
-        on = engine_trials.read({engine_trials.ENV: "review-calibration"})
-        direct = json.loads((PROCEDURES / "direct.json").read_text(encoding="utf-8"))
-        run = self.start("direct", on)
-        self.assertEqual(engine_rounds.run_inputs(run, direct, {})["trials"], on)
-        for step in ("lite-independent", "full-independent"):
-            with self.subTest(step=step):
-                self.assertIn("run.trials", step_in("direct", step))
-                flags = self.flags(self.invocation(run, "direct", step))
-                self.assertEqual(flags["--trials"], json.dumps(on, sort_keys=True, separators=(",", ":")))
+    def test_a_stored_procedure_copy_that_still_gives_the_run_trials_runs_the_review_with_no_trials_flag(self):
+        stored = ["run.repo_root", "run.issue", "preflight.worktree_path", "preflight.branch",
+                  "preflight.integration_branch", "preflight.base", "implement.acceptance", "run.trials"]   # direct.json before #2848
+        args = [(path, "[]" if path == "implement.acceptance" else "1" if path == "run.issue"
+                 else '{"review-calibration":true}' if path == "run.trials" else "x") for path in stored]
 
-    def test_a_run_with_no_record_reads_every_switch_off(self):
-        direct = json.loads((PROCEDURES / "direct.json").read_text(encoding="utf-8"))
-        run = self.start("direct", None)
-        self.assertEqual(engine_rounds.run_inputs(run, direct, {})["trials"], engine_trials.read({}))
+        invocation = CommandTable(PLATFORM_MODULES, {}, "/root").invocation("independent-review", "code", args)
 
-    def test_the_outline_build_independent_steps_are_given_no_switches(self):
-        run = self.start("outline-build", engine_trials.read({engine_trials.ENV: "review-calibration"}))
-        for step in ("lite-independent", "full-independent"):
-            with self.subTest(step=step):
-                self.assertNotIn("run.trials", step_in("outline-build", step))
-                self.assertNotIn("--trials", self.flags(self.invocation(run, "outline-build", step)))
+        self.assertNotIn("--trials", invocation.argv)
+        self.assertNotIn("--trials", dict(json.loads(invocation.stdin)) if invocation.stdin else {})
+        parsed = independent_review._parser().parse_args(list(invocation.argv[invocation.argv.index("code"):]))
+        self.assertEqual(parsed.issue, 1)
+
+    def test_the_command_takes_no_trials_flag(self):
+        with self.assertRaises(SystemExit):
+            independent_review._parser().parse_args(
+                ["code", "--repo-root", "r", "--worktree-path", "w", "--branch", "b", "--integration-branch", "i",
+                 "--issue", "1", "--acceptance", "[]", "--trials", "{}"])
 
 
-SWITCH = "review-calibration"
+SWITCH = "plan-review"   # any switch the report can place an arm by; review calibration has none
 RUN_ON, RUN_ON_2, RUN_OFF = "301-20261201T000000Z-aaaa", "302-20261201T010000Z-bbbb", "303-20261201T020000Z-cccc"
 
 
@@ -143,10 +117,9 @@ def held(klass, rule=""):
             "summary": f"a {klass} finding"}
 
 
-def history_line(run, issue, trials, calibrated=None):
-    line = {"format": 1, "run": run, "project": "example/engine", "issue": issue, "end": "done", "need": None,
+def history_line(run, issue, trials):
+    return {"format": 1, "run": run, "project": "example/engine", "issue": issue, "end": "done", "need": None,
             "ended": "2026-12-09T10:00:00Z", "steps": [], "trials": trials}
-    return line if calibrated is None else {**line, "calibrated": calibrated}
 
 
 class CalibrationReportTest(unittest.TestCase):
@@ -161,11 +134,11 @@ class CalibrationReportTest(unittest.TestCase):
         text = content if isinstance(content, str) else json.dumps(content)
         (directory / name).write_text(text, encoding="utf-8")
 
-    def arms(self, calibrated=None):
-        """The report over three issues; `calibrated` maps a run to the `calibrated` member its history line carries."""
+    def arms(self):
+        """The report over three issues."""
         history = self.root / "history.jsonl"
         on, off = engine_trials.read({engine_trials.ENV: SWITCH}), engine_trials.read({})
-        history.write_text("".join(json.dumps(history_line(run, issue, trials, (calibrated or {}).get(run))) + "\n"
+        history.write_text("".join(json.dumps(history_line(run, issue, trials)) + "\n"
                                    for run, issue, trials in (
             (RUN_ON, 301, on), (RUN_ON_2, 302, on), (RUN_OFF, 303, off))), encoding="utf-8")
         document = trial_report.report(history, [trial_report.parse_arm(f"on=on:{SWITCH}"),
@@ -214,29 +187,6 @@ class CalibrationReportTest(unittest.TestCase):
 
                 self.assertIn(RUN_ON, str(raised.exception))
 
-    def test_an_issue_whose_review_did_not_apply_the_switch_is_a_control_issue_not_a_calibrated_one(self):
-        self.runs.mkdir()
-        self.store(RUN_ON, "lite-independent.1.json", {"findings": [], "held": [], "calibrated": False})
-        self.store(RUN_ON_2, "lite-independent.1.json", {"findings": [], "held": [], "calibrated": True})
-
-        found = self.arms()
-
-        self.assertEqual((found["on"]["issues"], found["off"]["issues"]), (1, 2))
-
-    def test_a_control_issue_stays_in_the_control_arm_after_housekeeping_swept_its_results(self):
-        self.runs.mkdir()   # no run directory: swept, so only the history line says whether the switch reached the review
-
-        kept = self.arms({RUN_ON: False, RUN_ON_2: True})
-
-        self.assertEqual((kept["on"]["issues"], kept["off"]["issues"]), (1, 2))
-
-    def test_an_issue_with_no_stored_independent_result_keeps_the_arm_its_record_names(self):
-        self.runs.mkdir()
-
-        found = self.arms()
-
-        self.assertEqual((found["on"]["issues"], found["off"]["issues"]), (2, 1))
-
     def test_an_unreadable_independent_result_is_a_report_error_naming_the_run(self):
         self.runs.mkdir()
         self.store(RUN_ON, "lite-independent.1.json", "{not json")
@@ -245,44 +195,6 @@ class CalibrationReportTest(unittest.TestCase):
             self.arms()
 
         self.assertIn(RUN_ON, str(raised.exception))
-
-
-class CalibratedRecordTest(unittest.TestCase):
-    """The history line keeps whether the switch reached a review, as the run directory that says so is swept."""
-
-    def setUp(self):
-        self.root = Path(tempfile.mkdtemp(prefix="calibrated-record-"))
-        self.addCleanup(shutil.rmtree, self.root, ignore_errors=True)
-        self.run = engine_ledger.create_run(
-            project="example/engine", issue=301, procedure="direct", procedures_dir=engine.PROCEDURES_DIR,
-            platform_revision="rev", host="host", inputs={}, now=NOW, root=self.root / "runs",
-            trials=engine_trials.read({engine_trials.ENV: SWITCH}))
-        engine_ledger.append_event(self.run, {"event": "run_done", "at": "2026-12-09T11:00:00Z"})
-
-    def store(self, name, content):
-        (self.run / "results").mkdir(exist_ok=True)
-        (self.run / "results" / name).write_text(json.dumps(content), encoding="utf-8")
-
-    def lines(self):
-        with mock.patch.dict(os.environ, {"HOME": str(self.root / "home")}):
-            engine_housekeeping.record_history(self.run, lambda: NOW)
-            return [json.loads(each) for each in engine_housekeeping.history_path().read_text().splitlines()]
-
-    def test_a_run_whose_independent_review_was_calibrated_records_it_and_one_that_was_not_records_the_opposite(self):
-        self.store("lite-independent.1.json", {"findings": [], "held": [], "calibrated": True})
-        self.assertEqual(self.lines()[0]["calibrated"], True)
-        shutil.rmtree(self.root / "home")
-        self.store("lite-independent.1.json", {"findings": [], "held": []})   # an outline-build review: no marker
-        self.assertEqual(self.lines()[0]["calibrated"], False)
-
-    def test_a_run_with_no_independent_result_records_nothing_and_the_sweeps_late_line_records_the_same(self):
-        self.assertNotIn("calibrated", self.lines()[0])
-        self.store("lite-independent.1.json", {"findings": [], "held": [], "calibrated": True})
-        history = self.root / "late.jsonl"
-
-        engine_housekeeping._record_end(self.run, history, NOW)
-
-        self.assertEqual(json.loads(history.read_text())["calibrated"], True)
 
 
 class HeldFindingsTest(unittest.TestCase):
@@ -302,7 +214,8 @@ class HeldFindingsTest(unittest.TestCase):
 
 
 class CalibrationBodyTest(LedgerMaker, unittest.TestCase):
-    """The pull request body names the switch and every finding the independent review held, from the stored results."""
+    """The pull request body names every finding the independent review held, from the stored results, whatever trial
+    switch the run recorded."""
 
     def setUp(self):
         tmp = tempfile.TemporaryDirectory()
@@ -326,9 +239,8 @@ class CalibrationBodyTest(LedgerMaker, unittest.TestCase):
         self.visit(direct, "full-independent", 1, "pass", dict(clean, held=[RULE, STYLE], calibrated=applied))
         return "host-a/" + root.name
 
-    def test_the_body_names_the_switch_and_every_finding_the_independent_review_held(self):
-        on = engine_trials.read({engine_trials.ENV: SWITCH})
-        holder = self.delivery_with(on)
+    def test_the_body_names_every_finding_the_independent_review_held_with_no_switch_set(self):
+        holder = self.delivery_with(engine_trials.read({}))
 
         self.assertEqual(land_tally.review_held(holder), [STYLE, RULE])
         self.assertEqual(
@@ -336,16 +248,19 @@ class CalibrationBodyTest(LedgerMaker, unittest.TestCase):
             "Review calibration: on; the independent review held 2 findings as not a fault, which started no fix round "
             "and stay stored with the run: important style: I1 src/b.py:4 the name is vague. class: style; "
             "important rule P17: I3 src/d.py:6 no test pins it. class: rule P17")
-        self.assertEqual(calibration_sentence(self.delivery_with(engine_trials.read({}))), "")
         self.assertEqual(calibration_sentence(None), "")
 
-    def test_a_switch_the_review_did_not_apply_is_not_named_on_the_pull_request(self):
-        on = engine_trials.read({engine_trials.ENV: SWITCH})
+    def test_a_review_that_was_not_calibrated_is_not_named_on_the_pull_request(self):
+        self.assertEqual(calibration_sentence(self.delivery_with(engine_trials.read({}), applied=False)), "")
 
-        self.assertEqual(calibration_sentence(self.delivery_with(on, applied=False)), "")
+    def test_a_run_that_recorded_the_retired_switch_gets_the_same_sentence(self):
+        old = {**engine_trials.read({}), "review-calibration": True}
+
+        self.assertEqual(calibration_sentence(self.delivery_with(old)),
+                         calibration_sentence(self.delivery_with(engine_trials.read({}))))
 
     def test_a_held_list_that_is_not_findings_is_a_ledger_unreadable_tally_error(self):
-        on = engine_trials.read({engine_trials.ENV: SWITCH})
+        on = engine_trials.read({})
         for bad in ([{}], [dict(RULE, rule=17)], "style"):
             with self.subTest(bad=bad):
                 holder = self.delivery_with(on)

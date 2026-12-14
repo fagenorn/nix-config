@@ -4,19 +4,20 @@
 (`engine_ledger.runs_root()` unless `runs` names one) and answers one entry per arm, in the order the arms are given. An arm is `NAME=on:SWITCH` (the issues whose last run recorded the switch on), `NAME=off:SWITCH` (the issues whose last run
 did not: the switch off, or a line written before the record existed) or `NAME=FROM..TO` (the issues whose last run ended on a
 UTC date from FROM to TO inclusive, whatever its switches), each date `YYYY-MM-DD`. A `SWITCH` is one of
-`engine_trials.SWITCHES`.
+`engine_trials.SWITCHES`, or one of `engine_trials.ENDED` to read the history of runs made while it ran.
 
 Placement (`PLACEMENT_RULE`, printed as the document's `placement_rule`). An issue is placed whole by its last run, the
 delivery's end: its latest history line (the root run's end, the instant the report takes as the merge for after-merge faults).
 A switch arm holds the issue by that line's `trials` reading of the switch, a window arm by whether that line's date is in
 the window; then every line of the issue counts in that arm, so an issue is in exactly one of any set of windows that do not
 overlap, and in exactly one of a switch's on and off arms.
-For `review-calibration` the line's reading is off when the issue's runs store independent results and none says the switch
-reached its review (`calibrated`: an outline-build review is given no switches), so such an issue is a control issue, not a
-calibrated one; an issue with no stored independent result keeps the line's reading. A run's results are swept with its
-directory, so a history line also carries `calibrated` (`engine_housekeeping`) and stands for a run whose results are gone.
+For the ended `review-calibration` switch (#2484, read from the history of runs made while it ran) the line's reading is off
+when the issue's runs store independent results and none says the switch reached its review (`calibrated`: an outline-build
+review was given no switches), so such an issue is a control issue, not a calibrated one; an issue with no stored independent
+result keeps the line's reading. A run's results are swept with its directory, so a line written while the switch ran also
+carries `calibrated` (`engine_housekeeping`) and stands for a run whose results are gone.
 
-Recorded arm. A history line may carry `trial_arm`, `{"switch": <an engine_trials.SWITCHES name>, "arm": "trial" or "control"}`
+Recorded arm. A history line may carry `trial_arm`, `{"switch": <an engine_trials.SWITCHES or ENDED name>, "arm": "trial" or "control"}`
 (the concurrent control of a trial records it; this report only reads it). An issue whose lines record it is placed by the
 record, whatever its `trials` or its last run say: in the arms of the recorded switch, `trial` is `on:SWITCH` and `control`
 is `off:SWITCH`, by the latest line that records it, and the issue is never re-placed, so it is not counted in `placed`.
@@ -37,11 +38,13 @@ Per arm (`as_json`):
 - `spend_usd`, `turns`: `{median, mean}` over the issues of each issue's total (a step with no spend or no turns counts 0;
   `null` members when the arm holds no issue; means are rounded to 2 decimals);
 - `cut_sessions`: the agent steps (a step with a role) whose outcome is `out-of-bounds`: a session cut at a cap;
-- `build_sessions`, `build_spend_usd`, `build_cuts`: the one-builder trial's own measure, each `{total, per_issue}` (`per_issue`
+- `build_sessions`, `build_spend_usd`, `build_cuts`: the build sessions' measure, each `{total, per_issue}` (`per_issue`
   the mean over the issues of the arm, rounded to 2 decimals, `null` when the arm holds no issue): the implementer build sessions
-  (a step with a role whose procedure and step are `BUILD_STEPS`, `outline-slice/build` or `outline-together/build-all`), their
+  (a step with a role whose procedure and step are `BUILD_STEPS`, `outline-slice/build` and the ended `outline-together/build-all`), their
   spend in USD, and those of them whose outcome is `out-of-bounds` (cut at a cap);
-- `fix_round_spend_usd`: the spend of the steps named `*-fix` and `*-fix-review`, over the issues of the arm (mean per issue);
+- `fix_round_spend_usd`: the spend of the steps named `*-fix` and `*-fix-review`, and of the verify and landing fix rounds' own
+  steps (`FIX_ROUND_STEPS`: `fix`, `fix-review`, `fix-review-again`, `retest`, `ci-review`, `merge-rereview`), over the issues of
+  the arm (mean per issue): the review sessions the mechanical-fix trial removes count, so its saving reads here;
 - `owner_stops`: `{median, mean, total}` over the issues of the arm of each issue's owner-decision stops, read with the
   `owner_stops` reader (#2529) from the ledgers of the runs the issue's lines name: a stop counts in the run that reached
   it, so a child's stop counts in the child run and the parent's echo of it counts nowhere (`null` median and mean, total
@@ -49,7 +52,7 @@ Per arm (`as_json`):
 - `owner_stops_unread`: the arm's runs whose ledger is gone (a run directory is deleted 14 days after its issue closed) or
   refused; they count no stops, and the number keeps a swept run from reading as zero stops;
 - `held_findings`: `{by_class: {rule: n, style: n}, rules: [[rule, n], ...]}`, the findings the independent review held back
-  (`review-calibration`, #2484) in the arm's runs, read from the `held` list of every stored `*-independent` result
+  (review calibration, #2484) in the arm's runs, read from the `held` list of every stored `*-independent` result
   (`results/<step>.<visit>.json` under the runs root, every visit counted, so a group re-run counts its findings again).
   `by_class` counts them by class (only classes that occur), `rules` lists each rule a `rule` finding cites with its
   count, most first, then by name. A result with no `held`, and a run with no independent result or no run directory,
@@ -91,7 +94,9 @@ FAULT_DAYS = 7
 PLACEMENT_RULE = ("An issue is placed whole in one arm by its last run, its latest history line: a switch arm reads the "
                   "switch in that line's trials, a window arm holds it when that line ended inside the window, and every "
                   "run of the issue then counts there.")
-BUILD_STEPS = (("outline-slice", "build"), ("outline-together", "build-all"))
+BUILD_STEPS = (("outline-slice", "build"), ("outline-together", "build-all"))  # the second is of ended runs, kept for their lines
+KNOWN_SWITCHES = (*engine_trials.SWITCHES, *engine_trials.ENDED)
+FIX_ROUND_STEPS = frozenset(("fix", "fix-review", "fix-review-again", "retest", "ci-review", "merge-rereview"))
 FAULT_KINDS = ("revert", "follow-up")
 TRIAL_ARMS = ("trial", "control")
 # The files whose entries are the rules a lint or layout check enforces: the layout test's import table, the
@@ -133,8 +138,8 @@ def parse_arm(spec: str) -> Arm:
     if found is None:
         raise ReportError(f"--arm {spec!r} is not NAME=on:SWITCH, NAME=off:SWITCH or NAME=FROM..TO (dates YYYY-MM-DD)")
     if found["mode"] is not None:
-        if found["switch"] not in engine_trials.SWITCHES:
-            raise ReportError(f"--arm {spec!r} names no trial switch: {', '.join(engine_trials.SWITCHES)}")
+        if found["switch"] not in KNOWN_SWITCHES:
+            raise ReportError(f"--arm {spec!r} names no trial switch: {', '.join(KNOWN_SWITCHES)}")
         return Arm(found["name"], switch=found["switch"], on=found["mode"] == "on")
     try:
         first, last = date.fromisoformat(found["first"]), date.fromisoformat(found["last"])
@@ -150,10 +155,10 @@ def _check_trial_arm(found: Mapping) -> None:
     if "trial_arm" not in found:
         return
     record = found["trial_arm"]
-    if not (isinstance(record, dict) and set(record) == {"switch", "arm"} and record["switch"] in engine_trials.SWITCHES
+    if not (isinstance(record, dict) and set(record) == {"switch", "arm"} and record["switch"] in KNOWN_SWITCHES
             and record["arm"] in TRIAL_ARMS):
         raise ReportError(f"the history line of run {found['run']} has a malformed trial_arm: it must be "
-                          f"{{\"switch\": one of {', '.join(engine_trials.SWITCHES)}, \"arm\": \"trial\" or \"control\"}}")
+                          f"{{\"switch\": one of {', '.join(KNOWN_SWITCHES)}, \"arm\": \"trial\" or \"control\"}}")
 
 
 def read_history(path: Path) -> list[dict]:
@@ -282,7 +287,7 @@ def _issue_totals(lines: list[dict], stops: Mapping[str, int]) -> dict[int, dict
                 each["build_spend"] += spend
                 each["build_cuts"] += step.get("outcome") == OUT_OF_BOUNDS
             name = str(step.get("step"))
-            if name.endswith("-fix") or name.endswith("-fix-review"):
+            if name.endswith("-fix") or name.endswith("-fix-review") or name in FIX_ROUND_STEPS:
                 each["fix"] += spend
     for issue, group in groups.items():
         last = _last_line(group)
@@ -333,8 +338,8 @@ def _held_findings(held: list[dict], runs: Path) -> dict:
 
 
 def _applied(group: list[dict], runs: Path) -> bool:
-    """Whether the `review-calibration` switch reached a review of an issue's runs (`held_findings.calibrated`): true when
-    a run's stored independent result says so, or, for a run whose results are gone (swept), its history line's
+    """Whether the ended `review-calibration` switch reached a review of an issue's runs (`held_findings.calibrated`): true
+    when a run's stored independent result says so, or, for a run whose results are gone (swept), its history line's
     `calibrated`; also true when no run says anything (the record stands)."""
     said = []
     for line in group:
@@ -370,8 +375,8 @@ def _loosened(path: Path) -> bool:
 
 
 def _read_as_applied(arm: Arm, line: dict, group: list[dict], runs: Path) -> dict:
-    """`line`, with the arm's `review-calibration` switch read off when the issue's reviews were given none, so the issue
-    counts as a control issue, not as a calibrated one."""
+    """`line`, with the arm's ended `review-calibration` switch read off when the issue's reviews were given none, so the
+    issue counts as a control issue, not as a calibrated one."""
     if arm.switch != "review-calibration" or _applied(group, runs):
         return line
     return {**line, "trials": {**(line.get("trials") if isinstance(line.get("trials"), dict) else {}), arm.switch: False}}

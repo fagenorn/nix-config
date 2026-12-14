@@ -135,7 +135,6 @@
         "one",
         "several",
         "conflict",
-        "together",
         "error"
       ],
       "outline-note": [
@@ -156,11 +155,6 @@
         "error"
       ],
       "outline-slice": [
-        "read",
-        "built",
-        "error"
-      ],
-      "outline-together": [
         "read",
         "built",
         "error"
@@ -251,7 +245,6 @@
       "lock": ["held", "contended", "no-pull", "error"],
       "checks": ["green", "red", "pending", "moved", "conflicted", "error"],
       "mergeable": ["clear", "conflicted", "moved", "error"],
-      "required": ["green", "red", "pending", "moved", "closed", "error"],
       "held": ["held", "retaken", "contended", "no-pull", "look", "look-refused", "error"],
       "pending": ["wait", "spent", "error"],
       "red": ["stale", "presync", "sync", "fix", "checks", "error"],
@@ -263,12 +256,13 @@
       "sync-fixes": ["fix", "spent", "error"],
       "head": ["clean", "dirty", "unreviewed", "error"],
       "probe": ["clean", "behind", "conflicted", "error"],
-      "fresh": ["clean", "disjoint", "behind", "forced", "conflicted", "red", "error"],
+      "fresh": ["clean", "disjoint", "forced", "conflicted", "red", "error"],
       "forced-wait": ["forced", "none", "error"],
       "merge-of": ["clean", "review", "moved", "none", "error"],
-      "fixed": ["committed", "untested", "unchanged", "silent", "not-done", "error"],
+      "fixed": ["committed", "mechanical", "untested", "unchanged", "silent", "not-done", "error"],
       "merge-state": ["behind", "blocked", "other", "error"],
       "pr-head": ["pushed", "head-moved", "error"],
+      "pr-open": ["pushed", "head-moved", "closed", "error"],
       "body": ["refreshed", "unchanged", "error"],
       "ready": ["ready", "already", "error"],
       "free": ["released", "unreleased"], "unlock": ["released", "unreleased"],
@@ -319,6 +313,11 @@
       "ready": ["ready", "none", "error"]
     }
   },
+  "mechanical-fix": {
+    "subcommands": {
+      "lint": ["held", "rose", "error"]
+    }
+  },
   "memory-floor": null,
   "node-lint": null,
   "omlx-memory-watch": null,
@@ -367,7 +366,7 @@
     "subcommands": {
       "round": ["passed", "retest", "fix", "spent", "verify", "error"],
       "round-reviewed": ["passed", "retest", "fix", "spent", "review-spent", "verify", "error"],
-      "fix-range": ["read", "unread", "uncommitted", "error"],
+      "fix-range": ["read", "unread", "mechanical", "uncommitted", "error"],
       "retested": ["done", "untested", "dirty", "cut", "committed", "error"],
       "early": ["current", "moved", "none", "error"],
       "verified": ["current", "moved", "none", "error"]

@@ -105,7 +105,7 @@ dotnet_build := quote(just_executable()) + ' --justfile ' + quote(justfile()) + 
 
 # Shell text that gives the suite runner AGENT_TOOLS_DOTNET: a value already set is kept, else the saved ./result build's
 # (`dotnet_lookup`), and with no saved build the variable stays unset (a CI shard has none). A failed lookup stops the recipe.
-# `test-touched` does not use it: it gives the on-dotnet members a fresh build's executable (`dotnet_build` through `--member-env`).
+# `test-touched` does not use it: it runs no on-dotnet member (`Agent Workflow Tests .NET` does).
 dotnet_env := 'if [ -z "${AGENT_TOOLS_DOTNET:-}" ]; then AGENT_TOOLS_DOTNET="$(' + dotnet_lookup + ')" || exit 1; fi; if [ -n "$AGENT_TOOLS_DOTNET" ]; then export AGENT_TOOLS_DOTNET; else unset AGENT_TOOLS_DOTNET; fi'
 
 # The `SUITE_RUNNER_MEMBER_ENV` value of `test-files` up to its command: the runner gives the members it finally
@@ -148,9 +148,9 @@ _test-files +files:
 test-proof base +files:
   base="$1"; shift; member_cmd={{quote(dotnet_build)}}; SUITE_RUNNER_MEMBER_ENV="{{dotnet_member_env}}$member_cmd" WORKFLOW_POLICY_SURFACE=source {{build_slot}} python3 -m agent_tools.delivery.suite_runner --proof-base "$base" --results .test-proof/results.json -- "$@"
 
-# Run the members this branch touches (all on a build input), the ones `python/agent_tools/delivery/online_only.json` lists only within a 600 s budget (a selected one runs, fastest first after the ones the branch edits; a build input leaves out all but the edited ones) (the `test-touched` command). It runs its whole body in one of the host's build slots (ADR-delivery-042), and the `just build` and .NET build it starts inherit it.
+# Run the local guards a branch touches (the `test-touched` command): the host `just build` when a build input changed (CI builds no darwin configuration), the lifecycle guard's table with its built settings, and the cases of the touched suite members that the online Linux runners skip, which single-platform online CI cannot run (`--online-suite`). `Agent Workflow Tests`, `Agent Workflow Tests .NET` and `.NET Solution` run every other member and the .NET projects online, so they are left out with the reason `runs online`; there is no online-only list or budget. It runs its whole body in one of the host's build slots (ADR-delivery-042), and the `just build` it starts inherits it.
 test-touched:
-  {{build_slot}} sh -c 'dir="$1"; path="$2"; shift 2; tools="$(nix build --no-link --print-out-paths "$dir#agent-platform.tools")" && test -n "$tools" && AGENT_PLATFORM_TOOLS="$tools/bin" WORKFLOW_POLICY_SURFACE=source PYTHONPATH="$path" python3 -m agent_tools.delivery.touched_tests "$@"' sh {{quote(justfile_directory())}} {{quote(agent_tools_path)}} --base origin/main --recipes justfile --rows lib/agent-tools.nix --source-root python --pair home/common/claude-code/lifecycle_guard.py=tests/test_claude_permission_guard.py --cover-table python/agent_tools/delivery/step_covers.json --new-test-judges python/agent_tools/delivery/new_test_judges.json --cover 'python/agent_tools/delivery/step_covers.json=tests/test_touched_tests.py' --cover 'tests/test_engine_*.py=tests/test_step_coverage_judged.py' --cover 'tests/engine_*.py=tests/test_step_coverage_judged.py' --cover 'python/agent_tools/delivery/procedures/*=tests/test_step_coverage_judged.py' --cover 'tests/engine_stubbed_scenario.py=tests/test_stubbed_run_guard.py' --cover 'tests/dotnet_solution_copy.py=tests/test_dotnet_solution_copy.py' --results .test-proof/results.json --build-command 'just build' --env-from 'tests/test_claude_permission_guard.py=just claude-guard-test-env' --build-when '*.nix' --build-when flake.lock --build-when .sops.yaml --build-when 'data/*' --build-when 'homebrew/*' --build-when 'patches/*' --build-when 'secrets/*' --build-when 'vars/*' --online-only-file python/agent_tools/delivery/online_only.json --member-env "tests/test_*_on_dotnet.py=AGENT_TOOLS_DOTNET={{dotnet_build}}" --dotnet-tests --dotnet-input 'tests/fixtures/forge-issue-dependencies.json=dotnet/Claims.Tests/Claims.Tests.csproj' --dotnet-input 'tests/fixtures/forge-markers-grammar.json=dotnet/Claims.Tests/Claims.Tests.csproj' --dotnet-input 'tests/fixtures/claims-parity/forge-claim.json=dotnet/Claims.Tests/Claims.Tests.csproj' --dotnet-input 'tests/fixtures/fleet-registry-cases.json=dotnet/ProjectContract.Tests/ProjectContract.Tests.csproj'
+  {{build_slot}} sh -c 'dir="$1"; path="$2"; shift 2; tools="$(nix build --no-link --print-out-paths "$dir#agent-platform.tools")" && test -n "$tools" && AGENT_PLATFORM_TOOLS="$tools/bin" WORKFLOW_POLICY_SURFACE=source PYTHONPATH="$path" python3 -m agent_tools.delivery.touched_tests "$@"' sh {{quote(justfile_directory())}} {{quote(agent_tools_path)}} --base origin/main --recipes justfile --rows lib/agent-tools.nix --source-root python --pair home/common/claude-code/lifecycle_guard.py=tests/test_claude_permission_guard.py --cover-table python/agent_tools/delivery/step_covers.json --new-test-judges python/agent_tools/delivery/new_test_judges.json --cover 'python/agent_tools/delivery/step_covers.json=tests/test_touched_tests.py' --cover 'tests/test_engine_*.py=tests/test_step_coverage_judged.py' --cover 'tests/engine_*.py=tests/test_step_coverage_judged.py' --cover 'python/agent_tools/delivery/procedures/*=tests/test_step_coverage_judged.py' --cover 'tests/engine_stubbed_scenario.py=tests/test_stubbed_run_guard.py' --cover 'tests/dotnet_solution_copy.py=tests/test_dotnet_solution_copy.py' --results .test-proof/results.json --build-command 'just build' --env-from 'tests/test_claude_permission_guard.py=just claude-guard-test-env' --build-when '*.nix' --build-when flake.lock --build-when .sops.yaml --build-when 'data/*' --build-when 'homebrew/*' --build-when 'patches/*' --build-when 'secrets/*' --build-when 'vars/*' --online-suite
 
 # Prepare for `conformance` (the `prepare` of `just conformance` that the host declaration is to carry): build the agent platform in a build slot when its out path is missing, and nothing when it exists. A failed evaluation or build exits with that program's own code.
 conformance-tools:
@@ -232,7 +232,7 @@ agent-instruction-load *args:
 verify host *args:
   PYTHONPATH="{{agent_tools_path}}" python3 -m agent_tools.verification.verify_pending run --host {{host}} {{args}}
 
-# Shoot the console's sprint states against a fixture console, 178 PNGs into out (default ~/tmp/clarity-screenshots), then the four desk moments at 1440 and 390 px (#1086, #2303), then the desk rows, the opened row and the stopped runs at 390 px (#2270, #2357), then the desk lanes, the busy and idle sprints, the pause lanes, the working sprint beside a paused delivery and the thirteen-row Work list folded and opened at 1440 and 390 px (#2310, #2399, #2430, #2452, #2635), then the activation cards before and after the console closes the stale one at 1440 and 390 px (#2403), then the sprint whose manager is in a step with an unread message and the same sprint after the read at 1440 and 390 px (#2657), then the desk while the stream is broken and not up to date and the desk after it is back at 1440 and 390 px (#2697), then the desk rows' fit the desk lanes' colours and the issue links' 44 px touch areas with a Chromium required.
+# Shoot the console's sprint states against a fixture console, 190 PNGs into out (default ~/tmp/clarity-screenshots), then the four desk moments at 1440 and 390 px (#1086, #2303), then the desk rows, the opened row and the stopped runs at 390 px (#2270, #2357), then the desk lanes, the busy and idle sprints, the pause lanes, the working sprint beside a paused delivery and the thirteen-row Work list folded and opened at 1440 and 390 px (#2310, #2399, #2430, #2452, #2635), then the activation cards before and after the console closes the stale one at 1440 and 390 px (#2403), then the sprint whose manager is in a step with an unread message and the same sprint after the read at 1440 and 390 px (#2657), then the desk while the stream is broken and not up to date and the desk after it is back at 1440 and 390 px (#2697), then the desk rows' fit the desk lanes' colours and the issue links' 44 px touch areas with a Chromium required.
 console-screenshots out="":
   #!/usr/bin/env bash
   set -euo pipefail
@@ -252,18 +252,23 @@ console-screenshots out="":
   CONSOLE_REQUIRE_CHROMIUM=1 PLAYWRIGHT_BROWSERS_PATH="$browsers" PYTHONPATH="{{agent_tools_path}}" "$py/bin/python3" -m unittest tests.test_console_screenshots_desk_rows tests.test_console_screenshots_desk_lanes tests.test_console_issue_link_touch || code=$?
   exit "$code"
 
-# Run each console browser test file in its own process with a Chromium required, retrying a file once after a playwright timeout or launch error, and write the tier report to `report` when given (#2586).
-console-browser-tests report="":
+# Run each console browser test file in its own process with a Chromium required, retrying a file once after a playwright timeout or launch error, and write the tier report to `report` when given; file names after `report` run only those files, each once, and `report` is then an empty first argument (`just console-browser-tests '' tests/test_console_x.py`), never a test file: a `.py` report is refused (#2586, #2636).
+[positional-arguments]
+console-browser-tests report="" *files:
   #!/usr/bin/env bash
   set -euo pipefail
   pkgs='(builtins.getFlake (toString ./.)).inputs.nixpkgs.legacyPackages.${builtins.currentSystem}'
   py=$({{build_slot}} nix build --no-link --print-out-paths --impure --expr "($pkgs).python3.withPackages (ps: [ ps.playwright ])")
   browsers=$({{build_slot}} nix build --no-link --print-out-paths --impure --expr "($pkgs).playwright-driver.browsers")
-  report="{{report}}"
+  report="$1"
   args=(--root "{{justfile_directory()}}")
   if [ -n "$report" ]; then
     mkdir -p "$(dirname "$report")"
     args+=(--report "$report")
+  fi
+  files=("${@:2}")
+  if [ "${#files[@]}" -gt 0 ]; then
+    args+=(--files "${files[@]}")
   fi
   {{build_slot}} env PLAYWRIGHT_BROWSERS_PATH="$browsers" PYTHONPATH="{{agent_tools_path}}" "$py/bin/python3" -m agent_tools.delivery.browser_tier run "${args[@]}"
 

@@ -420,11 +420,11 @@ class SyncUnlockStepsTest(Walk):
         return [("--keep-place" in argv, "--from-step" in argv,
                  argv[argv.index("--since") + 1] if "--since" in argv else None) for argv in self.releases()]
 
-    def test_a_landing_behind_at_the_lock_frees_it_with_its_place_kept_and_takes_it_again_first(self):
+    def test_a_landing_conflicted_at_the_lock_frees_it_with_its_place_kept_and_takes_it_again_first(self):
         self.assertEqual(self.go("lock"), ("held", "fresh"))
         since = land_tally.first_since(self.holder)
         self.assertIsInstance(since, int)
-        self.assertEqual(self.stub("fresh", "behind"), ("behind", "sync-unlock"))
+        self.assertEqual(self.stub("fresh", "conflicted"), ("conflicted", "sync-unlock"))
 
         self.assertEqual(self.go("sync-unlock"), ("released", "lock-sync"))
 
@@ -454,7 +454,7 @@ class SyncUnlockStepsTest(Walk):
 
     def test_the_unlock_steps_are_reached_from_every_sync_and_fix_route(self):
         attempt = steps(UNIT)
-        for step, outcome, target in (("fresh", "behind", "sync-unlock"), ("fresh", "forced", "sync-unlock"),
+        for step, outcome, target in (("fresh", "forced", "sync-unlock"),
                                       ("fresh", "conflicted", "sync-unlock"), ("red", "sync", "sync-unlock"),
                                       ("red", "fix", "unrelated"), ("unrelated", "related", "fix-unlock"),
                                       ("unrelated", "rerun-done", "rerun-unlock"), ("rerun-unlock", "released", "gate"), ("merge-state", "behind", "resync-unlock"),
@@ -464,6 +464,8 @@ class SyncUnlockStepsTest(Walk):
                                       ("resync-unlock", "released", "resync")):
             with self.subTest(step=step, outcome=outcome):
                 self.assertEqual(attempt[step]["on"][outcome], target)
+        # a behind branch with no conflict merges at its checked head
+        self.assertNotIn("behind", attempt["fresh"]["on"])
         for step in ("sync-unlock", "resync-unlock", "resolve-unlock", "fix-unlock", "rerun-unlock"):
             self.assertEqual(attempt[step]["subcommand"], "unlock")
             self.assertEqual(attempt[step]["on"]["unreleased"], "unreleased-lock")

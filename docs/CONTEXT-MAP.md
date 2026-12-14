@@ -74,6 +74,7 @@
 | Handover | Claims |
 | Held issue | Verification |
 | Held work | Console |
+| Home | Console |
 | Inbox item | Console |
 | Judged rule | Delivery |
 | Keepalive ping | Hosts |
@@ -160,6 +161,7 @@
 | Suppression | Delivery |
 | Test upkeep | Delivery |
 | Timings record | Delivery |
+| Today's page | Console |
 | Transaction | Release |
 | Unknown binding | Project contract |
 | Verification pass | Verification |

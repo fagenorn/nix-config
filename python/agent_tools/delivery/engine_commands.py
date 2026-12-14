@@ -53,7 +53,8 @@ graded.
 
 Model text (issue 2165) is a value an agent step wrote; the caller names the argument paths that carry it (`model`). It never
 rides a command line, which the guard reads as text. `STDIN_ARGS` names the platform ids whose module expands
-`--stdin-args` (`stdin_args.expand`). For such an id `invocation` leaves out of argv each argument that is model text
+`--stdin-args` (`stdin_args.expand`). An argument of `RETIRED_ARGS` is dropped before any of this: a run's stored procedure copy
+may still give the `run.trials` of `independent-review` (#2848), a flag the command no longer takes. For such an id `invocation` leaves out of argv each argument that is model text
 and each argument whose word holds a `SHELL_ACTIVE` character, whichever step wrote it: a command step relays model
 text too (an issue's criteria, a builder's acceptance), and a word the builder would have to single-quote is one the
 guard may refuse. It ends argv with the one word `--stdin-args` and puts those arguments, as one JSON list of
@@ -93,6 +94,7 @@ PLATFORM_MODULES: Mapping[str, str] = MappingProxyType({
     "landing": "delivery.landing",
     "look-approval": "delivery.look_approval",
     "look-shoot": "delivery.look_shoot",
+    "mechanical-fix": "delivery.mechanical_fix",
     "resolve-project": "project_contract.resolve_project",
     "verified-tree": "verification.verified_tree",
     "verify-rounds": "delivery.verify_rounds",
@@ -111,6 +113,7 @@ LIFECYCLE_ARGV: Mapping[str, tuple[str, ...]] = MappingProxyType({
 LIFECYCLE_WALL_SECONDS = 600
 SLOT_RE = re.compile(r"^\{(\d+)\}$")
 POSITIONAL: frozenset[str] = frozenset({"diff-scope"})
+RETIRED_ARGS: Mapping[str, frozenset[str]] = MappingProxyType({"independent-review": frozenset({"run.trials"})})  # #2848: a stored procedure copy still gives it
 STDIN_ARGS: frozenset[str] = frozenset({"closing", "fail-proof", "grounded-facts", "independent-review", "issue-setup", "landing"})
 PLATFORM_WALL_SECONDS: Mapping[str, float] = MappingProxyType({
     "closing": 1200,
@@ -123,6 +126,7 @@ PLATFORM_WALL_SECONDS: Mapping[str, float] = MappingProxyType({
     "landing": 3600,
     "look-approval": 300,
     "look-shoot": 2400,  # two screenshot runs of look_shoot.RUN_SECONDS each, plus the checkouts
+    "mechanical-fix": 300,
     "resolve-project": 300,
     "verified-tree": 14400,
     "verify-rounds": 300,
@@ -210,6 +214,7 @@ class CommandTable:
     def invocation(self, command: str, subcommand: str | None,
                    args: Sequence[tuple[str, object]],
                    model: frozenset[str] = frozenset()) -> Invocation:
+        args = [(path, value) for path, value in args if path not in RETIRED_ARGS.get(command, ())]  # a stored copy's retired argument
         expands = command in self.platform and command in STDIN_ARGS
         marked = [path for path, _ in args if path in model]
         if marked and not expands and (command in self.platform or command in LIFECYCLE_ARGV

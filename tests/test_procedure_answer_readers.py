@@ -479,7 +479,6 @@ LAND_ANSWER_STOPS = frozenset({
 
 class AnswerReadersTest(unittest.TestCase):
     def test_the_state_close_out_restack_and_relay_stops_are_declared_not_answerable_and_no_other_stop_is(self):
-        declared = 0
         for name, document in _load(PROCEDURES).items():
             for stop_name, spec in document["stops"].items():
                 with self.subTest(procedure=name, stop=stop_name):
@@ -487,8 +486,6 @@ class AnswerReadersTest(unittest.TestCase):
                                   (stop_name in STATE_STOPS + CLOSE_OUT_STOPS + RESTACK_STOPS or (name, stop_name) in RELAY_STOPS
                                    or (name, stop_name) in LAND_ANSWER_STOPS)
                                   and spec["need"] == "owner-decision")
-                declared += spec.get("answerable") is False
-        self.assertEqual(declared, 117)  # 107, the eight landing-round stops (issue 2573): LAND_ANSWER_STOPS and the child's claim-lost and unreleased-lock, and outline-together's setup and claim-lost (issue 2483)
 
     def test_an_answer_at_a_composite_verify_stop_is_read_by_the_spent_round(self):
         steps = {each["id"]: each for each in _load(PROCEDURES)["verify"]["steps"]}

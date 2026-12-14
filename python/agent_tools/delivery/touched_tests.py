@@ -2,7 +2,7 @@
 
 Usage: `python -m agent_tools.delivery.touched_tests --base REF [--root DIR]
 [--source-root DIR]... [--pair SOURCE=TEST]... [--cover SOURCE_GLOB=MEMBER_GLOB]...
-[--cover-table PATH] [--new-test-judges PATH] [--suite-file PATH] [--recipes PATH]... [--rows PATH]... [--build-when GLOB]... [--online-only GLOB]... [--online-only-file PATH]... [--build-command CMD] [--env-from MEMBER=CMD]... [--results PATH]
+[--cover-table PATH] [--new-test-judges PATH] [--suite-file PATH] [--recipes PATH]... [--rows PATH]... [--build-when GLOB]... [--online-suite] [--build-command CMD] [--env-from MEMBER=CMD]... [--results PATH]
 [--env-after-build NAME=CMD]... [--member-env GLOB=NAME=CMD]... [--dotnet-tests [--dotnet-input SOURCE_GLOB=TEST_PROJECT]...]`
 
 A project's `test-touched` recipe runs this module (it has no command-table row, after
@@ -26,6 +26,8 @@ Apart from the pairs, only members are selected, so a nightly or unregistered te
   when its parsed source holds `import M`, `from M import ...` or `from P import name` where
   `P.name` is `M`. Submodules of `M`, a textual prefix, and a mention in a comment or a
   string do not count. A member that does not parse is skipped.
+- listing: a member that lists a changed file's directory with a pattern matching the file
+  (`agent_tools.delivery.member_reads`).
 - path: a member whose text holds the changed path, or a member in the same directory whose
   text holds the changed path's file name.
 - cover: a member matching one of a `--cover` value's member globs, when a changed path
@@ -43,16 +45,14 @@ a path matching no step but a `catch_all` source glob selects the members matchi
 member globs; any other path gets nothing from the table. Like a cover, the table never selects a
 non-member. A missing file, JSON that does not parse or a table of another shape is a usage error
 (exit 2), as is a bad `--cover`. The selection file's `rules` gains `cover_table`, the parsed table,
-only when the flag is given, and `compare` replays it (`rules.get`, so a record without it replays
-with no table).
+only when the flag is given.
 
 New test judges: `--new-test-judges PATH` reads the JSON list `agent_tools.delivery.new_test_judges` parses (a missing
 file, JSON that does not parse or a list that is not non-empty strings is a usage error, exit 2). When
 `git diff --no-renames --diff-filter=A <base>...HEAD` adds a test file (a `.py` path that is a member or is named
 `test_*.py`), every listed judge that is a member is selected, so a new test file with no tier line or no timing
 row fails there; a branch that adds none selects none. The selection file's `rules` gains `new_test_judges`, the
-parsed list, only when the flag is given, and `compare` replays it (`rules.get`, so a record without it replays with
-no judges).
+parsed list, only when the flag is given.
 
 Full rule: `full_because` is every changed path, in diff order, matching a `--build-when` glob
 (`fnmatch`, so `*` also matches `/`), and the selection is full when it is not empty (a
@@ -63,48 +63,21 @@ the pair tests of changed pair sources that are not members. With no match no bu
 the selection is the rules above. `--build-when` without `--build-command` is a usage error
 (exit 2), as is a `--pair` or `--cover` value with no `=` or an empty side.
 
-Online-only members: `--online-only GLOB` (`fnmatch`, repeatable) and the entries of each `--online-only-file PATH`
-(repeatable; a JSON list of globs read by `local_suite.load_online_only`, `PATH` resolved against the root, a
-usage error (exit 2) naming the option and path for a file that is missing or not one; the recipe passes `python/agent_tools/delivery/online_only.json`) name suite
-members that run only within a time budget (the rest runs in the full suite, `just test`, and CI's `Agent Workflow Tests`). A
-selected online-only member runs when the change edits it (a changed path that is a suite member, or a member a retry
-carries in `VERIFIED_TREE_MEMBERS`), its seconds counting first against `ONLINE_ONLY_BUDGET_SECONDS`; the other selected
-online-only members are taken fastest first (ties by path) while the total stays within the budget, from the
-timings in `--timings PATH` (default `suite_runner.TIMINGS_FILE`, read by `suite_runner.load_timings`; `PATH` resolved against the
-root, a usage error, exit 2, when it is missing or not a JSON object); a member with no row counts 0 s. A full selection (a build
-input or the whole tier) keeps leaving every online-only member out but the ones the change edits. The budget is applied once, after every
-merge, a retry's too, and the selection file's `selected` lists what runs. `rules` does not carry the globs: `compare` keeps
-an online-only member in what each side picks, because the landing freshness decision needs the combination of a
-branch and a moved base that meet only in that member to be seen as overlapping (CI runs it).
+Online suite: `--online-suite` is what the project's recipe passes, because the required online checks run the suite
+(`Agent Workflow Tests` and `Agent Workflow Tests .NET`) and the .NET projects (`.NET Solution`). Once every merge is done
+(a retry's `VERIFIED_TREE_MEMBERS` included, a carried `<member>::<case>` standing for its member) the run keeps two kinds of target; there is no online-only list and no time
+budget. The first is the part of a selected suite member that the online runners (Linux) skip, which the single-platform online
+CI cannot run: `local_suite.local_cases` works each `skipIf`/`skipUnless` condition on `sys.platform` or `platform.system()` out
+as Linux and names the class or test that skips as `<member>::<Class>` or `<member>::<Class>.<test>`, or the whole member for a
+skip outside a class (a case-sensitive-volume skip counts as a skip on Linux); a skip whose condition lets Linux run the case, such as `darwin or linux`, keeps nothing, and a case this host skips too (every case on a Linux host) keeps nothing, because a run of only skipped cases exits 5. The second is a pair target that is not a suite member (the guard
+table, with its `--env-from` variables). Every other selected member is left out whole (the other cases of one that runs are not named): one stderr line,
+`test-touched: left out <n> that run online: <paths>`, names them, and the results file's `left_out` carries each with the
+reason `runs online`. The selection file's `selected` lists what runs. A full selection with a `full_because` still builds
+first and then runs only those targets, never the whole suite; with none selected the run prints the `no suite member is
+touched` line and returns 0 after any build. The recipe passes no `--dotnet-tests`, `--dotnet-input` or on-dotnet
+`--member-env`: the online checks run the .NET tests and the on-dotnet members.
 
-Table scope: `--recipes PATH` names a justfile and `--rows PATH` a Nix file holding a
-`commands = { "name" = "module"; ... };` table; a changed one is compared at the merge base and
-at HEAD (`git show`), and its path then leaves the touched, path and `--build-when` rules.
-What it changes is the recipes (a recipe of one name defined per platform is one) or rows whose
-text differs, added or removed ones included. They select the members that use them: a member
-whose text holds the name as a whole word (not inside a longer `-`/`_` word), or one named
-`test_<name with _>.py` or starting `test_<name with _>_`. A changed recipe also selects the members that use a caller of
-it, found through the justfile's call graph taken to its closure: a recipe calls another when its
-header after the colon names it, when a body line (backslash continuations joined) runs `just` or
-`just_executable()` and names it, or when it uses a variable whose value, through the variables
-that value names, runs just and names it; a blank line before an indented line stays in the
-body, and the graph is the union of both revisions, so a renamed or removed recipe still reaches the callers
-that name it; a variable that adds a runner variable to a value naming no recipe (another variable, a function
-call) may call any recipe, so a change reaching one of its users selects the whole tier. `matched` states each caller as `<path>: <caller>
-(calls <changed>)`. A recipe added or removed, or a row added, removed or changed in its value,
-also selects the members whose text holds the table's path, the readers of the table. The
-suite recipe is the exception: a member added to its list (the others unmoved) selects only the
-added members. The whole tier is selected, as `whole_because` with the reason, when a justfile
-line outside any recipe changes (a variable, an import or a setting), the suite recipe's header
-or runner line changes or a member leaves or moves, a Nix line outside the commands table
-changes, the table is missing at either revision, or the file was added or deleted. A change
-that only moves comments or blank lines leaves the file to the ordinary rules. A whole-tier
-selection from a table builds only when a `--build-when` glob matches a changed path outside a
-narrowed table: a recipe or row change alone never builds, because `just conformance` builds the
-platform package. The selection file gains `matched` (`<path>: <name>` per recipe or row, and
-`<path>: agent-workflow-tests (adds <members>)`) and `whole_because` when they are not empty,
-and stderr names them as `test-touched: matched <path>: <names>; ...` and
-`test-touched: running the whole tier: <reasons>`.
+Table scope: `--recipes PATH` and `--rows PATH` select by the recipes and rows a diff changes, as `agent_tools.delivery.recipe_changes` reads them.
 
 Environment member: `--env-from MEMBER=CMD` names a test file that needs variables only a
 build gives it. When MEMBER is selected, the build command runs first (unless a full
@@ -125,8 +98,7 @@ Results file (issue 2140): `--results PATH` writes the common results form, `{"t
 selection writes its own `--results` form to a temporary file and the runs' tests are merged, in run order, into
 one form, as the `SUITE_RUNNER_REPORT` merge does; a run that wrote none adds no rows. A selection that runs
 no suite member writes `{"tests": []}`. The form also carries `left_out: [{"name", "seconds", "reason"}]` beside
-`tests`: the online-only members the budget leaves out (reason `runs online only`), also when nothing runs, rewritten
-whole by each run; they never change the exit status. A results file that cannot be written is named on stderr and never changes
+`tests`: the members `--online-suite` leaves out (reason `runs online`), also when nothing runs, rewritten whole by each run; they never change the exit status. A results file that cannot be written is named on stderr and never changes
 the exit status of the selection.
 
 Variable after the build: `--env-after-build NAME=CMD` gives every run NAME, set to what CMD prints
@@ -201,27 +173,9 @@ prints `test-touched: .NET tools unavailable (<reason>)` and counts as exit 2), 
 is the first non-zero of all runs. Nothing is "touched" only when no suite member and no
 target is selected.
 
-Comparison: `compare(root, base, rules)` selects `base...HEAD` (the branch) and `HEAD...base`
-(what `base` moved) with the same recorded `rules`. The suite file, the members and every text read
-are those of the tree `git merge-tree --write-tree HEAD <base>` writes, so a test `base` added or
-rewrote is selected as it would run after the merge, and each side also selects on the suite members and
-member texts of its own tip (HEAD, or `base`), so a rewrite that drops an import, or a test that is deleted
-and unregistered, does not drop a test. Each side's
-`dependents` are the members importing, however indirectly, a module the side changed, deleted or
-moved: a source root's module by its name there, any other `.py` by its path from the root; a relative
-import is resolved against the importing module's package. With `dotnet_tests`, a .NET target also covers the
-projects its `.csproj` files reference through `ProjectReference`, however indirectly.
-It returns `branch`, `moved`, `overlap` and `full`. `overlap` lists the paths both sides changed, the
-members and .NET projects both select (a solution stands for the projects it lists and keeps its own path, so a solution
-and one of its test projects overlap, as do a solution and an edit to it), the paths one side changed that the other selects, the source
-paths one side changed that a module the other changed reaches through imports, and the paths that made
-either side full; either side being full is an overlap, and an empty `overlap` means the two sides
-share nothing the rules see.
-
 Output: when nothing is selected, on stdout `test-touched: no suite member is touched by
-<base>...HEAD`, and the result is 0 (or the build's 0). Otherwise, on stderr, when the budget leaves online-only
-members out, one `test-touched: left out <n> online-only over the 600 s budget:` line lists each as
-`<path> (<seconds> s, runs online only)`, then
+<base>...HEAD`, and the result is 0 (or the build's 0). Otherwise, on stderr, when `--online-suite` leaves members out,
+one `test-touched: left out <n> that run online:` line lists them, then
 `test-touched: running <n>: <paths>`, and the result is the exit code of
 `agent_tools.delivery.suite_runner` run on the selection from the root, `<base>` being the override when set. A failing
 `git diff`, such as an unknown base, prints git's stderr and returns 2.
@@ -230,36 +184,37 @@ members out, one `test-touched: left out <n> online-only over the 600 s budget:`
 import argparse
 import ast
 import fnmatch
+import io
 import json
 import os
 import posixpath
-import re
 import shlex
 import subprocess
 import sys
 import tempfile
-from collections.abc import Callable, Collection, Iterable, Mapping, Sequence
+import tokenize
+from collections.abc import Callable, Iterable, Mapping, Sequence
 from pathlib import Path
 from typing import NamedTuple
 
 from agent_tools.delivery.dotnet_format_lint import (
     Refusal, child_env, listed_projects, solution, sources, tools_directory)
 from agent_tools.delivery.dotnet_solution import SOLUTION_ROOT
-from agent_tools.delivery.local_suite import load_online_only
+from agent_tools.delivery.local_suite import Host, local_cases
+from agent_tools.delivery.member_reads import listing_readers
 from agent_tools.delivery.new_test_judges import added_files, judges, nightly_files
 from agent_tools.delivery.new_test_judges import parse as parse_judges
+from agent_tools.delivery.recipe_changes import TableChange, recipe_change, row_change, table_members
 from agent_tools.delivery.suite_runner import (
-    REPORT_ENV, REPORT_VERSION, SUITE_RECIPE, TIMINGS_FILE, load_timings, suite_members, write_report)
-from agent_tools.delivery.suite_patterns import expand, path_listing
+    REPORT_ENV, REPORT_VERSION, TIMINGS_FILE, load_timings, suite_members, write_report)
 from agent_tools.hosts import build_slot
 
 
-PROJECT_REFERENCE = re.compile(r'<ProjectReference\b[^>]*?\bInclude\s*=\s*"([^"]+)"', re.IGNORECASE)
 SELECTION_ENV = "VERIFIED_TREE_SELECTION"
 BASE_ENV = "VERIFIED_TREE_BASE"
 MEMBERS_ENV = "VERIFIED_TREE_MEMBERS"
 OVERRIDE_ENVS = (SELECTION_ENV, BASE_ENV, MEMBERS_ENV)
-ONLINE_ONLY_BUDGET_SECONDS = 600
+ONLINE_REASON = "runs online"
 SHARED_BUILD_FILES = ("Directory.Build.props", "Directory.Packages.props",
                       "packages.lock.json", "deps.json", "BannedSymbols.txt",
                       ".editorconfig")
@@ -339,23 +294,19 @@ class GitError(RuntimeError):
     pass
 
 
-def _range(base: str, moved: bool) -> str:
-    return f"HEAD...{base}" if moved else f"{base}...HEAD"
-
-
-def changed_paths(root: Path, base: str, *, moved: bool = False) -> list[str]:
+def changed_paths(root: Path, base: str) -> list[str]:
     result = subprocess.run(
-        ["git", "-C", str(root), "diff", "--no-renames", "--name-only", _range(base, moved)],
+        ["git", "-C", str(root), "diff", "--no-renames", "--name-only", f"{base}...HEAD"],
         capture_output=True, text=True)
     if result.returncode != 0:
         raise GitError(result.stderr.rstrip("\n"))
     return result.stdout.splitlines()
 
 
-def exact_changed_paths(root: Path, base: str, *, moved: bool = False) -> list[str]:
+def exact_changed_paths(root: Path, base: str) -> list[str]:
     """The changed paths, NUL-delimited, so a non-ASCII name arrives unquoted."""
     result = subprocess.run(
-        ["git", "-C", str(root), "diff", "--no-renames", "--name-only", "-z", _range(base, moved)],
+        ["git", "-C", str(root), "diff", "--no-renames", "--name-only", "-z", f"{base}...HEAD"],
         capture_output=True)
     if result.returncode != 0:
         raise GitError(result.stderr.decode("utf-8", errors="replace").rstrip("\n"))
@@ -363,10 +314,16 @@ def exact_changed_paths(root: Path, base: str, *, moved: bool = False) -> list[s
 
 
 def committed(root: Path, ref: str, path: str) -> str | None:
-    """`path` as committed at `ref`; None when it is absent there."""
-    shown = subprocess.run(["git", "-C", str(root), "show", f"{ref}:{path}"],
-                           capture_output=True, text=True)
-    return shown.stdout if shown.returncode == 0 else None
+    """`path` as committed at `ref`; None when it is absent there, an empty string when its bytes are not text."""
+    shown = subprocess.run(["git", "-C", str(root), "show", f"{ref}:{path}"], capture_output=True)
+    if shown.returncode != 0:
+        return None
+    try:
+        if path.endswith(".py"):  # a source may declare its own encoding (PEP 263)
+            return shown.stdout.decode(tokenize.detect_encoding(io.BytesIO(shown.stdout).readline)[0])
+        return shown.stdout.decode("utf-8")
+    except (SyntaxError, UnicodeDecodeError, LookupError):
+        return ""  # present but not text: it reads as empty, like `tree_texts`
 
 
 def merge_base(root: Path, base: str) -> str:
@@ -396,19 +353,6 @@ def module_name(path: str, source_roots: Sequence[str]) -> str | None:
     return None
 
 
-def module_names(path: str, source_roots: Sequence[str]) -> list[str]:
-    """The module a `.py` path is imported as: through its source root, else from the repository root."""
-    named = module_name(path, source_roots)
-    if named:
-        return [named]
-    if not path.endswith(".py"):
-        return []
-    parts = path[:-len(".py")].split("/")
-    if parts[-1] == "__init__":
-        parts = parts[:-1]
-    return [".".join(parts)] if parts else []
-
-
 def imports_module(text: str, module: str) -> bool:
     try:
         tree = ast.parse(text)
@@ -424,6 +368,19 @@ def imports_module(text: str, module: str) -> bool:
             if any(f"{node.module}.{alias.name}" == module for alias in node.names):
                 return True
     return False
+
+
+def import_base(node: ast.ImportFrom, package: str) -> str | None:
+    """The module a `from` statement names, a relative one resolved against `package`.
+
+    None when it climbs to or past the top of the package: Python raises ImportError there."""
+    if node.level == 0:
+        return node.module
+    parts = package.split(".") if package else []
+    if node.level - 1 >= len(parts):
+        return None
+    parts = parts[:len(parts) - (node.level - 1)] + (node.module.split(".") if node.module else [])
+    return ".".join(parts)
 
 
 def _table_globs(changed: Sequence[str], table: Mapping | None) -> list[str]:
@@ -463,381 +420,6 @@ def tree_files(root: Path) -> list[str]:
             if name and (root / name.decode("utf-8", errors="replace")).is_file()]
 
 
-class TableChange(NamedTuple):
-    """What a diff did to a table file: the recipes or rows it changed, and why it needs the whole tier."""
-    path: str
-    names: tuple[str, ...] = ()
-    structural: bool = False
-    whole: tuple[str, ...] = ()
-    added_members: tuple[str, ...] = ()
-    callers: tuple[tuple[str, str], ...] = ()
-
-    @property
-    def narrow(self) -> bool:
-        return not self.whole and bool(self.names or self.added_members)
-
-    @property
-    def matches(self) -> list[str]:
-        found = [f"{self.path}: {name}" for name in self.names]
-        found += [f"{self.path}: {caller} (calls {changed})" for caller, changed in self.callers]
-        if self.added_members:
-            found.append(f"{self.path}: {SUITE_NAME} (adds {', '.join(self.added_members)})")
-        return found
-
-
-SUITE_NAME = SUITE_RECIPE.split()[0]
-SHARED_JUST = "a shared part changed (a variable, an import or a setting)"
-_JUST_ASSIGNMENT = re.compile(r"^(?:export\s+)?[\w-]+\s*:?=")
-_JUST_HEADER = re.compile(r"^@?([A-Za-z_][\w-]*)(?:\s[^:]*?)?\s*:(?!=)")
-_JUST_KEYWORDS = ("set", "import", "mod", "alias", "export")
-_JUST_VARIABLE = re.compile(r"^(?:export\s+)?([\w-]+)\s*:?=\s*(.*)")
-_JUST_ALIAS = re.compile(r"^alias\s+([\w-]+)\s*:?=\s*([\w-]+)")
-_RUNS_JUST = re.compile(r"(?<![\w-])just(?![\w-])|just_executable\s*\(\s*\)")
-_JUST_STRING = re.compile(r"""'[^']*'|"(?:[^"\\]|\\.)*"|`[^`]*`""")
-_JUST_KNOWN_CALLS = frozenset({"just_executable", "quote", "justfile", "justfile_directory"})
-_NIX_COMMANDS = re.compile(r"^\s*commands\s*=\s*\{\s*$")
-_NIX_END = re.compile(r"^\s*\};\s*$")
-_NIX_ROW = re.compile(r'\s*"([^"]+)"\s*=\s*"([^"]+)";\s*')
-
-
-def parse_recipes(text: str) -> tuple[dict[str, tuple[tuple[str, ...], ...]], list[str]]:
-    """The justfile's recipes (name to its definitions, doc comment and attributes first) and its shared lines."""
-    recipes: dict[str, list[list[str]]] = {}
-    shared: list[str] = []
-    pending: list[str] = []
-    current: list[str] | None = None
-    blanks: list[str] = []
-    for line in text.splitlines():
-        if line[:1] in (" ", "\t"):
-            if current is not None:
-                current.extend(blanks)  # just reads a blank line before an indented one as body
-                current.append(line)
-            elif line.strip():
-                shared.append(line.strip())
-            blanks = []
-            continue
-        if not line.strip():
-            if current is not None:
-                blanks.append("")
-            pending.clear()
-            continue
-        blanks = []
-        current = None
-        header = _JUST_HEADER.match(line)
-        if line.startswith("#") or line.startswith("["):
-            pending.append(line)
-        elif (header and line.split()[0] not in _JUST_KEYWORDS
-              and not _JUST_ASSIGNMENT.match(line)):
-            current = [*pending, line]
-            recipes.setdefault(header.group(1), []).append(current)
-            pending = []
-        else:
-            pending.clear()
-            shared.append(line.strip())
-    done = {name: tuple(tuple("\n".join(definition).rstrip().split("\n"))
-                        for definition in definitions)
-            for name, definitions in recipes.items()}
-    return done, shared
-
-
-def _mentions(name: str, text: str) -> bool:
-    return re.search(rf"(?<![\w-]){re.escape(name)}(?![\w-])", text) is not None
-
-
-def _holds_unresolved(value: str, runners: Collection[str]) -> bool:
-    """Whether a variable's value holds a name that is neither a runner variable nor a known function."""
-    return any(word not in runners and word not in _JUST_KNOWN_CALLS
-               for word in re.findall(r"[A-Za-z_][\w-]*", _JUST_STRING.sub(" ", value)))
-
-
-def _variable_calls(shared: Sequence[str], recipes: Sequence[str]
-                    ) -> tuple[dict[str, set[str]], set[str], set[str]]:
-    """Each variable's recipes it calls (it runs just and names the recipe, directly or through the variables it names), the variables that run just, and those among them that run just only by naming a runner variable and name no recipe.
-
-    The last may call any recipe: it names no recipe and its value holds something this scan cannot resolve
-    (a variable that is not a runner variable, a function call beyond `just_executable()`, `quote()`,
-    `justfile()` and `justfile_directory()`); a bare runner variable, or one with flags added, is not among them.
-    """
-    values: dict[str, str] = {}
-    last: str | None = None
-    for line in shared:
-        assignment = _JUST_VARIABLE.match(line)
-        if assignment:
-            last = assignment.group(1)
-            values[last] = assignment.group(2)
-        elif line.split()[0] in _JUST_KEYWORDS:
-            last = None
-        elif last is not None:
-            values[last] += " " + line  # an indented continuation of the value
-    calls = {name: {r for r in recipes if _mentions(r, value)} if _RUNS_JUST.search(value) else set()
-             for name, value in values.items()}
-    runners = {name for name, value in values.items() if _RUNS_JUST.search(value)}
-    grown = True
-    while grown:
-        grown = False
-        for name, value in values.items():
-            for other in values:
-                if other != name and _mentions(other, value):
-                    if not calls[other] <= calls[name]:
-                        calls[name] |= calls[other]
-                        grown = True
-                    if other in runners:
-                        named = {r for r in recipes if _mentions(r, value)}
-                        if not named <= calls[name]:
-                            calls[name] |= named  # a runner variable's own recipe names are called too
-                            grown = True
-                        if name not in runners:
-                            runners.add(name)
-                            grown = True
-    return calls, runners, {name for name in runners if not calls[name]
-                            and _holds_unresolved(values[name], runners)}
-
-
-_COMMAND_BREAK = re.compile(r"&&|\|\||[;|]")
-
-
-def _runs_just_without_recipe(line: str, recipes: Sequence[str]) -> bool:
-    """Whether some `just` on the line has no recipe name after it before the next command."""
-    for command in _COMMAND_BREAK.split(line):
-        found = list(_RUNS_JUST.finditer(command))
-        for here, following in zip(found, [*found[1:], None]):
-            after = command[here.end():following.start() if following else len(command)]
-            if not any(_mentions(r, after) for r in recipes):
-                return True
-    return False
-
-
-class _Unfollowed(NamedTuple):
-    """A recipe that runs just in a way the call scan cannot read: the recipes it may call, and the reason."""
-    caller: str
-    candidates: frozenset[str]
-    reason: str
-
-
-def _recipe_calls(name: str, definitions: Sequence[Sequence[str]], recipes: Sequence[str],
-                  variables: Mapping[str, set[str]], runners: Collection[str],
-                  unresolved: Collection[str]) -> tuple[set[str], list[_Unfollowed]]:
-    """The recipes one recipe calls: by a dependency, by a body line that runs just, or by a variable that does.
-
-    A recipe that runs just in a way this scan cannot follow, through a variable that only runs just, on a
-    command that names no recipe after it (the recipe may be on another line) or through a variable a parameter
-    default names, is also returned with the recipes it may call (every recipe, for a variable in `unresolved`).
-    """
-    calls: set[str] = set()
-    unfollowed: list[_Unfollowed] = []
-    for lines in definitions:
-        start = next(i for i, line in enumerate(lines) if not line.startswith(("#", "[")))
-        header = _JUST_HEADER.match(lines[start])
-        dependencies = lines[start][header.end():] if header else ""
-        parameters = lines[start][header.end(1):header.end()] if header else ""
-        logical: list[str] = []
-        joined = ""
-        for line in lines[start + 1:]:
-            piece = line.strip()
-            if piece.endswith("\\"):
-                joined += piece[:-1] + " "
-                continue
-            logical.append(joined + piece)
-            joined = ""
-        logical = [line for line in [*logical, joined] if line and not line.startswith("#")]
-        calls.update(r for r in recipes if _mentions(r, dependencies))
-        for line in logical:
-            if _RUNS_JUST.search(line):
-                calls.update(r for r in recipes if _mentions(r, line))
-        text = "\n".join([dependencies, *logical])
-        for variable, reached in variables.items():
-            if _mentions(variable, text):
-                calls |= reached
-        named = frozenset(r for r in recipes if r != name and _mentions(r, f"{parameters}\n{text}"))
-        for variable in runners:
-            anything = frozenset(r for r in recipes if r != name) if variable in unresolved else frozenset()
-            if variable in unresolved and _mentions(variable, text):
-                unfollowed.append(_Unfollowed(
-                    name, named | anything,
-                    f"{name} calls through {variable}, a variable that runs just whose recipe name cannot be resolved"))
-            elif not variables[variable] and _mentions(variable, text):
-                unfollowed.append(_Unfollowed(
-                    name, named, f"{name} calls through {variable}, a variable whose value only runs just"))
-            if _mentions(variable, parameters):
-                unfollowed.append(_Unfollowed(
-                    name, named | anything | frozenset(variables[variable]),
-                    f"{name} has a parameter default that names {variable}, a variable that runs just"))
-        if any(_runs_just_without_recipe(line, recipes) for line in logical):
-            unfollowed.append(_Unfollowed(
-                name, named, f"{name} runs just where no recipe name follows it, and a recipe on another line is not followed"))
-    return calls, unfollowed
-
-
-def _callers(revisions: Sequence[tuple[Mapping[str, Sequence[Sequence[str]]], Sequence[str]]],
-             names: Sequence[str], known: Sequence[str]
-             ) -> tuple[tuple[tuple[str, str], ...], tuple[str, ...]]:
-    """The unchanged recipes that reach a changed one through calls, each with the changed recipe it reaches first.
-
-    The graph is the union of every revision's, with an edge to any name in `known`, so a recipe
-    renamed or removed still reaches the callers that name it. The second value is the reasons the
-    whole tier is needed: a recipe reached by a changed one has an alias, or an unchanged recipe
-    runs just in a way the scan cannot follow and may call a recipe reached.
-    """
-    graph: dict[str, set[str]] = {}
-    unfollowed: list[_Unfollowed] = []
-    aliases: dict[str, str] = {}
-    for recipes, shared in revisions:
-        variables, runners, unresolved = _variable_calls(shared, known)
-        for line in shared:
-            alias = _JUST_ALIAS.match(line)
-            if alias:
-                aliases[alias.group(1)] = alias.group(2)
-        for name, definitions in recipes.items():
-            calls, found = _recipe_calls(name, definitions, known, variables, runners, unresolved)
-            graph.setdefault(name, set()).update(calls)
-            unfollowed.extend(found)
-    origin = {name: name for name in names}
-    queue = list(names)
-    while queue:
-        target = queue.pop(0)
-        for caller, called in graph.items():
-            if target in called and caller not in origin:
-                origin[caller] = origin[target]
-                queue.append(caller)
-    reasons: list[str] = []
-    for alias, target in aliases.items():
-        if target in origin:
-            reasons.append(f"alias {alias} names {target}, which a change reaches, and a call through an alias is not followed")
-    for caller, candidates, reason in unfollowed:
-        reached = sorted(candidates & set(origin))
-        if caller in origin or not reached:
-            continue
-        said = f"{reason}, and {reached[0]} changed or is reached by a change"
-        if said not in reasons:
-            reasons.append(said)
-    callers = tuple((caller, changed) for caller, changed in origin.items() if caller != changed
-                    and caller not in names)
-    return callers, tuple(reasons)
-
-
-def _suite_parts(definitions: Sequence[Sequence[str]]) -> tuple[str, str, list[str]] | None:
-    if len(definitions) != 1:
-        return None
-    lines = list(definitions[0])
-    start = next(i for i, line in enumerate(lines) if not line.startswith(("#", "[")))
-    body = [line.strip().removesuffix(" \\") for line in lines[start + 1:] if line.strip()]
-    return (lines[start], body[0], body[1:]) if body else None
-
-
-def _is_subsequence(part: Sequence[str], whole: Sequence[str]) -> bool:
-    rest = iter(whole)
-    return all(item in rest for item in part)
-
-
-def _member_set(entries: Sequence[str], listing: Sequence[str]) -> set[str] | None:
-    try:
-        return set(expand(entries, path_listing(listing)))
-    except ValueError:
-        return None
-
-
-def recipe_change(path: str, base: str | None, head: str | None,
-                  listing: Sequence[str] = ()) -> TableChange:
-    """The recipes the justfile text change touches; a shared line or the suite's runner line asks for the whole tier.
-
-    The suite's member list is compared as the members its entries name in `listing` (the tree's
-    paths): the entries added must leave every old member in, else the whole tier is selected.
-    """
-    if base is None or head is None:
-        return TableChange(path, whole=(f"{path}: the file was added or deleted",))
-    before, before_shared = parse_recipes(base)
-    after, after_shared = parse_recipes(head)
-    whole: list[str] = []
-    plain = [[line for line in shared if not _JUST_ALIAS.match(line)]
-             for shared in (before_shared, after_shared)]
-    if plain[0] != plain[1]:
-        whole.append(f"{path}: {SHARED_JUST}")
-    if [line for line in before_shared if _JUST_ALIAS.match(line)] != [
-            line for line in after_shared if _JUST_ALIAS.match(line)]:
-        whole.append(f"{path}: a recipe alias changed")
-    names: list[str] = []
-    added: tuple[str, ...] = ()
-    for name in [*after, *(n for n in before if n not in after)]:
-        if before.get(name) == after.get(name):
-            continue
-        if name != SUITE_NAME:
-            names.append(name)
-            continue
-        old = _suite_parts(before.get(name, ())) if name in before else None
-        new = _suite_parts(after.get(name, ())) if name in after else None
-        if old is None or new is None or old[:2] != new[:2]:
-            whole.append(f"{path}: the suite recipe {name} changed beyond its member list")
-        elif old[2] == new[2]:
-            continue
-        elif not (_is_subsequence(old[2], new[2]) and len(set(new[2])) == len(new[2])):
-            whole.append(f"{path}: the suite member list lost or reordered a member")
-        else:
-            was, now = _member_set(old[2], listing), _member_set(new[2], listing)
-            if was is None or now is None or not was <= now:
-                whole.append(f"{path}: the suite member list lost or reordered a member")
-            else:
-                added = tuple(m for m in expand(new[2], path_listing(listing)) if m not in was)
-    callers, unfollowable = _callers([(after, after_shared), (before, before_shared)], names,
-                                     [*after, *(n for n in before if n not in after)])
-    whole.extend(f"{path}: {reason}" for reason in unfollowable)
-    return TableChange(path, tuple(names), set(before) != set(after), tuple(whole), added, callers)
-
-
-def parse_rows(text: str) -> tuple[dict[str, str], list[str]] | None:
-    """The `commands` table's rows and the file's other code lines (comments and blanks left out); None when unreadable."""
-    lines = text.splitlines()
-    start = next((i for i, line in enumerate(lines) if _NIX_COMMANDS.match(line)), None)
-    if start is None:
-        return None
-    end = next((i for i in range(start + 1, len(lines)) if _NIX_END.match(lines[i])), None)
-    if end is None:
-        return None
-    rows: dict[str, str] = {}
-    for line in lines[start + 1:end]:
-        row = _NIX_ROW.fullmatch(line)
-        if row:
-            rows[row.group(1)] = row.group(2)
-        elif line.strip() and not line.strip().startswith("#"):
-            return None
-    outside = [line.strip() for line in [*lines[:start + 1], *lines[end:]]
-               if line.strip() and not line.strip().startswith("#")]
-    return rows, outside
-
-
-def row_change(path: str, base: str | None, head: str | None) -> TableChange:
-    """The command rows the Nix text change touches; any other code line changing asks for the whole tier."""
-    if base is None or head is None:
-        return TableChange(path, whole=(f"{path}: the file was added or deleted",))
-    before, after = parse_rows(base), parse_rows(head)
-    if before is None or after is None:
-        return TableChange(path, whole=(f"{path}: no commands table to compare",))
-    if before[1] != after[1]:
-        return TableChange(path, whole=(f"{path}: a part outside the commands table changed",))
-    names = [n for n in [*after[0], *(n for n in before[0] if n not in after[0])]
-             if before[0].get(n) != after[0].get(n)]
-    return TableChange(path, tuple(names), bool(names))
-
-
-def _names(name: str, text: str, member: str) -> bool:
-    stem = "test_" + name.replace("-", "_")
-    base = Path(member).name
-    return base == f"{stem}.py" or base.startswith(f"{stem}_") or _mentions(name, text)
-
-
-def table_members(change: TableChange, members: Sequence[str],
-                  read: Callable[[str], str]) -> set[str]:
-    """The members using a changed recipe or row, the table's readers when a recipe was added or removed or a row changed, and the added suite members."""
-    picked: set[str] = set()
-    for member in members:
-        text = read(member)
-        if (member in change.added_members
-                or (change.structural and change.path in text)
-                or any(_names(name, text, member)
-                       for name in (*change.names, *(caller for caller, _ in change.callers)))):
-            picked.add(member)
-    return picked
-
-
 def select(changed: Sequence[str], members: Sequence[str], read: Callable[[str], str], *,
            source_roots: Sequence[str] = (),
            pairs: Mapping[str, Sequence[str]] = {},
@@ -849,6 +431,7 @@ def select(changed: Sequence[str], members: Sequence[str], read: Callable[[str],
     stems = [Path(p).stem for p in changed
              if p.endswith(".py") and not Path(p).name.startswith("test_")]
     table_globs = _table_globs(exact or changed, cover_table)  # git quotes a non-ASCII name in `changed`
+    listed = set(listing_readers(exact or changed, members, read))  # exact names: git quotes a non-ASCII one in `changed`
     selected: list[str] = []
     for member in members:
         name = Path(member).name
@@ -862,6 +445,7 @@ def select(changed: Sequence[str], members: Sequence[str], read: Callable[[str],
                        for g in globs)
                 or any(fnmatch.fnmatchcase(member, g) for g in table_globs)
                 or member in judges
+                or member in listed
                 or any(p in text or (Path(p).parent == Path(member).parent
                                      and Path(p).name in text) for p in changed)):
             selected.append(member)
@@ -883,6 +467,7 @@ def selection(changed: Sequence[str], members: Sequence[str], read: Callable[[st
     scoped = [t for t in tables if t.narrow]
     scoped_paths = {t.path for t in scoped}
     rest = [p for p in changed if p not in scoped_paths]
+    exact_rest = [p for p in exact if p not in scoped_paths] if exact else rest  # exact: git quotes a non-ASCII name
     full_because = [p for p in rest if any(fnmatch.fnmatchcase(p, g) for g in build_globs)]
     whole_because = [reason for t in tables for reason in t.whole]
     if full_because or whole_because:
@@ -893,7 +478,7 @@ def selection(changed: Sequence[str], members: Sequence[str], read: Callable[[st
     else:
         found = select(rest, members, read, source_roots=source_roots,
                        pairs=pairs, covers=covers, cover_table=cover_table,
-                       exact=[p for p in exact if p not in scoped_paths], judges=judges)
+                       exact=exact_rest, judges=judges)
         extra = set().union(*(table_members(t, members, read) for t in scoped))
         selected = [m for m in members if m in extra or m in found]
         selected += [m for m in found if m not in members]
@@ -907,53 +492,26 @@ def selection(changed: Sequence[str], members: Sequence[str], read: Callable[[st
     return result
 
 
-def online_only_budget(selected: Sequence[str], members: Sequence[str], online_only: Sequence[str],
-                       edited: Collection[str], timings: Mapping[str, float],
-                       budget: float = ONLINE_ONLY_BUDGET_SECONDS) -> tuple[list[str], list[tuple[str, float]]]:
-    """Split `selected` into the members that run, in selection order, and the left-out online-only members.
+def online_suite_split(selected: Sequence[str], members: Sequence[str], root: Path,
+                      host: Host | None = None) -> tuple[list[str], list[tuple[str, str]]]:
+    """Split `selected` into what runs locally, in selection order, and the members the online checks run.
 
-    A path outside the suite `members` (a `--pair` target) and a member no `online_only` glob (`fnmatch`) names always
-    run. A selected online-only member in `edited` runs too, and its seconds count first against `budget`; the other
-    selected online-only members are taken fastest first (ties by path) while the total stays within `budget`.
-    The rest are left out, each as `(path, seconds)`, in selection order. A member with no row in `timings` counts
-    0 s, as `local_suite.recorded_total` does.
+    A target outside the suite `members` (a `--pair` target) runs. A suite member runs only the cases the online runners
+    skip and `host` (this host unless told) does not (`local_suite.local_cases`: `member::Class` or `member::Class.method`,
+    or the member whole when the skip is not in one class), because the online checks run every other case and a run of
+    only skipped cases exits 5. A member with none is left out as `(path, reason)` with the reason `ONLINE_REASON`, in
+    selection order; only a member left out whole is named, never the cases of one that runs.
     """
     suite = set(members)
-    online = [m for m in dict.fromkeys(selected)
-              if m in suite and any(fnmatch.fnmatchcase(m, g) for g in online_only)]
-    edited_set = set(edited)
-    total = sum(timings.get(m, 0.0) for m in online if m in edited_set)
-    kept = {m for m in online if m in edited_set}
-    for m in sorted((m for m in online if m not in edited_set), key=lambda m: (timings.get(m, 0.0), m)):
-        if total + timings.get(m, 0.0) > budget:
-            break
-        total += timings.get(m, 0.0)
-        kept.add(m)
-    online_set = set(online)
-    run = [m for m in selected if m not in online_set or m in kept]
-    left_out = [(m, timings.get(m, 0.0)) for m in online if m not in kept]
+    run: list[str] = []
+    left_out: list[tuple[str, str]] = []
+    for member in dict.fromkeys(selected):
+        cases = local_cases(root, member, host) if member in suite else [member]
+        if cases:
+            run.extend(cases)
+        else:
+            left_out.append((member, ONLINE_REASON))
     return run, left_out
-
-
-def budgeted_split(chosen: Mapping[str, object], members: Sequence[str], online_only: Sequence[str],
-                   edited: Collection[str], timings: Mapping[str, float]) -> tuple[list[str], list[tuple[str, float]]]:
-    """The members of the `selection` result `chosen` that run and the online-only ones the budget leaves out.
-
-    `online_only_budget` over its `selected`. A full selection keeps leaving every online-only member out but the
-    `edited` ones, which the budget alone decides; the ones it drops that way are not named as left out.
-    """
-    selected = list(chosen["selected"])  # type: ignore[arg-type]
-    if chosen["full"]:
-        suite, edited_set = set(members), set(edited)
-        selected = [m for m in selected if m in edited_set or m not in suite
-                    or not any(fnmatch.fnmatchcase(m, g) for g in online_only)]
-    return online_only_budget(selected, members, online_only, edited, timings)
-
-
-def budgeted_selection(chosen: Mapping[str, object], members: Sequence[str], online_only: Sequence[str],
-                       edited: Collection[str], timings: Mapping[str, float]) -> list[str]:
-    """The members of `chosen` that run: the first of `budgeted_split`."""
-    return budgeted_split(chosen, members, online_only, edited, timings)[0]
 
 
 def dotnet_target_list(root: Path, exact: Sequence[str],
@@ -972,216 +530,6 @@ def dotnet_target_list(root: Path, exact: Sequence[str],
             return [whole.relative_to(root).as_posix()]
         return tests
     return list(picked.test_projects) if projects else []
-
-
-def merged_tree(root: Path, base: str) -> str:
-    """The tree `git merge-tree` writes for merging `base` into HEAD, the tree a landing would produce."""
-    result = subprocess.run(
-        ["git", "-C", str(root), "merge-tree", "--write-tree", "--no-messages", "HEAD", base],
-        capture_output=True, text=True)
-    lines = result.stdout.splitlines()
-    if result.returncode not in (0, 1) or not lines:
-        raise GitError((result.stderr or result.stdout).rstrip("\n"))
-    return lines[0]
-
-
-def tree_paths(root: Path, tree: str) -> list[str]:
-    result = subprocess.run(["git", "-C", str(root), "ls-tree", "-r", "--name-only", "-z", tree],
-                            capture_output=True)
-    if result.returncode != 0:
-        raise GitError(result.stderr.decode("utf-8", errors="replace").rstrip("\n"))
-    return [name.decode("utf-8", errors="replace") for name in result.stdout.split(b"\0") if name]
-
-
-def tree_texts(root: Path, tree: str, paths: Sequence[str]) -> dict[str, str]:
-    """The text of each path in `tree`; a missing, non-text or undecodable one reads as an empty string."""
-    wanted = [p for p in dict.fromkeys(paths) if "\n" not in p]
-    result = subprocess.run(["git", "-C", str(root), "cat-file", "--batch"],
-                            input="".join(f"{tree}:{p}\n" for p in wanted).encode(),
-                            capture_output=True)
-    if result.returncode != 0:
-        raise GitError(result.stderr.decode("utf-8", errors="replace").rstrip("\n"))
-    out, at, texts = result.stdout, 0, {}
-    for path in wanted:
-        end = out.index(b"\n", at)
-        header = out[at:end].split()
-        at = end + 1
-        if header[-1] == b"missing":
-            texts[path] = ""
-            continue
-        size = int(header[-1])
-        body = out[at:at + size]
-        at += size + 1
-        try:
-            texts[path] = body.decode("utf-8") if header[1] == b"blob" else ""
-        except UnicodeDecodeError:
-            texts[path] = ""
-    return texts
-
-
-def package_of(path: str, source_roots: Sequence[str]) -> str:
-    """The package a `.py` path's relative imports start from (its own module for an `__init__.py`)."""
-    names = module_names(path, source_roots)
-    if not names:
-        return ""
-    return names[0] if posixpath.basename(path) == "__init__.py" else names[0].rpartition(".")[0]
-
-
-def import_base(node: ast.ImportFrom, package: str) -> str | None:
-    """The module a `from` statement names, a relative one resolved against `package`.
-
-    None when it climbs to or past the top of the package: Python raises ImportError there."""
-    if node.level == 0:
-        return node.module
-    parts = package.split(".") if package else []
-    if node.level - 1 >= len(parts):
-        return None
-    parts = parts[:len(parts) - (node.level - 1)] + (node.module.split(".") if node.module else [])
-    return ".".join(parts)
-
-
-def _imported(text: str, package: str = "") -> set[str]:
-    """The absolute module names a source imports, with `P.name` for each `from P import name`.
-
-    A relative import is resolved against `package`, the importing module's package."""
-    try:
-        tree = ast.parse(text)
-    except (SyntaxError, ValueError):
-        return set()
-    names: set[str] = set()
-    for node in ast.walk(tree):
-        if isinstance(node, ast.Import):
-            names.update(alias.name for alias in node.names)
-        elif isinstance(node, ast.ImportFrom):
-            base = import_base(node, package)
-            if base is None:
-                continue
-            if base:
-                names.add(base)
-            names.update(f"{base}.{alias.name}" if base else alias.name for alias in node.names)
-    return names
-
-
-def reaching(changed: Sequence[str], source_texts: Mapping[str, str],
-             source_roots: Sequence[str], packages: Mapping[str, str] = {}) -> set[str]:
-    """The modules that are changed (even deleted ones), or import, however indirectly, a changed one."""
-    affected = {m for p in changed for m in module_names(p, source_roots)}
-    graph = {module: _imported(text, packages.get(module, "")) for module, text in source_texts.items()}
-    growing = True
-    while growing:
-        growing = False
-        for module, imports in graph.items():
-            if module not in affected and imports & affected:
-                affected.add(module)
-                growing = True
-    return affected
-
-
-def project_references(path: str, text: str) -> set[str]:
-    """The `.csproj` paths, relative to the repository root, that the project at `path` references."""
-    return {posixpath.normpath(posixpath.join(posixpath.dirname(path), reference.replace("\\", "/")))
-            for reference in PROJECT_REFERENCE.findall(text)}
-
-
-def covered_projects(root: Path, targets: Sequence[str],
-                     references: Mapping[str, set[str]] = {}) -> list[str]:
-    """The `.csproj` paths, relative to `root`, that the .NET targets build, with the projects they reference.
-
-    A solution stands for its projects; `references` maps a project to the ones it references."""
-    found: list[str] = []
-    for target in targets:
-        if target.endswith(".csproj"):
-            found.append(target)
-            continue
-        for project in sorted(listed_projects(root / target)):
-            try:
-                found.append(project.relative_to(root).as_posix())
-            except ValueError:
-                continue
-    for project in found:
-        found.extend(r for r in sorted(references.get(project, ())) if r not in found)
-    return list(dict.fromkeys(found))
-
-
-def compare(root: Path, base: str, rules: Mapping) -> dict:
-    """What the branch changed against what `base` moved, both selected with the same `rules`.
-
-    Each side is selected on the merged tree and on its own tip; `overlap` lists what both sides touch.
-    Raises `GitError`, `OSError` or `Refusal` when a side cannot be read."""
-    tree = merged_tree(root, base)
-    texts = tree_texts(root, tree, [rules["suite_file"]])
-    tree_files = tree_paths(root, tree)
-    members = suite_members(texts[rules["suite_file"]], tree_files)
-    nightly = nightly_files(texts[rules["suite_file"]])
-    roots = rules["source_roots"]
-    module_paths = {p: names[0] for p in tree_files if (names := module_names(p, roots))}
-    texts.update(tree_texts(root, tree, [*members, *module_paths]))
-    tips = {}
-    for name, ref in (("branch", "HEAD"), ("moved", base)):
-        try:
-            own_members = suite_members(tree_texts(root, ref, [rules["suite_file"]])[rules["suite_file"]],
-                                        tree_paths(root, ref))
-        except ValueError:  # a tip that has no suite registers no member
-            own_members = []
-        tips[name] =(own_members, tree_texts(root, ref, own_members))
-    references: dict[str, set[str]] = {}
-    if rules["dotnet_tests"]:
-        projects = [p for p in tree_files if p.endswith(".csproj")]
-        for ref in (tree, "HEAD", base):
-            for path, text in tree_texts(root, ref, projects).items():
-                references.setdefault(path, set()).update(project_references(path, text))
-
-    def merged(path: str) -> str:
-        return texts.get(path, "")
-
-    modules_text = {module: merged(path) for path, module in module_paths.items()}
-    packages = {module: package_of(path, roots) for path, module in module_paths.items()}
-    path_of = {module: path for path, module in module_paths.items()}
-    sides = {}
-    reach: dict[str, list[str]] = {}
-    for name, moved in (("branch", False), ("moved", True)):
-        changed = exact_changed_paths(root, base, moved=moved)
-        own_members, own = tips[name]
-        listed, new_files = rules.get("new_test_judges") or [], added_files(root, base, moved=moved)
-        chosen = selection(changed, members, merged, source_roots=roots,
-                           pairs=rules["pairs"], covers=rules["covers"],
-                           cover_table=rules.get("cover_table"), build_globs=rules["build_when"],
-                           judges=judges(new_files, members, listed, nightly))
-        tip_chosen = selection(changed, own_members, lambda path: own.get(path, ""),
-                               source_roots=roots, pairs=rules["pairs"],
-                               covers=rules["covers"], cover_table=rules.get("cover_table"),
-                               build_globs=rules["build_when"],
-                               judges=judges(new_files, own_members, listed, nightly))
-        chosen = {**chosen, "selected": [*chosen["selected"],
-                                         *(m for m in tip_chosen["selected"] if m not in chosen["selected"])]}
-        reached = reaching(changed, modules_text, roots, packages)
-        reach[name] = [path_of[module] for module in reached if module in path_of]
-        through = [m for m in dict.fromkeys([*members, *own_members]) if m not in chosen["selected"]
-                   and (_imported(merged(m), package_of(m, roots))
-                        | _imported(own.get(m, ""), package_of(m, roots))) & reached]
-        chosen = {**chosen, "dependents": through}
-        if rules["dotnet_tests"]:
-            targets = dotnet_target_list(root, exact_changed_paths(root, base, moved=moved),
-                                         rules.get("dotnet_inputs") or {})
-            if targets:
-                chosen = {**chosen, "dotnet": targets}
-        sides[name] = chosen
-    branch, moved = sides["branch"], sides["moved"]
-    picked = {side: [*s["selected"], *s["dependents"], *s.get("dotnet", []),
-                     *covered_projects(root, s.get("dotnet", []), references)]
-              for side, s in sides.items()}
-    overlap: list[str] = []
-    for path in (*(p for p in branch["changed"] if p in moved["changed"]),
-                 *(m for m in picked["branch"] if m in picked["moved"]),
-                 *(p for p in branch["changed"] if p in picked["moved"]),
-                 *(p for p in moved["changed"] if p in picked["branch"]),
-                 *(p for p in branch["changed"] if p in reach["moved"]),
-                 *(p for p in moved["changed"] if p in reach["branch"]),
-                 *branch["full_because"], *moved["full_because"]):
-        if path not in overlap:
-            overlap.append(path)
-    return {"branch": branch, "moved": moved, "overlap": overlap,
-            "full": bool(branch["full"] or moved["full"])}
 
 
 def _parse_mapping(parser: argparse.ArgumentParser, flag: str, shape: str,
@@ -1300,15 +648,15 @@ def _say(stream, line: str) -> None:
     print(line, file=stream, flush=True)
 
 
-def _write_results(path: Path, parts: Sequence[Path], left_out: Sequence[tuple[str, float]] = ()) -> None:
-    """Write the common results form of the runs' `parts` at `path`, with the `left_out` online-only members as
+def _write_results(path: Path, parts: Sequence[Path], left_out: Sequence[tuple[str, float, str]] = ()) -> None:
+    """Write the common results form of the runs' `parts` at `path`, with the `left_out` members as
     `left_out: [{name, seconds, reason}]` beside `tests`; the file is written whole each run. A failure is said on stderr and never changes the
     checks' exit status, the missing timings being the only loss."""
     try:
         tests = [row for part in parts if part.is_file()
                  for row in json.loads(part.read_text(encoding="utf-8"))["tests"]]
         write_report(path, {"tests": tests, "left_out": [
-            {"name": name, "seconds": seconds, "reason": "runs online only"} for name, seconds in left_out]})
+            {"name": name, "seconds": seconds, "reason": reason} for name, seconds, reason in left_out]})
     except (OSError, ValueError, KeyError, TypeError) as error:
         _say(sys.stderr, f"test-touched: cannot write the results {path}: {error}")
 
@@ -1329,9 +677,7 @@ def main(argv: Sequence[str] | None = None, *,
     parser.add_argument("--recipes", action="append", default=[])
     parser.add_argument("--rows", action="append", default=[])
     parser.add_argument("--build-when", action="append", default=[])
-    parser.add_argument("--online-only", action="append", default=[])
-    parser.add_argument("--online-only-file", action="append", default=[])
-    parser.add_argument("--timings", default=None)
+    parser.add_argument("--online-suite", action="store_true")
     parser.add_argument("--build-command", default=None)
     parser.add_argument("--env-from", action="append", default=[])
     parser.add_argument("--env-after-build", action="append", default=[])
@@ -1369,19 +715,7 @@ def main(argv: Sequence[str] | None = None, *,
     run = execute or default_execute
     capture_output = capture or default_capture
     root = Path(args.root) if args.root else Path.cwd()
-    online_only = list(args.online_only)
-    for file in args.online_only_file:
-        try:
-            online_only += load_online_only(root / file)
-        except (OSError, UnicodeDecodeError, ValueError) as error:
-            parser.error(f"--online-only-file {file!r}: {error}")
-    timings_path = root / (args.timings or TIMINGS_FILE)
-    try:
-        if not isinstance(json.loads(timings_path.read_text(encoding="utf-8")), dict):
-            raise ValueError("not a JSON object")
-    except (OSError, UnicodeDecodeError, ValueError) as error:
-        parser.error(f"--timings {str(timings_path)!r}: {error}")
-    timings = load_timings(timings_path)
+    timings = load_timings(root / TIMINGS_FILE)  # the seconds a left-out member shows in the results
     base = os.environ.get(BASE_ENV) or args.base
     added: list[str] | None = None
     if os.environ.get(MEMBERS_ENV):
@@ -1426,12 +760,15 @@ def main(argv: Sequence[str] | None = None, *,
         _say(sys.stderr, "test-touched: no file matches the cover-table glob(s): "
                          + " ".join(chosen["unmatched"]))
     if added is not None:
+        carried = [m.partition("::")[0] if m.partition("::")[0] in members else m for m in added]  # a case stands for its member
         targets = {t for tests in pairs.values() for t in tests}  # a pair's target may lie outside the suite
-        wanted = {m for m in added if m in members or m in targets} | set(chosen["selected"])
+        wanted = {m for m in carried if m in members or m in targets} | set(chosen["selected"])
         chosen["selected"] = [m for m in members if m in wanted] + [
-            t for t in dict.fromkeys([*chosen["selected"], *added]) if t not in members and t in wanted]
-    edited = (set(exact) & set(members)) | set(added or [])  # a retry's carried members are its failures
-    chosen["selected"], left_out = budgeted_split(chosen, members, online_only, edited, timings)  # once, after every merge
+            t for t in dict.fromkeys([*chosen["selected"], *carried]) if t not in members and t in wanted]
+    left_out: list[tuple[str, float, str]] = []
+    if args.online_suite:  # once, after every merge: the online checks run the rest
+        chosen["selected"], online = online_suite_split(chosen["selected"], members, root)
+        left_out = [(name, timings.get(name, 0.0), reason) for name, reason in online]
     dotnet_targets: list[str] = []
     if args.dotnet_tests:
         try:
@@ -1465,8 +802,8 @@ def main(argv: Sequence[str] | None = None, *,
     for line in report_scope(chosen):
         _say(sys.stderr, line)
     if left_out:
-        _say(sys.stderr, f"test-touched: left out {len(left_out)} online-only over the {ONLINE_ONLY_BUDGET_SECONDS} s "
-                         "budget: " + ", ".join(f"{name} ({seconds:g} s, runs online only)" for name, seconds in left_out))
+        _say(sys.stderr, f"test-touched: left out {len(left_out)} that run online: "
+                         + ", ".join(name for name, _, _ in left_out))
     built = bool(chosen["full_because"])
     if built:
         _say(sys.stderr, f"test-touched: building with {args.build_command}: "

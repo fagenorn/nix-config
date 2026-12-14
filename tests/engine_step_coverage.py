@@ -59,19 +59,19 @@ COVERAGE_MODULES = (
     "tests.test_engine_land_red_check_stops", "tests.test_engine_land_unrelated_rerun", "tests.test_engine_land_lock_on_dotnet", "tests.test_engine_land_lock_wait_on_dotnet",
     "tests.test_engine_land_sync_verified_on_dotnet", "tests.test_engine_look_on_dotnet", "tests.test_engine_look_stops",
     "tests.test_engine_look_closed",
-    "tests.test_engine_look_red_check", "tests.test_engine_look_sync", "tests.test_engine_look_land_on_dotnet",
+    "tests.test_engine_look_sync", "tests.test_engine_look_land_on_dotnet",
     "tests.test_engine_look_answer", "tests.test_engine_look_answer_on_dotnet", "tests.test_engine_land_answer",
     "tests.test_engine_look_moves", "tests.test_engine_look_shoot_on_dotnet", "tests.test_engine_verify_rounds",
     "tests.test_engine_verify_rounds_stops_on_dotnet",
     "tests.test_engine_verify_retest_on_dotnet", "tests.test_engine_verify_fix_review", "tests.test_engine_verify_fix_answer_on_dotnet",
     "tests.test_engine_outline_on_dotnet",
-    "tests.test_engine_outline_build", "tests.test_engine_one_builder_on_dotnet", "tests.test_engine_outline_parallel_on_dotnet", "tests.test_engine_outline_route_steps",
+    "tests.test_engine_outline_build", "tests.test_engine_outline_parallel_on_dotnet", "tests.test_engine_outline_route_steps", "tests.test_engine_plan_review_gate",
     "tests.test_engine_outline_refusal_on_dotnet",
     "tests.test_engine_default_entry_on_dotnet", "tests.test_engine_default_entry_continue", "tests.test_engine_slice_split_on_dotnet",
     "tests.test_engine_fail_proof_on_dotnet", "tests.test_engine_fail_proof_stop_on_dotnet", "tests.test_engine_prove_error_answer_on_dotnet",
     "tests.test_engine_prove_resolve_on_dotnet", "tests.test_engine_build_answer",
     "tests.test_engine_stubbed_stack_on_dotnet", "tests.test_engine_continue_sync",
-    "tests.test_engine_setup_no_session")
+    "tests.test_engine_setup_no_session", "tests.test_engine_mechanical_fix")
 
 
 BaseTypes = type[unittest.TestCase] | tuple[type[unittest.TestCase], ...]

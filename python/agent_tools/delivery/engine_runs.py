@@ -5,7 +5,7 @@ non-finite literal is refused, as is a document that is not an object). `open_ru
 that are neither done nor superseded, and `unreadable_format` tells whether a run's procedure copy is
 in a format the engine does not read. `moved` tells whether a run's issue has been closed or edited since the
 run read it (`landed` is its part; `release_claim` ends the claim of every run it replaced, whatever replaced it, `park_claim` marks the claim of a
-root run that stopped for the owner's decision, `family` lists the
+root run that stopped for the owner's decision, `release_merged` ends that of one that ended at `merged-already`, `family` lists the
 runs whose processes the replacement ends): the run's first event is the `issue_read` its
 creation recorded, `moved` compares it with the issue now, and a run that has entered the step a `pinned` stop
 of its own copy re-enters is never moved. This module does not import the shell."""
@@ -125,6 +125,15 @@ def release_claim(table: engine_commands.CommandTable, guard: engine_guard.Hook,
         if ran.outcome not in ("released", "not_held"):
             raise Refused(f"the claim of {replaced.name} could not be ended ({ran.outcome}); nothing was written, "
                           f"so the next deliver tries again")
+
+
+def release_merged(table: engine_commands.CommandTable, guard: engine_guard.Hook, run_dir: Path,
+                   repo: str | None, issue: int) -> None:
+    """End the claim of the root run `run_dir` that ended at `merged-already` (no close-out follows); a failed release is logged, never raised."""
+    try:
+        release_claim(table, guard, run_dir, repo, issue)
+    except (Refused, OSError, engine_commands.UnknownCommand) as error:
+        sys.stderr.write(f"engine: the claim of {run_dir.name} was not released at merged-already ({error})\n")
 
 
 def park_claim(table: engine_commands.CommandTable, guard: engine_guard.Hook, run_dir: Path,

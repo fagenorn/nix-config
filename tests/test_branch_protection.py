@@ -1370,7 +1370,8 @@ class ProtectionPayload(unittest.TestCase):
         self.assertEqual(REQUIRED_PAYLOAD_KEYS, set(data))
         self.assertIs(True, data["enforce_admins"])
         # Not strict: GitHub does not make a green pull request sync when main moved in files it does not
-        # touch; the landing compares the two sides itself (`landing fresh`) and syncs on an overlap.
+        # touch; the landing merges a branch behind with no conflict at its checked head
+        # (`landing fresh`, ADR-delivery-056).
         self.assertIs(False, data["required_status_checks"]["strict"])
         # D10: present and explicitly null. A non-null value here would block every
         # solo and unattended merge, which is the opposite of the issue's ask.
@@ -1658,7 +1659,7 @@ class ConsoleBrowserWorkflowTest(unittest.TestCase):
         self.assertIn("        uses: actions/upload-artifact@v4", upload)
         self.assertIn("          path: console-browser/report.json", upload)
 
-        recipe = re.search(r"^console-browser-tests report=\"\":\n((?:  .*\n|\n)+)",
+        recipe = re.search(r"^\[positional-arguments\]\nconsole-browser-tests report=\"\" \*files:\n((?:  .*\n|\n)+)",
                            (REPO_ROOT / "justfile").read_text(encoding="utf-8"), re.M)
         self.assertIsNotNone(recipe)
         body = recipe.group(1)
@@ -1666,6 +1667,12 @@ class ConsoleBrowserWorkflowTest(unittest.TestCase):
         self.assertIn("playwright-driver.browsers", body)
         self.assertIn('PLAYWRIGHT_BROWSERS_PATH="$browsers"', body)
         self.assertIn("-m agent_tools.delivery.browser_tier run", body)
+        # named files reach `--files`; with none the flag is left off, so every browser file runs (#2636)
+        self.assertIn('files=("${@:2}")', body)
+        self.assertNotIn("{{files}}", body)
+        self.assertIn('"$py/bin/python3" -m agent_tools.delivery.browser_tier run "${args[@]}"', body)
+        self.assertIn('args+=(--files "${files[@]}")', body)
+        self.assertRegex(body, r'if \[ "\$\{#files\[@\]\}" -gt 0 \]; then\n\s+args\+=\(--files')
 
         playwright_files = sorted(
             str(path.relative_to(REPO_ROOT)) for path in (REPO_ROOT / "tests").glob("test_console_*.py")

@@ -22,19 +22,19 @@ import unittest
 from pathlib import Path
 from unittest import mock
 
-from agent_tools.delivery import comment_lint
+from agent_tools.delivery import comment_lint, local_suite, member_reads
 from agent_tools.delivery import touched_tests as touched_tests_module
-from agent_tools.delivery.local_suite import load_online_only, local_members
+from agent_tools.delivery.member_reads import listing_readers
 from agent_tools.delivery.never_rise import Snapshot
-from agent_tools.delivery.suite_runner import REPORT_ENV, TIMINGS_FILE, load_timings, suite_members
+from agent_tools.delivery.suite_runner import REPORT_ENV, suite_members
 from agent_tools.delivery.touched_tests import (
     BASE_ENV, MEMBERS_ENV, SELECTION_ENV, build_trigger, default_capture, default_execute, main,
-    budgeted_selection, online_only_budget, parse_assignments, compare, select, selection, unmatched_globs)
+    parse_assignments, select, selection, unmatched_globs)
 from agent_tools.delivery.dotnet_format_lint import Refusal, child_env
 from agent_tools.delivery.dotnet_solution import SOLUTION_ROOT
+from agent_tools.delivery.recipe_changes import parse_recipes, recipe_change, row_change
 from agent_tools.delivery.touched_tests import (
-    DotnetSelection, dotnet_relevant, dotnet_selection, exact_changed_paths, recipe_change,
-    parse_recipes, row_change, tree_files)
+    DotnetSelection, dotnet_relevant, dotnet_selection, exact_changed_paths, tree_files)
 
 TIER = "integration"  # TouchedTestsTest builds a git repository
 
@@ -509,26 +509,32 @@ class TableScopeTest(unittest.TestCase):
         result = self.chosen(["justfile", "tests/test_zeta.py"], change)
         self.assertEqual(result["selected"], ["tests/test_alpha.py", "tests/test_zeta.py"])
 
+    OWN_LINE = "target:\n  echo one\n\ncaller:\n  cd dir && just\n  target\n"
+    HEADER_DEFAULT = "target:\n  echo one\n\ncaller what=\"target\":\n  just {{what}}\n"
+    SHELL_VARIABLE = ("target:\n  echo one\n\nlint:\n  echo lint\n\ncaller:\n  #!/usr/bin/env bash\n"
+                      "  r=target\n  echo $(just lint) $(just $r)\n")
+
     UNFOLLOWED = {
         "a call through a recipe alias": (
             "alias t := target\n\ntarget:\n  echo one\n\ncaller:\n  just t\n", ("alias", "t", "target")),
         "a variable whose value is only just_executable()": (
             "runner := quote(just_executable())\n\ntarget:\n  echo one\n\n"
-            "caller:\n  {{runner}} target\n", ("caller", "runner", "only runs just")),
+            "caller:\n  {{runner}} target\n", ("caller", "calls through runner, a variable whose value only runs just")),
         "a recipe name on a different line from the just that runs it": (
-            "target:\n  echo one\n\ncaller:\n  cd dir && just\n  target\n", ("caller", "another line")),
+            OWN_LINE, ("caller", "another line")),
         "a parameter default that names a variable that runs just": (
             "runner := quote(just_executable()) + ' target'\n\ntarget:\n  echo one\n\n"
-            "caller arg=runner:\n  {{arg}}\n", ("caller", "parameter default", "runner")),
+            "caller arg=runner:\n  {{arg}}\n",
+            ("caller", "has a parameter default that names runner, a variable that runs just")),
         "a variable that adds a runner variable to a recipe name held in another variable": (
             "runner := quote(just_executable())\nwhich := 'target'\ncall := runner + ' ' + which\n\n"
-            "target:\n  echo one\n\ncaller:\n  {{call}}\n", ("caller", "call", "cannot be resolved")),
+            "target:\n  echo one\n\ncaller:\n  {{call}}\n", ("caller", "calls through call, a variable that runs just whose recipe name cannot be resolved")),
         "a variable that adds a runner variable to a value read at run time": (
             "runner := quote(just_executable())\ncall := runner + ' ' + env_var('RECIPE')\n\n"
-            "target:\n  echo one\n\ncaller:\n  {{call}}\n", ("caller", "call", "cannot be resolved")),
+            "target:\n  echo one\n\ncaller:\n  {{call}}\n", ("caller", "calls through call, a variable that runs just whose recipe name cannot be resolved")),
         "a parameter default naming a variable that adds a runner variable to an unresolved value": (
             "runner := quote(just_executable())\ncall := runner + ' ' + env_var('RECIPE')\n\n"
-            "target:\n  echo one\n\ncaller arg=call:\n  {{arg}}\n", ("caller", "parameter default", "call")),
+            "target:\n  echo one\n\ncaller arg=call:\n  {{arg}}\n", ("caller", "has a parameter default that names call, a variable that runs just")),
         "a later just on a line whose first just names a recipe": (
             "target:\n  echo one\n\nlint:\n  echo lint\n\ncaller:\n  #!/usr/bin/env bash\n"
             "  r=target\n  just lint && just \"$r\"\n", ("caller", "another line")),
@@ -536,10 +542,9 @@ class TableScopeTest(unittest.TestCase):
             "target:\n  echo one\n\nlint:\n  echo lint\n\ncaller:\n  #!/usr/bin/env bash\n"
             "  r=target\n  just lint & just \"$r\"\n", ("caller", "another line")),
         "a later just in a command substitution beside one that names a recipe": (
-            "target:\n  echo one\n\nlint:\n  echo lint\n\ncaller:\n  #!/usr/bin/env bash\n"
-            "  r=target\n  echo $(just lint) $(just $r)\n", ("caller", "another line")),
+            SHELL_VARIABLE, ("caller", "another line")),
         "a parameter default that names the recipe a just runs": (
-            "target:\n  echo one\n\ncaller what=\"target\":\n  just {{what}}\n", ("caller", "another line")),
+            HEADER_DEFAULT, ("caller", "parameter default")),
     }
 
     def test_a_change_reaching_a_call_the_selector_cannot_follow_selects_the_whole_tier_and_says_why(self):
@@ -556,6 +561,62 @@ class TableScopeTest(unittest.TestCase):
                 result = selection(["justfile"], members, reader(texts), tables=[change])
                 self.assertEqual(result["selected"], members)
                 self.assertEqual(result["whole_because"], list(change.whole))
+
+    REASONS = {
+        "a recipe named on a line of its own": (
+            OWN_LINE, "a recipe named on another line is not followed"),
+        "a recipe named in a header parameter default": (
+            HEADER_DEFAULT, "a recipe named in a parameter default is not followed"),
+        "a recipe named in a header parameter default and a command substitution": (
+            "target:\n  echo one\n\nlint:\n  echo lint\n\ncaller what=\"target\":\n"
+            "  echo $(just lint) $(just {{what}})\n",
+            "a recipe named in a parameter default is not followed"),
+        "a recipe held by a shell variable on another line and run by $(just $r)": (
+            SHELL_VARIABLE, "a recipe named on another line is not followed"),
+        "a recipe named in a header parameter default between escaped double quotes": (
+            "target:\n  echo one\n\ncaller what=\"\\\"target\\\"\":\n  just {{what}}\n",
+            "a recipe named in a parameter default is not followed"),
+        "a recipe named after a concatenation sign in a parenthesized header parameter default": (
+            "target:\n  echo one\n\ncaller what=('' +target):\n  just {{what}}\n",
+            "a recipe named in a parameter default is not followed"),
+        "a reached recipe named in a default, beside an unchanged one named on another line": (
+            "target:\n  echo one\n\nother:\n  echo two\n\ncaller what=\"target\":\n  just {{what}}\n  other\n",
+            "a recipe named in a parameter default is not followed"),
+        "a recipe named in a header parameter default beside a colon inside an earlier quoted default": (
+            "target:\n  echo one\n\ncaller url=\"https://example\" what=\"target\":\n  just {{what}}\n",
+            "a recipe named in a parameter default is not followed"),
+        "a required parameter named like the reached recipe, and the recipe held by a variable on another line": (
+            "target:\n  echo one\n\nlint:\n  echo lint\n\ncaller target other=\"x\":\n"
+            "  #!/usr/bin/env bash\n  r=target\n  just lint && just \"$r\"\n",
+            "a recipe named on another line is not followed"),
+    }
+
+    def test_the_reason_for_a_just_with_no_recipe_after_it_says_where_the_recipe_it_misses_is_named(self):
+        for name, (justfile, said) in self.REASONS.items():
+            with self.subTest(pattern=name):
+                change = recipe_change("justfile", justfile, edited(justfile, "echo one", "echo two"))
+                self.assertEqual(change.names, ("target",))
+                self.assertEqual(len(change.whole), 1)
+                self.assertIn(f"caller runs just where no recipe name follows it, and {said}", change.whole[0])
+
+    def test_the_reason_names_both_places_when_the_recipes_a_change_reaches_are_named_in_both(self):
+        justfile = ("target:\n  echo one\n\nother:\n  echo one\n\n"
+                    "caller what=\"target\":\n  just {{what}}\n  other\n")
+        head = justfile.replace("echo one", "echo two")
+        change = recipe_change("justfile", justfile, head)
+        self.assertEqual(sorted(change.names), ["other", "target"])
+        self.assertEqual(len(change.whole), 1)
+        self.assertIn("caller runs just where no recipe name follows it, and a recipe named "
+                      "in a parameter default (target) and on another line (other) is not followed", change.whole[0])
+
+    def test_the_reason_ends_with_the_recipe_a_change_reaches_not_the_caller_and_names_one_reached_through_a_call(self):
+        direct = "target:\n  echo one\n\ncaller what=\"target\":\n  just {{what}}\n"
+        through = "target:\n  echo one\n\nmiddle: target\n  echo two\n\ncaller what=\"middle\":\n  just {{what}}\n"
+        start = "caller runs just where no recipe name follows it, and a recipe named in a parameter default is not followed"
+        for justfile, reached in ((direct, "target"), (through, "middle")):
+            with self.subTest(reached=reached):
+                change = recipe_change("justfile", justfile, edited(justfile, "echo one", "echo changed"))
+                self.assertEqual(change.whole, (f"justfile: {start}, and {reached} changed or is reached by a change",))
 
     def test_a_runner_variable_that_reads_a_recipe_name_at_run_time_selects_the_whole_tier_and_one_that_only_copies_a_runner_stays_narrow(self):
         resolved = {
@@ -575,7 +636,7 @@ class TableScopeTest(unittest.TestCase):
             with self.subTest(pattern=name):
                 change = recipe_change("justfile", justfile, edited(justfile, "echo one", "echo two"))
                 self.assertEqual(len(change.whole), 1)
-                for word in ("caller", "call", "cannot be resolved"):
+                for word in ("caller", "calls through call, a variable that runs just whose recipe name cannot be resolved"):
                     self.assertIn(word, change.whole[0])
         for name, justfile in narrow.items():
             with self.subTest(pattern=name):
@@ -622,30 +683,61 @@ class TableScopeTest(unittest.TestCase):
                 head = "\n".join([*lines[:at + 1], "  @true", *lines[at + 1:]])
                 self.assertEqual(recipe_change("justfile", justfile, head, tree_files(REPO_ROOT)).whole, ())
 
-    def test_a_change_to_a_recipe_agent_workflow_tests_reaches_keeps_every_member_naming_a_recipe_that_reaches_it(self):
+    DOTNET_PATH_JUSTFILE = r"""dotnet_lookup := quote(just_executable()) + ' --justfile ' + quote(justfile()) + ' agent-tools-dotnet-path'
+dotnet_env := 'AGENT_TOOLS_DOTNET="$(' + dotnet_lookup + ')"'
+
+test-files +files:
+  {{quote(just_executable())}} --justfile {{quote(justfile())}} _test-files {{files}}
+
+_test-files +files:
+  {{dotnet_env}}; run {{files}}
+
+agent-workflow-tests *args:
+  {{dotnet_env}}; run {{args}}
+
+agent-workflow-tests-on-dotnet *args:
+  {{dotnet_env}}; run {{args}}
+
+agent-tools-dotnet-path:
+  @echo path
+
+lint:
+  echo lint
+"""
+    DOTNET_PATH_TEXTS = {
+        "tests/test_names_the_changed_recipe.py": "x = 'agent-tools-dotnet-path'\n",
+        "tests/test_names_test_files.py": "x = 'test-files'\n",
+        "tests/test_names_the_private_body.py": "x = '_test-files'\n",
+        "tests/test_names_the_suite_recipe.py": "x = 'agent-workflow-tests'\n",
+        "tests/test_names_the_dotnet_recipe.py": "x = 'agent-workflow-tests-on-dotnet'\n",
+        "tests/test_test_files_recipe.py": "import json\n",
+        "tests/test_names_lint.py": "x = 'lint'\n",
+        "tests/test_names_a_longer_word.py": "x = 'agent-tools-dotnet-path-x'\n",
+        "tests/test_names_nothing.py": "import json\n",
+    }
+
+    def test_a_change_to_a_recipe_agent_workflow_tests_reaches_keeps_exactly_the_members_naming_a_recipe_that_reaches_it(self):
         # agent-tools-dotnet-path is reached by test-files (through its private body _test-files), agent-workflow-tests
-        # and agent-workflow-tests-on-dotnet (through dotnet_env). Every suite member runs under agent-workflow-tests with the variable that recipe
-        # prints, and no member's text says whether it reads it (a helper, a child process or a runner flag
-        # does), so the selection cannot be narrowed to the members that read AGENT_TOOLS_DOTNET without
-        # picking too few: it stays at the members naming one of those recipes.
-        justfile = (REPO_ROOT / "justfile").read_text(encoding="utf-8")
-        head = edited(justfile, "\nagent-tools-dotnet-path:\n", "\nagent-tools-dotnet-path:\n  @true\n")
-        change = recipe_change("justfile", justfile, head, tree_files(REPO_ROOT))
+        # and agent-workflow-tests-on-dotnet (through dotnet_env), as in the repository's justfile. Every suite member
+        # runs under agent-workflow-tests with the variable that recipe prints, and no member's text says whether it
+        # reads it, so the selection cannot be narrowed without picking too few: it keeps the members naming one of
+        # those recipes, here the five whose text names one and the one named for test-files.
+        justfile = self.DOTNET_PATH_JUSTFILE
+        head = edited(justfile, "  @echo path\n", "  @true\n")
+        change = recipe_change("justfile", justfile, head)
         self.assertEqual((change.names, change.whole), (("agent-tools-dotnet-path",), ()))
-        members = suite_members(justfile, REPO_ROOT)
-
-        def read(path):
-            return (REPO_ROOT / path).read_text(encoding="utf-8", errors="replace")
-
-        chosen = selection(["justfile"], members, read, tables=[change])["selected"]
-        reaching = ("agent-tools-dotnet-path", "_test-files", "test-files", "agent-workflow-tests",
-                    "agent-workflow-tests-on-dotnet")
-        expected = [m for m in members
-                    if any(re.search(rf"(?<![\w-]){re.escape(r)}(?![\w-])", read(m)) for r in reaching)]
-        self.assertEqual(chosen, expected)
-        self.assertEqual({c for c, _ in change.callers} | set(change.names), set(reaching))
-        self.assertGreater(len(chosen), len(members) // 4)
-        self.assertEqual([m for m in members if "agent-workflow-tests" in read(m) and m not in chosen], [])
+        members = list(self.DOTNET_PATH_TEXTS)
+        result = selection(["justfile"], members, reader(self.DOTNET_PATH_TEXTS), tables=[change])
+        self.assertEqual(result["selected"], [
+            "tests/test_names_the_changed_recipe.py", "tests/test_names_test_files.py",
+            "tests/test_names_the_private_body.py", "tests/test_names_the_suite_recipe.py",
+            "tests/test_names_the_dotnet_recipe.py", "tests/test_test_files_recipe.py"])
+        self.assertEqual(sorted(change.callers), [
+            ("_test-files", "agent-tools-dotnet-path"), ("agent-workflow-tests", "agent-tools-dotnet-path"),
+            ("agent-workflow-tests-on-dotnet", "agent-tools-dotnet-path"),
+            ("test-files", "agent-tools-dotnet-path")])
+        self.assertIn("justfile: test-files (calls agent-tools-dotnet-path)", result["matched"])
+        self.assertNotIn("whole_because", result)
 
     def test_the_real_files_parse_to_their_known_recipes_and_rows(self):
         justfile = (REPO_ROOT / "justfile").read_text(encoding="utf-8")
@@ -654,22 +746,6 @@ class TableScopeTest(unittest.TestCase):
         nix = (REPO_ROOT / "lib/agent-tools.nix").read_text(encoding="utf-8")
         bumped = nix.replace('"closing" = "delivery.closing";', '"closing" = "delivery.closing_x";')
         self.assertEqual(row_change("lib/agent-tools.nix", nix, bumped).names, ("closing",))
-
-    def test_editing_agent_tools_dotnet_path_in_the_real_justfile_selects_the_test_files_recipe_test(self):
-        justfile = (REPO_ROOT / "justfile").read_text(encoding="utf-8")
-        head = edited(justfile, "\nagent-tools-dotnet-path:\n", "\nagent-tools-dotnet-path:\n  @true\n")
-        change = recipe_change("justfile", justfile, head, tree_files(REPO_ROOT))
-        self.assertEqual(change.names, ("agent-tools-dotnet-path",))
-        members = suite_members(justfile, REPO_ROOT)
-
-        def read(path):
-            return (REPO_ROOT / path).read_text(encoding="utf-8", errors="replace")
-
-        result = selection(["justfile"], members, read, tables=[change])
-        self.assertIn("tests/test_test_files_recipe.py", result["selected"])
-        self.assertIn("tests/test_dotnet_tool_checks.py", result["selected"])
-        self.assertIn("justfile: test-files (calls agent-tools-dotnet-path)", result["matched"])
-        self.assertNotIn("whole_because", result)
 
 
 class BuildTriggerTest(unittest.TestCase):
@@ -741,115 +817,123 @@ class FixtureRepoCase(unittest.TestCase):
         return code, out.getvalue(), err.getvalue()
 
 
-class OnlineOnlyBudgetTest(unittest.TestCase):
-    def test_selected_online_only_files_fill_the_budget_fastest_first_after_the_edited_ones(self):
-        edited = "tests/test_edited.py"
-        members = [edited, "tests/test_b30.py", "tests/test_a30.py", "tests/test_c40.py",
-                   "tests/test_plain.py", "tests/test_unlisted.py"]
-        timings = {edited: 550.0, "tests/test_b30.py": 30.0, "tests/test_a30.py": 30.0,
-                   "tests/test_c40.py": 40.0, "tests/test_plain.py": 0.0}
-        selected = [*members, "tests/test_pair_target.py"]
-        run, left_out = online_only_budget(
-            selected, members, ["tests/test_[abce]*.py"], [edited], timings, budget=600)
-        self.assertEqual(run, [edited, "tests/test_a30.py", "tests/test_plain.py",
-                               "tests/test_unlisted.py", "tests/test_pair_target.py"])
-        self.assertEqual(left_out, [("tests/test_b30.py", 30.0), ("tests/test_c40.py", 40.0)])
+class ListingReadersCostTest(unittest.TestCase):
+    def test_a_helper_and_a_member_text_are_parsed_once_however_many_members_and_paths_ask(self):
+        helper = "PROCEDURES = 'python/pkg/procedures'  # parsed-once marker\n"
+        member = "from tests.helper_listing import PROCEDURES\nPROCEDURES.glob('*.json')  # parsed-once marker\n"
+        texts = {"tests/helper_listing.py": helper}
+        members = [f"tests/test_listing_{n}.py" for n in range(5)]
+        texts.update({m: member for m in members})
+        changed = [*(f"python/pkg/procedures/p{n}.txt" for n in range(3)), "python/pkg/procedures/p.json"]
+        parsed = []
+        real = member_reads.ast.parse
+
+        def counting(text, *rest, **named):
+            parsed.append(text)
+            return real(text, *rest, **named)
+
+        with mock.patch.object(member_reads.ast, "parse", counting):
+            self.assertEqual(listing_readers(changed, members, reader(texts)), members)
+        self.assertEqual((parsed.count(helper), parsed.count(member)), (1, 1))
+        walked = []
+        real_walk = member_reads.ast.walk
+        with mock.patch.object(member_reads.ast, "walk", lambda node: walked.append(node) or real_walk(node)):
+            self.assertEqual(listing_readers([*changed, "python/pkg/procedures/q.json"], members, reader(texts)), members)
+        self.assertEqual(walked, [])  # a later selection over the same texts walks no tree again
 
 
-class OnlineOnlyTest(FixtureRepoCase):
-    def test_an_online_only_member_a_full_run_selects_is_left_out_unless_edited_but_not_of_the_suite(self):
-        members = ["tests/test_alpha.py", "tests/test_beta.py"]
-        read = reader({})
-        for changed, build, expected in ((["tests/test_beta.py"], [], ["tests/test_beta.py"]),
-                                         (["hosts/m.nix"], ["*.nix"], ["tests/test_alpha.py"]),
-                                         (["hosts/m.nix", "tests/test_beta.py"], ["*.nix"],
-                                          ["tests/test_alpha.py", "tests/test_beta.py"])):
-            with self.subTest(changed=changed):
-                chosen = selection(changed, members, read, build_globs=build)
-                self.assertEqual(budgeted_selection(chosen, members, ["tests/test_b*.py"], set(changed) & set(members), {}),
-                                 expected)
-                self.assertEqual(chosen["selected"], members if build else ["tests/test_beta.py"])
+class ListingReadersExactPathTest(unittest.TestCase):
+    def test_a_non_ascii_changed_file_is_listed_by_its_exact_name_though_git_quotes_it(self):
+        member = "tests/test_listing.py"
+        texts = {member: "PROCEDURES = 'python/pkg/procedures'\nPROCEDURES.glob('*.json')\n"}
+        quoted, exact = '"python/pkg/procedures/caf\\303\\251.json"', "python/pkg/procedures/caf\u00e9.json"
+        chosen = selection([quoted], [member], reader(texts), exact=[exact])
+        self.assertEqual(chosen["selected"], [member])
+        self.assertEqual(select([quoted], [member], reader(texts), exact=[exact]), [member])
 
-    def test_an_online_only_glob_leaves_a_pair_target_outside_the_suite_selected(self):
-        members = ["tests/test_alpha.py"]
-        chosen = selection(["guard.py"], members, reader({}), pairs={"guard.py": ["tests/test_guard.py"]})
-        self.assertEqual(budgeted_selection(chosen, members, ["tests/test_*.py"], set(), {}),
-                         ["tests/test_guard.py"])
-        full = selection(["hosts/m.nix"], members, reader({}), build_globs=["*.nix"],
-                         pairs={"hosts/m.nix": ["tests/test_guard.py"]})
-        self.assertEqual(budgeted_selection(full, members, ["tests/test_*.py"], set(), {}),
-                         ["tests/test_guard.py"])
 
-    def test_main_runs_an_online_only_member_that_imports_a_changed_module_and_no_unselected_one(self):
-        listed = ["--online-only", "tests/test_alpha.py", "--online-only", "tests/test_beta.py"]
-        code, _, _ = self.run_main("--base", "HEAD~1", "--source-root", "python", *listed)
-        self.assertEqual((code, [argv for argv, _ in self.calls]), (0, [[*RUNNER, "tests/test_alpha.py"]]))
-        self.calls.clear()
-        code, _, _ = self.run_main("--base", "HEAD~1", "--source-root", "python", "--build-command", "just build",
-                                   "--build-when", "*.nix", *listed)
-        self.assertEqual((code, [argv for argv, _ in self.calls]), (0, [["just", "build"]]))
-        members = ["tests/test_alpha.py", "tests/test_beta.py"]
-        self.assertEqual(local_members(members, ["tests/test_alpha.py", "tests/test_beta.py"]), [])
+class OnlineSuiteTest(FixtureRepoCase):
+    def setUp(self):
+        super().setUp()
+        self.on_host(local_suite.Host("darwin", "Darwin", False))  # the cases a Linux run skips are the local host's to run
 
-    def test_main_names_each_online_only_file_the_budget_leaves_out_in_its_output_and_results(self):
+    def on_host(self, host):
+        patcher = mock.patch.object(local_suite, "local_host", return_value=host)
+        patcher.start()
+        self.addCleanup(patcher.stop)
+
+    SKIPPING = ("import sys\nimport unittest\n\n\nclass T(unittest.TestCase):\n"
+                "    @unittest.skipUnless(sys.platform == 'darwin', 'darwin only')\n    def test_it(self):\n        pass\n\n"
+                "    def test_portable(self):\n        pass\n")
+
+    def online_suite_world(self):
+        """A plain member, a member with a darwin-only test beside a portable one, a guard whose pair target is no member, all touched; two members the change does not touch."""
         self.write("justfile", "agent-workflow-tests *args:\n  runner {{args}} \\\n    tests/test_alpha.py \\\n"
-                               "    tests/test_beta.py \\\n    tests/test_gamma.py \\\n    tests/test_delta.py\n")
-        self.write("tests/test_gamma.py", "from pkg import alpha\n")
-        self.write("tests/test_delta.py", "from pkg import alpha\n")
-        self.commit("more members")
+                               "    tests/test_beta.py \\\n    tests/test_gamma.py \\\n    tests/test_delta.py \\\n"
+                               "    tests/test_epsilon.py\n")
+        self.write("tests/test_gamma.py", "from pkg import alpha\n" + self.SKIPPING)
+        self.write("tests/test_epsilon.py", self.SKIPPING)
+        self.write("tests/test_delta.py", "import unittest\n")
+        self.write("tests/test_beta.py", "from pkg import alpha\n")
+        self.write("python/guard.py", "VALUE = 1\n")
+        self.commit("members and a guard")
         self.write("python/pkg/alpha.py", "VALUE = 3\n")
-        self.write("tests/test_beta.py", "import json\n# edited\n")
-        self.commit("edit a module and an online-only member")
-        self.write("timings.json", json.dumps({"tests/test_beta.py": 580, "tests/test_gamma.py": 15,
-                                               "tests/test_alpha.py": 30, "tests/test_delta.py": 40}))
-        code, _, err = self.run_main(
-            "--base", "HEAD~1", "--source-root", "python", "--timings", "timings.json", "--results", "out/results.json",
-            "--online-only", "tests/test_*.py", execute=self.stub({"runner": 3}))
+        self.write("python/guard.py", "VALUE = 2\n")
+        self.commit("edit a module and a guard")
+        return ("--base", "HEAD~1", "--source-root", "python", "--pair", "python/guard.py=tests/test_guard.py",
+                "--online-suite", "--results", "out/results.json")
+
+    def test_online_suite_runs_the_skipped_case_of_a_member_and_a_pair_target_and_leaves_out_a_plain_member(self):
+        flags = self.online_suite_world()
+        out = self.root / "selection.json"
+        with mock.patch.dict(os.environ, {SELECTION_ENV: str(out)}):
+            code, _, err = self.run_main(*flags)
         self.assertEqual((code, [argv for argv, _ in self.calls]),
-                         (3, [[*RUNNER, "--results", mock.ANY, "tests/test_beta.py", "tests/test_gamma.py"]]))
-        self.assertIn("test-touched: left out 2 online-only over the 600 s budget: "
-                      "tests/test_alpha.py (30 s, runs online only), tests/test_delta.py (40 s, runs online only)", err)
+                         (0, [[*RUNNER, "--results", mock.ANY, "tests/test_gamma.py::T.test_it", "tests/test_guard.py"]]))
+        self.assertIn("test-touched: left out 2 that run online: tests/test_alpha.py, tests/test_beta.py", err)
+        self.assertEqual(json.loads(out.read_text())["selected"], ["tests/test_gamma.py::T.test_it", "tests/test_guard.py"])
         written = json.loads((self.root / "out/results.json").read_text(encoding="utf-8"))
-        self.assertEqual(written["left_out"], [
-            {"name": "tests/test_alpha.py", "seconds": 30, "reason": "runs online only"},
-            {"name": "tests/test_delta.py", "seconds": 40, "reason": "runs online only"}])
-        self.assertEqual(written["tests"], [])
+        self.assertEqual([(row["name"], row["reason"]) for row in written["left_out"]],
+                         [("tests/test_alpha.py", "runs online"), ("tests/test_beta.py", "runs online")])
 
-    def test_a_retry_carrying_an_online_only_member_reruns_it(self):
-        out = self.root / "selection.json"
-        retry = ["tests/test_alpha.py", "tests/test_beta.py"]
-        with mock.patch.dict(os.environ, {SELECTION_ENV: str(out), MEMBERS_ENV: json.dumps(retry)}):
-            code, _, _ = self.run_main("--base", "HEAD~1", "--source-root", "python",
-                                       "--online-only", "tests/test_beta.py")
-        self.assertEqual(code, 0)
-        self.assertEqual([argv for argv, _ in self.calls], [[*RUNNER, "tests/test_alpha.py", "tests/test_beta.py"]])
-        self.assertEqual(json.loads(out.read_text())["selected"], ["tests/test_alpha.py", "tests/test_beta.py"])
+    def test_online_suite_leaves_out_a_member_whose_only_skipped_case_the_linux_host_skips_too(self):
+        """A Linux host skips what the online runners skip: running only that exits 5, so the member is left out whole."""
+        flags = self.online_suite_world()
+        self.on_host(local_suite.ONLINE)
+        code, _, err = self.run_main(*flags)
+        self.assertEqual((code, [argv for argv, _ in self.calls]),
+                         (0, [[*RUNNER, "--results", mock.ANY, "tests/test_guard.py"]]))
+        self.assertIn("test-touched: left out 3 that run online: tests/test_alpha.py, tests/test_beta.py, tests/test_gamma.py", err)
 
-    def test_main_budgets_the_selection_once_after_every_merge(self):
-        out = self.root / "selection.json"
-        retry = ["tests/test_alpha.py", "tests/test_beta.py"]
-        budgeted = []
-        real = touched_tests_module.online_only_budget
+    def test_online_suite_leaves_out_a_plain_member_a_retry_carries_and_a_full_selection_runs_only_the_guards(self):
+        flags = self.online_suite_world()
+        carried = ["tests/test_delta.py", "tests/test_epsilon.py::T.test_it"]  # neither is selected by the change
+        with mock.patch.dict(os.environ, {MEMBERS_ENV: json.dumps(carried)}):
+            code, _, err = self.run_main(*flags)
+        self.assertEqual((code, [argv for argv, _ in self.calls]),
+                         (0, [[*RUNNER, "--results", mock.ANY, "tests/test_gamma.py::T.test_it",
+                               "tests/test_epsilon.py::T.test_it", "tests/test_guard.py"]]))
+        self.assertIn("left out 3 that run online: tests/test_alpha.py, tests/test_beta.py, tests/test_delta.py", err)
+        written = json.loads((self.root / "out/results.json").read_text(encoding="utf-8"))
+        self.assertIn(("tests/test_delta.py", "runs online"), [(row["name"], row["reason"]) for row in written["left_out"]])
+        self.calls.clear()
+        self.write("hosts/m.nix", "{ b = 1; }\n")
+        self.commit("a build input")
+        code, _, err = self.run_main(*flags, "--build-command", "just build", "--build-when", "*.nix",
+                                     "--pair", "hosts/m.nix=tests/test_guard.py")
+        self.assertEqual((code, [argv for argv, _ in self.calls]),
+                         (0, [["just", "build"], [*RUNNER, "--results", mock.ANY, "tests/test_gamma.py::T.test_it",
+                                                  "tests/test_epsilon.py::T.test_it", "tests/test_guard.py"]]))
+        self.assertIn("left out 3 that run online: tests/test_alpha.py, tests/test_beta.py, tests/test_delta.py", err)
 
-        def counting(selected, *rest, **named):
-            budgeted.append(list(selected))
-            return real(selected, *rest, **named)
-
-        with mock.patch.dict(os.environ, {SELECTION_ENV: str(out), MEMBERS_ENV: json.dumps(retry)}), \
-                mock.patch.object(touched_tests_module, "online_only_budget", counting):
-            self.run_main("--base", "HEAD~1", "--source-root", "python", "--online-only", "tests/test_beta.py")
-        self.assertEqual([["tests/test_alpha.py", "tests/test_beta.py"]], budgeted)
-
-    def test_an_unreadable_timings_file_is_a_usage_error(self):
-        self.write("list.json", "[]")
-        self.write("broken.json", "{")
-        for name in ("absent.json", "list.json", "broken.json"):
-            with self.subTest(file=name), contextlib.redirect_stderr(io.StringIO()) as err, \
-                    self.assertRaises(SystemExit) as raised:
-                main(["--base", "HEAD~1", "--root", str(self.root), "--timings", name])
-            self.assertEqual(raised.exception.code, 2)
-            self.assertIn("--timings", err.getvalue())
-            self.assertIn(name, err.getvalue())
+    def test_online_suite_with_no_local_guard_selected_runs_nothing_after_the_build(self):
+        self.write("hosts/m.nix", "{ b = 1; }\n")
+        self.commit("a build input")
+        code, out, err = self.run_main("--base", "HEAD~1", "--online-suite", "--build-command", "just build",
+                                       "--build-when", "*.nix")
+        self.assertEqual((code, [argv for argv, _ in self.calls]), (0, [["just", "build"]]))
+        self.assertIn("no suite member is touched", out)
+        self.assertIn("left out 2 that run online: tests/test_alpha.py, tests/test_beta.py", err)
 
 
 class TouchedTestsTest(FixtureRepoCase):
@@ -867,30 +951,7 @@ class TouchedTestsTest(FixtureRepoCase):
         self.assertIn("hosts/m.nix", err)
         self.assertEqual(code, 0)
 
-    def test_main_runs_no_member_an_online_only_file_lists(self):
-        self.write("online.json", json.dumps(["tests/test_alpha.py"]))
-        out = self.root / "selection.json"
-        with mock.patch.dict(os.environ, {SELECTION_ENV: str(out)}):
-            code, _, _ = self.run_main("--base", "HEAD~1", "--source-root", "python",
-                                       "--build-command", "just build", "--build-when", "*.nix",
-                                       "--online-only-file", "online.json")
-        self.assertEqual(code, 0)
-        self.assertEqual([argv for argv, _ in self.calls],
-                         [["just", "build"], [*RUNNER, "tests/test_beta.py"]])
-        self.assertEqual(json.loads(out.read_text())["selected"], ["tests/test_beta.py"])
-
-    def test_a_missing_or_malformed_online_only_file_is_a_usage_error(self):
-        self.write("list.json", "{")
-        self.write("object.json", "{}")
-        for name in ("absent.json", "list.json", "object.json"):
-            with self.subTest(file=name), contextlib.redirect_stderr(io.StringIO()) as err, \
-                    self.assertRaises(SystemExit) as raised:
-                main(["--base", "HEAD~1", "--root", str(self.root), "--online-only-file", name])
-            self.assertEqual(raised.exception.code, 2)
-            self.assertIn("--online-only-file", err.getvalue())
-            self.assertIn(name, err.getvalue())
-
-    def test_main_writes_the_selection_to_the_file_the_variable_names(self):
+    def test_the_selection_file_lists_what_runs_and_carries_no_near_list(self):
         out = self.root / "selection.json"
         with mock.patch.dict(os.environ, {SELECTION_ENV: str(out)}):
             self.run_main("--base", "HEAD~1", "--source-root", "python")
@@ -1802,319 +1863,11 @@ class DotnetMainTest(unittest.TestCase):
         self.assertEqual(code, 0)
 
 
-class CompareTest(unittest.TestCase):
-    RULES = {"build_when": [], "covers": {}, "dotnet_tests": False, "pairs": {},
-             "source_roots": ["python"], "suite_file": "justfile"}
-
-    def setUp(self):
-        self.tmp = tempfile.TemporaryDirectory()
-        self.addCleanup(self.tmp.cleanup)
-        self.root = Path(self.tmp.name)
-        patcher = mock.patch.dict(os.environ, hermetic_env(os.environ), clear=True)
-        patcher.start()
-        self.addCleanup(patcher.stop)
-        self.git("init", "-q", "-b", "main")
-        self.write("justfile", "agent-workflow-tests *args:\n  runner {{args}} \\\n"
-                               "    tests/test_alpha.py \\\n    tests/test_beta.py\n")
-        self.write("tests/test_alpha.py", "from pkg import alpha\n")
-        self.write("tests/test_beta.py", "import json\n")
-        self.write("python/pkg/alpha.py", "VALUE = 1\n")
-        self.write("notes.txt", "one\n")
-        self.commit("base")
-        self.git("checkout", "-q", "-b", "branch")
-        self.write("python/pkg/alpha.py", "VALUE = 2\n")
-        self.commit("branch change")
-        self.git("checkout", "-q", "main")
-
-    def git(self, *args):
-        subprocess.run(["git", "-C", str(self.root), *args], check=True,
-                       capture_output=True, text=True)
-
-    def write(self, name, text):
-        path = self.root / name
-        path.parent.mkdir(parents=True, exist_ok=True)
-        path.write_text(text, encoding="utf-8")
-
-    def commit(self, message):
-        self.git("add", "-A")
-        self.git("-c", "commit.gpgsign=false", "commit", "-q", "-m", message)
-
-    def main_moves(self, name, text):
-        self.write(name, text)
-        self.commit(f"main moves {name}")
-        self.git("checkout", "-q", "branch")
-
-    def test_main_moving_only_an_unrelated_file_has_no_overlap_and_moving_a_selected_test_overlaps(self):
-        self.main_moves("notes.txt", "two\n")
-        unrelated = compare(self.root, "main", self.RULES)
-        self.assertEqual(unrelated["overlap"], [])
-        self.assertFalse(unrelated["full"])
-        self.assertEqual(unrelated["branch"]["selected"], ["tests/test_alpha.py"])
-        self.assertEqual(unrelated["moved"]["changed"], ["notes.txt"])
-        self.git("checkout", "-q", "main")
-        self.main_moves("tests/test_alpha.py", "from pkg import alpha\nimport json\n")
-        selected = compare(self.root, "main", self.RULES)
-        self.assertEqual(selected["moved"]["changed"], ["notes.txt", "tests/test_alpha.py"])
-        self.assertEqual(selected["overlap"], ["tests/test_alpha.py"])
-
-    def test_an_online_only_member_both_sides_pick_still_overlaps_because_landing_runs_it_in_ci(self):
-        self.main_moves("tests/test_beta.py", "import json\nPATH = 'notes.txt'\n")
-        self.write("notes.txt", "branch\n")
-        self.commit("branch changes the file the member reads")
-        self.assertEqual(compare(self.root, "main", self.RULES)["overlap"], ["tests/test_beta.py"])
-        rules = {**self.RULES, "online_only": ["tests/test_beta.py"]}
-        self.assertEqual(compare(self.root, "main", rules)["overlap"], ["tests/test_beta.py"])
-
-    def test_compare_replays_the_cover_table_the_rules_carry_and_an_older_record_without_one_selects_as_before(self):
-        self.main_moves("notes.txt", "two\n")
-        table = {"steps": {}, "catch_all": {"sources": ["notes.txt"], "members": ["tests/test_beta.py"]}}
-        replayed = compare(self.root, "main", {**self.RULES, "cover_table": table})
-        self.assertEqual(replayed["moved"]["selected"], ["tests/test_beta.py"])
-        older = compare(self.root, "main", self.RULES)
-        self.assertEqual(older["moved"]["selected"], [])
-
-    def test_a_full_side_counts_as_overlap(self):
-        self.main_moves("flake.nix", "{ }\n")
-        rules = {**self.RULES, "build_when": ["*.nix"]}
-        result = compare(self.root, "main", rules)
-        self.assertTrue(result["full"])
-        self.assertEqual(result["overlap"], ["tests/test_alpha.py", "flake.nix"])
-
-    def test_a_non_ascii_nix_path_main_moved_still_makes_that_side_full(self):
-        rules = {**self.RULES, "build_when": ["*.nix"]}
-        self.main_moves("hôtes/café.nix", "{ }\n")
-        result = compare(self.root, "main", rules)
-        self.assertTrue(result["full"])
-        self.assertIn("hôtes/café.nix", result["overlap"])
-
-    def test_a_test_main_added_that_imports_a_module_the_branch_changed_overlaps(self):
-        self.main_moves("tests/test_alpha_new.py", "from pkg import alpha\n")
-        self.git("checkout", "-q", "main")
-        self.write("justfile", "agent-workflow-tests *args:\n  runner {{args}} \\\n"
-                               "    tests/test_alpha.py \\\n    tests/test_alpha_new.py \\\n"
-                               "    tests/test_beta.py\n")
-        self.commit("register the new test")
-        self.git("checkout", "-q", "branch")
-        result = compare(self.root, "main", self.RULES)
-        self.assertIn("tests/test_alpha_new.py", result["overlap"])
-
-    def test_a_test_main_rewrote_to_import_a_module_the_branch_changed_overlaps(self):
-        self.main_moves("tests/test_beta.py", "from pkg import alpha\n")
-        result = compare(self.root, "main", self.RULES)
-        self.assertIn("tests/test_beta.py", result["overlap"])
-
-    def test_a_branch_changed_caller_and_a_main_changed_helper_it_imports_overlap_though_their_tests_differ(self):
-        self.git("checkout", "-q", "main")
-        self.write("justfile", "agent-workflow-tests *args:\n  runner {{args}} \\\n"
-                               "    tests/test_caller.py \\\n    tests/test_helper.py\n")
-        self.write("python/pkg/helper.py", "HELP = 1\n")
-        self.write("python/pkg/caller.py", "from pkg import helper\n")
-        self.write("tests/test_caller.py", "from pkg import caller\n")
-        self.write("tests/test_helper.py", "from pkg import helper\n")
-        self.commit("caller and helper")
-        self.git("checkout", "-q", "-B", "branch")
-        self.write("python/pkg/caller.py", "from pkg import helper\nCALL = 2\n")
-        self.commit("branch changes the caller")
-        self.git("checkout", "-q", "main")
-        self.write("python/pkg/helper.py", "HELP = 2\n")
-        self.commit("main changes the helper")
-        self.git("checkout", "-q", "branch")
-        result = compare(self.root, "main", self.RULES)
-        self.assertEqual(result["branch"]["selected"], ["tests/test_caller.py"])
-        self.assertEqual(result["moved"]["selected"], ["tests/test_helper.py"])
-        self.assertIn("tests/test_caller.py", result["overlap"])
-        self.assertIn("python/pkg/caller.py", result["overlap"])
-
-    def register(self, *members):
-        """Make `members` the suite on `main`, then branch off it again as `branch` with no change yet."""
-        self.git("checkout", "-q", "main")
-        listing = " \\\n".join(f"    {m}" for m in members)
-        self.write("justfile", f"agent-workflow-tests *args:\n  runner {{{{args}}}} \\\n{listing}\n")
-
-    def test_a_branch_changed_test_and_a_moved_helper_outside_the_source_roots_it_imports_overlap(self):
-        self.register("tests/test_foo.py")
-        self.write("tests/test_foo.py", "from tests.helper_world import X\nassert X == 1\n")
-        self.write("tests/helper_world.py", "X = 1\n")
-        self.commit("a test and its helper")
-        self.git("checkout", "-q", "-B", "branch")
-        self.write("tests/test_foo.py", "from tests.helper_world import X\nassert X == 1, 'one'\n")
-        self.commit("branch changes the test")
-        self.git("checkout", "-q", "main")
-        self.write("tests/helper_world.py", "X = 2\n")
-        self.commit("main moves the helper")
-        self.git("checkout", "-q", "branch")
-        result = compare(self.root, "main", self.RULES)
-        self.assertEqual(result["moved"]["dependents"], ["tests/test_foo.py"])
-        self.assertIn("tests/test_foo.py", result["overlap"])
-
-    def test_a_branch_changed_caller_and_a_helper_main_deleted_overlap(self):
-        self.register("tests/test_caller.py", "tests/test_helper.py")
-        self.write("python/pkg/helper.py", "HELP = 1\n")
-        self.write("python/pkg/caller.py", "from pkg import helper\n")
-        self.write("tests/test_caller.py", "from pkg import caller\n")
-        self.write("tests/test_helper.py", "import json\n")
-        self.commit("caller and helper")
-        self.git("checkout", "-q", "-B", "branch")
-        self.write("python/pkg/caller.py", "from pkg import helper\nCALL = 2\n")
-        self.commit("branch changes the caller")
-        self.git("checkout", "-q", "main")
-        self.git("rm", "-q", "python/pkg/helper.py")
-        self.commit("main deletes the helper")
-        self.git("checkout", "-q", "branch")
-        result = compare(self.root, "main", self.RULES)
-        self.assertIn("tests/test_caller.py", result["overlap"])
-
-    def test_a_test_the_branch_selects_that_main_rewrote_to_drop_the_import_that_selected_it_overlaps(self):
-        self.git("checkout", "-q", "main")
-        self.write("tests/test_beta.py", "from pkg import alpha\n")
-        self.commit("beta imports alpha")
-        self.git("checkout", "-q", "-B", "branch")
-        self.write("python/pkg/alpha.py", "VALUE = 3\n")
-        self.commit("branch changes alpha")
-        self.git("checkout", "-q", "main")
-        self.write("tests/test_beta.py", "import json\n")
-        self.commit("main drops the import")
-        self.git("checkout", "-q", "branch")
-        result = compare(self.root, "main", self.RULES)
-        self.assertEqual(result["branch"]["selected"], ["tests/test_alpha.py", "tests/test_beta.py"])
-        self.assertIn("tests/test_beta.py", result["overlap"])
-
-    def test_a_branch_changed_test_that_relatively_imports_a_module_main_changed_overlaps(self):
-        self.register("tests/test_foo.py", "tests/test_helper.py")
-        self.write("tests/test_foo.py", "from .test_helper import Maker\n")
-        self.write("tests/test_helper.py", "class Maker:\n    pass\n")
-        self.commit("a test and the test module it relatively imports")
-        self.git("checkout", "-q", "-B", "branch")
-        self.write("tests/test_foo.py", "from .test_helper import Maker\nassert Maker\n")
-        self.commit("branch changes the importing test")
-        self.git("checkout", "-q", "main")
-        self.write("tests/test_helper.py", "class Maker:\n    value = 2\n")
-        self.commit("main changes the imported class")
-        self.git("checkout", "-q", "branch")
-        result = compare(self.root, "main", self.RULES)
-        self.assertEqual(result["branch"]["selected"], ["tests/test_foo.py"])
-        self.assertEqual(result["moved"]["selected"], ["tests/test_helper.py"])
-        self.assertEqual(result["moved"]["dependents"], ["tests/test_foo.py"])
-        self.assertIn("tests/test_foo.py", result["overlap"])
-
-    def test_a_test_main_deleted_and_unregistered_that_the_branch_selected_overlaps(self):
-        self.git("checkout", "-q", "main")
-        self.write("justfile", "agent-workflow-tests *args:\n  runner {{args}} \\\n    tests/test_beta.py\n")
-        self.git("rm", "-q", "tests/test_alpha.py")
-        self.commit("main deletes and unregisters the alpha test")
-        self.git("checkout", "-q", "branch")
-        result = compare(self.root, "main", self.RULES)
-        self.assertEqual(result["branch"]["selected"], ["tests/test_alpha.py"])
-        self.assertIn("tests/test_alpha.py", result["overlap"])
-
-
-class CompareDotnetTest(unittest.TestCase):
-    RULES = {"build_when": [], "covers": {}, "dotnet_tests": True, "pairs": {},
-             "source_roots": ["python"], "suite_file": "justfile"}
-
-    def setUp(self):
-        self.tmp = tempfile.TemporaryDirectory()
-        self.addCleanup(self.tmp.cleanup)
-        self.root = Path(self.tmp.name)
-        patcher = mock.patch.dict(os.environ, hermetic_env(os.environ), clear=True)
-        patcher.start()
-        self.addCleanup(patcher.stop)
-        s = SOLUTION_ROOT
-        self.git("init", "-q", "-b", "main")
-        self.write("justfile", "agent-workflow-tests *args:\n  runner {{args}} \\\n"
-                               "    tests/test_beta.py\n")
-        self.write("tests/test_beta.py", "import json\n")
-        for name in ("Hosts/Hosts.csproj", "Hosts/Program.cs", "Hosts.Tests/Hosts.Tests.csproj"):
-            self.write(f"{s}/{name}", "x\n")
-        listing = "".join(f'  <Project Path="{p}" />\n'
-                          for p in ("Hosts/Hosts.csproj", "Hosts.Tests/Hosts.Tests.csproj"))
-        self.write(f"{s}/AgentTools.slnx", f"<Solution>\n{listing}</Solution>\n")
-        self.commit("base")
-        self.git("checkout", "-q", "-b", "branch")
-        self.write(f"{s}/Hosts/Program.cs", "changed\n")
-        self.commit("branch change")
-        self.git("checkout", "-q", "main")
-
-    def git(self, *args):
-        subprocess.run(["git", "-C", str(self.root), *args], check=True,
-                       capture_output=True, text=True)
-
-    def write(self, name, text):
-        path = self.root / name
-        path.parent.mkdir(parents=True, exist_ok=True)
-        path.write_text(text, encoding="utf-8")
-
-    def commit(self, message):
-        self.git("add", "-A")
-        self.git("-c", "commit.gpgsign=false", "commit", "-q", "-m", message)
-
-    def test_a_solution_and_a_test_project_it_lists_overlap(self):
-        self.write(f"{SOLUTION_ROOT}/Directory.Build.props", "<Project />\n")
-        self.commit("main changes the shared build props")
-        self.git("checkout", "-q", "branch")
-        result = compare(self.root, "main", self.RULES)
-        self.assertEqual(result["branch"]["dotnet"], [f"{SOLUTION_ROOT}/Hosts.Tests/Hosts.Tests.csproj"])
-        self.assertEqual(result["moved"]["dotnet"], [f"{SOLUTION_ROOT}/AgentTools.slnx"])
-        self.assertEqual(result["overlap"], [f"{SOLUTION_ROOT}/Hosts.Tests/Hosts.Tests.csproj"])
-
-    def test_a_solution_the_branch_selected_and_main_edited_overlap(self):
-        s = SOLUTION_ROOT
-        self.git("checkout", "-q", "branch")
-        self.write(f"{s}/Directory.Build.props", "<Project />\n")
-        self.commit("branch changes the shared build props")
-        self.git("checkout", "-q", "main")
-        self.write(f"{s}/AgentTools.slnx", "<Solution />\n")
-        self.commit("main edits the solution")
-        self.git("checkout", "-q", "branch")
-        result = compare(self.root, "main", self.RULES)
-        self.assertEqual(result["branch"]["dotnet"], [f"{s}/AgentTools.slnx"])
-        self.assertIn(f"{s}/AgentTools.slnx", result["overlap"])
-
-    def test_a_change_to_a_project_that_a_changed_project_references_overlaps_though_their_test_projects_differ(self):
-        s = SOLUTION_ROOT
-        reference = '<Project><ItemGroup><ProjectReference Include="..\\{}\\{}.csproj" /></ItemGroup></Project>\n'
-        self.write(f"{s}/Core/Core.csproj", "<Project />\n")
-        self.write(f"{s}/Core.Tests/Core.Tests.csproj", reference.format("Core", "Core"))
-        self.write(f"{s}/App/App.csproj", reference.format("Core", "Core"))
-        self.write(f"{s}/App.Tests/App.Tests.csproj", reference.format("App", "App"))
-        self.commit("an app that references a core, each with its test project")
-        self.git("checkout", "-q", "-B", "branch")
-        self.write(f"{s}/App/App.csproj", reference.format("Core", "Core") + "<!-- branch -->\n")
-        self.commit("branch changes the app project")
-        self.git("checkout", "-q", "main")
-        self.write(f"{s}/Core/Core.csproj", "<Project><!-- main --></Project>\n")
-        self.commit("main changes the core project")
-        self.git("checkout", "-q", "branch")
-        result = compare(self.root, "main", self.RULES)
-        self.assertEqual(result["branch"]["dotnet"], [f"{s}/App.Tests/App.Tests.csproj"])
-        self.assertEqual(result["moved"]["dotnet"], [f"{s}/Core.Tests/Core.Tests.csproj"])
-        self.assertIn(f"{s}/Core/Core.csproj", result["overlap"])
-
-    def test_a_fixture_one_side_changes_and_code_the_other_changes_overlap_through_the_recorded_inputs(self):
-        s = SOLUTION_ROOT
-        fixture = "tests/fixtures/greeting.json"
-        tests = f"{s}/Hosts.Tests/Hosts.Tests.csproj"
-        rules = {**self.RULES, "dotnet_inputs": {fixture: [tests]}}
-        self.write(fixture, "{}\n")
-        self.commit("main adds the fixture")
-        self.git("checkout", "-q", "-B", "branch")
-        self.write(f"{s}/Hosts/Program.cs", "changed\n")
-        self.commit("branch changes the hosts code")
-        self.git("checkout", "-q", "main")
-        self.write(fixture, '{"a": 1}\n')
-        self.commit("main changes the fixture")
-        self.git("checkout", "-q", "branch")
-        bare = compare(self.root, "main", self.RULES)
-        self.assertNotIn("dotnet", bare["moved"])
-        result = compare(self.root, "main", rules)
-        self.assertEqual(result["moved"]["dotnet"], [tests])
-        self.assertEqual(result["branch"]["dotnet"], [tests])
-        self.assertEqual(result["overlap"], [tests])
-
-
 class RecipeTest(unittest.TestCase):
     # spelled in two parts: a text that names a member whole is selected by a change to that member
     SHARED_STEP_MEMBER = "tests/test_engine_" + "step_problems.py"
+    # the one test file that walks both the verify round and the landing route: the table names it under both steps
+    VERIFY_AND_LAND_MEMBER = "tests/test_engine_" + "mechanical_fix.py"
 
     def setUp(self):
         self.justfile = (REPO_ROOT / "justfile").read_text(encoding="utf-8")
@@ -2122,30 +1875,25 @@ class RecipeTest(unittest.TestCase):
         end = self.justfile.find("\n\n", start + 1)
         self.recipe = self.justfile[start:end]
 
-    def test_the_recipe_runs_the_dotnet_tests_a_change_touches(self):
-        self.assertIn("--dotnet-tests", shlex.split(self.recipe.splitlines()[-1]))
-
-    def test_the_testing_standard_names_the_online_only_list_file_the_recipe_passes(self):
+    def test_the_recipe_leaves_the_suite_and_the_dotnet_projects_to_the_online_checks(self):
         words = shlex.split(self.recipe.splitlines()[-1])
-        files = [words[i + 1] for i, word in enumerate(words) if word == "--online-only-file"]
-        self.assertTrue(files, "the recipe passes no --online-only-file")
-        self.assertTrue([g for f in files for g in load_online_only(REPO_ROOT / f)], "the recipe's online-only list is empty")
+        self.assertIn("--online-suite", words)
+        for flag in ("--dotnet-tests", "--dotnet-input"):
+            self.assertNotIn(flag, words)
+        self.assertEqual([w for i, w in enumerate(words) if words[i - 1] == "--member-env" and "on_dotnet" in w], [])
+
+    def test_the_testing_standard_names_the_online_suite_flag_the_recipe_passes(self):
+        words = shlex.split(self.recipe.splitlines()[-1])
+        for flag in ("--online-only", "--online-only-file", "--timings"):
+            self.assertNotIn(flag, words)
+        self.assertIn("--online-suite", words)
         standard = (REPO_ROOT / "docs" / "standards" / "testing.md").read_text(encoding="utf-8")
         sections = [part for part in standard.split("\n### ") if part.lstrip("# ").startswith("P15.")]
         self.assertEqual(len(sections), 1, "the testing standard has no single P15 section")
         section = sections[0]
-        self.assertIn("--online-only-file", section)
+        self.assertIn("--online-suite", section)
         self.assertIn("Agent Workflow Tests", section)
-        for file in files:
-            self.assertIn(file, section)
-
-    def test_the_recipe_selects_the_claims_tests_for_their_fixture(self):
-        fixture = "tests/fixtures/forge-issue-dependencies.json"
-        project = "dotnet/Claims.Tests/Claims.Tests.csproj"
-        words = shlex.split(self.recipe.splitlines()[-1])
-        self.assertEqual(words[words.index("--dotnet-input") + 1], f"{fixture}={project}")
-        self.assertTrue((REPO_ROOT / fixture).is_file())
-        self.assertTrue((REPO_ROOT / project).is_file())
+        self.assertNotIn("online_only.json", section)
 
     def test_the_recipe_pairs_the_lifecycle_guard_with_its_adversarial_table(self):
         guard = "home/common/claude-code/lifecycle_guard.py"
@@ -2167,14 +1915,6 @@ class RecipeTest(unittest.TestCase):
         self.assertIn("--build-when '*.nix'", self.recipe)
         self.assertIn("--build-when flake.lock", self.recipe)
         self.assertIn("build target_host=hostname", self.justfile)
-
-    def test_the_recipe_gives_a_fresh_dotnet_build_to_the_on_dotnet_members(self):
-        words = shlex.split(self.recipe.splitlines()[-1])
-        self.assertEqual(words[words.index("--member-env") + 1],
-                         "tests/test_*_on_dotnet.py=AGENT_TOOLS_DOTNET={{dotnet_build}}")
-        self.assertNotIn("--env-after-build", words)
-        self.assertRegex(self.justfile, r"\ndotnet_build := .* ' agent-tools-dotnet-build'\n")
-        self.assertNotIn("{{dotnet_env}}", self.recipe)
 
     def test_the_recipe_runs_the_guard_test_with_the_variables_a_fresh_build_gives(self):
         guard_test = "tests/test_claude_permission_guard.py"
@@ -2223,8 +1963,8 @@ class RecipeTest(unittest.TestCase):
     def recipe_table_path(self) -> Path:
         return REPO_ROOT / DELIVERY / "step_covers.json"
 
-    def selected_by_the_recipe(self, changed: list[str], online_only: bool = False) -> list[str]:
-        """The members the recipe's rules pick for `changed`; `online_only` keeps the ones the local run leaves out."""
+    def chosen_by_the_recipe(self, changed: list[str]) -> tuple[dict, list[str]]:
+        """The `selection` result the recipe's rules give `changed`, and the suite's members."""
         pairs, covers = {}, {}
         for flag, table in (("--pair", pairs), ("--cover", covers)):
             for value in self.recipe_values(flag):
@@ -2238,21 +1978,16 @@ class RecipeTest(unittest.TestCase):
             lambda path: (REPO_ROOT / path).read_text(encoding="utf-8"),
             source_roots=self.recipe_values("--source-root"), pairs=pairs, covers=covers,
             cover_table=cover_table, build_globs=self.recipe_values("--build-when"))
-        if online_only:
-            return chosen["selected"]
-        return budgeted_selection(chosen, members, self.recipe_online_only(), set(changed) & set(members),
-                                  load_timings(TIMINGS_FILE))
+        return chosen, members
 
-    def recipe_online_only(self) -> list[str]:
-        return [*self.recipe_values("--online-only"),
-                *(g for f in self.recipe_values("--online-only-file")
-                  for g in load_online_only(REPO_ROOT / f))]
+    def selected_by_the_recipe(self, changed: list[str]) -> list[str]:
+        """The members the recipe's rules pick for `changed`, before `--online-suite` leaves out the ones the online checks run."""
+        return self.chosen_by_the_recipe(changed)[0]["selected"]
 
     def engine_tests(self) -> set[str]:
-        """The engine test members the recipe runs: the ones its online-only list does not leave out."""
+        """The engine test members of the suite the recipe's rules select from."""
         members = suite_members(self.justfile, REPO_ROOT)
-        return {m for m in local_members(members, self.recipe_online_only())
-                if fnmatch.fnmatchcase(m, "tests/test_engine_*.py")}
+        return {m for m in members if fnmatch.fnmatchcase(m, "tests/test_engine_*.py")}
 
     def step_members(self, *steps: str) -> set[str]:
         table = json.loads(self.recipe_table_path().read_text(encoding="utf-8"))
@@ -2260,12 +1995,19 @@ class RecipeTest(unittest.TestCase):
                 if any(fnmatch.fnmatchcase(m, g) for g in table["steps"][step]["members"])}
 
     def test_a_land_procedure_selects_the_land_tests_and_not_the_verify_look_or_outline_ones(self):
-        selected = set(self.selected_by_the_recipe([f"{DELIVERY}/procedures/land-attempt.json"]))
+        changed = [f"{DELIVERY}/procedures/land-attempt.json"]
+        chosen, members = self.chosen_by_the_recipe(changed)
+        selected = set(chosen["selected"])
+        # a member that lists the procedures directory reads the changed file whatever its step: it is listed, not routed
+        listed = set(listing_readers(changed, members, lambda path: (REPO_ROOT / path).read_text(encoding="utf-8")))
+        by_step = selected - listed
         land = self.step_members("land")
         self.assertGreater(len(land), 3)
         self.assertEqual(land - selected, set())
-        self.assertEqual(selected & self.step_members("verify", "outline") - {self.SHARED_STEP_MEMBER}, set())
-        self.assertEqual((selected & self.step_members("look")) - land, set())
+        self.assertEqual(by_step & self.step_members("verify", "outline")
+                         - {self.SHARED_STEP_MEMBER, self.VERIFY_AND_LAND_MEMBER}, set())
+        self.assertIn(self.VERIFY_AND_LAND_MEMBER, self.step_members("verify"))
+        self.assertEqual((by_step & self.step_members("look")) - land, set())
         self.assertLess(selected & self.engine_tests(), self.engine_tests())
 
     def test_a_land_procedure_selects_the_land_members_of_a_table_whatever_the_files_are_called(self):
@@ -2292,7 +2034,7 @@ class RecipeTest(unittest.TestCase):
                 self.assertEqual(engine_tests - set(self.selected_by_the_recipe([changed])), set())
 
     def test_a_setup_procedure_selects_the_stubbed_run_that_walks_the_setup_transitions(self):
-        selected = self.selected_by_the_recipe([f"{DELIVERY}/procedures/setup.json"], online_only=True)
+        selected = self.selected_by_the_recipe([f"{DELIVERY}/procedures/setup.json"])
         self.assertIn("tests/test_engine_" + "stubbed_run_on_dotnet.py", selected)
 
     def test_a_change_to_any_shipped_reply_schema_selects_the_test_that_checks_every_schema_for_problems(self):
@@ -2302,7 +2044,7 @@ class RecipeTest(unittest.TestCase):
         for schema in schemas:
             with self.subTest(schema=schema.name):
                 self.assertIn(self.SHARED_STEP_MEMBER,
-                              self.selected_by_the_recipe([schema.relative_to(REPO_ROOT).as_posix()], online_only=True))
+                              self.selected_by_the_recipe([schema.relative_to(REPO_ROOT).as_posix()]))
 
     def test_every_engine_module_is_named_by_a_step_or_the_catch_all_of_the_table(self):
         table = json.loads(self.recipe_table_path().read_text(encoding="utf-8"))
@@ -2318,7 +2060,7 @@ class RecipeTest(unittest.TestCase):
 
     def test_a_change_to_the_step_table_selects_the_tests_of_the_selector(self):
         self.assertIn("tests/test_touched_tests.py",
-                      self.selected_by_the_recipe([f"{DELIVERY}/step_covers.json"], online_only=True))
+                      self.selected_by_the_recipe([f"{DELIVERY}/step_covers.json"]))
 
     def test_the_step_rules_live_in_a_table_next_to_the_suite_patterns_not_in_the_recipe(self):
         covered = [v for v in self.recipe_values("--cover")
@@ -2359,17 +2101,6 @@ class RecipeTest(unittest.TestCase):
     def test_a_change_to_the_shared_scenario_selects_the_test_of_the_run_helper_guard(self):
         self.assertIn("tests/test_stubbed_run_guard.py",
                       self.selected_by_the_recipe(["tests/engine_stubbed_scenario.py"]))
-
-    def test_a_change_under_the_dotnet_solution_runs_the_online_only_tools_path_test_within_the_budget_and_a_build_input_leaves_it_out(self):
-        member = "tests/test_dotnet_tools_path.py"
-        changed = [f"{SOLUTION_ROOT}/AgentTools.slnx"]
-        members = suite_members(self.justfile, REPO_ROOT)
-        def read(path):
-            return (REPO_ROOT / path).read_text(encoding="utf-8")
-        self.assertIn(member, members)
-        self.assertIn(member, selection(changed, members, read, source_roots=["python"])["selected"])
-        self.assertIn(member, self.selected_by_the_recipe(changed))
-        self.assertNotIn(member, self.selected_by_the_recipe(["flake.lock"]))
 
     def test_a_change_to_the_solution_copy_helper_selects_the_fast_copy_tests(self):
         helper = "tests/dotnet_solution_copy.py"

@@ -31,7 +31,7 @@ import unittest
 from pathlib import Path
 from unittest import mock
 
-from agent_tools.delivery import engine_core, engine_ledger, engine_session, issue_setup, outline_record
+from agent_tools.delivery import engine_core, engine_ledger, engine_session, engine_trials, issue_setup, outline_record
 from agent_tools.delivery.engine_commands import PLATFORM_MODULES, CommandTable
 from agent_tools.delivery.engine_core import RunCall, StartSession, Stop
 from agent_tools.delivery.engine_graders import GRADERS
@@ -68,14 +68,16 @@ STEPS = StepCoverage(PROCEDURES, ("outline", "outline-build"), only=JUDGED)
 
 OUTLINE_PROCEDURE = load(PROCEDURES, "outline")
 SLICE_PROCEDURE = load(PROCEDURES, "outline-slice")
-INPUTS = {"holder": "h", "issue": "41", "repo": "o/r", "repo_root": "/r", "answers": []}
+TRIALS = {**engine_trials.read({}), "plan-review": False}
+INPUTS = {"holder": "h", "issue": "41", "repo": "o/r", "repo_root": "/r", "answers": [], "trials": TRIALS}
 BODY = "title\n\nAdd greet().\n\n## Acceptance criteria\n\n- [ ] [code] greet() returns the greeting\n"
 START = {"items": [{"end": "done"}], "merged_refs": [], "branch": "b", "worktree_path": "/w"}
 PREFLIGHT = {"issue_text": BODY, "worktree_path": "/w", "branch": "b", "integration_branch": "main",
              "routed": None, "route_detail": None, "adopted": None}
 CRITERIA = {"detail": "the acceptance criteria are in the checkbox form or absent"}
-FIRST_READ = {"text": "FIRST", "digest": "d1"}
-REREAD = {"text": "REVISED", "digest": "d2"}
+READ_MEMBERS = {"questions": [], "risks": [], "files": []}  # what `issue-setup outline-read` also prints
+FIRST_READ = {"text": "FIRST", "digest": "d1", **READ_MEMBERS}
+REREAD = {"text": "REVISED", "digest": "d2", **READ_MEMBERS}
 SLICE_INPUTS = {"holder": "h", "issue": "41", "item": 2, "repo": "o/r", "repo_root": "/r"}
 BUILD_PROCEDURE = load(PROCEDURES, "outline-build")
 BUILD_INPUTS = {**INPUTS, "root_dir": "/runs/r", "documents": [], "accepted": [], "stopped": None, "answered": None,
@@ -121,13 +123,13 @@ def planned(outline: dict) -> list[dict]:
 
 def read_of(outline: dict, digest: str) -> dict:
     """The reply of an outline read: the record text `outline_record.render` gives `outline`, and its digest."""
-    return {"text": outline_record.render(41, outline), "digest": digest}
+    return {"text": outline_record.render(41, outline), "digest": digest, **READ_MEMBERS}
 
 
 def to_the_design_review(outline: dict, fixed: dict | None = None, read: dict = FIRST_READ) -> list[dict]:
     """The events up to the first outline read: the outline, and `fixed` when the core refused it once."""
     events = (reported("criteria", "clear", CRITERIA) + reported("start", "done", START)
-              + reported("issue", "read", {"marked": False})
+              + reported("issue", "read", {"marked": False, "lane_paths": None})
               + reported("plan-preflight", "clear", PREFLIGHT) + planned(outline))
     if fixed is not None:
         events += reported("outline-fix", "planned", fixed)
@@ -488,9 +490,11 @@ class OutlineCommandStepTest(OutlineRunTest):
         stale = self.run_step("outline-read")
 
         revised = outline_record.render(7, dict(OUTLINE, approach="REVISED APPROACH"))
+        members = {"questions": [], "risks": [], "files": ["fixture/greet.py"]}
         self.assertEqual(first, (0, {"verdict": "read", "text": outline_record.render(7, OUTLINE),
-                                     "digest": issue_setup.plan_digest(outline_record.render(7, OUTLINE))}))
-        self.assertEqual(reread, (0, {"verdict": "read", "text": revised, "digest": issue_setup.plan_digest(revised)}))
+                                     "digest": issue_setup.plan_digest(outline_record.render(7, OUTLINE)), **members}))
+        self.assertEqual(reread, (0, {"verdict": "read", "text": revised, "digest": issue_setup.plan_digest(revised),
+                                      **members}))
         self.assertEqual(stale, reread)
         self.assertNotEqual(first[1]["digest"], reread[1]["digest"])
 
@@ -586,7 +590,7 @@ class OutlineSliceStepTest(OutlineRunTest, Replayed):
         free = dict(OUTLINE, criteria=[])
         preflight = dict(PREFLIGHT, issue_text="title\n\nAdd greet() to the fixture module.\n")
         design = (reported("criteria", "clear", CRITERIA) + reported("start", "done", START)
-                  + reported("issue", "read", {"marked": False})
+                  + reported("issue", "read", {"marked": False, "lane_paths": None})
                   + reported("plan-preflight", "clear", preflight) + planned(free)
                   + reported("outline-read", "read", FIRST_READ))
 

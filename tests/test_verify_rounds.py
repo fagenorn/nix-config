@@ -135,6 +135,75 @@ class RoundTest(LedgerCase):
         self.assertEqual(answer["start_head"], "")
         self.assertIsInstance(answer["guards"], list)
 
+    def test_a_member_that_failed_in_an_earlier_launch_reaches_the_fix_round_though_the_last_launch_passed(self):
+        """`test-touched` runs one suite-runner launch per environment and exits with the first non-zero code, so a
+        failure of the first launch is followed by the green output of the last one."""
+        first = ("suite-runner: begin tests/test_a.py\n"
+                 "AssertionError: 'hello' != 'goodbye'\n"
+                 "suite-runner: end tests/test_a.py failed exit=1 1.0s\n"
+                 "suite-runner: failed tests/test_a.py\n"
+                 "suite-runner: summary members=1 passed=0 failed=1 jobs=1 wall=1.0s cpu=1.0s\n")
+        last = "".join(f"suite-runner: begin tests/test_{n}.py\nOK\n"
+                       f"suite-runner: end tests/test_{n}.py passed exit=0 1.0s\n" for n in range(12))
+        command = {"argv": ["unused"], "cwd": str(self.repo), "env": []}
+        with mock.patch.object(verified_tree, "_slotted", return_value=(1, first + last)), \
+                mock.patch("sys.stderr", io.StringIO()):
+            result = verified_tree._run_command("test", command, [], self.repo)
+        self.verified(document("failed", results=[LINT_PASS, result]))
+        [problem] = self.round()["problems"]
+        self.assertEqual(problem["id"], "test")
+        self.assertIn("tests/test_a.py", problem["summary"])
+        self.assertIn("AssertionError: 'hello' != 'goodbye'", problem["summary"])
+
+    def failed_summary(self, output: str) -> str:
+        """The summary of the fix round's one problem, for a `test` command that exited 1 with `output`."""
+        command = {"argv": ["unused"], "cwd": str(self.repo), "env": []}
+        with mock.patch.object(verified_tree, "_slotted", return_value=(1, output)), \
+                mock.patch("sys.stderr", io.StringIO()):
+            result = verified_tree._run_command("test", command, [], self.repo)
+        self.verified(document("failed", results=[LINT_PASS, result]))
+        [problem] = self.round()["problems"]
+        return problem["summary"]
+
+    def test_every_failed_member_of_every_launch_reaches_the_fix_round_and_a_repeated_member_keeps_its_last_failure(self):
+        """Two launches each fail a different member and one fails `a` again: both members stay, `a` with its last text."""
+        def block(member: str, text: str, state: str = "failed") -> str:
+            return (f"suite-runner: begin {member}\n{text}\n"
+                    f"suite-runner: end {member} {state} exit=1 1.0s\n")
+        output = (block("tests/test_a.py", "first failure of a") + block("tests/test_b.py", "failure of b")
+                  + block("tests/test_c.py", "OK", "passed")
+                  + block("tests/test_a.py", "second failure of a") + block("tests/test_d.py", "OK", "passed"))
+        summary = self.failed_summary(output)
+        self.assertIn("failure of b", summary)
+        self.assertIn("second failure of a", summary)
+        self.assertNotIn("first failure of a", summary)
+        self.assertNotIn("tests/test_c.py", summary)
+
+    def test_a_failure_outside_the_member_blocks_stays_beside_a_failed_member(self):
+        """`test-touched` runs the .NET tests after the suite, whose failure the suite runner does not frame."""
+        output = ("suite-runner: begin tests/test_a.py\nAssertionError: suite\n"
+                  "suite-runner: end tests/test_a.py failed exit=1 1.0s\n"
+                  "Failed MyApp.Tests.Thing [3 ms]\nError Message: dotnet failure\n")
+        summary = self.failed_summary(output)
+        self.assertIn("AssertionError: suite", summary)
+        self.assertIn("dotnet failure", summary)
+
+    def test_a_failed_member_whose_output_ends_without_a_newline_is_found_and_hides_no_later_block(self):
+        """The serial runner writes a member's end marker straight after its unterminated output."""
+        output = ("suite-runner: begin tests/test_a.py\nAssertionError: unterminated"
+                  "suite-runner: end tests/test_a.py failed exit=1 1.0s\n"
+                  "suite-runner: begin tests/test_b.py\npartial"
+                  "suite-runner: end tests/test_b.py failed exit=1 1.0s\n"
+                  "suite-runner: begin tests/test_c.py\nlost with no end line\n"
+                  "suite-runner: begin tests/test_d.py\nAssertionError: after the unclosed block\n"
+                  "suite-runner: end tests/test_d.py failed exit=1 1.0s\n"
+                  + "".join(f"suite-runner: begin tests/test_{n}.py\nOK\n"
+                            f"suite-runner: end tests/test_{n}.py passed exit=0 1.0s\n" for n in range(12)))
+        summary = self.failed_summary(output)
+        self.assertIn("AssertionError: unterminated", summary)
+        self.assertIn("partial", summary)
+        self.assertIn("AssertionError: after the unclosed block", summary)
+
     def test_a_failure_the_fix_of_an_earlier_verify_run_addressed_is_spent_and_named(self):
         first = self.verify_run()
         self.graded(first, 1, FAILED)
@@ -144,6 +213,31 @@ class RoundTest(LedgerCase):
         self.assertEqual(answer["verdict"], "spent")
         self.assertEqual(answer["repeated"], [["test"]])
         self.assertEqual(answer["named"], [{"finding": "test", "restates": "round 1"}])
+
+    def test_a_fix_that_called_the_failure_unrelated_addressed_nothing_so_the_same_failure_is_no_repeat(self):
+        first = self.verify_run()
+        self.graded(first, 1, FAILED)
+        self.fix(first)
+        self.visit(first, "fixed", 1, "unrelated", {})
+        self.verified(FAILED)
+
+        answer = self.round()
+
+        self.assertEqual((answer["verdict"], answer["repeated"], answer["named"]), ("fix", [], []))
+
+    def test_a_real_fix_after_an_unrelated_one_is_named_round_2(self):
+        first = self.verify_run()
+        self.graded(first, 1, FAILED)
+        self.fix(first)
+        self.visit(first, "fixed", 1, "unrelated", {})
+        second = self.verify_run()
+        self.graded(second, 1, FAILED)
+        self.fix(second)
+        self.verified(FAILED)
+
+        answer = self.round()
+
+        self.assertEqual(answer["named"], [{"finding": "test", "restates": "round 2"}])
 
     def look_run(self, *entered: str) -> Path:
         """A run of the `look` procedure the delivery called next, which entered the steps `entered`."""
@@ -690,6 +784,36 @@ class EarlyTest(RoundCase):
     def test_a_failed_early_result_and_a_review_fix_commit_answer_none_so_the_plain_checks_run(self):
         self.checked("failed")
         self.fixed()
+
+        self.assertEqual(verify_rounds.early(self.holder, str(self.repo)), {"verdict": "none"})
+
+    def test_a_verify_run_that_stopped_unrelated_leaves_no_early_result_current_for_the_retry(self):
+        """Issue 2829: the retry after `verify-unrelated` must run the checks again, though HEAD is unchanged."""
+        stored = self.checked("failed")
+        verified_tree._write_atomically(verified_tree.last_path(self.repo), {
+            "head": self.head, "results": stored["results"], "schema": verified_tree.LAST_SCHEMA, "tree": "t"})
+        self.assertEqual(verify_rounds.early(self.holder, str(self.repo))["verdict"], "current")
+        stopped = self.verify_run()
+        self.enter(stopped, "fixed")
+        engine_ledger.append_event(stopped, {"event": "stop_reached", "at": "2026-11-24T09:00:00Z", "step": "fixed",
+                                             "stop": "verify-unrelated", "need": "owner-decision"})
+        self.enter(self.verify_run(), "preflight")
+
+        self.assertEqual(verify_rounds.early(self.holder, str(self.repo)), {"verdict": "none"})
+
+    def test_a_retry_interrupted_by_an_engine_updated_stop_before_early_still_leaves_no_early_result_current(self):
+        """Issue 2829: an `engine-updated` stop in the retry's verify run is walked on, so it hides no `verify-unrelated`."""
+        stored = self.checked("failed")
+        verified_tree._write_atomically(verified_tree.last_path(self.repo), {
+            "head": self.head, "results": stored["results"], "schema": verified_tree.LAST_SCHEMA, "tree": "t"})
+        stopped = self.verify_run()
+        self.enter(stopped, "fixed")
+        engine_ledger.append_event(stopped, {"event": "stop_reached", "at": "2026-11-24T09:00:00Z", "step": "fixed",
+                                             "stop": "verify-unrelated", "need": "nothing"})
+        retry = self.verify_run()
+        self.enter(retry, "preflight")
+        engine_ledger.append_event(retry, {"event": "stop_reached", "at": "2026-11-24T09:00:01Z", "step": "preflight",
+                                           "stop": "engine-updated", "need": "nothing"})
 
         self.assertEqual(verify_rounds.early(self.holder, str(self.repo)), {"verdict": "none"})
 

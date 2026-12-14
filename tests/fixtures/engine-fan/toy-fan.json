@@ -3,7 +3,7 @@
   "keep_alive": {"command": "forge-claim", "subcommand": "renew", "in": ["run.repo", "run.issue", "run.holder"]},
   "inputs": ["holder", "issue", "range", "repo"],
   "stops": {"needs-owner": {"need": "owner-decision", "reenter": "draft"},
-            "claim-lost": {"need": "owner-decision", "reenter": "draft"}},
+            "claim-lost": {"need": "nothing", "reenter": "draft"}},
   "steps": [
     {"id": "draft", "stage": "building", "kind": "agent", "holds": "run", "role": "implementer",
      "prompt": "draft.md", "reply": "draft.reply.json", "outcome_from": "status",

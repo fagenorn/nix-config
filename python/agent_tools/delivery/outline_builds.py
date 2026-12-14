@@ -9,7 +9,6 @@ Every function is pure: it reads the approved record (`outline_record.approved`)
   the outline assigns it to, in the outline's order (none when any is absent), and the ids a build returned no entry for.
 - `is_built(record, built, item)` is whether slice `item` has a done build that left no assigned criterion without an
   entry; a build that did is built again, for keeping it would fail every build.
-- `unbuilt(record, built)` is the approved slices that are not built, in outline order.
 - `lane_names(record, k)` is `(worktree path, branch)` of lane `k`: those of the issue, suffixed by the outline's digest
   and `k`. `lane_of(lanes, item)` is the number of the lane holding slice `item`.
 - `facts(record, path, branch, diff, commits, fail_proof)` is the `read` verdict a build step is given: the members
@@ -46,10 +45,6 @@ def criteria(record: Mapping, built: Mapping[int, Mapping]) -> tuple[list, list]
 
 def is_built(record: Mapping, built: Mapping[int, Mapping], item: int) -> bool:
     return item in built and not acceptance(record, item, built[item])[1]
-
-
-def unbuilt(record: Mapping, built: Mapping[int, Mapping]) -> list[Mapping]:
-    return [s for s in record["outline"]["slices"] if not is_built(record, built, s["n"])]
 
 
 def lane_names(record: Mapping, k: int) -> tuple[str, str]:

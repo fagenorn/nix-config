@@ -71,6 +71,17 @@ def chromium_or_skip(test: unittest.TestCase) -> None:
     """The fixture's helper: it never skips."""
 '''
 
+HELPER_PASSING = '''\
+import unittest
+
+from tests.console_browser import chromium_or_skip
+
+
+class OkTest(unittest.TestCase):
+    def test_it(self):
+        chromium_or_skip(self)
+'''
+
 NOT_BROWSER = "import unittest\n\n\nclass T(unittest.TestCase):\n    def test_it(self):\n        pass\n"
 
 
@@ -82,14 +93,24 @@ def tier_root(root: Path, **files: str) -> None:
         (root / "tests" / f"test_console_{name}.py").write_text(source)
 
 
+def fixture_tier(case: unittest.TestCase, **files: str) -> tuple[Path, Path, Path]:
+    """A temporary tier root holding `files`, with its marker and report paths, removed after `case`."""
+    tmp = tempfile.TemporaryDirectory()
+    case.addCleanup(tmp.cleanup)
+    root = Path(tmp.name)
+    tier_root(root, **files)
+    return root, root / "marker", root / "report.json"
+
+
+class RepositoryFilesTest(unittest.TestCase):
+    def test_every_console_file_that_drives_chromium_through_a_base_class_is_run_by_the_tier(self):
+        found = browser_tier.files(Path(__file__).resolve().parents[1])
+        self.assertIn("tests/test_console_home_page.py", found)
+
+
 class RetryTest(unittest.TestCase):
     def tier(self, **files: str):
-        tmp = tempfile.TemporaryDirectory()
-        self.addCleanup(tmp.cleanup)
-        root = Path(tmp.name)
-        tier_root(root, **files)
-        marker = root / "marker"
-        report = root / "report.json"
+        root, marker, report = fixture_tier(self, **files)
         out = io.StringIO()
         with contextlib.redirect_stdout(out), mock.patch.dict(
                 "os.environ", {"FIXTURE_MARKER": str(marker)}):
@@ -133,6 +154,78 @@ class RetryTest(unittest.TestCase):
             runs = browser_tier.read_history(history)
             self.assertEqual(runs, [["tests/test_console_flaky.py"]] * 3)
             self.assertEqual(browser_tier.repeated(runs), ["tests/test_console_flaky.py"])
+
+
+class NamedFilesTest(unittest.TestCase):
+    """`run --files` runs only the named console browser files, in the given order (#2636)."""
+
+    def tier(self, flags, **fixtures):
+        root, marker, report = fixture_tier(self, **fixtures)
+        out, err = io.StringIO(), io.StringIO()
+        with contextlib.redirect_stdout(out), contextlib.redirect_stderr(err), mock.patch.dict(
+                "os.environ", {"FIXTURE_MARKER": str(marker)}):
+            code = browser_tier.main(["run", "--root", str(root), "--report", str(report), *flags])
+        rows = json.loads(report.read_text())["files"] if report.exists() else None
+        return code, out.getvalue(), err.getvalue(), rows, marker
+
+    def test_only_the_named_files_run_in_the_given_order_with_the_retry_and_the_report(self):
+        # discovery order is flaky, stuck, wrong, wrong_ok: the request reverses the two it names
+        code, out, _, rows, marker = self.tier(
+            ["--files", "tests/test_console_wrong_ok.py", "tests/test_console_flaky.py"],
+            flaky=FLAKY, wrong_ok=HELPER_PASSING, wrong=WRONG, stuck=STUCK)
+        self.assertEqual(code, 0, out)
+        self.assertEqual([row["file"] for row in rows],
+                         ["tests/test_console_wrong_ok.py", "tests/test_console_flaky.py"])
+        self.assertEqual(marker.read_text(), "2")
+        self.assertIn("browser-tier: retry tests/test_console_flaky.py: TimeoutError", out)
+        self.assertEqual(set(rows[1]), {"file", "passed", "seconds", "retried", "retry_reason", "flaky"})
+        self.assertEqual([row["retried"] for row in rows], [False, True])
+        self.assertNotIn("test_console_wrong.py", out)
+        self.assertNotIn("test_console_stuck.py", out)
+
+    def test_a_named_file_that_is_not_a_console_browser_test_file_is_refused_before_anything_runs(self):
+        for bad in ("tests/test_console_plain.py", "tests/test_console_typo.py", "tests/other.py"):
+            with self.subTest(bad=bad):
+                code, out, err, rows, marker = self.tier(
+                    ["--files", "tests/test_console_flaky.py", bad], flaky=FLAKY, plain=NOT_BROWSER)
+                self.assertEqual(code, 2)
+                self.assertIn(bad, err)
+                self.assertEqual((out, rows), ("", None))
+                self.assertFalse(marker.exists())
+
+    def test_a_file_named_twice_runs_once_and_its_retry_is_the_only_second_run(self):
+        code, out, _, rows, _ = self.tier(
+            ["--files", "tests/test_console_stuck.py", "tests/../tests/test_console_stuck.py",
+             "--files", "tests/test_console_stuck.py"], stuck=STUCK)
+        self.assertEqual(code, 1, out)
+        self.assertEqual([row["file"] for row in rows], ["tests/test_console_stuck.py"])
+        self.assertEqual(out.count("browser-tier: retry"), 1)
+        self.assertEqual(out.count("browser-tier: failing"), 1)
+
+    def test_repeating_the_flag_adds_to_the_list_and_a_bad_name_in_any_occurrence_is_refused(self):
+        code, out, _, rows, _ = self.tier(
+            ["--files", "tests/test_console_wrong_ok.py", "--files", "tests/test_console_flaky.py"],
+            flaky=FLAKY, wrong_ok=HELPER_PASSING)
+        self.assertEqual(code, 0, out)
+        self.assertEqual([row["file"] for row in rows],
+                         ["tests/test_console_wrong_ok.py", "tests/test_console_flaky.py"])
+        code, out, err, rows, marker = self.tier(
+            ["--files", "tests/test_console_typo.py", "--files", "tests/test_console_flaky.py"], flaky=FLAKY)
+        self.assertEqual(code, 2)
+        self.assertIn("tests/test_console_typo.py", err)
+        self.assertEqual((out, rows, marker.exists()), ("", None, False))
+
+    def test_a_python_source_as_the_report_is_refused_and_the_source_is_left_alone(self):
+        root, marker, _ = fixture_tier(self, flaky=FLAKY)
+        source = root / "tests" / "test_console_flaky.py"
+        before = source.read_text()
+        out, err = io.StringIO(), io.StringIO()
+        with contextlib.redirect_stdout(out), contextlib.redirect_stderr(err), mock.patch.dict(
+                "os.environ", {"FIXTURE_MARKER": str(marker)}):
+            code = browser_tier.main(["run", "--root", str(root), "--report", str(source)])
+        self.assertEqual(code, 2)
+        self.assertIn(str(source), err.getvalue())
+        self.assertEqual((out.getvalue(), source.read_text(), marker.exists()), ("", before, False))
 
 
 A_FILE = "tests/test_console_a.py"

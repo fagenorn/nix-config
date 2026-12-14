@@ -6,7 +6,7 @@ import dataclasses
 import unittest
 
 from agent_tools.console import guest, held_checks, sprint_time, view
-from agent_tools.console.view import InboxRecord
+from agent_tools.console.view import InboxRecord, ReadState
 
 from .accounts_sandbox import setUpModule, tearDownModule  # noqa: F401 -- module fixtures
 from .test_console_view import (
@@ -286,6 +286,35 @@ class HeldChecksViewTest(unittest.TestCase):
         inputs = {**guest.OWNER_ONLY_INPUTS, "owner_view": True, "states": [], "records": {}}
         self.assertIs(guest.scoped(inputs, frozenset({"p00"}), frozenset())["owner_view"], False)
         self.assertIs(guest.OWNER_ONLY_INPUTS["owner_view"], False)
+
+
+MEMORY_FLOOR = ("On eleven-m5, does home/common/verify-pending/checks/memory-floor week --activated d1a0559... exit 0 with panics [] "
+                "and jetsam_exits 0, the 7 days after the activation on eleven-m5?")
+
+
+class HeldChecksOffHomeTest(unittest.TestCase):
+    """No held check is a Home decision (issue 2845), command or not: Home has no command rule and publishes neither `home_turn` nor `shown`."""
+
+    now = T0_MS + MIN
+    running = reported(started(A), R, issues=((7, "building"), (8, "building")))
+    card_key = "held-checks/p00/2026-11-12"
+
+    def shown(self, *records):
+        read = {"p00": ReadState(True, iso(T0_MS))}
+        return derive_view([state("p00", 1)], by_key(*records), sprints={A: self.running}, now_ms=self.now, health=read)
+
+    def test_a_command_check_and_a_plain_check_are_both_off_home_and_the_sprint_entry_carries_no_home_turn(self):
+        command = check("p00", "p00/k7", 7, T0, question=MEMORY_FLOOR)
+        plain = check("p00", "p00/k8", 8, T0)
+        for label, records, keys in (("command alone", (command,), ["p00/k7"]), ("command beside a plain check", (command, plain), ["p00/k7", "p00/k8"])):
+            with self.subTest(label):
+                shown = self.shown(*records)
+                decisions = shown["home"]["decisions"]
+                self.assertNotIn("shown", decisions)
+                self.assertEqual((decisions["order"], decisions["count"], decisions["waiting"]), ([], 0, []))
+                self.assertNotIn("home_turn", entry(shown))
+                (card,) = cards(shown)  # the desk and today's page still list the whole daily card
+                self.assertEqual((card["key"], [c["key"] for c in card["checks"]]), (self.card_key, keys))
 
 
 if __name__ == "__main__":

@@ -173,7 +173,7 @@ class PageTest(unittest.TestCase):
         self.assertEqual(re.findall(r'\shref="([^"]*)"', header), ["/spend"])
         self.assertEqual(
             re.findall(r'\shref="([^"]*)"', self.text[:self.text.index("<script>")]),
-            ["data:,", "/spend"],
+            ["data:,", "/spend", "/work"],  # the last is Home's own "All" link, which opens today's page (issue 2801)
         )
 
     def test_the_top_bar_fits_480_wide(self) -> None:
@@ -369,8 +369,24 @@ class PageTest(unittest.TestCase):
             [n for n in nodes(snap["inbox"]) if n["tag"] in ("input", "textarea")], [])
 
     def test_the_tracker_sign_in_and_spend_links_are_the_only_hrefs(self) -> None:
-        # Seven: the tracker, the sign-in, the spend links, and the report's small issue links.
-        self.assertEqual(len(re.findall(r"\.href\s*=", self.text)), 7)
+        # Nine: the tracker, the sign-in, the spend links, the report's small issue links, and Home's two links, the menu's
+        # (to Spend and to today's page at /work) and each project row's, which open today's page (issue 2801).
+        self.assertEqual(len(re.findall(r"\.href\s*=", self.text)), 9)
+        # The two Home sinks: the menu's link takes only a string its callers pass, which must be one of two literals,
+        # and each project row's link is the literal /work.
+        self.assertEqual(self.text.count("link.href = choose;"), 1)
+        self.assertEqual(self.text.count('link.href = "/work";'), 1)
+        # Every call, whatever its quotes, in order: a seventh call, or any second argument other than these six, fails here.
+        calls = [row.strip() for row in self.text.splitlines()
+                 if "homeMenuItem(" in row and "function homeMenuItem(" not in row]
+        self.assertEqual(calls, [
+            'homeMenuItem("Spend", "/spend"),',
+            'homeMenuItem("Accounts", () => openTop("accounts")),',
+            'homeMenuItem("Sharing", () => openTop("sharing")),',
+            'homeMenuItem("Registration", showHomeRegister),',
+            'homeMenuItem("Host information", () => openTop("alerts")),',
+            'homeMenuItem("Today\'s page", "/work"));',
+        ])
         self.assertEqual(
             self.text.count('link.href = "/spend#" + kind + "=" + encodeURIComponent(id);'), 1)
         lines = self.text.splitlines()
@@ -1552,6 +1568,38 @@ class PageAskTest(unittest.TestCase):
         self.assertEqual(self.found(after_frame, "ask"), [])
         (row,) = self.read(after_frame, "ask")
         self.assertEqual(full(self.read(after_frame, "ask-state")[0]), "Working on it")
+
+    def test_a_question_live_member_draws_the_doing_line_and_growing_answer_before_a_pass_draws_the_thread(self) -> None:
+        def live(*questions: dict) -> dict:
+            """A frame as the owner is served between passes: the project entry holds no thread, `question_live` does."""
+            return {**view([asking(project(0, []))]),
+                    "question_live": {"owner/p00": {
+                        "label": "Questions", "count": 1, "threads": [thread(*questions)]}}}
+
+        started = ask(doing_text="Getting ready to read")
+        reading = ask(doing_text="Writing the answer", shown_answer="First line")
+        growing = ask(doing_text="Writing the answer", shown_answer="First line\nSecond line")
+        accepted, a, b, c, drawn = render([
+            *self.sent({"click": "chat-send"}, {"snapshot": "page"},
+                       {"frame": live(started)}, {"snapshot": "page"},
+                       {"frame": live(reading)}, {"snapshot": "page"},
+                       {"frame": live(growing)}, {"snapshot": "page"},
+                       {"frame": view([asking(project(0, []), thread(growing))])}, {"snapshot": "page"})])
+        (pending,) = self.found(accepted, "ask")
+        self.assertEqual([role(n["cls"]) for n in pending["children"]][1:], ["ask-state"])
+        self.assertEqual(self.read(accepted, "ask-doing"), [])
+
+        def drawing(snap: dict) -> list:
+            self.assertEqual(self.found(snap, "ask"), [])  # the pending row has been replaced by the thread's own
+            (row,) = self.read(snap, "ask")
+            return [(role(n["cls"]), full(n)) for n in row["children"] if not has_class(n, "ask-question")]
+
+        self.assertEqual(drawing(a), [("ask-state", "Working on it"), ("ask-doing", "Getting ready to read")])
+        self.assertEqual(drawing(b), [("ask-state", "Working on it"), ("ask-doing", "Writing the answer"),
+                                      ("ask-answer", "First line")])
+        self.assertEqual(drawing(c), [("ask-state", "Working on it"), ("ask-doing", "Writing the answer"),
+                                      ("ask-answer", "First line\nSecond line")])
+        self.assertEqual(drawing(drawn), drawing(c))  # a pass-drawn frame without the member draws the same
 
     def test_a_credential_refusal_reads_plainly_and_clears_the_paste(self) -> None:
         # A synthetic Hugging Face token, split so no scanner reads it as one.
