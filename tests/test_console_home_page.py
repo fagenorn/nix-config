@@ -1678,6 +1678,19 @@ class ProjectViewFaultsTest(HomeCase):
         # The held check's line is a technical record: it sits in the closed Details fold (issue 2865).
         self.assertIn("easy to read", page.text_content("#project-view details.sprint-detail .sprint-checks"))
 
+    def test_a_failed_check_draws_no_your_check_line_under_its_sprint_and_a_held_check_still_does(self):
+        view = FIXTURES["project-mixed"]()
+        sprint = next(s for s in view["entries"][0]["sprints"] if s["sprint_id"] == "a" * 16)
+        sprint["checks"] = [
+            {"project_id": "p00", "key": "p00/k12", "issue": 12, "question": "Did the build pass on the server?",
+             "text": "Check: did the build pass on the server?", "decision": False},  # a failed check, as the view publishes it (issue 2892)
+            {"project_id": "p00", "key": "p00/manual-check/100", "issue": 100, "question": "Is the list easy to read?",
+             "text": "Check: is the list easy to read?"}]
+        page = self.opened_view(view, 1440, 900, "/project/p00?sprint=" + "a" * 16)
+        words = page.text_content("#project-view details.sprint-detail .sprint-checks")
+        self.assertIn("easy to read", words)
+        self.assertNotIn("build pass", words)
+
     def test_a_words_box_keeps_its_focus_and_selection_when_a_frame_arrives(self):
         view = FIXTURES["project-mixed"]()
         page = self.opened_view(view, 1440, 900, "/project/p00?sprint=" + "a" * 16)
