@@ -18,6 +18,9 @@ from agent_tools.console import sprints
 from agent_tools.delivery import look_approval, look_marker as lm, look_shoot
 from agent_tools.project_contract import resolve_project
 from .forge_world import ForgeWorld
+from .guard_policy_world import install_platform_manifest_in_environ
+
+setUpModule = install_platform_manifest_in_environ
 
 SLUG, ISSUE, PR = "octo/widgets", 7, 12
 HEAD = "1a2b3c4" + "d" * 33
