@@ -75,6 +75,41 @@ class ContractPlainWordsTest(unittest.TestCase):
         for span in re.findall(r"for example `([^`]*)`", text):
             self.assertNotIn(bad, span)
 
+    def test_the_decision_card_rule_states_each_limit_and_both_examples(self):
+        text = run_sprint("contract").stdout
+        section = text.partition("\n## Questions\n")[2].partition("\n## ")[0]
+        self.assertNotEqual(section, "")
+        flat = " ".join(section.split())
+        limits = (
+            "under 70 characters",
+            "at most two short sentences, about 35 words",
+            "costs, continuing commitments, access, customer impact and irreversible consequences up front",
+            "two or three distinct actions, under five words each",
+            "never preselect a consequential approval",
+            "Details",
+            "never ask the owner for technical setup or a check you can do",
+        )
+        for needle in limits:
+            with self.subTest(limit=needle):
+                self.assertIn(needle, flat)
+        for example in (
+            "Should Nodo offer businesses their own email addresses?",
+            "Businesses could receive email at their own address. "
+            "We would run the service separately to protect Nodo's existing email.",
+            "$10–15/year for the domain",
+            "€5–7/month for hosting",
+            "Customer email stays off until you approve the launch.",
+            "Approve the budget",
+            "Not now",
+            "May Nodo buy one mail-only domain and rent one small mail server at Hetzner, "
+            "and will you create its three Cloudflare keys?",
+        ):
+            with self.subTest(example=example):
+                self.assertIn(example, flat)
+        self.assertEqual(len(re.findall(r"```json\n", text)), 2)
+        for span in re.findall(r"for example `([^`]*)`", text):
+            self.assertNotIn("May Nodo buy", span)
+
 
 if __name__ == "__main__":
     unittest.main()
