@@ -135,7 +135,6 @@
         "one",
         "several",
         "conflict",
-        "together",
         "error"
       ],
       "outline-note": [
@@ -156,11 +155,6 @@
         "error"
       ],
       "outline-slice": [
-        "read",
-        "built",
-        "error"
-      ],
-      "outline-together": [
         "read",
         "built",
         "error"

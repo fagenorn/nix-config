@@ -66,7 +66,6 @@
       ],
       "members": [
         "tests/test_engine_outline*.py",
-        "tests/test_engine_one_builder_on_dotnet.py",
         "tests/test_engine_plan_review_gate.py",
         "tests/test_issue_setup.py",
         "tests/test_engine_stubbed_planned*.py",

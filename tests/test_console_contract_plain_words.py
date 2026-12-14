@@ -57,6 +57,85 @@ class ContractPlainWordsTest(unittest.TestCase):
             with self.subTest(line=line):
                 self.assertEqual([f.word for f in sprint.words_found(line)], [])
 
+    def test_the_sprint_line_rule_states_its_limits_and_both_examples(self):
+        text = run_sprint("contract").stdout
+        section = text.partition("\n## Reporting\n")[2].partition("\n## ")[0]
+        self.assertNotEqual(section, "")
+        flat = " ".join(section.split())
+        for needle in ("at most 100 characters",
+                       "8 to 14 words",
+                       "everyday words that stand alone",
+                       "Identifiers, inner procedures, lists and evidence stay in the report",
+                       "Decisions and waiting states are left to the console"):
+            with self.subTest(needle=needle):
+                self.assertIn(needle, flat)
+        # Each example sits under its own label: swapped labels would teach the opposite.
+        good, _, bad_example = flat.partition(" Good: ")[2].partition(" Bad: ")
+        self.assertEqual(good.strip(), '"Reports are working again, and future updates can install automatically."')
+        self.assertTrue(bad_example.startswith(
+            '"Two landings in line, both with the lead\'s word, waiting for the landing lock since 05:06."'))
+        bad = "Two landings in line, both with the lead's word"
+        for span in re.findall(r"for example `([^`]*)`", text):
+            self.assertNotIn(bad, span)
+
+    def test_the_decision_card_rule_states_each_limit_and_both_examples(self):
+        text = run_sprint("contract").stdout
+        section = text.partition("\n## Questions\n")[2].partition("\n## ")[0]
+        self.assertNotEqual(section, "")
+        flat = " ".join(section.split())
+        limits = (
+            "under 70 characters",
+            "at most two short sentences, about 35 words",
+            "costs, continuing commitments, access, customer impact and irreversible consequences up front",
+            "two or three distinct actions, under five words each",
+            "never preselect a consequential approval",
+            "Details",
+            "never ask the owner for technical setup or a check you can do",
+        )
+        for needle in limits:
+            with self.subTest(limit=needle):
+                self.assertIn(needle, flat)
+        # Each example piece sits under its own label: swapped labels would teach the opposite.
+        _, _, labelled = flat.partition(" Good: ")
+        good, _, bad = labelled.partition(" Bad: ")
+        for example in (
+            "Should Nodo offer businesses their own email addresses?",
+            "Businesses could receive email at their own address. "
+            "We would run the service separately to protect Nodo's existing email.",
+            "$10–15/year for the domain",
+            "€5–7/month for hosting",
+            "Customer email stays off until you approve the launch.",
+            "Approve the budget",
+            "Not now",
+        ):
+            with self.subTest(good=example):
+                self.assertIn(example, good)
+                self.assertNotIn(example, bad)
+        bad_example = ("May Nodo buy one mail-only domain and rent one small mail server at Hetzner, "
+                       "and will you create its three Cloudflare keys?")
+        with self.subTest(bad=bad_example):
+            self.assertTrue(bad.lstrip('"').startswith(bad_example))
+            self.assertNotIn(bad_example, good)
+        self.assertEqual(len(re.findall(r"```json\n", text)), 2)
+        for span in re.findall(r"for example `([^`]*)`", text):
+            self.assertNotIn("May Nodo buy", span)
+
+    def test_the_card_and_round_rules_keep_the_limits_the_console_enforces(self):
+        text = run_sprint("contract").stdout
+        section = text.partition("\n## Questions\n")[2].partition("\n## ")[0]
+        flat = " ".join(section.split())
+        for needle in (
+            # A repeated round needs the same blocker and pictures too: changing either is a new round (sprints.repeated_round).
+            "(the same questions in the same order, blocker and pictures)",
+            # what, why_you and after are single lines: a multiline value is refused (sprints.CARD_PARTS).
+            "each one line of at most 140, 200 and 200 characters",
+        ):
+            with self.subTest(rule=needle):
+                self.assertIn(needle, flat)
+        notices = " ".join(text.partition("\n## Notices\n")[2].partition("\n## ")[0].split())
+        self.assertIn("withdrawn and posted again for the same issue keeps that start", notices)
+        self.assertEqual(notices.count("as one line"), 1)
+
 
 if __name__ == "__main__":
     unittest.main()

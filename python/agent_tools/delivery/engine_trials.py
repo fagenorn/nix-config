@@ -9,11 +9,10 @@ refused (`TrialError`), never read as every switch off, because a typo would oth
 `read` answers `{switch: bool}` for every switch of `SWITCHES`; a run records that answer on its first ledger event
 (`run_started`) and in its history line (`trials`). A child run records its root run's answer. This module changes no
 delivery behaviour itself. `recorded` reads that record back from a run's events, so a switch decides a step from what its
-run was created under, never from what the host has set since: the one-builder switch steers the outline route's `lanes`
-step (`issue_setup`, `outline-lanes`). Review calibration (#2484) was a switch until #2848 and is what every run does: the independent
-review holds back its non-fault critical and important findings (`independent_review.calibrate`), with no switch. A run
-made before that, whose first event records `review-calibration`, still loads: `recorded` returns whatever names its
-record holds, and nothing reads that one.
+run was created under, never from what the host has set since. A record may name a switch that `SWITCHES` no longer lists
+(a run made while `one-builder` or `review-calibration` was one): `recorded` hands it back as written and nothing reads it.
+Review calibration (#2484) was a switch until #2848 and is what every run does: the independent review holds back its
+non-fault critical and important findings (`independent_review.calibrate`), with no switch.
 `mechanical-fix` replaces the review of a mechanical fix (a failed check's fix on the verify route, a red required check's
 fix and a merge from main on the landing and look routes) with the skipped-test lint of `mechanical_fix`; a route reads it
 through `mechanical_fix.switched_on` and, with it off, walks the steps it always walked. `plan-review` (#2487) gates the design review of the outline route: with it
@@ -26,7 +25,8 @@ from __future__ import annotations
 from typing import Mapping, Sequence
 
 ENV = "ENGINE_TRIAL_SWITCH"
-SWITCHES = ("one-builder", "mechanical-fix", "plan-review")
+SWITCHES = ("mechanical-fix", "plan-review")
+ENDED = ("one-builder", "review-calibration")  # switches a host can no longer set, still named by the history lines of runs made while they ran
 
 
 class TrialError(Exception):

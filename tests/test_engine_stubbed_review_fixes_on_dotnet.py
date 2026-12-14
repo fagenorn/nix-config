@@ -136,7 +136,7 @@ class ReviewRouteTest(Scenario):
         self.finish(run, "done")
 
         child = self.child(run, "direct")
-        self.assertEqual(run.events(child)[0]["trials"], {"one-builder": False, "mechanical-fix": False, "plan-review": False})
+        self.assertEqual(run.events(child)[0]["trials"], {"mechanical-fix": False, "plan-review": False})
         stored = self.stored(child, "lite-independent")
         self.assertEqual([found["summary"] for found in stored["findings"]], [fault])
         self.assertEqual([(found["class"], found["summary"]) for found in stored["held"]], [("style", style)])

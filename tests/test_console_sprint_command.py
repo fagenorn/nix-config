@@ -1604,7 +1604,8 @@ class ManagerContractTest(unittest.TestCase):
                 '"pair": "before"', '"pair": "after"', "the same delivery's resume",
                 "the full 40-hex sha of the head the pictures show",
                 "the id of the `answer` message as `sprint inbox` printed it",
-                "the console records the approval", "approve for that head",
+                "The console records the `approve`, `fix` and `changes` answers itself",
+                "approve for that head",
                 "changes with the owner's own words", "Never merge it any other way"):
             with self.subTest(needle):
                 self.assertIn(needle, section)
@@ -1617,12 +1618,13 @@ class ManagerContractTest(unittest.TestCase):
         section = " ".join(
             text.partition("## A look before merge\n")[2].partition("\n## ")[0].split())
         for needle in ("`look`", "`issue`", "`pr`", "`head`", "`approve`",
-                       "the console records the approval", "never record an approval yourself",
+                       "The console records the `approve`, `fix` and `changes` answers itself",
+                       "never record an approval yourself",
                        "an approve with the owner's words beside it is refused",
-                       "whenever the head of a pull request changes while its look card is open",
-                       "replace that card at once with `replaces`",
-                       "A look card you opened without a `look` member",
-                       "a fresh look card for the same head that carries `look`",
+                       "If the pull request moved, nothing is recorded",
+                       "replace the open card at once with `replaces`",
+                       "A look card opened without `look` records nothing",
+                       "open a fresh one for that head with `look`",
                        "a `look-moved` message in `sprint inbox`", "with no `replaces`",
                        "never one of the `needs_words` options"):
             with self.subTest(needle):
@@ -1911,10 +1913,10 @@ class ManagerContractTest(unittest.TestCase):
         questions = " ".join(text.partition("## Questions")[2].partition("\n## ")[0].split())
         (item,) = [part for part in questions.split(" - ") if part.startswith("`what`, `why_you`, `steps` and `after`")]
         self.assertRegex(item, r"^`what`, `why_you`, `steps` and `after`: four optional parts")
-        for member, limit in (("what", sprints.MAX_WHAT_CHARS), ("why_you", sprints.MAX_WHY_YOU_CHARS),
-                              ("steps", sprints.MAX_STEPS_CHARS), ("after", sprints.MAX_AFTER_CHARS)):
-            with self.subTest(member=member):
-                self.assertRegex(item, rf"`{member}` is [^.]*at most {limit} characters")
+        # what, why_you and after are named in that order, each with its limit; steps follows with its own.
+        self.assertIn(f"each one line of at most {sprints.MAX_WHAT_CHARS}, {sprints.MAX_WHY_YOU_CHARS} "
+                      f"and {sprints.MAX_AFTER_CHARS} characters, and `steps` (what the owner does), "
+                      f"at most {sprints.MAX_STEPS_CHARS}", item)
         self.assertIn("No steps given: ask the manager", questions)
         self.assertIn("fills", questions)
         for needle in ("Every question carries its `steps`", "A question sent without them is taken, but `sprint ask` prints a `has no steps` warning",

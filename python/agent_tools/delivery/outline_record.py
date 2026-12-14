@@ -15,15 +15,6 @@ function reads the worktree or derives a branch: the store is the only source.
   approved outline is never taken for one of this outline. The runs are those named by the `call` events of the
   `BUILD_PROCEDURE` children the root's own `call` events name, either directly (the one-lane shape: root, build,
   slice) or through a `LANE_PROCEDURE` child (root, build, lane, slice); a later `call` event wins.
-  The build run may also call a `TOGETHER_PROCEDURE` child (the one-builder shape): from each `TOGETHER_BUILD`
-  result of one, judged against the `TOGETHER_READ` result before it when that was given the approved digest, each entry of its `slices` counts as the
-  build of slice `n` when `n` (an integer, or a whole JSON number) is one that read assigned to the session and the
-  reply gives once, its status is done and its start_head, commit and holds are non-blank (`engine_graders.slice_done`,
-  the test the `slice-built` grader applies) and full commit ids (`full_sha`: a name such as `HEAD` is no fixed commit). The run need not have ended done; a blocked or incomplete entry is left out, so its
-  slice stays unbuilt. A call event later than another's wins, as for slice runs.
-- `built_by(run, digest)` is `(built, walking)`: `built` as above, `walking` the numbers whose winning entry the latest
-  together run recorded while it has not ended (the session now walking, not one walked on from). An engine update or
-  fault walks that run on in place with its pending assignment, so it takes no entry from the session.
 - `render` writes an outline as the text the design review reads and the forge comment carries. A slice's optional
   `depends` prints a `Needs:` line only when it is non-empty, so an outline approved without it keeps its digest. A slice's optional `decided_in`, `extends` and
   `expensive_reason` print their `Decided in`, `Extends` and `Expensive level` lines only when the slice holds them,
@@ -39,7 +30,7 @@ import re
 from collections.abc import Callable, Mapping
 from pathlib import Path
 
-from agent_tools.delivery import engine_graders, engine_ledger, engine_resume
+from agent_tools.delivery import engine_ledger, engine_resume
 
 OUTLINE_REPLY = "outline.reply.json"
 NOTE_SUBCOMMAND = "outline-note"
@@ -47,9 +38,6 @@ BUILD_PROCEDURE = "outline-build"
 LANE_PROCEDURE = "outline-lane"
 SLICE_PROCEDURE = "outline-slice"
 SLICE_READ = "slice"
-TOGETHER_PROCEDURE = "outline-together"
-TOGETHER_READ = "read"
-TOGETHER_BUILD = "build-all"
 PLAN_FIELD_LABELS = (("decided_in", "Decided in"), ("extends", "Extends"), ("expensive_reason", "Expensive level"))
 OUTLINE_MEMBERS = ("approach", "rejected", "slices", "criteria", "risks", "questions")
 SNAPSHOT = (("start", ("merged_refs",)),
@@ -172,9 +160,9 @@ def _called(run_dir: Path, *procedures: str) -> list[Path]:
 
 
 def _build_children(build_run: Path) -> list[Path]:
-    """The slice and together runs of one build run, whether it called the slices itself or through its lane runs."""
+    """The slice runs of one build run, whether it called the slices itself or through its lane runs."""
     runs: list[Path] = []
-    for child in _called(build_run, SLICE_PROCEDURE, LANE_PROCEDURE, TOGETHER_PROCEDURE):
+    for child in _called(build_run, SLICE_PROCEDURE, LANE_PROCEDURE):
         if engine_ledger.read_run(child)["procedure"] == LANE_PROCEDURE:
             runs += _called(child, SLICE_PROCEDURE)
         else:
@@ -190,50 +178,11 @@ def full_sha(value: object) -> bool:
     return isinstance(value, str) and FULL_SHA.fullmatch(value) is not None
 
 
-def _slice_number(value: object) -> int | None:
-    """`value` as a slice number: an integer, or a whole number the reply validator also accepts (`2.0`)."""
-    if isinstance(value, bool) or not isinstance(value, (int, float)):
-        return None
-    return int(value) if isinstance(value, int) or value.is_integer() else None
-
-
-def _together_built(child: Path, digest: str) -> dict[int, dict]:
-    """The done entries of every `TOGETHER_BUILD` result of a together run, read under `digest`, by slice; a later one wins.
-
-    Each result is judged against the read (the one that assigned slices) before it: only a slice that read assigned
-    counts, and a number the reply gives twice counts for neither. A read that found nothing to build assigns none."""
-    reads = results_at(child, lambda step: step.get("id") == TOGETHER_READ, lambda r: r.get("verdict") == "read")
+def built(run_dir: Path, digest: str) -> dict[int, dict]:
+    """The built slices by number: the `build` result of each slice run that ended done under the approved `digest`."""
     slices: dict[int, dict] = {}
-    for index, stored in results_at(child, lambda step: step.get("id") == TOGETHER_BUILD):
-        read = next((r for i, r in reversed(reads) if i < index), None)
-        entries = stored.get("slices")
-        if read is None or read.get("digest") != digest or not isinstance(entries, list):
-            continue
-        assigned = {_slice_number(item.get("n")) for item in read.get("slices") or [] if isinstance(item, dict)}
-        numbered = [(_slice_number(entry.get("n")), entry) for entry in entries if isinstance(entry, dict)]
-        counts = [n for n, _ in numbered]
-        slices.update({n: {**entry, "n": n} for n, entry in numbered
-                       if n in assigned and counts.count(n) == 1
-                       and engine_graders.slice_done(entry.get("status"), entry.get("start_head"), entry.get("commit"),
-                                                     entry.get("holds"))
-                       and all(full_sha(entry[member]) for member in ("start_head", "commit", "holds"))})
-    return slices
-
-
-def built_by(run_dir: Path, digest: str) -> tuple[dict[int, dict], set[int]]:
-    """`(built, walking)`: the built slices by number, and the numbers whose entry the session now walking recorded.
-
-    That session is the latest together run, while it has not ended; the replies of an earlier together run, or of
-    one a rewound call replaced, are of a walk the run is walked on from."""
-    slices: dict[int, dict] = {}
-    latest_together: tuple[Path, dict[int, dict]] | None = None
     for build_run in _called(Path(run_dir), BUILD_PROCEDURE):
         for child in _build_children(build_run):
-            if engine_ledger.read_run(child)["procedure"] == TOGETHER_PROCEDURE:
-                entries = _together_built(child, digest)
-                slices.update(entries)
-                latest_together = (child, entries)
-                continue
             if engine_resume.ended(child) != engine_resume.DONE:
                 continue
             read = latest(child, lambda step: step.get("id") == SLICE_READ)
@@ -241,15 +190,7 @@ def built_by(run_dir: Path, digest: str) -> tuple[dict[int, dict], set[int]]:
             item = engine_ledger.read_run(child)["inputs"].get("item")
             if stored is not None and isinstance(item, int) and read is not None and read.get("digest") == digest:
                 slices[item] = stored
-    if latest_together is None or engine_resume.ended(latest_together[0]) is not None:
-        return slices, set()
-    entries = latest_together[1]
-    return slices, {n for n, entry in entries.items() if slices[n] is entry}
-
-
-def built(run_dir: Path, digest: str) -> dict[int, dict]:
-    """The built slices by number, as `built_by` reads them."""
-    return built_by(run_dir, digest)[0]
+    return slices
 
 
 def render(issue: int, outline: Mapping) -> str:

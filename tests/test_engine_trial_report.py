@@ -20,7 +20,7 @@ from agent_tools.delivery import engine_ledger, trial_report
 
 TIER = "fast"
 
-SWITCH = "one-builder"
+SWITCH = "plan-review"
 ON = {SWITCH: True}
 OFF = {SWITCH: False}
 
@@ -220,7 +220,7 @@ class ReportTest(unittest.TestCase):
                 build("outline-slice", "build", 50.0, role=None),    # no session: not a build session
                 build("direct", "build", 60.0),                      # another procedure's step of that name
                 build("outline-slice", "prove", 70.0)], ON),         # another step of the procedure
-            line("502-a", 502, "2026-12-09T11:00:00Z", [build("outline-together", "build-all", 6.0)], ON))
+            line("502-a", 502, "2026-12-09T11:00:00Z", [build("outline-together", "build-all", 6.0)], ON))  # an ended run's build step
 
         arm = self.arms(f"on=on:{SWITCH}", evidence=False)["on"]
 
@@ -320,6 +320,32 @@ class ReportTest(unittest.TestCase):
                 self.assertEqual((code, out), (2, ""))
                 self.assertIn("403-a", err)
                 self.assertIn("trial_arm", err)
+
+    def test_a_line_recording_the_ended_one_builder_arm_is_read_and_its_arm_can_still_be_named(self):
+        old = line("9-a", 9, "2026-12-03T10:00:00Z", [step("implement", "implementer", 2.0, 4)],
+                   {"one-builder": True, SWITCH: False})
+        old["trial_arm"] = {"switch": "one-builder", "arm": "trial"}
+        self.write_history(old, line("8-a", 8, "2026-12-04T10:00:00Z", [step("implement", "implementer", 1.0, 1)], OFF))
+
+        code, out, err = self.main("--history", str(self.history), "--arm", "all=2026-12-01..2026-12-31",
+                                   "--arm", "old=on:one-builder")
+        found = {each["arm"]: each for each in json.loads(out)["arms"]}
+
+        self.assertEqual((code, err), (0, ""))
+        self.assertEqual((found["all"]["issues"], found["old"]["issues"]), (2, 1))
+
+    def test_a_line_recording_only_the_ended_one_builder_switch_is_placed_by_it(self):
+        self.write_history(
+            line("9-a", 9, "2026-12-03T10:00:00Z", [step("implement", "implementer", 2.0, 4)], {"one-builder": True}),
+            line("8-a", 8, "2026-12-04T10:00:00Z", [step("implement", "implementer", 1.0, 1)], {"one-builder": False}))
+
+        code, out, err = self.main("--history", str(self.history), "--arm", "on=on:one-builder",
+                                   "--arm", "off=off:one-builder")
+        found = {each["arm"]: each for each in json.loads(out)["arms"]}
+
+        self.assertEqual((code, err), (0, ""))
+        self.assertEqual((found["on"]["issues"], found["off"]["issues"]), (1, 1))
+        self.assertEqual(found["on"]["spend_usd"], {"median": 2.0, "mean": 2.0})
 
     def test_a_malformed_trial_arm_refuses_the_report_only_when_the_line_is_one_the_report_reads(self):
         bad = line("6-a", 6, "2026-12-03T10:00:00Z", [step("implement", "implementer", 1.0, 1)], ON)
