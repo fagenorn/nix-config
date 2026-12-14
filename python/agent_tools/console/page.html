@@ -8625,8 +8625,8 @@ function renderProject(view) {
     // A quiet project is none of Home's active ones and holds only the sprints that ended: they read completed.
     const states = found !== undefined ? found.sprints : Object.fromEntries(sprints.map((sprint) => [sprint.sprint_id, "completed"]));
     const asked = view.home.decisions.asked || {};
-    // The question of a row is the card Home draws, not the raw one (`homeFrame` leaves out the commands Home does not show).
-    const cards = new Map(homeFrame(view).inbox.open.map((item) => [item.key, item]));
+    // The question of a row is the card Home draws: one of `home.decisions.order`, which names no held check (ADR-console-146).
+    const cards = new Map(homeDecisions(view, view.home.decisions.order).map((item) => [item.key, item]));
     const rows = (state) => sprints.filter((sprint) => states[sprint.sprint_id] === state).map((sprint) => {
       const card = state === "waiting_for_you" && Object.hasOwn(asked, sprint.sprint_id) ? cards.get(asked[sprint.sprint_id]) : undefined;
       return projectRow(sprint, card, route.id);

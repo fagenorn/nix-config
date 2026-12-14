@@ -16,7 +16,7 @@ from agent_tools.console.view import encode_view
 from .accounts_sandbox import setUpModule, tearDownModule  # noqa: F401 -- module fixtures
 from .console_browser import LAUNCH_ARGS, chromium_or_skip
 from .console_home_fixtures import (
-    FIXTURES, LONG_QUESTION, LONG_STATUSES, LOOK_SPRINT, NOW, SHORT_QUESTION, STATUS, home_caught_up, home_page_text, home_stuck, purchase_question, repeated_look,
+    FIXTURES, LONG_QUESTION, LONG_STATUSES, LOOK_SPRINT, NOW, SHORT_QUESTION, STATUS, held_checks, home_caught_up, home_page_text, home_stuck, purchase_question, repeated_look,
     reviewed_workload, with_cards, with_desk_parts, work_page_text)
 from .test_console_controls import CONSOLE_URL, PAGE_STUBS, SETTLE
 from .test_console_page import question
@@ -1097,15 +1097,15 @@ class ProjectViewTest(HomeCase):
         self.assertEqual(page.evaluate("[...document.querySelectorAll('#project-view .report-status')].filter((n) => n.checkVisibility()).map((n) => n.textContent)"),
                          [done["status"]])
 
-    def test_a_question_in_a_project_row_is_the_card_home_draws_not_a_command_home_leaves_out(self):
-        view = with_cards(reviewed_workload(), held_checks())
-        card = view["inbox"]["open"][0]
-        self.assertEqual([c["key"] for c in card["checks"]], ["p00/manual-check/102", "p00/manual-check/103"])
-        # The console narrows this daily card for Home to its second check; the sprint waiting for the owner is asked by it.
-        view["home"]["decisions"]["asked"] = {LOOK_SPRINT: card["key"]}
-        view["home"]["decisions"]["shown"] = {card["key"]: {"checks": ["p00/manual-check/103"], "accept_all": card["accept_all"]}}
+    def test_a_question_in_a_project_row_is_the_card_home_draws_and_a_held_check_is_never_one(self):
+        view = with_cards(reviewed_workload(), [*held_checks(), repeated_look()])
+        look = repeated_look()
+        # The daily card of checks asks the sprints it holds open, but it is no Home decision (ADR-console-146): the sprint's row shows the look card's question.
+        self.assertEqual(view["home"]["decisions"]["asked"], {LOOK_SPRINT: look["key"]})
         page = self.opened_view(view, 1440, 900, "/project/p00")
-        self.assertEqual(page.evaluate("[...document.querySelectorAll('#project-view .project-row-ask')].map((n) => n.textContent)"), [SECOND_CHECK])
+        self.assertEqual(page.evaluate("[...document.querySelectorAll('#project-view .project-row-ask')].map((n) => n.textContent)"),
+                         [look["headline"]])
+        self.assertNotIn("manual-check", page.evaluate("document.getElementById('project-view').innerHTML"))
 
     def test_at_390_px_the_view_the_depth_and_the_list_scroll_no_wider_than_the_screen_and_draw_no_overlay(self):
         view = FIXTURES["project-mixed"]()
