@@ -134,8 +134,8 @@ class HomeCaughtUpTest(HomeCase):
                 self.assertEqual(drawn["layout"], "home")
                 self.assertEqual(drawn["header"], ["Console", "Ask", "New goal", "Menu"])
                 self.assertEqual(drawn["lines"], ["You're caught up.", "All 3 projects are on track."])
-                self.assertEqual(drawn["rows"], [{"text": f"{name} On track", "href": "/work"}
-                                                 for name in ("nodo", "jarbird", "nix-config")])
+                self.assertEqual(drawn["rows"], [{"text": f"{name} On track", "href": f"/project/{pid}"}
+                                                 for pid, name in (("p02", "nodo"), ("p01", "jarbird"), ("p00", "nix-config"))])
                 self.assertEqual(drawn["others"], [])  # the desk's sections, the Ask dock, the boxes and the menu are not drawn
                 self.assertLess(len(drawn["words"]), 40, drawn["words"])
 
@@ -693,7 +693,7 @@ class HomeSectionsTest(HomeCase):
             with self.subTest(fixture):
                 drawn = self.opened(fixture, 1440, 900).evaluate(HEADINGS)
                 (for_you,), (projects,) = drawn["forYou"], drawn["projects"]
-                self.assertEqual((projects["text"], drawn["all"]), ("Projects", {"text": "All ›", "href": "/work"}))
+                self.assertEqual((projects["text"], drawn["all"]), ("Projects", {"text": "All ›", "href": "/projects"}))
                 self.assertEqual(for_you["top"], projects["top"])
                 self.assertFalse([row for row in drawn["rows"] if row.startswith("All ")], drawn["rows"])  # no row for the inactive ones
 
@@ -1028,3 +1028,69 @@ class ProjectViewTest(HomeCase):
         self.assertEqual([section["heading"] for section in back["sections"]], ["In progress"])
         self.assertEqual(len(back["sections"][0]["rows"]), 3)
         self.assertEqual(page.evaluate(depth)["sprints"], 0)
+
+    def test_a_home_row_opens_its_view_back_keeps_the_featured_decision_and_unfinished_answer_and_a_reload_shows_the_same_view(self):
+        third = question(0, "Which store keeps the checkpoints?", ["sqlite", "files"], "files",
+                         key="question/hhhhhhhhhhhhhhhh/70/0", project_id="p01", sprint_id="h" * 16,
+                         title="Make the importer resumable", issue=70, waiting_since="2026-11-12T08:00:00+00:00")
+        view = with_cards(reviewed_workload(), [purchase_question(), repeated_look(), third])
+        look = repeated_look()["key"]
+        chosen = view["home"]["decisions"]["order"][-1]
+        self.assertEqual(chosen, third["key"])
+        headline = {item["key"]: item["headline"] for item in view["inbox"]["open"]}
+        page = self.opened_view(view, 1440, 900)
+        path = "location.pathname + location.search"
+        row = "#home-rows .home-row[href='/project/p00']"
+        self.assertEqual(page.get_attribute(row, "href"), "/project/p00")
+        page.get_by_role("button", name=headline[chosen]).click()
+        page.get_by_role("button", name="Something else").click()
+        page.fill("#home-left .home-focal textarea.words-text", "half written")
+
+        # A project row opens that project's view in place, and the back action shows Home as it was left.
+        page.click(row)
+        self.assertEqual(page.evaluate(path), "/project/p00")
+        opened = page.evaluate(SECTIONS)
+        self.assertEqual((opened["view"], opened["home"], opened["name"]), (True, False, ["nix-config"]))
+        self.assertTrue(opened["sections"])
+        for back in (lambda: page.click("#project-view .project-back"), page.go_back):
+            back()
+            page.wait_for_function("() => location.pathname === '/'")
+            self.assertEqual(page.evaluate(FOCAL), [chosen])
+            self.assertEqual(page.evaluate(FIELD)["value"], "half written")
+            self.assertEqual(page.evaluate(SECTIONS)["view"], False)
+            page.click(row)
+            self.assertEqual(page.evaluate(path), "/project/p00")
+
+        # A Needs-an-answer row's link is the card's own question and returns to Home with that card featured.
+        self.assertNotEqual(page.evaluate(FOCAL), [look])
+        page.click("#project-view .project-row-ask")
+        page.wait_for_function("() => location.pathname === '/'")
+        self.assertEqual(page.evaluate(FOCAL), [look])
+        self.assertEqual(page.evaluate(SECTIONS)["view"], False)
+
+        # A reload of the view's address draws the same sections.
+        page.go_back()
+        page.wait_for_function("() => location.pathname === '/project/p00'")
+        before = page.evaluate(SECTIONS)
+        page.reload()
+        page.evaluate(SETTLE)
+        page.evaluate("(view) => window.__step({ frame: view })", json.loads(encode_view(view)))
+        page.evaluate(SETTLE)
+        self.assertEqual(page.evaluate(path), "/project/p00")
+        self.assertEqual(page.evaluate(SECTIONS), before)
+
+        # All opens every project, those with no work too, each opening its own view.
+        page.click("#project-view .project-back")  # a reloaded page has no history of its own to go back to: it shows Home
+        page.wait_for_function("() => location.pathname === '/'")
+        page.click("#home .home-all")
+        self.assertEqual(page.evaluate(path), "/projects")
+        listed = page.evaluate("""() => ({home: document.getElementById("home").checkVisibility(),
+          rows: Array.from(document.querySelectorAll("#project-view .home-row")).map((row) => [row.getAttribute("href"),
+            row.querySelector(".home-row-name").textContent])})""")
+        everything = view["home"]["projects"]["all"]
+        self.assertEqual(len(everything), 5)
+        self.assertEqual(listed, {"home": False, "rows": [[f"/project/{each['project_id']}", each["name"]] for each in everything]})
+        self.assertIn("arcwave", [name for _, name in listed["rows"]])  # a project with no work
+        page.click("#project-view .home-row[href='/project/p03']")
+        self.assertEqual(page.evaluate(path), "/project/p03")
+        self.assertEqual(page.evaluate(SECTIONS)["name"], ["arcwave"])

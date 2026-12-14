@@ -873,7 +873,7 @@ html:has(#viewer:not([hidden])) { overflow: hidden; }
 <section class="register" id="register" aria-label="Register project"></section>
 </aside>
 </div>
-<div class="home" id="home" hidden><div class="home-left" id="home-left"></div><div class="home-right"><div class="home-head-row"><h2 class="home-head">Projects</h2><a class="home-all" href="/work" aria-label="All projects, with those that have no work">All &rsaquo;</a></div><ul class="home-rows" id="home-rows" aria-label="Projects"></ul></div></div>
+<div class="home" id="home" hidden><div class="home-left" id="home-left"></div><div class="home-right"><div class="home-head-row"><h2 class="home-head">Projects</h2><a class="home-all" href="/projects" aria-label="All projects, with those that have no work">All &rsaquo;</a></div><ul class="home-rows" id="home-rows" aria-label="Projects"></ul></div></div>
 <section class="project-view" id="project-view" aria-label="Project" hidden></section>
 <div class="viewer" id="viewer" role="dialog" aria-modal="true" aria-label="Picture" tabindex="-1" hidden></div>
 <template id="quiet-icon"><svg class="ic" viewBox="0 0 16 16" aria-hidden="true"><path d="M12.5 9.5A5 5 0 0 1 6.5 3.5a5 5 0 1 0 6 6z"/></svg></template>
@@ -8172,9 +8172,10 @@ if (guestDoor) {
 }
 // Home (issue 2801, ADR-console-145): this file with its layout meta set to home, on the owner's door only. The goal box, the offline line and the register leave the desk's grid, which is not drawn.
 const homeLayout = !guestDoor && document.getElementById("console-layout").content === "home";
-// The router (issue 2844): the layout reads where it was opened. `/project/<id>` (the id URL-encoded) is one project's view, and `?sprint=<sid>` opens that sprint's depth; every other address is Home.
+// The router (issue 2844): the layout reads where it was opened. `/projects` is the list of every project; `/project/<id>` (the id URL-encoded) is one project's view, and `?sprint=<sid>` opens that sprint's depth; every other address is Home.
 const PROJECT_ROUTE = /^\/project\/([^/]+)\/?$/;
 function homeRoute() {
+  if (/^\/projects\/?$/.test(location.pathname)) return { kind: "projects" };
   const found = PROJECT_ROUTE.exec(location.pathname);
   if (found === null) return { kind: "home" };
   const sprint = new URLSearchParams(location.search).get("sprint");
@@ -8255,7 +8256,7 @@ if (homeLayout) {
     homeMenuItem("Sharing", () => openTop("sharing")),
     homeMenuItem("Registration", showHomeRegister),
     homeMenuItem("Host information", () => openTop("alerts")),
-    homeMenuItem("Today's page", "/work"));
+    homeMenuItem("Everything", "/work"));
   document.getElementById("home-menu-open").addEventListener("click", () => {
     homeMenu.hidden = !homeMenu.hidden;
     document.getElementById("home-menu-open").setAttribute("aria-expanded", homeMenu.hidden ? "false" : "true");
@@ -8522,12 +8523,27 @@ function cutStatus(text) {
   return cut.trimEnd() + "\u2026";
 }
 // Moving inside a project's view keeps the history: the project's sections, or one sprint's depth at `?sprint=<sid>`.
-function openProject(id, sprint) {
-  history.pushState(null, "", "/project/" + encodeURIComponent(id) + (sprint === null ? "" : "?sprint=" + encodeURIComponent(sprint)));
+// Home is only hidden while a project's view is drawn and never redrawn by moving, so the featured decision and an unfinished answer are there when it is shown again.
+let appNavigated = false; // this page moved by pushState, so its back action is the history's own
+function routeTo(path) {
+  history.pushState(null, "", path);
+  appNavigated = true;
   window.scrollTo(0, 0);
   renderProject(lastView);
 }
-function projectRow(sprint, question, projectId) {
+function openProject(id, sprint) {
+  routeTo("/project/" + encodeURIComponent(id) + (sprint === null ? "" : "?sprint=" + encodeURIComponent(sprint)));
+}
+// A link of the layout opens its address in place; a modified click or a middle click keeps the browser's own.
+function appLink(link, path) {
+  link.addEventListener("click", (event) => {
+    if (event.defaultPrevented || event.button !== 0 || event.metaKey || event.ctrlKey || event.shiftKey || event.altKey) return;
+    event.preventDefault();
+    routeTo(path);
+  });
+}
+if (homeLayout) appLink(document.querySelector("#home .home-all"), "/projects");
+function projectRow(sprint, card, projectId) {
   const row = el("div", "home-row project-row");
   row.dataset.sprintId = sprint.sprint_id;
   row.tabIndex = 0;
@@ -8537,7 +8553,19 @@ function projectRow(sprint, question, projectId) {
     if (event.key === "Enter" && event.target === row) openProject(projectId, sprint.sprint_id);
   });
   row.appendChild(el("span", "project-row-title", sprint.title));
-  if (question !== null) row.append(" ", el("span", "project-row-ask", question));
+  if (card !== undefined) {
+    // The card's own question links back to Home with that card featured.
+    const ask = el("a", "project-row-ask", homeTitle(card));
+    ask.setAttribute("href", "/");
+    ask.addEventListener("click", (event) => {
+      event.preventDefault();
+      event.stopPropagation();
+      homeSelected = card.key;
+      routeTo("/");
+      renderHome(lastView);
+    });
+    row.append(" ", ask);
+  }
   if (typeof sprint.status === "string" && sprint.status !== "") row.append(" ", el("span", "project-row-status", cutStatus(sprint.status)));
   const item = el("li");
   item.appendChild(row);
@@ -8567,14 +8595,38 @@ function sprintDepth(entry, sprint) {
 function renderProject(view) {
   const route = homeRoute();
   const place = document.getElementById("project-view");
-  place.hidden = route.kind !== "project";
-  if (route.kind !== "project") return;
+  document.getElementById("home").hidden = route.kind !== "home";
+  place.hidden = route.kind === "home";
+  if (route.kind === "home") return;
+  const back = el("button", "project-back btn-quiet btn-bare", "Back");
+  back.type = "button";
+  back.addEventListener("click", () => {
+    if (appNavigated) history.back();
+    else if (route.kind === "project" && route.sprint !== null) openProject(route.id, null);
+    else routeTo("/");
+  });
+  if (route.kind === "projects") {
+    const bar = el("div", "project-bar");
+    bar.append(back, el("h1", "project-name", "All projects"));
+    const list = el("ul", "home-rows");
+    for (const project of view.home.projects.all) {
+      const link = el("a", "home-row");
+      link.setAttribute("href", "/project/" + encodeURIComponent(project.project_id));
+      appLink(link, link.getAttribute("href"));
+      link.dataset.state = project.state;
+      const words = PROJECT_SECTIONS.find(([state]) => state === project.state);
+      link.append(el("span", "home-row-name", project.name));
+      if (words !== undefined && project.state !== "on_track") link.append(" ", el("span", "home-row-state", words[1]));
+      const item = el("li");
+      item.appendChild(link);
+      list.appendChild(item);
+    }
+    place.replaceChildren(bar, list);
+    return;
+  }
   const found = view.home.projects.active.find((project) => project.project_id === route.id);
   const listed = view.home.projects.all.find((project) => project.project_id === route.id);
   const bar = el("div", "project-bar");
-  const back = el("button", "project-back btn-quiet btn-bare", "Back");
-  back.type = "button";
-  back.addEventListener("click", () => route.sprint === null ? location.assign("/") : openProject(route.id, null));
   bar.append(back, el("h1", "project-name", found !== undefined ? found.name : listed !== undefined ? listed.name : route.id));
   const nodes = [bar];
   if (found !== undefined) {
@@ -8584,7 +8636,7 @@ function renderProject(view) {
     const cards = new Map(view.inbox.open.map((item) => [item.key, item]));
     const rows = (state) => sprints.filter((sprint) => found.sprints[sprint.sprint_id] === state).map((sprint) => {
       const card = state === "waiting_for_you" && Object.hasOwn(asked, sprint.sprint_id) ? cards.get(asked[sprint.sprint_id]) : undefined;
-      return projectRow(sprint, card === undefined ? null : homeTitle(card), route.id);
+      return projectRow(sprint, card, route.id);
     });
     if (route.sprint !== null) {
       const shown = sprints.find((sprint) => sprint.sprint_id === route.sprint);
@@ -8723,7 +8775,8 @@ function renderHome(view) {
   // A project that may be stuck reads in plain words with a mark, and one that cannot be confirmed with an open mark, so neither reads as quiet as a healthy one or a planned pause.
   const row = (project) => {
     const link = el("a", "home-row");
-    link.href = "/work";
+    link.href = "/project/" + encodeURIComponent(project.project_id);
+    appLink(link, link.getAttribute("href"));
     link.dataset.state = project.state;
     const state = el("span", "home-row-state");
     if (project.state === "may_be_stuck" || project.state === "unable_to_confirm") state.append(homeMark(project.state === "unable_to_confirm"));
