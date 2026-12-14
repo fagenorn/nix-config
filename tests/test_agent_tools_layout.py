@@ -81,7 +81,6 @@ ALLOWED_IMPORTS: dict[str, frozenset[str]] = {
         "agent_tools.verification.verified_tree",  # landing, verify_slot
         "agent_tools.verification.verify_block",  # holding, suite_upkeep
         "agent_tools.verification.verify_exec",  # suite_upkeep
-        "agent_tools.verification.verify_checks",  # landing
         "agent_tools.verification.verify_issues",  # holding
         "agent_tools.verification.verify_pending",  # holding
         "agent_tools.verification.verify_run",  # holding

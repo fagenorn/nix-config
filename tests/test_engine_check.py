@@ -1582,12 +1582,12 @@ SHIPPED_MEMBERS = {
 # re-review it follows never outlasts that step's equal bound, so its `exhausted` edge is no walk's. A `publish` or
 # `repush` call step, entered once per visit of its group or re-review, is bounded the same way.
 #
-# A walk starts at the first step, so a step only a continue re-enters (`reverified` and `look-reverified`, which a checks stop
+# A walk starts at the first step, so a step only a continue re-enters (`reverified`, which a checks stop
 # names as its `reenter`, and `continue-sync`, which a verification stop names) is on no walk, and `verification`, entered
 # once per walk, never outlasts its bound of 4 (the landing gate's `merged` answer sends a walk back to it, and so back to
 # `look-gate`, which is why that one is walked); `tests/test_engine_verify_checks_continue.py` replays the continue through
-# the first two steps and `tests/test_engine_continue_sync.py` through the third.
-CONTINUE_ENTERED = (*((step, outcome) for step in ("reverified", "look-reverified")
+# the first step and `tests/test_engine_continue_sync.py` through the second.
+CONTINUE_ENTERED = (*(("reverified", outcome)
                       for outcome in ("current", "moved", "none", "error", "refused", "out-of-bounds", "exhausted")),
                     *(("continue-sync", outcome)
                       for outcome in ("stacked", "current", "merged", "answered", "behind", "error", "refused",

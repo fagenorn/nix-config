@@ -171,10 +171,11 @@ class LookAnswerReplayTest(unittest.TestCase):
                 self.assertEqual(stop["reenter"], "look-answered")
         self.assertEqual(document["steps"][0]["id"], "look-answered")
 
+    # Compatibility invariant: a composite look stop, and a `look-checks*` stop a run is parked at, re-enter the look
+    # call. It passes without the checks deletion (ADR-delivery-056): main already re-enters it so.
     def test_a_composite_look_stop_re_enters_the_look_call(self):
         document = json.loads((PROCEDURES / "deliver.json").read_text("utf-8"))
-        for child_end, stop in (("look-fix", "look-fix"), ("checks", "look-checks"),
-                                ("checks-fix-review", "look-checks-fix-review")):
+        for child_end, stop in (("look-fix", "look-fix"), ("look-fix-review", "look-fix-review")):
             with self.subTest(procedure="deliver", stop=stop):
                 events = events_of([*DELIVERED, ("looking", child_end, ended(child_end))])
 
@@ -183,7 +184,9 @@ class LookAnswerReplayTest(unittest.TestCase):
 
                 self.assertEqual(stopped.action, Stop(stop, "owner-decision", "looking"))
                 self.assertEqual(point.step, "looking")
-        for name in ("default", "outline"):
+        # the `look-checks*` declarations stay, though the look raises none (ADR-delivery-056):
+        # a run parked at one is continued
+        for name in ("deliver", "default", "outline"):
             stops = json.loads((PROCEDURES / f"{name}.json").read_text("utf-8"))["stops"]
             for stop in LOOK_STOPS:
                 with self.subTest(procedure=name, stop=stop):

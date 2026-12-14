@@ -22,7 +22,7 @@ from unittest import mock
 from agent_tools.delivery import new_test_judges
 from agent_tools.delivery.suite_runner import suite_members
 from agent_tools.delivery.touched_cases import cases
-from agent_tools.delivery.touched_tests import SELECTION_ENV, compare, main
+from agent_tools.delivery.touched_tests import SELECTION_ENV, main
 from tests.test_suite_tiers import candidates
 
 TIER = "integration"  # VerificationJudgesTest builds a git repository
@@ -178,20 +178,18 @@ class VerificationJudgesTest(FixtureBranch):
             self.assertNotEqual(self.run_main("--new-test-judges", self.list_path), 0)
         self.assertIn("tests/test_judge_tier.py", self.ran)
 
-    def test_the_selection_records_the_list_and_compare_replays_it_and_an_older_record_replays_none(self):
+    def test_the_selection_records_the_judge_list_it_ran_with(self):
+        """Passes without issue 2828's change, by design: it follows the deletion of `compare()`, so it keeps
+        only what main already does, that the selection record carries the judge list and the selected members."""
         self.write("tests/test_new_thing.py", "import unittest\n")
         self.commit("add a test file")
         record = self.root / "selection.json"
         with mock.patch.dict(os.environ, {SELECTION_ENV: str(record)}):
             self.run_main("--new-test-judges", self.list_path)
-        rules = json.loads(record.read_text())["rules"]
-        self.assertEqual(rules["new_test_judges"], JUDGES)
-        replayed = compare(self.root, "main", rules)
-        self.assertEqual(replayed["branch"]["selected"], ["tests/test_judge_tier.py",
-                                                          "tests/test_judge_timing.py",
-                                                          "tests/test_new_thing.py"])
-        older = {key: value for key, value in rules.items() if key != "new_test_judges"}
-        self.assertEqual(compare(self.root, "main", older)["branch"]["selected"], ["tests/test_new_thing.py"])
+        recorded = json.loads(record.read_text())
+        self.assertEqual(recorded["rules"]["new_test_judges"], JUDGES)
+        self.assertEqual(recorded["selected"], ["tests/test_judge_tier.py", "tests/test_judge_timing.py",
+                                                "tests/test_new_thing.py"])
 
     def test_a_branch_that_edits_a_test_file_without_adding_one_selects_no_judge(self):
         self.write("tests/test_alpha.py", "TIER = 'fast'\nVALUE = 2\n")
