@@ -344,7 +344,8 @@ class HelperEndedPickupTest(unittest.TestCase):
         with self.subTest("a stored reply moves it for the quiet window, then it goes quiet"):
             replied = self.replied(self.END + MIN)
             self.assertEqual(self.read(self.shown(self.END + 6 * MIN, replied)), self.moving)
-            self.assertEqual(self.read(self.shown(self.END + MIN + 15 * MIN, replied)), self.stuck)
+            self.assertEqual(self.read(self.shown(self.END + MIN + 59 * MIN, replied)), ("moving on its own", "moving", "nobody", "on_track"))  # the turn holds an hour from the pickup, the ball goes to nobody after fifteen quiet minutes
+            self.assertEqual(self.read(self.shown(self.END + MIN + 60 * MIN, replied)), ("may be stuck", "nobody", "nobody", "quiet"))  # the turn and the line both read it from an hour after the pickup
 
     def test_a_run_started_after_the_end_is_read_from_its_recorded_start_though_its_result_is_stored(self):
         stored = [{"at": iso(self.END + MIN), "event": "step_entered", "stage": "building", "step": "build", "visit": 1},
