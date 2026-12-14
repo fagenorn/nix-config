@@ -16,6 +16,7 @@ from unittest import mock
 from agent_tools.claims import forge_markers
 from agent_tools.console import sprints
 from agent_tools.delivery import look_approval, look_marker as lm, look_shoot
+from agent_tools.project_contract import resolve_project
 from .forge_world import ForgeWorld
 
 SLUG, ISSUE, PR = "octo/widgets", 7, 12
@@ -1275,10 +1276,16 @@ class CarryVerbTest(unittest.TestCase):
 
     def test_keep_holds_an_approval_across_commits_that_touch_only_test_files(self):
         kept_test = "tests/test_engine_verify_checks_continue.py"
+        shell_test = "home/common/agent-skills/evals/tests/test-run-eval-tree.sh"
         cases = (("only a test file", (kept_test,), ("approved", 5)),
+                 ("a declared shell test", (kept_test, shell_test), ("approved", 5)),
                  ("a test file and a delivery module", (kept_test, "python/agent_tools/delivery/landing.py"),
                   ("needed", None)),
-                 ("a picture tool", (kept_test, "tests/console_screenshots.py"), ("needed", None)))
+                 ("a production module named test_", (kept_test, "python/agent_tools/console/test_renderer.py"),
+                  ("needed", None)),
+                 ("a picture tool", (kept_test, "tests/console_screenshots.py"), ("needed", None)),
+                 ("a picture tool named test_ (Home's pictures are drawn from it)", (kept_test, TESTF),
+                  ("needed", None)))
         for name, listed, expected in cases:
             with self.subTest(name):
                 self.world = ForgeWorld(self)
@@ -1287,6 +1294,25 @@ class CarryVerbTest(unittest.TestCase):
                 kept = look_approval.keep_result(SLUG, ISSUE, PR, HEAD)
                 self.assertEqual((kept["verdict"], kept["comment_id"]), expected)
                 self.assertEqual(self.posted(), [])
+
+    def test_keep_judges_each_commit_after_the_approved_head_not_only_their_sum(self):
+        kept_test, prod, mid = "tests/test_engine_verify_checks_continue.py", "python/agent_tools/delivery/landing.py", "8" * 40
+        cases = (("a production edit a later commit reverted", (prod,), ("needed", None)),
+                 ("two commits that list only test files", (kept_test,), ("approved", 5)))
+        for name, first, expected in cases:
+            with self.subTest(name):
+                self.world = ForgeWorld(self)
+                compares = self.files((TESTF,), (TESTF,), tail=[(A, [FORK]), (mid, [A]), (HEAD, [mid])],
+                                      ah_files=(kept_test,))
+                compares[f"compare/{A}...{mid}"] = cmp(first)
+                compares[f"compare/{mid}...{HEAD}"] = cmp((*first, kept_test))
+                self.seed([self.plain(5)], compares)
+                kept = look_approval.keep_result(SLUG, ISSUE, PR, HEAD)
+                self.assertEqual((kept["verdict"], kept["comment_id"]), expected)
+
+    def test_the_test_file_globs_are_the_contracts_declared_test_paths(self):
+        snapshot = resolve_project.resolve(str(REPO_ROOT))
+        self.assertEqual(list(lm.TEST_FILE_GLOBS), snapshot["bindings"]["workflow"]["tests"]["paths"])
 
     def test_keep_names_the_issues_look_states(self):
         marker = BODY.rstrip("\n")
