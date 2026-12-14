@@ -1043,3 +1043,37 @@ class ProjectViewTest(HomeCase):
                          ["p00"])
         page.evaluate(SETTLE)
         self.assertEqual([each for each in sent if each[0] == "POST"], [], sent)
+
+    def test_at_390_px_the_view_the_depth_and_the_list_scroll_no_wider_than_the_screen_and_draw_no_overlay(self):
+        view = FIXTURES["project-mixed"]()
+        # A title and a project name with no break in them, as a long identifier is: they wrap inside the column.
+        long = "Reconcile_the_" + "very_long_unbroken_name_" * 4
+        for entry in view["entries"]:
+            if entry["project_id"] == "p00":
+                entry["sprints"][0]["title"] = long
+        stacked = """() => Array.from(document.querySelectorAll("#project-view .project-section")).filter((node) =>
+          node.checkVisibility({checkOpacity: true, checkVisibilityCSS: true})).map((node) => ({
+          heading: node.querySelector(".project-head").textContent.trim(), left: node.getBoundingClientRect().left,
+          right: node.getBoundingClientRect().right, top: node.getBoundingClientRect().top, bottom: node.getBoundingClientRect().bottom}))"""
+        reach = """() => Math.max(...Array.from(document.querySelectorAll("#project-view *")).filter((node) =>
+          node.checkVisibility({checkOpacity: true, checkVisibilityCSS: true})).map((node) => node.getBoundingClientRect().right))"""
+        gutter = """() => { const node = document.querySelector("#project-view ul").getBoundingClientRect(); return [node.left, 390 - node.right]; }"""
+        for label, path in (("view", "/project/p00"), ("depth", "/project/p00?sprint=" + "a" * 16), ("list", "/projects")):
+            with self.subTest(label):
+                page = self.opened_view(view, 390, 844, path)
+                drawn = page.evaluate(PHONE)
+                self.assertEqual((drawn["wide"], drawn["body"]), (False, False))
+                self.assertEqual(drawn["positioned"], [])
+                self.assertTrue(page.evaluate("document.getElementById('project-view').checkVisibility()"))
+                # The phone gives the page its own gutter, not the desktop's 48 px, so the column is not a strip.
+                self.assertLessEqual(max(page.evaluate(gutter)), 24)
+                self.assertLessEqual(page.evaluate(reach), 390)
+                sections = page.evaluate(stacked)
+                if label == "view":
+                    self.assertEqual([each["heading"] for each in sections],
+                                     ["Needs an answer", "May be stuck", "In progress", "Paused", "1 completed"])
+                    self.assertIn(long, page.evaluate("document.getElementById('project-view').textContent"))
+                for above, below in zip(sections, sections[1:]):
+                    self.assertLessEqual(above["bottom"], below["top"])
+                for each in sections:
+                    self.assertTrue(0 <= each["left"] and each["right"] <= 390, each)
