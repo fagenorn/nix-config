@@ -557,7 +557,8 @@ class ForgeCommandTest(unittest.TestCase):
             return json.dumps({"version": version, "sets": {"a": ["x/"]} if sets is None else sets, **extra})
 
         self.assertEqual(read(file()), {"a": ["x/"]})
-        bad = {"no file": None, "version 2": file(2), "version true": file(True),
+        self.assertIsNone(read(None))  # no file declares none; a file the reader refuses is `{}`, which the gate reviews
+        bad = {"version 2": file(2), "version true": file(True),
                "extra key": file(extra=1), "empty sets": file(sets={}),
                "set name": file(sets={"A": ["x/"]}), "absolute": file(sets={"a": ["/abs"]}),
                "dotdot": file(sets={"a": ["a/../b"]}), "space": file(sets={"a": ["a b"]}),
@@ -565,7 +566,7 @@ class ForgeCommandTest(unittest.TestCase):
                "null": "null", "number": "1", "list of keys": '["version", "sets"]', "nested list": "[[1]]"}
         for name, text in bad.items():
             with self.subTest(name):
-                self.assertIsNone(read(text))
+                self.assertEqual(read(text), {})
 
     def test_the_shipped_lane_paths_file_declares_guard_release_and_secrets(self):
         paths = issue_setup.lane_paths(str(REPO_ROOT))

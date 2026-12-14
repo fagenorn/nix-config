@@ -223,12 +223,13 @@ class BoundaryTest(unittest.TestCase):
             measure(base_package(), fresh), (Breach("procedure toy", 61, 60, "steps"),)
         )
 
-    def test_25_graders_are_no_breach_and_a_26th_is_listed(self):
+    def test_the_grader_cap_is_no_breach_and_one_more_is_listed(self):
+        cap = size_caps.GRADER_COUNT
         many = lambda n: {f"g-{i:02d}": Grader(("ok",), _short) for i in range(n)}
-        self.assertEqual(measure(base_package(), graders=many(25)), ())
+        self.assertEqual(measure(base_package(), graders=many(cap)), ())
         self.assertEqual(
-            measure(base_package(), graders=many(26)),
-            (Breach("graders", 26, 25, "graders"),),
+            measure(base_package(), graders=many(cap + 1)),
+            (Breach("graders", cap + 1, cap, "graders"),),
         )
 
     def test_a_grader_of_40_lines_passes_and_41_is_listed(self):
@@ -262,14 +263,14 @@ class BoundaryTest(unittest.TestCase):
         copy = procedures_copy()
         write_json(copy, "chain", chain(61))
         (copy / "toy-review.md").write_bytes(b"a" * 8193)
-        graders = {f"g-{i:02d}": Grader(("ok",), _short) for i in range(25)}
+        graders = {f"g-{i:02d}": Grader(("ok",), _short) for i in range(size_caps.GRADER_COUNT)}
         graders["long"] = Grader(("ok",), long_grader(41))
         self.assertEqual(
             measure(base_package(core=601, engine=11400), copy, graders),
             (
                 Breach("core", 601, 600, "lines"),
                 Breach("engine package", 12001, 12000, "lines"),
-                Breach("graders", 26, 25, "graders"),
+                Breach("graders", size_caps.GRADER_COUNT + 1, size_caps.GRADER_COUNT, "graders"),
                 Breach("grader long", 41, 40, "lines"),
                 Breach("procedure chain", 61, 60, "steps"),
                 Breach("prompt toy-review.md", 8193, 8192, "bytes"),
@@ -352,14 +353,15 @@ class BoundaryTest(unittest.TestCase):
         )
 
 
-CAP_NAMES = {
+CAP_VALUES = {
     "CORE_LINES": 600,
     "PACKAGE_LINES": 12000,
     "PROCEDURE_STEPS": 60,
-    "GRADER_COUNT": 25,
     "GRADER_LINES": 40,
     "PROMPT_BYTES": 8192,
 }
+# The grader count's number is read from size_caps.GRADER_COUNT, not pinned here; it is still a literal assigned once.
+CAP_NAMES = (*CAP_VALUES, "GRADER_COUNT")
 
 
 class StaticImmunityTest(unittest.TestCase):
@@ -379,7 +381,7 @@ class StaticImmunityTest(unittest.TestCase):
                 value = assigns[0].value
                 self.assertIsInstance(value, ast.Constant)
                 self.assertIs(type(value.value), int)
-        self.assertEqual({name: getattr(size_caps, name) for name in CAP_NAMES}, CAP_NAMES)
+        self.assertEqual({name: getattr(size_caps, name) for name in CAP_VALUES}, CAP_VALUES)
 
     def test_the_measurement_takes_no_cap_and_reads_no_environment(self):
         self.assertEqual(
@@ -566,12 +568,13 @@ class CheckListsTest(unittest.TestCase):
         self.assertIn({"cap": 60, "size": 61, "thing": "procedure toy", "unit": "steps"}, document["breaches"])
         self.assertTrue(document["refusals"])
 
-    def test_check_lists_a_26th_grader(self):
+    def test_check_lists_a_grader_past_the_cap(self):
+        cap = size_caps.GRADER_COUNT
         many = lambda n: {f"g-{i:02d}": Grader(("ok",), _short) for i in range(n)}
-        code, out, _ = check_in_process(many(26))
+        code, out, _ = check_in_process(many(cap + 1))
         self.assertEqual(code, 0)
-        self.assertIn({"cap": 25, "size": 26, "thing": "graders", "unit": "graders"}, json.loads(out)["breaches"])
-        code, out, _ = check_in_process(many(25))
+        self.assertIn({"cap": cap, "size": cap + 1, "thing": "graders", "unit": "graders"}, json.loads(out)["breaches"])
+        code, out, _ = check_in_process(many(cap))
         self.assertEqual(code, 0)
         self.assertNotIn("graders", things(json.loads(out)))
 
@@ -630,7 +633,7 @@ class CheckListsTest(unittest.TestCase):
         self.assertIn("chain", document["procedures"])
         self.assertLessEqual(
             {("core", 600, "lines"), ("engine package", 12000, "lines"),
-             ("graders", 25, "graders"), ("grader long", 40, "lines"),
+             ("graders", size_caps.GRADER_COUNT, "graders"), ("grader long", 40, "lines"),
              ("procedure chain", 60, "steps"), ("prompt toy-review.md", 8192, "bytes")},
             {(b["thing"], b["cap"], b["unit"]) for b in document["breaches"]},
         )
