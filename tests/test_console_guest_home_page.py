@@ -9,6 +9,7 @@ import unittest
 from urllib.parse import urlsplit
 
 from agent_tools.console import guest
+from agent_tools.console.event_log import MANAGER_STALLED
 
 from .console_browser import LAUNCH_ARGS, chromium_or_skip
 from .test_console_controls import CONSOLE_URL, SETTLE
@@ -25,6 +26,8 @@ CONTROLS = """() => {
   return Array.from(document.querySelectorAll("button, summary, textarea, input, select, a.activate")).filter(shown)
     .map((node) => (node.textContent || node.placeholder || node.value || "").trim());
 }"""
+# The words of the buttons in the card Home features (the guest's own held cards stand beside it).
+FOCAL_BUTTONS = """() => Array.from(document.querySelectorAll("#home-left .home-focal button")).map((node) => node.textContent.trim())"""
 # What the guest page hides from a guest, and the owner's menu items, by the words of their controls.
 HIDDEN = {"End the sprint", "Stop and report", "Drop the sprint", "Withdraw", "Withdraw notice", "Delete", "Delete thread", "Spend",
           "Sharing", "Registration", "Host information", "Everything", "Activate", "Retry", "Move to another account"}
@@ -314,6 +317,44 @@ class GuestDoorHomeTest(guest_service.GuestCase):
             with self.subTest(address=address):
                 self.assertTrue(under["asks"], under)  # the same question under its sprint
                 self.assertEqual(sorted(set(under["controls"]) & ANSWERS), [])
+        self.assertEqual(errors, [])
+
+    def test_a_sprint_card_of_the_owners_sprint_is_read_only_for_the_guest_wherever_it_is_drawn(self):
+        """Issue 2894: a stall card the guest may not act on (`steer` false) draws no Try again on Home, the project view or the sprint page,
+        while the stall card of his own sprint keeps it."""
+        svc, _ = self.seeded()
+        actor = guest.GuestActor(COLLEAGUE, TAILNET, svc._guest_epoch)
+        stalled = {}
+        for whose, by in (("mine", actor), ("owners", None)):
+            sid = stalled[whose] = svc.state_goal("owner/p01", f"stalled sprint of {whose}", by=by)
+            with svc._ingest:
+                svc._apply(svc.log.append([(MANAGER_STALLED, "owner/p01", {"sprint_id": sid, "goal": "g", "reason": "the manager keeps failing"})]))
+        errors = []
+        page = self.through_the_socket(svc, errors)
+        page.goto(CONSOLE_URL + "/")
+        page.evaluate(SETTLE)
+        page.evaluate(SETTLE)
+        view = page.evaluate("() => lastView.inbox.open.filter((item) => item.reason === 'manager').map((item) => [item.sprint_id, item.steer])")
+        self.assertEqual(sorted(view), sorted([[stalled["mine"], True], [stalled["owners"], False]]))
+        order = page.evaluate("() => lastView.home.decisions.order")
+        seen = {}
+        for key in order:
+            page.evaluate("(key) => { homeSelected = key; renderHome(lastView); }", key)  # features each card of the order in turn
+            drawn = page.evaluate(DRAWN)
+            self.assertEqual(drawn["focal"], [key])
+            seen[key] = (page.evaluate(FOCAL_BUTTONS), drawn["words"])
+        self.assertEqual(sorted(k for k in seen if k.startswith("manager/")), sorted("manager/" + sid for sid in stalled.values()))
+        self.assertIn("Try again", seen["manager/" + stalled["mine"]][0])
+        controls, words = seen["manager/" + stalled["owners"]]
+        self.assertNotIn("Try again", controls)  # drawn whole, read-only
+        self.assertIn("Waiting on the owner", words)
+        project = "/project/owner%2Fp01"
+        for address in (project, f"{project}?sprint={stalled['owners']}"):
+            page.goto(CONSOLE_URL + address)
+            page.evaluate(SETTLE)
+            page.evaluate(SETTLE)
+            with self.subTest(address=address):
+                self.assertNotIn("Try again", page.evaluate(CONTROLS))
         self.assertEqual(errors, [])
 
 

@@ -6658,8 +6658,12 @@ function drawInbox(view, guest = null, only = null, whole = view, place = docume
   const after = placeBriefCards(section, seated(briefs), seated(colleagueBriefs), allBriefs);
   for (const item of allBriefs) cardOf.set(stateId(item), briefRecord(item.sprint_id));
   const seat = (item, card) => {
-    if (readOnly(item)) card.appendChild(guestWait(item));
-    else if (guest !== null) card.dataset.steer = "1";
+    // A card the server does not mark steerable for the guest is read whole and carries no control, whatever kind it is (issue 2894).
+    if (readOnly(item)) {
+      for (const node of card.querySelectorAll("button, input, textarea, select")) node.remove();
+      for (const act of card.querySelectorAll(".act")) if (act.children.length === 0) act.remove();
+      card.appendChild(guestWait(item));
+    } else if (guest !== null) card.dataset.steer = "1";
     section.appendChild(card);
   };
   // The reader's own cards are drawn first, then each kind again for the colleagues' (`toColleague`).
