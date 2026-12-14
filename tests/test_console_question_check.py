@@ -694,7 +694,9 @@ class QuestionCheckTest(unittest.TestCase):
         text = project_question.answer_text(
             "Answer: I cannot tell.\nRead: " + READ.format("q1")
             + "\nCould not find out: which host is deployed\n"
-            "Question for you: Which export should I run?\n- The free summary\n- The paid export", ())
+            "Question for you: Which export should I run?\n- The free summary\n- The paid export",
+            project_question.new_ask("a" * 16, PROJECT, "/srv/p01", "why?", "work", (), Path("/tmp/settings"),
+                                     session_id="0b5c8f9e-1d2a-4c3b-9e8f-7a6b5c4d3e2f"))
         h.seed([text, grounded("q2"), grounded("q3")])
         h.run()
         shown = h.result()["questions"][0]["shown"]

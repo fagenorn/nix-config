@@ -2252,7 +2252,7 @@ releases through the `release_reader` seam (default `project_question.read_relea
 reason, one stderr line `console: project_question_releases_failed <question_id> <Type>: <message>`), and `_question_records` builds the
 part from those two reads, the live deliveries and sprints, the held checks, the asker's own view cards (`_view_cards_and_notices`) and
 `_now()`, a guest's scrubbed as the rest of their file. The session is given no route (`new_ask(routes=())`, `production_declared` true
-when the reach has one), so its settings, hook and prompt hold none. Nothing is cached: each question reads again. The records are gathered under the ingest lock and only while the project still holds the root the question was asked in (a deeper question then reads its project's transcript aggregates outside the lock, `transcript_digest.project_runs`, and after its answer is recorded its job reads spend once, so the session's own spend shows without waiting for the next poll); a gathering that raises (a root taken by another project included) is a `failed` answer with one stderr line `console:
+when the reach has one), so its settings, hook and prompt hold none. Nothing is cached: each question reads again. A project question whose reach has no route appends one kept `project.production_gap` row when the fold (`_production_gaps`, `project_question.production_gaps`) shows no open gap for the project, and one whose reach has a route appends the `project.production_gap.closed` row when a gap is open (`_note_production_gap`, #2784, ADR-console-151); the owner's view publishes the open gaps as `home.production_gaps`. The records are gathered under the ingest lock and only while the project still holds the root the question was asked in (a deeper question then reads its project's transcript aggregates outside the lock, `transcript_digest.project_runs`, and after its answer is recorded its job reads spend once, so the session's own spend shows without waiting for the next poll); a gathering that raises (a root taken by another project included) is a `failed` answer with one stderr line `console:
 project_question_records_failed <question_id> <Type>: <message>` and starts no session; then runs the asker under the
 chosen profile's client-run count (`_client_run`), so an account removal waits for a running
 question and a question whose profile is being removed or already removed fails without starting a
@@ -2349,7 +2349,7 @@ from agent_tools.console.event_log import (
     MANAGER_HELD, MANAGER_NO_PROGRESS, MANAGER_NUDGED, MANAGER_PROGRESSED, MANAGER_STALLED, MANAGER_STARTED, MANAGER_STOP_FAILED,
     MANAGER_STOPPED, MANAGER_WAITING, MANAGER_WOKEN, NOTICE_NUDGED, NOTICE_POSTED, NOTICE_WITHDRAWN,
     PROBLEM_CLOSED, PROBLEM_REPORTED,
-    LOOK_RECORDED, PERMIT_JUDGED, PERMIT_LANDED, PROJECT_QUESTION_ANSWERED, PROJECT_QUESTION_ASKED, PROJECT_QUESTION_KEYED,
+    LOOK_RECORDED, PERMIT_JUDGED, PERMIT_LANDED, PROJECT_PRODUCTION_GAP, PROJECT_PRODUCTION_GAP_CLOSED, PROJECT_QUESTION_ANSWERED, PROJECT_QUESTION_ASKED, PROJECT_QUESTION_KEYED,
     QUESTION_ANSWERED, QUESTION_WITHDRAWN, QUESTIONS_ASKED,
     SHARING_COLLEAGUE, SHARING_REMOVED, SHARING_TAILNET,
     SPRINT_ANSWERED, SPRINT_CONTINUED, SPRINT_FETCHED, SPRINT_MESSAGED, SPRINT_NUDGED, SPRINT_CLOSED,
@@ -5245,7 +5245,7 @@ VIEW_INPUTS: tuple[str, ...] = (
     "_identities_seen", "_inbox", "_inbox_past", "_issue_repos", "_last_listed", "_listed_profiles", "_listing_faults",
     "_looked", "_moments", "_move_notes", "_movement", "_no_room", "_numbers_established", "_other_device_seen",
     "_owner_notices", "_pending", "_pin_launches", "_pinned", "_probe_failed", "_probe_returned", "_probe_started",
-    "_probing", "_profiles_read", "_project_questions", "_project_questions_gone", "_prompt_contact", "_prompts", "_question_progress", "_question_zone", "_registering",
+    "_probing", "_production_gaps", "_profiles_read", "_project_questions", "_project_questions_gone", "_prompt_contact", "_prompts", "_question_progress", "_question_zone", "_registering",
     "_registration", "_release_cards", "_retired_numbers", "_room", "_serve_status", "_sessions", "_shown_under", "_signin_ends",
     "_signin_generation", "_signin_live", "_signins", "_spend_state", "_spend_view", "_sprints", "_states", "_steps", "_suite_time",
     "_tailnet_addresses", "_tailnet_name", "_titles", "_trust_failures", "_unmoved", "_use", "_worked")
@@ -5613,6 +5613,7 @@ class ConsoleService(ActionPermit):
             else project_question_dispatch)
         self._question_keys: dict[tuple[str, str], str] = {}
         self._project_questions_open = 0  # accepted questions whose answered row is not yet written
+        self._production_gaps: dict[str, dict] = {}  # project id to its open production gap (`project_question.production_gaps`)
         self._project_questions_running: set[str] = set()  # their ids: a session may still write
         self._project_question_workers: list[threading.Thread] = []
         self._probe_thread: threading.Thread | None = None
@@ -5977,6 +5978,7 @@ class ConsoleService(ActionPermit):
                 self._reads = _Reads(self._sprints, self._owner_notices, self._problems)
                 self._project_questions = project_question.asked_questions(events)
                 self._project_questions_gone = project_question.gone_questions(events)
+                self._production_gaps = project_question.production_gaps(events)
                 self._question_keys = project_question.question_keys(events)
                 self._activation_run = activation_run.fold(events)
                 self._pending = sprints.pending_stops(events)
@@ -6257,6 +6259,7 @@ class ConsoleService(ActionPermit):
             now_ms=int(self._clock() * 1000), sprints=self._sprints,
             owner_notices=self._owner_notices,
             project_questions=self._project_questions,
+            production_gaps=self._production_gaps,
             question_progress=self._question_progress,
             digest=digest.digest(self._moments, self._looked, self._now()),
             spend=self._spend_shown(), spend_state=self._spend_state,
@@ -7845,6 +7848,8 @@ class ConsoleService(ActionPermit):
                         reason=project_question.CONTRACT_UNREADABLE.format(
                             detail=f"{type(error).__name__}: {error}"))
                 else:
+                    if not console:
+                        self._note_production_gap(question_id, project_id, reach)
                     try:
                         if console:
                             records = self._console_records(guest_login)
@@ -7906,6 +7911,26 @@ class ConsoleService(ActionPermit):
             self._record_project_answer(question_id, project_id, outcome)
             if deep or self._spend_read_at is not None or self._spend_partial:
                 self._spend_step(wait=False)  # the session's own spend shows now, not at the next poll; skipped while a read runs (ADR-console-128)
+
+    def _note_production_gap(self, question_id: str, project_id: str, reach: "project_question.Reach") -> None:
+        """Keep the project's production gap as its question's reach shows it (#2784, ADR-console-151).
+
+        A reach with no route and no open gap in the fold appends one `project.production_gap` row; a reach with a route
+        and an open gap appends the `project.production_gap.closed` row. Anything else appends nothing, so a thread's
+        later questions leave one row. A failed append is one stderr line `console: project_question_gap_unrecorded
+        <question_id> <Type>: <message>` and never stops the question."""
+        try:
+            with self._ingest:
+                open_gap = project_id in self._production_gaps
+                if not reach.routes and not open_gap:
+                    row = (PROJECT_PRODUCTION_GAP, project_id, {"reason": project_question.PRODUCTION_GAP_REASON})
+                elif reach.routes and open_gap:
+                    row = (PROJECT_PRODUCTION_GAP_CLOSED, project_id, {})
+                else:
+                    return
+                self._fold(self.log.append([row]))  # no pass of its own: the question's answered row publishes it
+        except Exception as error:
+            print(f"console: project_question_gap_unrecorded {question_id} {type(error).__name__}: {error}", file=sys.stderr)
 
     def _status_reads(self, question_id: str, root: str, reach: "project_question.Reach") -> tuple[list[dict] | str, list[dict] | str]:
         """The console's own reads for a project question's `status` part, outside the ingest lock: (production, releases).
@@ -13926,6 +13951,7 @@ class ConsoleService(ActionPermit):
         self._reads = _Reads(self._sprints, self._owner_notices, self._problems)
         self._project_questions = project_question.asked_questions(appended, self._project_questions)
         self._project_questions_gone = project_question.gone_questions(appended, self._project_questions_gone)
+        self._production_gaps = project_question.production_gaps(appended, self._production_gaps)
         self._question_keys = project_question.question_keys(appended, self._question_keys)
         self._activation_run = activation_run.fold(appended, self._activation_run)
         self._pending = sprints.pending_stops(appended, self._pending)
@@ -13974,6 +14000,7 @@ class ConsoleService(ActionPermit):
                 self._pin_launches = pin.pin_launches(events)
                 self._project_questions = project_question.asked_questions(events)
                 self._project_questions_gone = project_question.gone_questions(events)
+                self._production_gaps = project_question.production_gaps(events)
                 self._question_keys = project_question.question_keys(events)
                 self._derive_digest(events)
                 self._publish()

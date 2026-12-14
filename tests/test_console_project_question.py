@@ -1863,8 +1863,16 @@ class NoProductionTest(unittest.TestCase):
 
             outcome = project_question.run_question(
                 ask, None, platform="linux", run=run, environ=ENVIRON)
-        self.assertEqual(
-            outcome.answer, "Answer: it builds the hosts.\n" + project_question.NO_PRODUCTION_LINE)
+            self.assertEqual(
+                outcome.answer, "Answer: it builds the hosts.\n" + project_question.NO_PRODUCTION_LINE)
+            turn = (project_question.Turn("why?", outcome.answer),)
+            follow = project_question.new_ask(
+                "c" * 16, "owner/p01", str(root), "and the hosts?", "work", (), Path(directory) / "settings",
+                session_id=SESSION_ID, thread=turn)
+            again = project_question.run_question(
+                follow, None, platform="linux", run=lambda argv, *, timeout, cancel=None, **kwargs:
+                subprocess.CompletedProcess(argv, 0, stdout=SUCCESS, stderr=None), environ=ENVIRON)
+            self.assertEqual(again.answer, "Answer: it builds the hosts.")
         argv = seen["argv"]
         self.assertEqual(argv[argv.index("--tools") + 1], "Read,Grep,Glob,Bash")
         self.assertIn("This project declares no read-only command, so production cannot be read", argv[-1])
@@ -1874,7 +1882,7 @@ class NoProductionTest(unittest.TestCase):
                          ["Read", "Grep", "Glob", *GIT_READ_RULES])
 
     def test_declared_routes_get_no_production_line(self):
-        self.assertNotIn(project_question.NO_PRODUCTION_LINE, project_question.answer_text("Answer: x", ROUTES))
+        self.assertNotIn(project_question.NO_PRODUCTION_LINE, project_question.answer_text("Answer: x", an_ask(ROUTES)))
         self.assertIn(
             "Commands you may run, each exactly as written and alone: just build.",
             project_question.prompt("why?", ROUTES))
@@ -1951,6 +1959,13 @@ WHY = "owner/p01"
 TAILNET = "desk.invented-tailnet.ts.net"
 
 
+def an_ask(routes=(), thread=()):
+    """An `Ask` for the answer text's rule (#2784): what its routes and its thread are is all `answer_text` reads."""
+    return project_question.new_ask(
+        "a" * 16, "owner/p01", "/srv/p01", "why?", "work", routes, Path("/tmp/settings"), session_id=SESSION_ID,
+        thread=thread)
+
+
 def visitor(name):
     """The guest `name` on this tailnet, as the guest door admits them (#2625)."""
     return guest.GuestActor(name + "@example.invalid", TAILNET)
@@ -2013,7 +2028,7 @@ class AnswerPartsTest(unittest.TestCase):
         self.assertIsNone(parts.read)
 
     def test_the_production_line_is_its_own_part(self):
-        text = project_question.answer_text("Answer: from the code only\nRan: none", ())
+        text = project_question.answer_text("Answer: from the code only\nRan: none", an_ask())
         parts = project_question.answer_parts(text)
         self.assertEqual(parts.production, project_question.NO_PRODUCTION_LINE)
         self.assertEqual(parts.answer, "from the code only")
@@ -2718,7 +2733,7 @@ class QuestionViewTest(unittest.TestCase):
 
     def test_a_question_back_and_the_production_line_read_as_their_own_lines(self):
         answer = project_question.answer_text(
-            "Answer: I cannot read the bill.\nQuestion for you: May I run the paid billing export?", ())
+            "Answer: I cannot read the bill.\nQuestion for you: May I run the paid billing export?", an_ask())
         events = [_registered(1, self.P1), _asked(2, self.P1, "q1"),
                   _answered(3, self.P1, "q1", outcome="answered", answer=answer)]
         shown = view.derive_view(view.project_states(events).values(),
@@ -3611,6 +3626,9 @@ class QuestionStreamServiceTest(QuestionCase):
         (conversation,) = drawn["home"]["conversations"].pop(WHY)
         self.assertEqual((conversation["kind"], conversation["subject"]), ("thread", "what does the build check?"))
         self.assertEqual(base["home"]["conversations"].pop(WHY), [])
+        # and the project's production gap its question found (the reach declares no route, #2784), which the earlier view did not hold
+        self.assertEqual(drawn["home"]["production_gaps"].pop(WHY)["reason"], project_question.PRODUCTION_GAP_REASON)
+        self.assertEqual(base["home"]["production_gaps"], {})
         self.assertEqual(questions_of(drawn), member)
         questions_of(base)
         self.assertEqual(drawn, base)
@@ -3967,7 +3985,7 @@ class QuestionReplayServiceTest(QuestionCase):
             question_id = svc.ask_project_question(WHY, "what does the build check?")
             jobs.pop()()
         result = json.loads(filled(project_question.records_path(asks[0]), raw[-1]))["result"]
-        outcome = project_question.Outcome("answered", answer=project_question.answer_text(result, asks[0].production_declared))
+        outcome = project_question.Outcome("answered", answer=project_question.answer_text(result, asks[0]))
         self.assertEqual(outcomes, [outcome])
         self.assertEqual(len(reads), len(raw) + 1)
         self.assertNotIn("view_wait_expired", errors.getvalue())
@@ -4929,6 +4947,45 @@ class QuestionThreadServiceTest(QuestionCase):
         self.assertIn(project_question.STATUS_TEXT.strip(), follow_argv[-1])
         self.assertNotIn("just build", follow_argv[-1])
         self.assertEqual(_thread_ids(svc), [[first, follow]])
+
+    def test_no_production_read_is_said_once_in_a_thread_and_recorded_once_as_the_projects_gap(self):
+        def asker(ask, cancel):
+            self.asked.append((ask, cancel))
+            return project_question.Outcome("answered", answer=project_question.answer_text("Answer: it builds.", ask))
+
+        def rows(kind):
+            return [(row[3], json.loads(row[4])) for row in support.log_rows(self.store) if row[2] == kind]
+
+        def answers():
+            return [row["answer"] for _, row in rows(ANSWERED_KIND)]
+
+        line = project_question.NO_PRODUCTION_LINE
+        svc = self.start(share=("ana",), project_reach=lambda root: NO_ROUTES, project_asker=asker,
+                         guest_socket=support.guest_socket_path(self))
+        first = svc.ask_project_question(WHY, "what does the build check?")
+        svc.ask_project_question(WHY, "and which host is deployed?", thread_id=first)
+        shown = answers()
+        self.assertTrue(shown[0].endswith(line))
+        self.assertFalse(shown[1].endswith(line))
+        self.assertNotIn(line, shown[1])
+        (project, gap), = rows("project.production_gap")
+        self.assertEqual(project, WHY)
+        self.assertTrue(gap["reason"])
+        self.assertEqual(rows("project.production_gap.closed"), [])
+        member = json.loads(svc.view_bytes)["home"]["production_gaps"]
+        self.assertEqual(list(member), [WHY])
+        self.assertEqual(member[WHY]["reason"], gap["reason"])
+        self.assertTrue(member[WHY]["since"])
+        self.assertNotIn("home", json.loads(svc.guest_view_bytes(visitor("ana").login)))
+
+        svc._project_reach = lambda root: REACH  # the contract now declares a read
+        svc.ask_project_question(WHY, "what is live?", thread_id=first)
+        self.assertEqual(len(rows("project.production_gap")), 1)
+        (closed_project, _), = rows("project.production_gap.closed")
+        self.assertEqual(closed_project, WHY)
+        self.assertEqual(json.loads(svc.view_bytes)["home"]["production_gaps"], {})
+        svc.ask_project_question(WHY, "and now?", thread_id=first)
+        self.assertEqual(len(rows("project.production_gap.closed")), 1)
 
     def test_a_follow_up_to_an_unknown_unanswered_or_too_long_thread_is_refused_and_appends_nothing(self):
         held = []

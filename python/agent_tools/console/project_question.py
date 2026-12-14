@@ -134,7 +134,7 @@ settings write); the run itself with `timeout_of(ask)` (`TIMEOUT_SECONDS`, or `D
 stderr to a temporary file; `TimeoutExpired` (`TIMED_OUT`); a missing `claude-account`; a set
 `cancel` (`STOPPED_TEXT`); a non-zero exit (the last non-empty stderr line); then the last non-empty
 stdout line, the stream's `result` event: not an object with a string `result` (`UNREADABLE_TEXT`), `is_error` true (the result text),
-else `ANSWERED` with `answer_text`, which adds `NO_PRODUCTION_LINE` when the ask is not `production_declared` (D5).
+else `ANSWERED` with `answer_text`, which adds `NO_PRODUCTION_LINE` when the ask is not `production_declared` and its thread is empty, so a follow-up never repeats it (D5, #2784).
 `asker_for(platform)` is `run_question` on Linux and macOS (what `manager.supported` admits), else None
 (ADR-console-058: a project question runs wherever a manager does).
 
@@ -241,8 +241,8 @@ from typing import Protocol
 from agent_tools.canonical import reject_duplicate_keys, reject_nonfinite_literal
 from agent_tools.console import manager, question_records
 from agent_tools.console.event_log import (
-    PROJECT_QUESTION_ANSWERED, PROJECT_QUESTION_ASKED, PROJECT_QUESTION_DELETED,
-    PROJECT_QUESTION_KEYED, Event)
+    PROJECT_PRODUCTION_GAP, PROJECT_PRODUCTION_GAP_CLOSED, PROJECT_QUESTION_ANSWERED, PROJECT_QUESTION_ASKED,
+    PROJECT_QUESTION_DELETED, PROJECT_QUESTION_KEYED, Event)
 from agent_tools.console.project_question_hook import (
     GH_READ_GROUPS, GH_READ_VERBS, GIT_READS, PLAIN_WORD, REPO_SLUG, SESSION_NAME, TOKEN_FILES)
 from agent_tools.project_contract import resolve_project
@@ -286,6 +286,7 @@ DENIED_RULES = (
     "Bash(git branch -d:*)", "Bash(gh release create:*)",
 )
 
+PRODUCTION_GAP_REASON = "its contract declares no read-only production command that runs from its root"
 NO_PRODUCTION_LINE = (
     "Production cannot be read for this project: its contract declares no read-only command that "
     "runs from its root."
@@ -1286,10 +1287,11 @@ def launch_command(ask: Ask, platform: str) -> list[str] | None:
                    deep=ask.deep, console=ask.console)]
 
 
-def answer_text(result: str, production_declared: bool, console: bool = False) -> str:
-    """The answer text: `result` stripped, with `NO_PRODUCTION_LINE` after it when the project declares no production read."""
+def answer_text(result: str, ask: Ask) -> str:
+    """The answer text: `result` stripped, with `NO_PRODUCTION_LINE` after it only on the first answer of a thread whose
+    project declares no production read (#2784): a follow-up, whose `ask.thread` is not empty, never repeats it."""
     text = result.strip()
-    return text if production_declared or console else text + "\n" + NO_PRODUCTION_LINE
+    return text if ask.production_declared or ask.console or ask.thread else text + "\n" + NO_PRODUCTION_LINE
 
 
 def production_environment(environ: Mapping[str, str], unset: Sequence[str] = ()) -> dict[str, str]:
@@ -1467,7 +1469,7 @@ def run_question(ask: Ask, cancel: threading.Event | None = None, *, platform: s
             if done.returncode != 0:
                 return Outcome(FAILED, reason=_last_line(stderr)
                                or f"the session exited {done.returncode}")
-        outcome = _outcome_of(done.stdout, ask.production_declared, ask.console)
+        outcome = _outcome_of(done.stdout, ask)
         kept = outcome.outcome == ANSWERED and ask.records is not None
         return outcome
     finally:
@@ -1476,7 +1478,7 @@ def run_question(ask: Ask, cancel: threading.Event | None = None, *, platform: s
             records_path(ask).unlink(missing_ok=True)
 
 
-def _outcome_of(stdout: bytes | None, production_declared: bool, console: bool = False) -> Outcome:
+def _outcome_of(stdout: bytes | None, ask: Ask) -> Outcome:
     """The outcome of the session's stdout: its last non-empty line, the one `result` object (json or stream-json)."""
     lines = [line for line in (stdout or b"").splitlines() if line.strip()]
     try:
@@ -1488,7 +1490,7 @@ def _outcome_of(stdout: bytes | None, production_declared: bool, console: bool =
     result = value["result"]
     if value.get("is_error") is True:
         return Outcome(FAILED, reason=result.strip() or "the session ended with an error")
-    return Outcome(ANSWERED, answer=answer_text(result, production_declared, console))
+    return Outcome(ANSWERED, answer=answer_text(result, ask))
 
 
 def asker_for(platform: str) -> Callable[[Ask, threading.Event | None], Outcome] | None:
@@ -1651,6 +1653,26 @@ def gone_questions(events: Iterable[Event],
                 session_id=session if isinstance(session, str) and session else None,
                 by=by if isinstance(by, str) and by else None))
     return {project: tuple(items) for project, items in found.items() if items}
+
+
+def production_gaps(events: Iterable[Event], known: Mapping[str, dict] | None = None) -> dict[str, dict]:
+    """Each project's open production gap, `{project: {"reason", "since"}}`, from the gap rows (#2784, ADR-console-151).
+
+    A `project.production_gap` row opens the project's gap (`since` is the row's time, `reason` its payload's non-empty
+    string `reason`; a gap already open keeps its first row), a `project.production_gap.closed` row closes it. A row whose
+    project is not a string, or a gap row with no reason text, changes nothing. `known` is never mutated.
+    """
+    found = {project: dict(gap) for project, gap in known.items()} if known else {}
+    for event in events:
+        if not isinstance(event.project, str):
+            continue
+        if event.kind == PROJECT_PRODUCTION_GAP_CLOSED:
+            found.pop(event.project, None)
+        elif event.kind == PROJECT_PRODUCTION_GAP:
+            reason = event.payload.get("reason")
+            if isinstance(reason, str) and reason and event.project not in found:
+                found[event.project] = {"reason": reason, "since": event.at}
+    return found
 
 
 def question_keys(events: Iterable[Event],
