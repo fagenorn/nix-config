@@ -141,10 +141,11 @@ body.layout-home .home-bar > button:hover:not(:disabled):not([aria-disabled="tru
 body.layout-home .home-menu > button:hover:not(:disabled):not([aria-disabled="true"]),
 #home-left .home-focal .btn-quiet.home-else:hover:not(:disabled):not([aria-disabled="true"]),
 #home-left .home-queue-line:hover:not(:disabled):not([aria-disabled="true"]) { background: rgb(225 232 255 / 10%); border-color: transparent; }
-.home { max-width: 1360px; margin: 0 auto; padding: 56px 48px 72px; display: grid; grid-template-columns: minmax(0, 1fr) 360px; grid-template-areas: "notes notes" "lines ." "main side"; column-gap: 88px; align-items: start; }
+.home { max-width: 1360px; margin: 0 auto; padding: 56px 48px 72px; display: grid; grid-template-columns: minmax(0, 1fr) 360px; grid-template-areas: "lines ." "main side"; column-gap: 88px; align-items: start; }
 .home[hidden] { display: none; }
-.home[data-caught-up] { grid-template-areas: "notes notes" "lines side" "main side"; }
-.home-notes { grid-area: notes; min-width: 0; }
+.home[data-caught-up] { grid-template-areas: "lines side" "main side"; }
+.home-notes { max-width: 1360px; margin: 0 auto; padding: 0 48px; min-width: 0; }
+.home-notes:has(> :not([hidden])) { padding-top: 24px; }
 .home-register { grid-column: 1 / -1; }
 .home-lines { grid-area: lines; min-width: 0; }
 .home-lines:not(:empty) { margin-bottom: 24px; }
@@ -778,7 +779,8 @@ html:has(#viewer:not([hidden])) { overflow: hidden; }
   /* The lead card bleeds 8px past the inbox's edges; the inbox's own padding holds that bleed, so it is inside the inbox and does not scroll it sideways. */
   #inbox { margin-inline: -8px; padding-inline: 8px; max-width: calc(44rem + 16px); }
   .desk-grid { grid-template-columns: minmax(0, 1fr); padding: 32px 16px 56px; }
-  .home, .home[data-caught-up] { grid-template-columns: minmax(0, 1fr); grid-template-areas: "notes" "lines" "main" "side"; padding: 32px 16px 48px; }
+  .home, .home[data-caught-up] { grid-template-columns: minmax(0, 1fr); grid-template-areas: "lines" "main" "side"; padding: 32px 16px 48px; }
+  .home-notes { padding-inline: 16px; }
   .home-left { margin-bottom: 24px; }
   .home-line { font-size: 1.75rem; line-height: 2.0625rem; }
   .home-line + .home-line { font-size: 1rem; }
@@ -841,6 +843,7 @@ html:has(#viewer:not([hidden])) { overflow: hidden; }
   html:has(body.layout-home .chat[data-open]) { overflow: visible; }
   body.layout-home .goal-box { position: static; width: 100%; max-height: none; margin-top: 8px; overflow: visible; }
   .home { padding: 16px 16px 32px; }
+  .home-notes { padding-inline: 16px; }
   .home-left #inbox .home-focal { padding: 18px; border-radius: 18px; }
   #home-left .home-focal .q { font-size: 1.375rem; line-height: 1.8125rem; text-wrap: balance; }
   .home-queue-line { display: flex; width: 100%; justify-content: flex-start; }
@@ -8240,7 +8243,8 @@ if (homeLayout) {
   place.appendChild(document.getElementById("register"));
   const notes = el("div", "home-notes");
   notes.append(document.getElementById("goal"), document.getElementById("offline"));
-  home.prepend(notes);
+  // The goal box and the offline line stay outside #home, which a project's view hides, so New goal there is drawn.
+  home.before(notes);
   home.appendChild(place);
   home.hidden = homeRoute().kind !== "home";
   document.getElementById("goal").hidden = true;
@@ -8539,10 +8543,15 @@ function cutStatus(text) {
 }
 // Moving inside a project's view keeps the history: the project's sections, or one sprint's depth at `?sprint=<sid>`.
 // Home is only hidden while a project's view is drawn and never redrawn by moving, so the featured decision and an unfinished answer are there when it is shown again.
-let appNavigated = false; // this page moved by pushState, so its back action is the history's own
+// An entry this page pushed carries `{app: true}` in its state; the back action goes through the history only from such an entry, so it never leaves the page, or does nothing in a new tab, from the first entry of a document it did not push.
 function routeTo(path) {
-  history.pushState(null, "", path);
-  appNavigated = true;
+  history.pushState({ app: true }, "", path);
+  window.scrollTo(0, 0);
+  renderProject(lastView);
+}
+// The level above, for an entry the page did not push: it replaces that entry, so the history gains none and the next Back is the browser's own.
+function replaceTo(path) {
+  history.replaceState(null, "", path);
   window.scrollTo(0, 0);
   renderProject(lastView);
 }
@@ -8593,7 +8602,8 @@ function sprintDepth(entry, sprint) {
   const list = el("ul", "project-depth");
   if (typeof sprint.ended_at === "string") {
     const line = finishedLine(sprint, entry.project_id);
-    line.querySelector("details").open = true;
+    // The line's fold and, with no closing report, the report's own fold hold the whole status: both are opened.
+    for (const fold of [line.querySelector("details"), ...line.querySelectorAll(".sprint-detail")]) fold.open = true;
     list.appendChild(line);
     return list;
   }
@@ -8616,9 +8626,9 @@ function renderProject(view) {
   const back = el("button", "project-back btn-quiet btn-bare", "Back");
   back.type = "button";
   back.addEventListener("click", () => {
-    if (appNavigated) history.back();
-    else if (route.kind === "project" && route.sprint !== null) openProject(route.id, null);
-    else routeTo("/");
+    if (history.state !== null && history.state.app === true) history.back();
+    else if (route.kind === "project" && route.sprint !== null) replaceTo("/project/" + encodeURIComponent(route.id));
+    else replaceTo("/");
   });
   if (route.kind === "projects") {
     const bar = el("div", "project-bar");
@@ -8644,12 +8654,15 @@ function renderProject(view) {
   const bar = el("div", "project-bar");
   bar.append(back, el("h1", "project-name", found !== undefined ? found.name : listed !== undefined ? listed.name : route.id));
   const nodes = [bar];
-  if (found !== undefined) {
-    const entry = view.entries.flatMap((each) => each.type === "quiet_group" ? each.projects : [each]).find((project) => project.project_id === route.id);
-    const sprints = entry === undefined ? [] : [...(entry.sprints || []), ...((entry.finished_sprints || {}).sprints || [])];
+  const entry = view.entries.flatMap((each) => each.type === "quiet_group" ? each.projects : [each]).find((project) => project.project_id === route.id);
+  if (entry !== undefined) {
+    const sprints = [...(entry.sprints || []), ...((entry.finished_sprints || {}).sprints || [])];
+    // A quiet project is none of Home's active ones and holds only the sprints that ended: they read completed.
+    const states = found !== undefined ? found.sprints : Object.fromEntries(sprints.map((sprint) => [sprint.sprint_id, "completed"]));
     const asked = view.home.decisions.asked || {};
-    const cards = new Map(view.inbox.open.map((item) => [item.key, item]));
-    const rows = (state) => sprints.filter((sprint) => found.sprints[sprint.sprint_id] === state).map((sprint) => {
+    // The question of a row is the card Home draws, not the raw one (`homeFrame` leaves out the commands Home does not show).
+    const cards = new Map(homeFrame(view).inbox.open.map((item) => [item.key, item]));
+    const rows = (state) => sprints.filter((sprint) => states[sprint.sprint_id] === state).map((sprint) => {
       const card = state === "waiting_for_you" && Object.hasOwn(asked, sprint.sprint_id) ? cards.get(asked[sprint.sprint_id]) : undefined;
       return projectRow(sprint, card, route.id);
     });
@@ -9318,6 +9331,8 @@ document.addEventListener("keydown", (event) => {
     event.preventDefault();
     return;
   }
+  // The answer keys belong to the card in Home's focal place: a project's view or the all-projects list draws none, so Enter there (on a sprint row, say) never approves the hidden card.
+  if (homeLayout && homeRoute().kind !== "home") return;
   // The reading panel's heading takes focus when a thread opens: its keys are not the inbox's answer keys, so Enter there never approves an unrelated brief.
   if (inReadingPanel(event.target)) return;
   // On Home the answer keys act on the one card in the focal place, never on another card of the view.
