@@ -7848,57 +7848,56 @@ class ConsoleService(ActionPermit):
                         reason=project_question.CONTRACT_UNREADABLE.format(
                             detail=f"{type(error).__name__}: {error}"))
                 else:
-                    if not console:
-                        self._note_production_gap(question_id, project_id, reach)
-                    try:
-                        if console:
-                            records = self._console_records(guest_login)
-                        else:
-                            production, releases = self._status_reads(question_id, root, reach)
-                            records = self._question_records(
-                                project_id, root, deep, guest_login, production=production, releases=releases)
-                    except Exception as error:
-                        print(f"console: project_question_records_failed {question_id} "
-                              f"{type(error).__name__}: {error}", file=sys.stderr)
-                        outcome = project_question.Outcome(
-                            project_question.FAILED,
-                            reason=project_question.RECORDS_FAILED.format(
-                                detail=f"{type(error).__name__}: {error}"))
+                    refusal = self._queued_refusal(project_id, root, console, by)
+                    if refusal is not None:
+                        outcome = project_question.Outcome(project_question.FAILED, reason=refusal)
                     else:
+                        if not console:
+                            self._note_production_gap(question_id, project_id, reach)
                         try:
-                            with self._client_run(profile):
-                                if profile not in self._read_profiles():
-                                    outcome = project_question.Outcome(
-                                        project_question.FAILED,
-                                        reason=project_question.PROFILE_GONE.format(profile=profile))
-                                elif not console and not self._holds_checkout(project_id, root):
-                                    outcome = project_question.Outcome(
-                                        project_question.FAILED,
-                                        reason=project_question.CHECKOUT_MOVED)
-                                elif by is not None and not self._guest_still_allowed(project_id, by):
-                                    outcome = project_question.Outcome(
-                                        project_question.FAILED, reason=guest.REVOKED_TEXT)
-                                else:
-                                    ask = project_question.new_ask(
-                                        question_id, project_id, root, text, profile, (),
-                                        Path(self._store).with_name(project_question.SETTINGS_DIR),
-                                        session_id=session_id, thread=thread, repo=reach.repo,
-                                        unset=reach.unset, records=records, deep=deep,
-                                        roots=self._question_roots(guest_login),
-                                        unlisted=(self._every_checkout() if console
-                                                  else self._question_unlisted(guest_login)),
-                                        console=console, production_declared=bool(reach.routes))
-                                    ask = dataclasses.replace(ask, report=lambda progress: self._report_question(question_id, progress))
-                                    try:
-                                        outcome = self._project_asker(ask, self._stop)
-                                    except Exception as error:
+                            if console:
+                                records = self._console_records(guest_login)
+                            else:
+                                production, releases = self._status_reads(question_id, root, reach)
+                                records = self._question_records(
+                                    project_id, root, deep, guest_login, production=production, releases=releases)
+                        except Exception as error:
+                            print(f"console: project_question_records_failed {question_id} "
+                                  f"{type(error).__name__}: {error}", file=sys.stderr)
+                            outcome = project_question.Outcome(
+                                project_question.FAILED,
+                                reason=project_question.RECORDS_FAILED.format(
+                                    detail=f"{type(error).__name__}: {error}"))
+                        else:
+                            try:
+                                with self._client_run(profile):
+                                    if profile not in self._read_profiles():
                                         outcome = project_question.Outcome(
                                             project_question.FAILED,
-                                            reason=f"{type(error).__name__}: {error}")
-                                    self._scrub_session(session_id)
-                        except _ProfileRemoving as error:
-                            outcome = project_question.Outcome(
-                                project_question.FAILED, reason=str(error))
+                                            reason=project_question.PROFILE_GONE.format(profile=profile))
+                                    elif (refusal := self._queued_refusal(project_id, root, console, by)) is not None:
+                                        outcome = project_question.Outcome(project_question.FAILED, reason=refusal)
+                                    else:
+                                        ask = project_question.new_ask(
+                                            question_id, project_id, root, text, profile, (),
+                                            Path(self._store).with_name(project_question.SETTINGS_DIR),
+                                            session_id=session_id, thread=thread, repo=reach.repo,
+                                            unset=reach.unset, records=records, deep=deep,
+                                            roots=self._question_roots(guest_login),
+                                            unlisted=(self._every_checkout() if console
+                                                      else self._question_unlisted(guest_login)),
+                                            console=console, production_declared=bool(reach.routes))
+                                        ask = dataclasses.replace(ask, report=lambda progress: self._report_question(question_id, progress))
+                                        try:
+                                            outcome = self._project_asker(ask, self._stop)
+                                        except Exception as error:
+                                            outcome = project_question.Outcome(
+                                                project_question.FAILED,
+                                                reason=f"{type(error).__name__}: {error}")
+                                        self._scrub_session(session_id)
+                            except _ProfileRemoving as error:
+                                outcome = project_question.Outcome(
+                                    project_question.FAILED, reason=str(error))
         except Exception as error:
             # Never raised on: a dispatch that runs the job inline would answer the question twice.
             traceback.print_exc()
@@ -7911,6 +7910,16 @@ class ConsoleService(ActionPermit):
             self._record_project_answer(question_id, project_id, outcome)
             if deep or self._spend_read_at is not None or self._spend_partial:
                 self._spend_step(wait=False)  # the session's own spend shows now, not at the next poll; skipped while a read runs (ADR-console-128)
+
+    def _queued_refusal(self, project_id: str, root: str, console: bool, by: "guest.GuestActor | None") -> str | None:
+        """Why a question that waited must not run anything now, else None (#2784 review): the project no longer holds `root`
+        (`project_question.CHECKOUT_MOVED`) or the guest may no longer ask (`guest.REVOKED_TEXT`). Asked before the console
+        runs a production command or notes the project's gap, and again just before the session starts."""
+        if not console and not self._holds_checkout(project_id, root):
+            return project_question.CHECKOUT_MOVED
+        if by is not None and not self._guest_still_allowed(project_id, by):
+            return guest.REVOKED_TEXT
+        return None
 
     def _note_production_gap(self, question_id: str, project_id: str, reach: "project_question.Reach") -> None:
         """Keep the project's production gap as its question's reach shows it (#2784, ADR-console-151).

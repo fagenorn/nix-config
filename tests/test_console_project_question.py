@@ -4148,6 +4148,28 @@ class QuestionRecordsServiceTest(QuestionCase):
         self.assertEqual([r[0] for r in self.question_rows()][rows_before:], [ASKED, ANSWERED_KIND])
         self.assertEqual(len(self.question_rows()), rows_before + 2)
 
+    def test_a_question_whose_checkout_moved_or_guest_was_revoked_while_it_waited_runs_no_production_command_and_notes_no_gap(self):
+        for name, reach in (("with a route", REACH), ("with no route", project_question.Reach((), "owner/p01"))):
+            for change in ("checkout", "guest"):
+                with self.subTest(name, change=change):
+                    ran, jobs = [], []
+                    svc = self.arrange(
+                        share=("ana",), project_reach=lambda root, reach=reach: reach, project_question_dispatch=jobs.append,
+                        production_runner=lambda argv, **kwargs: ran.append(argv) or subprocess.CompletedProcess(argv, 0, "", ""))
+                    before = len(self.asked)
+                    by = visitor("ana") if change == "guest" else None
+                    svc.ask_project_question(WHY, "what is live?", by=by)
+                    (job,) = jobs
+                    if change == "checkout":
+                        svc._states = {**svc._states, WHY: dataclasses.replace(svc._states[WHY], root="/srv/elsewhere")}
+                    else:
+                        svc.set_sharing(False)
+                    job()
+                    self.assertEqual((ran, len(self.asked)), ([], before))
+                    self.assertEqual([row[2] for row in support.log_rows(self.store) if row[2].startswith("project.production_gap")], [])
+                    self.assertEqual(self.question_rows()[-1][2]["reason"],
+                                     project_question.CHECKOUT_MOVED if change == "checkout" else guest.REVOKED_TEXT)
+
     def test_the_console_reads_production_itself_and_hands_the_session_a_status_part_and_no_command(self):
         ran, seen = [], []
 
@@ -4435,15 +4457,13 @@ class QuestionRecordsServiceTest(QuestionCase):
     def test_a_checkout_taken_by_another_project_before_the_gathering_answers_failed(self):
         svc = self.arrange()
         gather = mock.Mock()
-        real = svc._project_reach
 
-        def reach(root):
-            found = real(root)
-            # Another project takes the root after the question was admitted and before its records are gathered.
+        def releases(root, repo):
+            # Another project takes the root after the question's first check and before its records are gathered.
             svc._states = {**svc._states, WHY: dataclasses.replace(svc._states[WHY], root="/srv/elsewhere")}
-            return found
+            return []
 
-        svc._project_reach = reach
+        svc._release_reader = releases
         stderr = io.StringIO()
         with mock.patch("agent_tools.console.question_records.project_records", gather), \
                 contextlib.redirect_stderr(stderr):
