@@ -924,8 +924,15 @@ class StatusSetTest(unittest.TestCase):
                 self.assertEqual((code, line["status"], line["verdicts"]), (1, "not_met", ["ungrounded"]))
                 judged = h.result()["questions"][0]
                 self.assertEqual([m.split(":")[0] for m in judged["missing"]], [missing])
-        with self.subTest("the newest release tag alone is the live version"):
+        with self.subTest("the newest release tag is not the live version when production prints another"):
             h, code, line = self.run_status(newest_tag)
+            self.assertEqual((code, line["verdicts"]), (1, ["ungrounded"]))
+            self.assertEqual([m.split(":")[0] for m in h.result()["questions"][0]["missing"]], ["live"])
+        with self.subTest("the newest release tag is the live version when production printed none"):
+            silent = json.loads(STATUS_RECORDS)
+            silent["status"]["production"] = {"items": [{"id": "live-version", "state": "failed", "reason": "exited 1", "at": "x"}],
+                                              "omitted": 0}
+            h, code, line = self.run_status(newest_tag, records=json.dumps(silent))
             self.assertEqual((code, line["verdicts"]), (0, ["grounded"]))
         with self.subTest("a date in its ISO form is named"):
             h, code, line = self.run_status(status_answer(

@@ -167,8 +167,9 @@ that is unreadable or holds no `status` object fails every kind, naming it) by `
 over the `answer` and `unknown_text` of the shown question. Only the required kinds are judged:
 
 - `live`: the answer names the version a `production` item with state `ok` prints in its output (any number with dots, `1.78.2`, with
-  or without a `v`) or the newest release tag (`releases.items[0]`, with or without a `v`); when the part holds neither, the
-  answer must say under "Could not find out" that it could not tell.
+  or without a `v`); only when no such item prints one, the newest release tag (`releases.items[0]`, with or without a `v`), since
+  a release is only the newest published and production may run another; when the part holds neither, the answer must say under
+  "Could not find out" that it could not tell.
 - `as_of`: it names the `gathered_at` time as written (hour and minute, `09:15` or `9:15`) and its date (`2026-12-14`, `14 Dec`,
   `December 14th`). A time converted to another zone names no `gathered_at` time (a stated limit).
 - `landing`: it names the issue (`#2784`, or the number alone) of each issue of every live delivery of `building`.
@@ -695,7 +696,7 @@ def judge_status(shown: dict | None, records_text: str | None, requires) -> dict
     versions = [v for item in _items(part.get("production")) if item.get("state") == "ok"
                 for v in _VERSION.findall(str(item.get("output") or ""))]
     tags = [str(release[0].get("tag"))] if release and release[0].get("tag") else []
-    live = list(dict.fromkeys([*versions, *tags]))
+    live = list(dict.fromkeys(versions or tags))  # a release is only the newest published: production's own version wins
     deliveries = _items((part.get("building") or {}).get("deliveries"))
     issues = sorted({i["issue"] for d in deliveries for i in _items(d.get("issues"))
                      if isinstance(i.get("issue"), int)})
