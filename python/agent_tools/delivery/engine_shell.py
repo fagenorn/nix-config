@@ -1417,6 +1417,8 @@ def _visit_session(run_dir: Path, table: CommandTable, step: dict, action: engin
     With `resumed` the visit is already entered and its session recorded: neither is recorded
     again, and the session is launched under `resumed.attempt`."""
     name, visit = action.step, action.visit
+    launched = reading = stopped = None
+    no_reply = False
     root, names_real = table.root, _grounded(table, scope.stop)
     role = engine_session.read_role(engine_session.roles_dir(os.environ), step["role"])
     w, args = step.get("worktree"), dict(action.args)
@@ -1444,25 +1446,30 @@ def _visit_session(run_dir: Path, table: CommandTable, step: dict, action: engin
         system = engine_ledger.store_session_file(run_dir, f"{name}.{visit}.system.md", role.body.encode("utf-8"))
         engine_ledger.store_session_file(run_dir, f"{name}.{visit}.prompt.md", prompt.encode("utf-8"))
     elif resumed.stop is not None:  # the killed engine's `tool-denied` stop, recorded now: nothing is launched
-        return _stop(run_dir, name, procedure_terms.TOOL_DENIED, procedure_terms.TOOL_DENIED_NEED,
-                     resumed.stop, scope.stop)
+        stopped = _stop(run_dir, name, procedure_terms.TOOL_DENIED, procedure_terms.TOOL_DENIED_NEED,
+                        resumed.stop, scope.stop)
     else:
         session, system, prompt, answered = resumed.session, resumed.system, resumed.text, False
         if not (run_dir / "sessions" / f"{name}.{visit}.continue-{resumed.attempt}.prompt.md").exists():
             engine_ledger.store_session_file(run_dir, f"{name}.{visit}.continue-{resumed.attempt}.prompt.md",
                                              resumed.text.encode("utf-8"))
 
-    with engine_slots.hold(scope.slot_root, scope.slots,
-                           on_wait=lambda: _record(run_dir, "wait_started", wait=engine_slots.WAIT, until=None),
-                           on_waited=lambda: _record(run_dir, "wait_ended", wait=engine_slots.WAIT)):
-        if resumed is None:
-            _record(run_dir, "session_starting", step=name, visit=visit, session=session, role=role.name,
-                    account=os.environ.get("CLAUDE_ACCOUNT") or "console")
-        launched, reading, stopped, no_reply = _launch_until_answered(
-            run_dir, session_dir, (name, visit, session), prompt, (role, schema, system, step.get("nonblank"), step["outcome_from"], step.get("refuse"), args,
-                                             step.get("grounded"), names_real), scope.stop,
-            defer=member, resumed=resumed, answered=answered, worktree=w is not None, hold=lambda stop: build_slot.heavy(
-                build_slot.session_holds(scope.repo), key=scope.root.name, kind=build_slot.session_kind(scope.repo), repository=scope.repo, stop=stop, ending=engine_session.ending, stopped=engine_stop.Stopped, record=lambda event, **fields: _record(scope.root, event, **fields)))
+    if stopped is None:
+        with engine_slots.hold(scope.slot_root, scope.slots,
+                               on_wait=lambda: _record(run_dir, "wait_started", wait=engine_slots.WAIT, until=None),
+                               on_waited=lambda: _record(run_dir, "wait_ended", wait=engine_slots.WAIT)):
+            if resumed is None:
+                _record(run_dir, "session_starting", step=name, visit=visit, session=session, role=role.name,
+                        account=os.environ.get("CLAUDE_ACCOUNT") or "console")
+            launched, reading, stopped, no_reply = _launch_until_answered(
+                run_dir, session_dir, (name, visit, session), prompt, (role, schema, system, step.get("nonblank"), step["outcome_from"], step.get("refuse"), args,
+                                                 step.get("grounded"), names_real), scope.stop,
+                defer=member, resumed=resumed, answered=answered, worktree=w is not None, hold=lambda stop: build_slot.heavy(
+                    build_slot.session_holds(scope.repo), key=scope.root.name, kind=build_slot.session_kind(scope.repo), repository=scope.repo, stop=stop, ending=engine_session.ending, stopped=engine_stop.Stopped, record=lambda event, **fields: _record(scope.root, event, **fields)))
+    bound = None if launched is None else engine_session.WALL_TIME if launched.timed_out else engine_session.CAP_SUBTYPES.get(reading.subtype)
+    saved = {}
+    if word := cut_save.ending(stopped and stopped[1]["end"], bound, no_reply, launched is not None and reading.reply is not None):
+        saved = cut_save.record(step, w and session_dir, (name, visit, word, run_dir.name), Fault)  # the ending's loose edits, before any result or stop
     if stopped is not None:
         return stopped
     wall = launched.wall_seconds if launched.timed_out or reading.wall_seconds is None else reading.wall_seconds
@@ -1473,11 +1480,9 @@ def _visit_session(run_dir: Path, table: CommandTable, step: dict, action: engin
                                    spend_usd=reading.spend_usd, outcome=outcome,
                                    startup_seconds=engine_session.startup_seconds(launched, reading))
 
-    bound = engine_session.WALL_TIME if launched.timed_out else engine_session.CAP_SUBTYPES.get(reading.subtype)
     if bound is not None or no_reply:  # the bound wins when both hold
         outcome = procedure_terms.OUT_OF_BOUNDS if bound is not None else procedure_terms.NO_REPLY
-        store({} if bound is None else {"bound": bound, **session_spend.doing(session), **cut_save.record(
-            step, w and session_dir, (name, visit, bound, run_dir.name), Fault)}, outcome)
+        store({**({} if bound is None else {"bound": bound, **session_spend.doing(session)}), **saved}, outcome)
         _graded(run_dir, step, visit, outcome, bound=bound is not None, member=member)
         return None
     reply = reading.reply
