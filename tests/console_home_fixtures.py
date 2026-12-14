@@ -13,7 +13,6 @@ from agent_tools.console.sprints import Manager
 from agent_tools.console.view import InboxRecord, ReadState, derive_view
 
 from .test_console_page import look_of, question
-from .test_console_page_held_checks import card as held_card, member as held_member
 from .test_console_view import (
     ADOPTION_ITEM, APPLY_ITEM, ASK_A, MIN, R, RELEASE_ITEM, RETRY_ITEM, T0, first_screen_view, item as base_item, iso, open_item,
     permission_item, register_item, reported, session, started, state)
@@ -57,11 +56,11 @@ LOOK_SPRINT, NODO_SPRINT = "e" * 16, "n" * 16
 LOOK_ISSUE, NODO_ISSUE = 41, 60
 
 
-def running_sprint(project_id: str, folder: str, sprint_id: str, seq: int, issue: int, mode: str):
-    """A sprint of `project_id` and its idle manager session; `mode` is `going`, `asking`, `paused` or `done`."""
+def running_sprint(project_id: str, folder: str, sprint_id: str, seq: int, issue: int, mode: str, reported_at: int = R):
+    """A sprint of `project_id` and its idle manager session; `mode` is `going`, `asking`, `paused` or `done`, and its manager last reported at `reported_at`."""
     name = f"{folder} sprint {sprint_id[:4]}"
     sprint = dataclasses.replace(started(sprint_id), project_id=project_id, manager=Manager("started", T0, "work", name))
-    sprint = reported(sprint, R, issues=((issue, "building"),), status=STATUS[mode])
+    sprint = reported(sprint, reported_at, issues=((issue, "building"),), status=STATUS[mode])
     if mode == "paused":
         sprint = dataclasses.replace(sprint, report=dataclasses.replace(sprint.report, paused="the lead paused it"))
     if mode == "done":
@@ -144,7 +143,7 @@ CHECK_QUESTIONS = (("p00", 102, "Is the invoice list easy to read?"), ("p00", 10
 
 def held_checks() -> list:
     """The cards of two manual checks as `derive_view` builds them: one daily card for each project that holds one, never one card
-    for each check (`held_checks.daily_cards`), so the reviewed workload's two checks are two decisions, one in each of two projects."""
+    for each check (`held_checks.daily_cards`), so the reviewed workload's two checks are two cards, one in each of two projects, which Home does not count (issue 2845)."""
     records = {}
     for n, (project, issue, text) in enumerate(CHECK_QUESTIONS):
         ready = iso(NOW - (3 - n) * 60 * MIN)
@@ -156,7 +155,8 @@ def held_checks() -> list:
 
 
 def home_reviewed() -> dict:
-    """The reviewed workload with its four decisions: the Nodo purchase question, the repeated look and two daily cards of held checks."""
+    """The reviewed workload with its two decisions, the Nodo purchase question and the repeated look, beside two daily cards of held checks
+    that the desk lists and Home does not: no daily card of held checks is a decision on Home (issue 2845)."""
     return with_cards(reviewed_workload(), [*held_checks(), repeated_look(), purchase_question()])
 
 
@@ -169,9 +169,8 @@ def every_kind() -> list:
     """One card of every kind the fixtures can build, in an order whose first is not the one Home features."""
     brief_view, _ = first_screen_view()
     drawn = {item["reason"]: item for item in brief_view["inbox"]["open"]}
-    held = held_card(held_member("A", project_id="p00"), project_id="p00")
     return [drawn["brief"], drawn["manager"], drawn["progress"], permission_item(), ADOPTION_ITEM, RELEASE_ITEM,
-            register_item(0, ASK_A), RETRY_ITEM, APPLY_ITEM, held, repeated_look(), purchase_question()]
+            register_item(0, ASK_A), RETRY_ITEM, APPLY_ITEM, repeated_look(), purchase_question()]
 
 
 def home_every_kind() -> dict:
@@ -186,13 +185,40 @@ UNREAD = ReadState(False, "2026-11-12T10:19:00.000000+00:00")
 def home_stuck() -> dict:
     """Three projects: nix-config's sprint is quiet past fifteen minutes, jarbird's is paused, and nodo's tracker read failed."""
     folders = dict(FOLDERS)
-    made = [(pid, *running_sprint(pid, folders[pid], sid, seq, issue, mode))
-            for seq, (pid, sid, issue, mode) in enumerate((("p00", "a" * 16, 100, "going"), ("p01", "h" * 16, 70, "paused"),
-                                                           ("p02", NODO_SPRINT, NODO_ISSUE, "going")), 1)]
+    # A sprint's line reads quiet past fifteen minutes whatever its turn (issue 2845): the paused sprint reported a moment ago, so it reads paused.
+    made = [(pid, *running_sprint(pid, folders[pid], sid, seq, issue, mode, at))
+            for seq, (pid, sid, issue, mode, at) in enumerate((("p00", "a" * 16, 100, "going", R), ("p01", "h" * 16, 70, "paused", STUCK_NOW - MIN),
+                                                               ("p02", NODO_SPRINT, NODO_ISSUE, "going", R)), 1)]
     projects = [dataclasses.replace(state(pid, seq, work=1), root=f"/srv/{folders[pid]}") for seq, (pid, _, _) in enumerate(made, 1)]
     return derive_view(projects, sprints={sprint.sprint_id: sprint for _, sprint, _ in made}, now_ms=STUCK_NOW,
                        sessions=[session for _, _, session in made],
                        health={"p00": READ, "p01": READ, "p02": UNREAD})
+
+
+def _published(sprint_id: str, state: str, state_text: str, turn: str, turn_text: str, issues: tuple, turn_to: str | None = None) -> dict:
+    """A sprint entry as the view publishes it, with only the members Home reads: its line (`state`, `state_text`), its turn and its issues."""
+    return {"sprint_id": sprint_id, "state": state, "state_text": state_text, "turn": turn, "turn_text": turn_text, "turn_to": turn_to,
+            "issues": [{"issue": issue} for issue in issues], "manager_profile": "work"}
+
+
+def live_reading() -> list:
+    """The live reading of Home's table (issue 2845): seven published sprint entries in three projects, and the lines each sprint shows.
+    The turn alone gives nix-config two paused, jarbird paused and nodocom waiting for someone else, and the two engine runs reading `since`
+    (issues 2837 and 2801) mark the three moving sprints that carry those issues, so the turn and the runs read nix-config
+    '2 paused · 3 may be stuck'; the lines give '3 on track · 2 may be stuck', jarbird 1 may be stuck and nodocom
+    1 waiting for you."""
+    quiet = ("quiet", "quiet for 25 min \u2014 may be stuck", "paused", "paused")
+    sprints = {"p00": [_published("n1", "on_track", "on track", "moving", "moving on its own", (2837, 2801)),
+                       _published("n3", "on_track", "on track", "moving", "moving on its own", (2837,)),
+                       _published("n4", "on_track", "on track", "moving", "moving on its own", (2801,)),
+                       _published("n5", *quiet, (2701,)), _published("n6", *quiet, (2702,))],
+               "p01": [_published("j1", *quiet, (310,))],
+               "p02": [_published("o1", "waiting", "waiting on you (2)", "paused", "2 cards open", (60,))]}
+    since = "2026-11-20T10:00:00Z"
+    runs = {"p00": [{"issue": 2837, "since": since}, {"issue": 2801, "since": since}], "p01": [], "p02": []}
+    return [{"project_id": pid, "root": f"/srv/{folder}", "quiet": False, "sprints": sprints[pid], "engine_runs": runs[pid],
+             "tracker_read": {"ok": True, "read_at": "t", "began_at": None}}
+            for pid, folder in (("p00", "nix-config"), ("p01", "jarbird"), ("p02", "nodocom"))]
 
 
 FIXTURES = {"home-caught-up": home_caught_up, "home-stuck": home_stuck, "home-reviewed": home_reviewed, "home-one": home_one,

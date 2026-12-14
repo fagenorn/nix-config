@@ -240,6 +240,7 @@ class LocalReading:
     invalid: tuple[str, ...] = ()
     sessions: tuple["SessionReading", ...] = ()
     sessions_ms: int | None = None
+    failed: bool = False  # a local or session read of the pass failed and stored nothing
 
 
 @dataclass(frozen=True)
@@ -260,6 +261,7 @@ class ProjectMovement:
     lock_held: bool = False
     sessions: tuple["SessionMovement", ...] = ()
     positions: tuple[tuple[int, int], ...] = ()
+    failed: bool = False  # the last pass's local, session or pull read failed: the movement could not be established (Home reads Unable to confirm)
 
 
 Cpu = tuple[tuple[tuple[int, str], int], ...]
@@ -1086,8 +1088,8 @@ def _fold_sessions(previous: tuple[SessionMovement, ...], readings: tuple[Sessio
 
 def merged(previous: ProjectMovement | None, pulls: tuple[PullRequest, ...] | None,
            now_ms: int, local: LocalReading,
-           locking: Collection[int] = (), live: Collection[int] | None = None) -> ProjectMovement:
-    """Fold one reading into the last: every time kept is the last time its signal was seen."""
+           locking: Collection[int] = (), live: Collection[int] | None = None, failed: bool = False) -> ProjectMovement:
+    """Fold one reading into the last: every time kept is the last time its signal was seen; `failed` is whether the pulls read failed (a failed local or session read is `local.failed`)."""
     before = previous or ProjectMovement()
     locks = dict(before.locks)
     positions = dict(before.positions)
@@ -1125,4 +1127,4 @@ def merged(previous: ProjectMovement | None, pulls: tuple[PullRequest, ...] | No
                            now_ms if local.release else before.release_ms,
                            tuple(sorted(locks.items())), lock_held,
                            _fold_sessions(before.sessions, local.sessions, at),
-                           tuple(sorted(positions.items())))
+                           tuple(sorted(positions.items())), failed or local.failed)

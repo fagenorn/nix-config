@@ -232,7 +232,6 @@ body.layout-home .home-menu > button:hover:not(:disabled):not([aria-disabled="tr
 .home-next[hidden] { display: none; }
 .home-next-head { font: 600 .875rem/1.25rem var(--display); letter-spacing: .02em; color: var(--sub1); }
 .home-next-list { list-style: none; margin-top: 4px; }
-.home-next-more { margin-left: .25rem; color: var(--sub1); font-size: .875rem; }
 .home-next-title { display: block; width: 100%; min-height: 44px; padding: 10px 0; border: 0; border-top: 1px solid var(--hair); border-radius: 0; background: none; text-align: left; font: inherit; color: var(--text); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; cursor: pointer; }
 .home-next-title:hover { color: #e9edff; }
 .home-next-wait, .home-next-wait:hover { color: var(--text); white-space: normal; cursor: default; }
@@ -8260,7 +8259,7 @@ function homeAnswered(item, fresh) {
   if (homeTaken.has(item.key)) return true;
   const state = answers.get(stateId(item));
   if (state === undefined) return false;
-  if (fresh && state.phase === "sent" && (answerable(item) || (item.reason === "held_checks" && item.accept_all != null))) return false;
+  if (fresh && state.phase === "sent" && answerable(item)) return false;
   return state.phase === "sent" || state.phase === "approved";
 }
 const homeTaken = new Set(); // the keys of the permission prompts and releases whose answer the console took, until its next frame
@@ -8286,11 +8285,9 @@ function homeProject(project) {
   }
   return { ...project, state, text, counts };
 }
-// A decision's title in Up next: its own words, never a count of checks and never an id. A daily card of several checks of one project is its first check's own question; how many more it holds is homeMore's, set apart in the queue.
+// A decision's title in Up next: its own words, never a count of checks and never an id.
 function homeTitle(item) {
-  if (item.reason === "held_checks" && item.checks.length > 0) return homeHeading(plainText(item.checks[0].headline)).heading;
-  const name = homeNames.get(item.project_id);
-  return homeHeading(plainText(item.reason === "held_checks" && name !== undefined ? item.headline + " in " + name : item.headline || item.title)).heading;
+  return homeHeading(plainText(item.headline || item.title)).heading;
 }
 // A long question's short heading (issue 2837): a text of at most HOME_HEADING characters is its own heading with no body; a longer one is headed by its first sentence (up to a ., ? or ! followed by a space or the end) when that fits, else by its first characters cut at a word with an ellipsis, and the whole text is the body.
 const HOME_HEADING = 90;
@@ -8303,12 +8300,6 @@ function homeHeading(text) {
   const cut = /\s/.test(text.charAt(HOME_HEADING - 1)) || space <= 0 ? room : room.slice(0, space);
   return { heading: cut.trimEnd() + "\u2026", body: text };
 }
-// The count of the other checks of a daily card of several, "1 more check" / "N more checks"; null for any other card.
-function homeMore(item) {
-  if (item.reason !== "held_checks" || item.checks.length < 2) return null;
-  const more = item.checks.length - 1;
-  return more + " more check" + (more === 1 ? "" : "s");
-}
 function homeMark(open) {
   const mark = el("span", open ? "home-mark home-mark-open" : "home-mark");
   mark.setAttribute("aria-hidden", "true");
@@ -8316,20 +8307,6 @@ function homeMark(open) {
 }
 // A permission prompt keeps its reason, its command and the console's reading of the command (`.words`, `pre.cmd`, `.cmd-summary`) beside Allow once: the owner authorizes what they read there (ADR-console-105).
 const HOME_KEPT = ".head, .q, .context, .pics, .abox, .act, .keys, .guest-wait, .held-members, .words, pre.cmd, .cmd-summary";
-// Home draws a daily card of some checks that are commands as its answerable checks alone, with their Accept all (`home.decisions.shown`, ADR-console-146): the copy of the frame that holds the narrowed cards, made once for each frame. The frame itself is never changed, so today's page and the answer state see the whole card.
-let homeNarrowed = { view: null, copy: null };
-function homeFrame(view) {
-  const shown = view.home.decisions.shown || {};
-  if (Object.keys(shown).length === 0) return view;
-  if (homeNarrowed.view === view) return homeNarrowed.copy;
-  const open = view.inbox.open.map((item) => {
-    const narrow = shown[item.key];
-    if (narrow === undefined || item.reason !== "held_checks") return item;
-    return { ...item, checks: item.checks.filter((check) => narrow.checks.includes(check.key)), accept_all: narrow.accept_all };
-  });
-  homeNarrowed = { view, copy: { ...view, inbox: { ...view.inbox, open } } };
-  return homeNarrowed.copy;
-}
 function homeDecisions(view, order) {
   const byKey = new Map(view.inbox.open.map((item) => [item.key, item]));
   const items = order.map((key) => byKey.get(key)).filter((item) => item !== undefined);
@@ -8427,17 +8404,10 @@ function dressHomeCard(card, item) {
     const sprint = head.querySelector(".sprint-title");
     if (sprint !== null) sprint.remove();
     const kind = head.querySelector(".kind");
-    if (kind !== null && (isQuestion(item) || item.reason === "held_checks")) kind.remove();
+    if (kind !== null && isQuestion(item)) kind.remove();
   }
   const blocks = card.querySelector(".held.blocks");
   if (blocks !== null) blocks.remove();
-  if (item.reason === "held_checks" && item.checks.length > 0) {
-    // The card leads with its first check's own question, never a count of checks. One check is the decision, said once; the others of a card of several are plain lines of their questions, the form of the one to answer expanded beneath its own.
-    const q = Array.from(card.children).find((node) => node.matches(".q"));
-    if (q !== undefined) q.textContent = plainText(item.checks[0].headline);
-    for (const word of card.querySelectorAll(".held-member .row-head .kind")) word.remove();
-    if (item.checks.length === 1) for (const line of card.querySelectorAll(".held-member > .row-head")) line.remove();
-  }
   // A question over HOME_HEADING characters is a short heading, and its whole text is the first paragraph after it, an existing `p.context` that HOME_KEPT keeps out of Details.
   const lead = Array.from(card.children).find((node) => node.matches(".q"));
   if (lead !== undefined) {
@@ -8459,13 +8429,7 @@ function dressHomeCard(card, item) {
     const first = Array.from(card.children).find((node) => node.matches(".abox, .act, .held-members"));
     card.insertBefore(fold, first === undefined ? null : first);
   }
-  const expanded = foldHeldMembers(card);
-  // The first check's question leads the card, so its own line is left out while its form is the one expanded.
-  const first = card.querySelector(".held-member");
-  if (item.reason === "held_checks" && item.checks.length > 1 && first !== null && first === expanded) {
-    const line = Array.from(first.children).find((node) => node.matches(".row-head"));
-    if (line !== undefined) line.remove();
-  }
+  foldHeldMembers(card);
   const state = answers.get(id);
   for (const area of card.querySelectorAll("textarea.words-text")) {
     const wanted = homeWords.has(id) || area.value !== ""
@@ -8498,8 +8462,7 @@ function renderHome(view) {
   }
   if (fresh) homeTaken.clear();
   homeNames = new Map(home.projects.active.map((project) => [project.project_id, project.name]));
-  const drawn = homeFrame(view);
-  const published = homeDecisions(drawn, home.decisions.order);
+  const published = homeDecisions(view, home.decisions.order);
   const items = published.filter((item) => !homeAnswered(item, fresh));
   // A sprint whose turn reads the owner's with no card is a plain line of the queue, counted in no number: it is never featured (there is nothing to answer) and it keeps Home from reading caught up.
   const waits = home.decisions.waiting;
@@ -8508,7 +8471,7 @@ function renderHome(view) {
   homeSelected = featured === undefined ? null : featured.key;
   homeFeatured = featured === undefined ? null : featured;
   // Every item keeps its state; the card of the featured one alone is seated.
-  holdPictures(() => drawInbox(drawn, null, featured === undefined ? "" : featured.key, view));
+  holdPictures(() => drawInbox(view, null, featured === undefined ? "" : featured.key, view));
   // Words a question left unsent stay on Home, whole, until the owner dismisses them: they are not a card of the order, and Home is not caught up while they are there.
   const kept = Array.from(inbox.children).some((node) => node.classList.contains("kept-words"));
   inbox.hidden = featured === undefined && !kept;
@@ -8543,11 +8506,6 @@ function renderHome(view) {
           homeSelected = item.key;
           renderHome(lastView);
         });
-        const more = homeMore(item);
-        if (more !== null) {
-          button.appendChild(document.createTextNode(" "));
-          button.appendChild(el("span", "home-next-more", more));
-        }
         row.appendChild(button);
       }
       list.appendChild(row);

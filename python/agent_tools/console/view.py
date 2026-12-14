@@ -79,8 +79,7 @@ Wire format, one object:
      "console_faults": [{"kind": "listing_unreadable" | "copy_standing", "text"}, ...],
      "home": {"projects": {"active": [<project health>, ...], "quiet": <int>},
               "decisions": {"order": [<key>, ...], "waiting": [{"project_id", "sprint_id"}, ...],
-                           "count": <int>, "projects": {"<project id>": <int>, ...},
-                           "shown": {"<card key>": {"checks": [<key>, ...], "accept_all": {"members", "count"}}}}},
+                           "count": <int>, "projects": {"<project id>": <int>, ...}}},
      "activation": <activation line> | null,
      "spend": <spend view> | null,
      "spend_state": "reading" | "read" | "unreadable" | null,
@@ -93,20 +92,16 @@ Wire format, one object:
                  "other_device_seen": <bool>}}
 
 `home` (issue 2801, ADR-console-144) is on the owner's view only (`owner_view`): `home.projects` is `home.projects` over the entries and
-`console_faults`, each active project's Home state (`home.project_health`, a regrouping of the turn readings, its table in `home.py`) and
+`console_faults`, each active project's Home state (`home.project_health`, each running sprint counted once by `home.sprint_state`, the one state of its own line, its table in `home.py`) and
 the number of quiet projects, which Home counts for All. `home.decisions` is `home.decision_order` over `inbox.open` and the entries, the one set of the owner's decisions: the keys (`order`) of the
-cards addressed to the owner (a colleague's are not counted, ADR-console-118), blocked work first, then a stated deadline, then age, and
+cards addressed to the owner (a colleague's are not counted, ADR-console-118; no daily card of held checks is one, for the owner and a guest alike, issue 2845: it still asks its sprints, so they are no wait), blocked work first, then a stated deadline, then age, and
 `waiting`, each running sprint that reads the owner's turn with no card (a wait with no question asked yet, counted in neither number); `count` is the number of cards and `projects`
 each project's number of them. A project's row in `home.projects` counts sprints only (issue 2837): each running sprint once, in the state
-of its own reading, so a sprint on the owner's turn is one `waiting_for_you` with a card or without, and a run stopped with its manager
-marks its on-track sprint. A held check that is a command (`home.is_command_check`, ADR-console-146) is the manager's, not a Home decision:
-a sprint entry holding one carries `home_turn` ({`turn`, `turn_text`, `turn_to`}, the turn read again without those checks) only when it differs from its own
-`turn`, which stays as the desk reads it; Home reads `home_turn`, so the row and the wait lines leave the sprint, and `inbox.open` keeps the daily card whole.
-A card none of whose owner checks is answerable leaves `home.decisions`; a card of some is narrowed in `decisions.shown` (its answerable checks and their
-Accept all digest and count). The row does not read `home.decisions`: "For you" counts questions, a row counts sprints, and the two differ by design.
+of its own line (`state` quiet is may be stuck, waiting is waiting for you or for the colleague `turn_to` names, any other state its turn), so a sprint on the owner's turn is one `waiting_for_you` with a card or without; a run stopped with its manager is no state of a sprint (ADR-console-144). No held check is a Home decision (ADR-console-146): `inbox.open` keeps every daily card whole, and a sprint entry reads its own `turn` on the
+desk and on Home alike. The row does not read `home.decisions`: "For you" counts questions, a row counts sprints, and the two differ by design.
 `home.settled` is `derive_view`'s `settled` (default True, so a caller that passes none is unchanged): the service passes `ConsoleService._home_settled`, False from a start until
-one `_poll_round` has returned and one whole `poll_tracker` pass has run to its end since (the console's own first complete read, held in memory and never logged).
-While it is False no project is `may_be_stuck`: a `stuck` reading counts as on track and a run reading `since` marks nothing.
+one `_poll_round` has returned and every served project's tracker and movement have been read since (the console's own first complete read, per-project marks held in memory and never logged; a failed read counts as read).
+While it is False no project is `may_be_stuck`: a sprint that reads may be stuck counts as on track.
 
 `host_alerts` is null without a panel, is never on a guest's view (`guest.scrub`) and never holds the bot token.
 `sharing` is the owner's access list for the guest door and its Serve state (#1237,
@@ -651,7 +646,7 @@ A project entry is `{"type": "project", "project_id", "root", "quiet",
 "questions": null | {"label": "Questions", "count": <int>,
 "threads": [{"id", "questions": [<question entry>, ...], "follow_up": <bool>}, ...]},
 "tracker_read": {"ok": <bool>, "read_at": "<ISO time>" | null,
-"began_at": "<ISO time>" | null} | null}`; a group entry is
+"began_at": "<ISO time>" | null} | null, ["movement_failed": true]}`; a group entry is
 `{"type": "quiet_group", "label": "<n> quiet projects", "count": <n>,
 "projects": [<project entry>]}`. `project_count` counts registered projects
 only. `unmanaged` is always present, possibly empty, sorted by `root`.
@@ -906,8 +901,7 @@ smallest `ProjectMovement.positions` is known), where an open engine wait of CI 
 with the same words, then a usage limit and a free session slot on this host in the words of the run line
 (`engine_runs.wait_text`), a usage limit with `now_until` the earliest end time its runs' lines show (`SprintEngine.later_until`); no report, `NOW_STARTING_TEXT`; else the work sentence (`deliveries.work_sentence`, see the report rules above); prefixed by `NOW_QUIET_TEXT` when the
 ball is `nobody`. With work queued, no run moving and the sprint quiet (#2303, `sprint_quiet_for`), `NOW_IDLE_TEXT` writes an open question, a waiting item and the quiet work sentence (the card-wait rules keep `owner`). The sentence is never the status line but for a merge refusal, and never shortened (the page holds it to two lines).
-`turn`, `turn_text`, `turn_until`, `turn_to` and `faults_text` (#1806) are null for an ended sprint. In the owner's view an entry also carries `home_turn`
-({`turn`, `turn_text`, `turn_to`}) when the sprint holds a ready owner check that is a command and reading its turn without that check differs (issue 2837). `turn` is whose turn it is, decided
+`turn`, `turn_text`, `turn_until`, `turn_to` and `faults_text` (#1806) are null for an ended sprint. `turn` is whose turn it is, decided
 by the rule that wrote `now_text` (`sprint_reading` returns the rule beside the sentence; `turns.sprint_turn` maps it, so the label
 and the sentence never disagree): `owner` ("waits on you") for an owner rule, `paused` for the manager's quota (its sentence or
 move note, or the moving sentence in their place; `turn_until` is the quota's end), a stated pause (no time) or a stated wait still
@@ -2872,7 +2866,6 @@ def _sprint_entry(state: SprintState, now_ms: int | None, managers: bool, sessio
                   move: MoveNote | None = None, titles: Mapping[int, str] = EMPTY,
                   associated: Sequence[str] = (), permission_held: bool = False, repo: str | None = None,
                   lane: Mapping | None = None, held_away: Collection[tuple[str, str]] = (),
-                  home_away: Collection[tuple[str, str]] = (),
                   manager_known_working: bool = False, colleague: str | None = None, room: bool = False,
                   unmoved: bool = False, gone: bool = False, no_room: bool = False, signals: tuple[int | None, int | None] = NO_SIGNALS,
                   steps: Mapping[str, OpenStep] | None = None, registry: Sequence[SessionState] = (),
@@ -2989,13 +2982,6 @@ def _sprint_entry(state: SprintState, now_ms: int | None, managers: bool, sessio
                                                   ball, until, theirs, waiting)
 
     ball, now_text, until, turn = read(waiting)
-    # The turn read again without the held checks that are commands (issue 2837, ADR-console-146): only Home reads it, and only
-    # when it differs, so the sprint's own turn, ball and sentence, and the desk with them, are as they were.
-    home_turn = None
-    if any((r.item["project_id"], r.item["key"]) in home_away for r in mine):
-        again = read(sprint_waiting(state, [r for r in mine if (r.item["project_id"], r.item["key"]) not in home_away]))[3]
-        if (again.turn, again.text, again.to) != (turn.turn, turn.text, turn.to):
-            home_turn = {"turn": again.turn, "turn_text": again.text, "turn_to": again.to}
     blocked = (ball != BALL_NOBODY or permission_held or state.stop_at is not None or quota is not None or asked
                or engine.stopped or not sprint_open_issues(state)
                or (state.manager is not None and state.manager.state == WAITING))
@@ -3031,7 +3017,6 @@ def _sprint_entry(state: SprintState, now_ms: int | None, managers: bool, sessio
         "stated_until": stated_until,
         "helper": helper,
         "turn": turn.turn, "turn_text": turn.text, "turn_until": turn.until, "turn_to": turn.to, "sign": turn.sign,
-        **({} if home_turn is None else {"home_turn": home_turn}),
         "faults_text": None if ended is not None else faults_text(len(open_faults(state))),
         "lane": lane,
         "stated_at": state.stated_at,
@@ -3130,7 +3115,7 @@ def _project_entry(state: ProjectState, sessions: Sequence[SessionState],
                    repo: str | None = None, associated: Mapping[str, Sequence[str]] | None = None,
                    permission_held: Collection[str] = (), suite_time: SuiteTime | None = None,
                    lane_of: Mapping[str, Mapping] | None = None,
-                   held_away: Collection[tuple[str, str]] = (), home_away: Collection[tuple[str, str]] = (),
+                   held_away: Collection[tuple[str, str]] = (),
                    working_managers: Collection[str] = (), room: Collection[str] = (),
                    unmoved: Collection[str] = (), gone: Collection[str] = (), no_room: Collection[str] = (), colleague_of: Mapping[str, str] | None = None,
                    progress: Mapping[str, tuple[int | None, int | None]] | None = None,
@@ -3163,7 +3148,7 @@ def _project_entry(state: ProjectState, sessions: Sequence[SessionState],
                               move=(moves or {}).get(s.sprint_id), titles=titles,
                               associated=(associated or {}).get(s.sprint_id, ()),
                               permission_held=s.sprint_id in permission_held, repo=repo,
-                              lane=(lane_of or {}).get(s.sprint_id), held_away=held_away, home_away=home_away,
+                              lane=(lane_of or {}).get(s.sprint_id), held_away=held_away,
                               manager_known_working=s.sprint_id in working_managers,
                               colleague=(colleague_of or {}).get(s.sprint_id),
                               room=s.sprint_id in room, unmoved=s.sprint_id in unmoved, gone=s.sprint_id in gone, no_room=s.sprint_id in no_room,
@@ -3190,6 +3175,7 @@ def _project_entry(state: ProjectState, sessions: Sequence[SessionState],
         "questions": questions,
         "tracker_read": None if read is None else {"ok": read.ok, "read_at": read.read_at, "began_at": read.began_at},
         **({} if suite_time is None else {"suite_time": suite_time_wire(suite_time)}),
+        **({"movement_failed": True} if movement is not None and movement.failed else {}),
     }
 
 
@@ -3711,10 +3697,6 @@ def derive_view(
     placed = [r for r in open_items if id(r) not in carded]
     held_away = frozenset((m.record.item["project_id"], m.record.item["key"])
                           for card in check_cards for m in card.members if m.to is not None and owner_view)
-    # `home_away`: the owner's checks that are commands, which Home leaves to the manager (issue 2837, ADR-console-146); the desk keeps them.
-    home_away = frozenset((m.record.item["project_id"], m.record.item["key"])
-                          for card in check_cards for m in card.members
-                          if m.to is None and owner_view and home.is_command_check(home.check_text(m.record.item, item_headline(m.record.item)[0])))
     card_entries_open, card_entries_coming = [], []
     for card in check_cards:
         built = _held_card_entry(card, health, owner_view)
@@ -3938,7 +3920,7 @@ def derive_view(
                               repo=(issue_repos or {}).get(s.project_id),
                               associated=associated, permission_held=permission_held,
                               suite_time=(suite_time or {}).get(s.project_id),
-                              held_away=held_away, home_away=home_away, working_managers=working_managers, colleague_of=colleague_of,
+                              held_away=held_away, working_managers=working_managers, colleague_of=colleague_of,
                               progress=progress, steps=steps, registry=sessions, earlier=list(engine_earlier),
                               gone_sessions=gone_sessions)
                for s in active]
