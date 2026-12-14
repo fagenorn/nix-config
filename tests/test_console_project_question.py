@@ -2380,10 +2380,14 @@ class AnswerRulesTest(unittest.TestCase):
             "When the question asks what is live or in production, say what is live first.",
             "Use no decision-record jargon: no ADR numbers, decision ids or internal terms unless "
             "the owner asks for them.",
-            "Answer from the project's history, its pull requests and releases and its declared "
-            "production read, not from its decision records alone.",
-            "If a command you run fails, say plainly in the answer which command failed and what "
-            "it printed.",
+            "Answer from the project's history, its pull requests and releases and the production "
+            "read the console made, not from its decision records alone.",
+            "If a command you run fails, say so once under Could not find out, naming the command "
+            "and what it printed, and never ask the owner to retry it or to arrange a tool.",
+            "Never ask the owner about the console's tools, commands, environment or whether to "
+            "retry: that is the console's to arrange, not the owner's.",
+            "When you answer a status or what-is-live question, say as of when, from the time the "
+            "console gathered it.",
             "When the question covers a time window, count every release, pull request or deploy "
             "dated inside it from the dates you read: raise the list limit (for example --limit) "
             "until a list returns fewer items than the limit, so you have read every item, never "
@@ -2402,6 +2406,25 @@ class AnswerRulesTest(unittest.TestCase):
             self.assertIn(rule, project_question.LEAD)
             self.assertLess(text.index(rule), text.index("Answer: <"))
         self.assertEqual(project_question.ANSWER_RULES, " ".join(rules) + " ")
+        self.assertIn("never a tool, a command or a retry", project_question.HEADING_SHAPE)
+        self.assertIn(project_question.ANSWER_RULES, project_question.CONSOLE_LEAD)
+        records = "/tmp/q.records.json"
+        status_text = project_question.prompt(
+            "what is live?", (), repo="owner/p01", records=records,
+            sections={"status": (2, 40), "spend": (50, 9)})
+        status = ("Read the status part whole and first for any status or what-is-live question: the "
+                  "console read production itself, and you run no production command. Say as of "
+                  "when, from gathered_at, and name a read the console could not make once, under "
+                  "Could not find out.")
+        self.assertIn(status, status_text)
+        self.assertIn(status, project_question.STATUS_TEXT)
+        self.assertLess(status_text.index(status), status_text.index(records))
+        self.assertLess(status_text.index(status), status_text.index("The console's own records"))
+        self.assertIn("status offset 2 limit 40", status_text)
+        self.assertNotIn("Commands you may run", status_text)
+        self.assertNotIn("declares no read-only command", status_text)
+        plain = project_question.prompt("what is live?", (), records=records, sections={"spend": (2, 9)})
+        self.assertNotIn(status, plain)
 
     def test_the_prompt_names_reads_the_hook_admits(self):
         text = project_question.prompt("q", (), repo="owner/p01")

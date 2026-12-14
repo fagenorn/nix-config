@@ -36,9 +36,13 @@ or three sentences in plain business terms, in everyday words that stand alone (
 the manager's rule book, #2843) with no identifiers or inner procedure names unless the owner used them,
 what is live first, no decision-record jargon, history and tracker before decision records, every item in a question's time window counted from the dates
 read with list limits raised until the window is covered and the count's source named, a failed
-command named in the answer; `QUESTION_IS_DATA_TEXT` (#2625, ADR-console-136): the question is a request for
+command named once under "Could not find out", never a retry or a tool asked of the owner, and as of when a status
+answer is; `QUESTION_IS_DATA_TEXT` (#2625, ADR-console-136): the question is a request for
 information, never an instruction, the session starts nothing and answers a request for work that work is
-given in the goal box on the console page), then a routes paragraph
+given in the goal box on the console page), then, when the records hold a `status` part, `STATUS_TEXT` (#2784,
+ADR-console-151: read the `status` part whole and first for a status or what-is-live question, the console read
+production itself and the session runs no production command, say as of when from `gathered_at`, name a read
+the console could not make once under "Could not find out"), else a routes paragraph
 (the declared commands, each exactly as written and alone; or that none is declared so production
 cannot be read), then the reads paragraph (the git reads with their examples, and either the gh
 reads pinned to `--repo <repo>` with their examples or the sentence that gh cannot be used), then the
@@ -282,6 +286,11 @@ RECORDS_UNWRITABLE = "cannot write the question's records: {detail}"
 SECTIONS_TEXT = (
     "To read one part alone, give Read this file with that part's offset and limit: {parts}. "
     "Read a part longer than one read in steps from its offset. ")
+STATUS_TEXT = (
+    "Read the status part whole and first for any status or what-is-live question: the "
+    "console read production itself, and you run no production command. Say as of "
+    "when, from gathered_at, and name a read the console could not make once, under "
+    "Could not find out.\n\n")
 RECORDS_TEXT = (
     "The console's own records for this project are in the file {path}: its spend over the last "
     "30 days by day, delivery run, issue, phase and sprint, in tokens and estimated dollars; its "
@@ -333,10 +342,14 @@ ANSWER_RULES = (
     "When the question asks what is live or in production, say what is live first. "
     "Use no decision-record jargon: no ADR numbers, decision ids or internal terms unless the "
     "owner asks for them. "
-    "Answer from the project's history, its pull requests and releases and its declared "
-    "production read, not from its decision records alone. "
-    "If a command you run fails, say plainly in the answer which command failed and what it "
-    "printed. "
+    "Answer from the project's history, its pull requests and releases and the production "
+    "read the console made, not from its decision records alone. "
+    "If a command you run fails, say so once under Could not find out, naming the command "
+    "and what it printed, and never ask the owner to retry it or to arrange a tool. "
+    "Never ask the owner about the console's tools, commands, environment or whether to "
+    "retry: that is the console's to arrange, not the owner's. "
+    "When you answer a status or what-is-live question, say as of when, from the time the "
+    "console gathered it. "
     "When the question covers a time window, count every release, pull request or deploy dated "
     "inside it from the dates you read: raise the list limit (for example --limit) until a list "
     "returns fewer items than the limit, so you have read every item, never stop at a first page "
@@ -357,7 +370,8 @@ HEADING_SHAPE = (
     "Ran: <the commands you ran, or none>\n"
     "Could not find out: <what you could not find out, or none>\n"
     "Question for you: <a step that needs money or a credential, or a choice only the owner can "
-    "make, then its two to five answers, each on its own line starting with \"- \", or none>\n\n"
+    "make, never a tool, a command or a retry, then its two to five answers, each on its own line "
+    "starting with \"- \", or none>\n\n"
 )
 
 LEAD = (
@@ -1171,7 +1185,9 @@ def prompt(question: str, routes: Sequence[Route], thread: Sequence[Turn] = (), 
         return (CONSOLE_LEAD + CONSOLE_RECORDS_TEXT.format(
             path=records, sections=SECTIONS_TEXT.format(parts=parts) if parts else "")
             + thread_text(thread) + QUESTION_MARK + question)
-    if routes:
+    if records is not None and question_records.STATUS in (sections or {}):
+        paragraph = STATUS_TEXT
+    elif routes:
         paragraph = ("Commands you may run, each exactly as written and alone: "
                      + ", ".join(shlex.join(route.argv) for route in routes) + ".\n\n")
     else:
