@@ -132,6 +132,19 @@ class EngineDeliveryContractTest(unittest.TestCase):
             with self.subTest(case=case):
                 self.assertIn(case, again)
 
+    def test_a_green_change_is_one_line_to_the_lead_and_is_not_synced_because_main_moved(self) -> None:
+        """Issue 2843 (lead 1016153, 1025543): a change green at its head that merges cleanly into main is one line
+        to the lead and the lead merges it; the manager neither syncs it because main moved nor sends a card."""
+        after = _flat(self.after)
+        for needle in (
+            "A change green at its head that merges cleanly into main is one line to the lead naming the pull request and head",
+            "the lead merges it",
+            "not synced only because main moved",
+            "no card is sent for it",
+        ):
+            with self.subTest(rule=needle):
+                self.assertIn(needle, after)
+
     def test_a_look_stop_puts_its_pictures_on_the_card_and_is_read_from_the_engine_status(self) -> None:
         step = self.look_step()
         for needle in (
