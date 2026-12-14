@@ -41,10 +41,9 @@ the number of cards, and `projects` is each project's number of cards; a wait is
 page draws it as a plain queue line that keeps Home from caught up. A project's row does not read `projects`: it counts sprints, so
 the two numbers differ by design (a card is a question, a row counts the sprints in each state). `order` is the cards' keys by, in turn:
 
-A daily card of held checks (`held_checks.REASON`) is no decision on Home, for the owner and a guest alike (issue 2845): it is not featured, not queued
-and not counted, and the desk and today's page still list it. It is still a question asked: `asked` counts it (its sprint, and the issue of each
-owner member, `_issues`), so a sprint whose only card is a held check is no wait. A held check that is a command (`is_command_check`, ADR-console-146)
-is still the manager's: a sprint entry's `home_turn` is the reading Home takes for it.
+A daily card of held checks (`held_checks.REASON`) is no decision on Home, for the owner and a guest alike (issue 2845, ADR-console-146): it is not featured,
+not queued and not counted, and the desk and today's page still list it. It is still a question asked: `asked` counts it (its sprint, and the issue of each
+owner member, `_issues`), so a sprint whose only card is a held check is no wait.
 
 1. blocked work first: the item's sprint, or the sprint that builds the item's issue, reads the owner's turn (`turn` owner, `turn_to`
    null) in the project `entries`, or a
@@ -53,7 +52,6 @@ is still the manager's: a sprint entry's `home_turn` is the reading Home takes f
    `prompt_card.HOLD_SECONDS`); an item with none follows every item with one;
 3. then age, the oldest `waiting_since` first, an item with none last; the key settles a tie.
 """
-import re
 from collections.abc import Iterable, Mapping
 from datetime import datetime, timedelta, timezone
 from pathlib import PurePosixPath
@@ -83,9 +81,7 @@ READING_STATE = {
 
 
 def reading_of(sprint: Mapping) -> str | None:
-    """The key of `turns.READINGS` a sprint entry reads (None for an ended sprint), from its turn, words and addressee. A sprint
-    entry carrying `home_turn` (the turn read again without the held checks that are commands, issue 2837) is read from that."""
-    sprint = sprint.get("home_turn") or sprint
+    """The key of `turns.READINGS` a sprint entry reads (None for an ended sprint), from its turn, words and addressee."""
     turn, text = sprint.get("turn"), sprint.get("turn_text")
     if turn is None:
         return None
@@ -98,31 +94,6 @@ def reading_of(sprint: Mapping) -> str | None:
     if str(text).endswith(turns.CARD_OPEN_SUFFIX):
         return "cards"
     return "paused_until" if text == turns.PAUSED_UNTIL_TEXT else "paused"
-
-
-# A path into the repository: at least two segments, starting at no "~", no "/" and no part of a longer word or path.
-_REPOSITORY_PATH = re.compile(r"(?<![\w~/.\-])[\w.\-]+(?:/[\w.\-]+)+")
-_FLAG = re.compile(r"(?<![\w\-])--[A-Za-z][\w\-]*")
-_EXIT_PHRASE = re.compile(r"\bexits?\s+\d+\b", re.IGNORECASE)
-
-
-def is_command_check(text: str) -> bool:
-    """Whether a held check's `text` is a command for the manager and no decision for Home (issue 2837, ADR-console-146): it holds a
-    relative path of at least two segments (not starting with `~` or `/`) together with a `--flag` or an `exit N` phrase. A plain
-    question that merely mentions a path or a flag is not one."""
-    return _REPOSITORY_PATH.search(text) is not None and (_FLAG.search(text) is not None or _EXIT_PHRASE.search(text) is not None)
-
-
-def check_text(item: Mapping, headline: str) -> str:
-    """The text a held check is judged a command by (issue 2837): the criterion's whole text of an owner-review item, which its display `headline`
-    has cut paths out of (`inbox.heading_text`), else the `headline`. The view and the service judge by this one text."""
-    return item.get("criterion_text") or headline
-
-
-def shown_digest(pairs: Iterable[tuple[str, str | None]]) -> str:
-    """The digest of the `(key, version)` pairs Home's Accept all covers on a narrowed card: `held_checks.membership` under a `home:` mark, so a
-    digest taken of the whole card (the desk's, or a Home's from before a command check joined) never matches it and is refused `CARD_CHANGED`."""
-    return "home:" + held_checks.membership(list(pairs))
 
 
 def _on_account(fault: Mapping, profile: str | None) -> bool:
