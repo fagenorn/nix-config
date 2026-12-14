@@ -334,6 +334,19 @@ class ReportTest(unittest.TestCase):
         self.assertEqual((code, err), (0, ""))
         self.assertEqual((found["all"]["issues"], found["old"]["issues"]), (2, 1))
 
+    def test_a_line_recording_only_the_ended_one_builder_switch_is_placed_by_it(self):
+        self.write_history(
+            line("9-a", 9, "2026-12-03T10:00:00Z", [step("implement", "implementer", 2.0, 4)], {"one-builder": True}),
+            line("8-a", 8, "2026-12-04T10:00:00Z", [step("implement", "implementer", 1.0, 1)], {"one-builder": False}))
+
+        code, out, err = self.main("--history", str(self.history), "--arm", "on=on:one-builder",
+                                   "--arm", "off=off:one-builder")
+        found = {each["arm"]: each for each in json.loads(out)["arms"]}
+
+        self.assertEqual((code, err), (0, ""))
+        self.assertEqual((found["on"]["issues"], found["off"]["issues"]), (1, 1))
+        self.assertEqual(found["on"]["spend_usd"], {"median": 2.0, "mean": 2.0})
+
     def test_a_malformed_trial_arm_refuses_the_report_only_when_the_line_is_one_the_report_reads(self):
         bad = line("6-a", 6, "2026-12-03T10:00:00Z", [step("implement", "implementer", 1.0, 1)], ON)
         bad["trial_arm"] = "trial"
