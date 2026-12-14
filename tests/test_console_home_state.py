@@ -223,6 +223,22 @@ class HeldCheckRowTest(unittest.TestCase):
         self.assertEqual((project["state"], project["text"]), ("waiting_for_you", "1 waiting for you"))
 
 
+class HeldCheckPauseTest(unittest.TestCase):
+    def test_a_timed_pause_a_held_check_hid_is_paused_with_its_time_on_the_home_line(self):
+        # The line waits on the held check (issue 12 blocks issue 7); without it the sprint's turn reads paused until R+120 min (issue 2865).
+        end_ms = R + 120 * MIN
+        base = reported(with_manager(started(A)), R, issues=((7, "building"),), inbox=(12,))
+        stated = dataclasses.replace(base, report=dataclasses.replace(base.report, wait_until=iso(end_ms)))
+        frame = derive_view([state("p00", 1, work=1)], by_key(check("p00", "p00/k12", 12, iso(R + MIN), blocking=[7])),
+                            sprints={A: stated}, now_ms=R + 5 * MIN, managers=True, health={"p00": READ},
+                            sessions=[session("s1", "idle", name=NAME)])
+        (project,) = frame["home"]["projects"]["active"]
+        (entry,) = [s for e in frame["entries"] for p in e.get("projects", (e,)) for s in p["sprints"]]
+        self.assertEqual((entry["turn"], entry["turn_until"]), ("owner", None))  # the entry's own line is unchanged
+        self.assertEqual(entry["home_line"]["turn_until"], iso(end_ms))
+        self.assertEqual((project["state"], project["counts"]), ("paused", {"paused": 1}))
+
+
 class LiveReadingTest(unittest.TestCase):
     def test_the_seven_sprints_of_the_live_reading_count_under_the_state_their_own_lines_show(self):
         rows = {row["name"]: row for row in home.projects(live_reading())["active"]}

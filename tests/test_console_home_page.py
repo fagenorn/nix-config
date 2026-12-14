@@ -963,6 +963,18 @@ class ProjectViewTest(HomeCase):
         for invented in ("A question about the next step is waiting for you", "moving on its own", "waits on you", "waiting for you"):
             self.assertNotIn(invented, words)
 
+    def test_a_pause_a_held_check_hid_reads_resumes_with_its_home_lines_time(self):
+        view = FIXTURES["project-reviewed"]()
+        paused = next(s for s in view["entries"][0]["sprints"] if s["sprint_id"] == REVIEW_PAUSED)
+        until = paused["turn_until"]
+        # The sprint's own line waits on the owner's held check and carries no time; Home reads the line again without it (issue 2855).
+        paused.update(state="waiting", turn="owner", turn_text="waits on you", turn_until=None,
+                      home_line={"state": "quiet", "turn": "paused", "turn_text": "paused until", "turn_until": until, "turn_to": None})
+        page = self.opened_view(view, 1440, 900, "/project/p00")
+        got = page.evaluate("""() => Array.from(document.querySelectorAll("#project-view .project-row-pause")).map((node) =>
+          Array.from(node.querySelectorAll("time")).map((time) => time.getAttribute("datetime")))""")
+        self.assertEqual(got, [[until]])
+
     def test_a_paused_sprint_reads_resumes_under_paused_alone_and_no_row_carries_a_clipped_update_or_a_removed_text(self):
         view = FIXTURES["project-reviewed"]()
         paused = next(s for s in view["entries"][0]["sprints"] if s["sprint_id"] == REVIEW_PAUSED)

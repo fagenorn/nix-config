@@ -8595,7 +8595,9 @@ function projectRow(sprint, card, projectId, state) {
   row.appendChild(el("span", "project-row-title", sprint.title));
   // A row says nothing it was not told: the manager's update when it is one short sentence, and for a paused sprint the console's own pause line, "Resumes" and the time its turn is paused until.
   if (typeof sprint.status === "string" && sprint.status !== "" && rowUpdate(sprint.status)) row.append(" ", el("span", "project-row-status", sprint.status));
-  if (state === "paused" && typeof sprint.turn_until === "string") row.append(" ", phrase("span", "project-row-pause", "Resumes ", timeEl("weekday", sprint.turn_until, "")));
+  // The line Home reads is `home_line` when the owner's held checks alone hid the pause, and its time is that line's.
+  const resumes = (sprint.home_line || sprint).turn_until;
+  if (state === "paused" && typeof resumes === "string") row.append(" ", phrase("span", "project-row-pause", "Resumes ", timeEl("weekday", resumes, "")));
   row.append(" ", chevron());
   item.appendChild(row);
   if (card !== undefined) {
