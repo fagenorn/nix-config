@@ -762,7 +762,7 @@ class HomeRenewalTest(HomeCase):
         page.clock.install(time=NOW / 1000)
         page.clock.run_for(6000)  # past the undo window, when an answer would be sent
         after = page.evaluate(OPTIONS)
-        self.assertEqual([url for url in after["asked"] if "/api/answer" in url], [])
+        self.assertEqual([url for url in after["asked"] if "answer" in url], [])  # a renewal question posts to /api/round-answer, any answer endpoint would show
         self.assertEqual(after["focal"], [key])  # the card stays featured
 
 

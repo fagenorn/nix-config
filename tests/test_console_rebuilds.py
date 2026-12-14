@@ -1813,11 +1813,13 @@ class HomeSettledServiceTest(Case):
                 raise RuntimeError("the forge is down")
             return []
 
+        runs = pathlib.Path(tempfile.mkdtemp(prefix="console-engine-runs-"))
+        self.addCleanup(shutil.rmtree, runs, True)
         svc = service.ConsoleService(store or self.store, self.registry, port=0, tracker=tracker, activity=lambda root: time.time(),
                                      slug_of=self.SLUGS.get, session_dirs=lambda: [], repo_of=lambda cwd: cwd,
                                      branch_pattern_of=lambda repo: "issue-<num>-<slug>", peer_reader=support.OWNER_PEER,
                                      ping_log=lambda: None, memory_reader=lambda: 0,
-                                     engine_runs_root=pathlib.Path(tempfile.mkdtemp(prefix="console-engine-runs-")), **support.SYNC_REBUILD)
+                                     engine_runs_root=runs, **support.SYNC_REBUILD)
         self.addCleanup(svc.close)
         support.settle_writes(svc)
         return svc, calls
