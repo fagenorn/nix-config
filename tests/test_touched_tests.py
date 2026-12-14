@@ -22,8 +22,9 @@ import unittest
 from pathlib import Path
 from unittest import mock
 
-from agent_tools.delivery import comment_lint
+from agent_tools.delivery import comment_lint, member_reads
 from agent_tools.delivery import touched_tests as touched_tests_module
+from agent_tools.delivery.member_reads import listing_readers
 from agent_tools.delivery.never_rise import Snapshot
 from agent_tools.delivery.suite_runner import REPORT_ENV, suite_members
 from agent_tools.delivery.touched_tests import (
@@ -814,6 +815,41 @@ class FixtureRepoCase(unittest.TestCase):
             code = main(["--root", str(self.root), *args], execute=execute or self.stub(),
                         capture=capture or self.capturing())
         return code, out.getvalue(), err.getvalue()
+
+
+class ListingReadersCostTest(unittest.TestCase):
+    def test_a_helper_and_a_member_text_are_parsed_once_however_many_members_and_paths_ask(self):
+        helper = "PROCEDURES = 'python/pkg/procedures'  # parsed-once marker\n"
+        member = "from tests.helper_listing import PROCEDURES\nPROCEDURES.glob('*.json')  # parsed-once marker\n"
+        texts = {"tests/helper_listing.py": helper}
+        members = [f"tests/test_listing_{n}.py" for n in range(5)]
+        texts.update({m: member for m in members})
+        changed = [*(f"python/pkg/procedures/p{n}.txt" for n in range(3)), "python/pkg/procedures/p.json"]
+        parsed = []
+        real = member_reads.ast.parse
+
+        def counting(text, *rest, **named):
+            parsed.append(text)
+            return real(text, *rest, **named)
+
+        with mock.patch.object(member_reads.ast, "parse", counting):
+            self.assertEqual(listing_readers(changed, members, reader(texts)), members)
+        self.assertEqual((parsed.count(helper), parsed.count(member)), (1, 1))
+        walked = []
+        real_walk = member_reads.ast.walk
+        with mock.patch.object(member_reads.ast, "walk", lambda node: walked.append(node) or real_walk(node)):
+            self.assertEqual(listing_readers([*changed, "python/pkg/procedures/q.json"], members, reader(texts)), members)
+        self.assertEqual(walked, [])  # a later selection over the same texts walks no tree again
+
+
+class ListingReadersExactPathTest(unittest.TestCase):
+    def test_a_non_ascii_changed_file_is_listed_by_its_exact_name_though_git_quotes_it(self):
+        member = "tests/test_listing.py"
+        texts = {member: "PROCEDURES = 'python/pkg/procedures'\nPROCEDURES.glob('*.json')\n"}
+        quoted, exact = '"python/pkg/procedures/caf\\303\\251.json"', "python/pkg/procedures/caf\u00e9.json"
+        chosen = selection([quoted], [member], reader(texts), exact=[exact])
+        self.assertEqual(chosen["selected"], [member])
+        self.assertEqual(select([quoted], [member], reader(texts), exact=[exact]), [member])
 
 
 class OnlineSuiteTest(FixtureRepoCase):
@@ -1932,8 +1968,11 @@ class RecipeTest(unittest.TestCase):
 
     def test_a_land_procedure_selects_the_land_tests_and_not_the_verify_look_or_outline_ones(self):
         changed = [f"{DELIVERY}/procedures/land-attempt.json"]
-        selected = set(self.selected_by_the_recipe(changed))
-        by_step = selected
+        chosen, members = self.chosen_by_the_recipe(changed)
+        selected = set(chosen["selected"])
+        # a member that lists the procedures directory reads the changed file whatever its step: it is listed, not routed
+        listed = set(listing_readers(changed, members, lambda path: (REPO_ROOT / path).read_text(encoding="utf-8")))
+        by_step = selected - listed
         land = self.step_members("land")
         self.assertGreater(len(land), 3)
         self.assertEqual(land - selected, set())

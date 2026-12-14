@@ -26,6 +26,8 @@ Apart from the pairs, only members are selected, so a nightly or unregistered te
   when its parsed source holds `import M`, `from M import ...` or `from P import name` where
   `P.name` is `M`. Submodules of `M`, a textual prefix, and a mention in a comment or a
   string do not count. A member that does not parse is skipped.
+- listing: a member that lists a changed file's directory with a pattern matching the file
+  (`agent_tools.delivery.member_reads`).
 - path: a member whose text holds the changed path, or a member in the same directory whose
   text holds the changed path's file name.
 - cover: a member matching one of a `--cover` value's member globs, when a changed path
@@ -197,6 +199,7 @@ from agent_tools.delivery.dotnet_format_lint import (
     Refusal, child_env, listed_projects, solution, sources, tools_directory)
 from agent_tools.delivery.dotnet_solution import SOLUTION_ROOT
 from agent_tools.delivery.local_suite import holds_platform_skip, parse
+from agent_tools.delivery.member_reads import listing_readers
 from agent_tools.delivery.new_test_judges import added_files, judges, nightly_files
 from agent_tools.delivery.new_test_judges import parse as parse_judges
 from agent_tools.delivery.recipe_changes import TableChange, recipe_change, row_change, table_members
@@ -426,6 +429,7 @@ def select(changed: Sequence[str], members: Sequence[str], read: Callable[[str],
     stems = [Path(p).stem for p in changed
              if p.endswith(".py") and not Path(p).name.startswith("test_")]
     table_globs = _table_globs(exact or changed, cover_table)  # git quotes a non-ASCII name in `changed`
+    listed = set(listing_readers(exact or changed, members, read))  # exact names: git quotes a non-ASCII one in `changed`
     selected: list[str] = []
     for member in members:
         name = Path(member).name
@@ -439,6 +443,7 @@ def select(changed: Sequence[str], members: Sequence[str], read: Callable[[str],
                        for g in globs)
                 or any(fnmatch.fnmatchcase(member, g) for g in table_globs)
                 or member in judges
+                or member in listed
                 or any(p in text or (Path(p).parent == Path(member).parent
                                      and Path(p).name in text) for p in changed)):
             selected.append(member)
