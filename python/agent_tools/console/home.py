@@ -1,6 +1,6 @@
 """A project's state on Home (issue 2801, ADR-console-144): what the console already shows on each running sprint's own line, regrouped
 into six states. Home has no threshold, wait or limit of its own; it reads the ones already decided, and a sprint has ONE state
-(issue 2845), `sprint_state`, taken from the members the view publishes for its line (`state`, `turn`, `turn_text`, `turn_until`, `turn_to`; the owner's `home_line` in their place when held checks alone make the sprint wait):
+(issue 2845), `sprint_state`, taken from the members the view publishes for its line (`state`, `turn`, `turn_text`, `turn_until`, `turn_to`; the owner's `home_line` in their place when held checks or failed checks alone make the sprint wait, a failed check counting as they do, issue 2892):
 
 | the sprint's own line                                     | Home state                | decided in                                                       |
 |-----------------------------------------------------------|---------------------------|------------------------------------------------------------------|
@@ -116,7 +116,7 @@ def _reading_of(sprint: Mapping) -> str | None:
 
 def sprint_state(sprint: Mapping, now_ms: int | None = None) -> str | None:
     """The one Home state of a sprint entry, taken from what its own line publishes (issue 2845, ADR-console-144), or from its `home_line`
-    when the owner's view published one (the line read again without the owner's held checks, issue 2855); None for an ended
+    when the owner's view published one (the line read again without the owner's held checks and failed checks, issues 2855 and 2892); None for an ended
     sprint (no `turn`). In order: the line reads quiet (`sprints.QUIET`, "may be stuck"), so `MAY_BE_STUCK`; it reads waiting (`sprints.WAITING`),
     so `WAITING_FOR_SOMEONE_ELSE` when `turn_to` names a colleague (ADR-console-118), else `WAITING_FOR_YOU`; any other state takes
     the line's turn reading (`READING_STATE`), except that an on track line whose turn reads paused, paused until or may be stuck is `ON_TRACK` (its own quiet is `sprints.QUIET`).

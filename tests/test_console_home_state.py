@@ -223,6 +223,30 @@ class HeldCheckRowTest(unittest.TestCase):
         self.assertEqual((project["state"], project["text"]), ("waiting_for_you", "1 waiting for you"))
 
 
+class FailedCheckRowTest(unittest.TestCase):
+    def test_a_sprint_whose_only_open_card_is_a_failed_check_is_not_waiting_for_you_nor_is_its_project_row(self):
+        # A failed check on issue 12 blocks the open issue 7: the sprint's own line reads waiting, turn owner (issue 2892).
+        sprint = reported(with_manager(started(A)), R, issues=((7, "building"),), inbox=(12,))
+        failed = by_key(check("p00", "p00/k12", 12, iso(R + MIN), blocking=[7], kind="failed-check", reason="verify-failure",
+                              answers=["fix", "rerun", "accept"]))
+        asked = {**failed, ("p00", "k1"): open_item("p00", "k1", 7)}
+
+        def shown(records):
+            frame = derive_view([state("p00", 1, work=1)], records, sprints={A: sprint}, now_ms=R + 5 * MIN, managers=True,
+                                health={"p00": READ}, sessions=[session("s1", "idle", name=NAME)])
+            (project,) = frame["home"]["projects"]["active"]
+            (entry,) = [s for e in frame["entries"] for p in e.get("projects", (e,)) for s in p["sprints"]]
+            return project, entry
+
+        project, entry = shown(failed)
+        self.assertEqual((entry["state"], entry["turn"]), ("waiting", "owner"))  # the desk's own line is unchanged
+        self.assertNotEqual(home.sprint_state(entry), home.WAITING_FOR_YOU)
+        self.assertEqual((project["state"], project["text"]), ("on_track", "On track"))
+        project, entry = shown(asked)
+        self.assertEqual(home.sprint_state(entry), home.WAITING_FOR_YOU)
+        self.assertEqual((project["state"], project["text"]), ("waiting_for_you", "1 waiting for you"))
+
+
 class HeldCheckPauseTest(unittest.TestCase):
     def test_a_timed_pause_a_held_check_hid_is_paused_with_its_time_on_the_home_line(self):
         # The line waits on the held check (issue 12 blocks issue 7); without it the sprint's turn reads paused until R+120 min (issue 2865).
