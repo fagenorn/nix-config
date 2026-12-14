@@ -54,20 +54,17 @@ class RunRecordTest(unittest.TestCase):
             self.assertEqual(line["trials"], ALL_OFF)
             self.assertTrue(set(engine_housekeeping.HISTORY_MEMBERS) <= set(line))
 
-    def test_a_run_on_a_host_with_a_switch_set_records_it_on_for_the_run_and_its_children(self):
-        name = engine_trials.SWITCHES[0]
-        run = StubbedRun(self, fixtures=FIXTURES)
-        run.env[engine_trials.ENV] = name
+    def test_a_host_naming_an_ended_switch_is_refused_before_it_creates_a_run(self):
+        for name in engine_trials.ENDED:
+            with self.subTest(name):
+                run = StubbedRun(self, fixtures=FIXTURES)
+                run.env[engine_trials.ENV] = name
 
-        done = run.deliver()
+                done = run.deliver()
 
-        self.assertEqual(done.returncode, 0, done.stdout + done.stderr)
-        tree = tree_of(run)
-        self.assertGreater(len(tree), 1)
-        for directory in tree:
-            self.assertEqual(run.events(directory)[0]["trials"], {**ALL_OFF, name: True}, directory.name)
-        for line in history(run.world.home):
-            self.assertEqual(line["trials"], {**ALL_OFF, name: True})
+                self.assertEqual(done.returncode, 2, done.stdout + done.stderr)
+                self.assertIn(engine_trials.ENV, done.stderr)
+                self.assertEqual(run.run_dirs(), [])
 
 
 if __name__ == "__main__":

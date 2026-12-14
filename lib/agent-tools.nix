@@ -114,7 +114,6 @@ let
     "look-approval" = "delivery.look_approval";
     "look-lint" = "delivery.look_lint";
     "look-shoot" = "delivery.look_shoot";
-    "mechanical-fix" = "delivery.mechanical_fix";
     "memory-floor" = "hosts.memory_floor";
     "node-lint" = "delivery.node_lint";
     "omlx-memory-watch" = "hosts.omlx_memory_watch";

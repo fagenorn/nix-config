@@ -130,8 +130,8 @@ The outline route (D6) keeps the outline in the run store of the root run, never
 `--issue <n>` (and nothing longer): no outline or setup text is put on a command line. A holder or issue that names no
 such root run is `error` `run_unknown`; a store lacking what the command reads is `error` `plan_missing`.
 
-`outline-read --holder <h> --issue <n>` prints `{verdict: "read", text, digest, questions, risks, files}`: the latest
-outline reply rendered (`outline_record.render`), its digest and the members the `plan-review-gate` reads. It refuses no length.
+`outline-read --holder <h> --issue <n>` prints `{verdict: "read", text, digest}`: the latest
+outline reply rendered (`outline_record.render`) and its digest. It refuses no length.
 
 `outline-note --repo <owner/name> --issue <n> --holder <h> --digest <d>` renders the latest outline again and refuses
 with `error` `plan_changed` when its digest is not `<d>`, and with `error` `plan_too_large` above `PLAN_LIMIT` (the
@@ -661,7 +661,7 @@ def read(args: argparse.Namespace) -> dict:
 
 def lane_paths(repo_root: str) -> dict[str, list[str]] | None:
     """The repository's declared lane path sets; None when the file is absent, `{}` when it is there but unreadable or
-    malformed (the lane rule reads both as no lane paths; the `plan-review-gate` reads only the second as a review)."""
+    malformed (the lane rule reads both as no lane paths)."""
     try:
         data = json.loads(Path(repo_root, LANE_PATHS).read_text())
     except FileNotFoundError:
@@ -929,8 +929,8 @@ def _post_plan(repo: str, issue: int, holder: str, digest: str, text: str) -> di
 
 def outline_read(args: argparse.Namespace) -> dict:
     """The outline as the run's store holds it now, rendered, with its digest: the one text the review reads."""
-    read = outline_record.read_members(args.issue, outline_record.outline(outline_record.root_run(args.holder, args.issue)))
-    return {"verdict": "read", "digest": plan_digest(read["text"]), **read}
+    text = outline_record.render(args.issue, outline_record.outline(outline_record.root_run(args.holder, args.issue)))
+    return {"verdict": "read", "digest": plan_digest(text), "text": text}
 
 
 def outline_note(args: argparse.Namespace) -> dict:

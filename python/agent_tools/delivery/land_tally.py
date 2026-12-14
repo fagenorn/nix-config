@@ -60,14 +60,12 @@ Rules, each with the program line it ports:
   across its counting runs (the latest first): the `head` of a `merge-of` result graded `clean` (a merge commit with no
   commit of its own on it), or of an `expect` result graded `clean` that the graded step before it in its run led
   to: a `merge-of` that was `clean`, or a `merge-review` or `merge-rereview` that passed (a sync fix or merge fix tree
-  the review passed) or a `ci-review` that passed (a check fix the review passed), or a `ci-mechanical` or
-  `merge-mechanical` that held (a check fix or merge fix the skipped-test lint of the `mechanical-fix` trial passed in
-  the review's place). A fix no review passed is no such `expect`'s predecessor. `landing prepare --holder` answers
+  the review passed) or a `ci-review` that passed (a check fix the review passed). A fix no review passed is no such `expect`'s predecessor. `landing prepare --holder` answers
   `synced` for a clean worktree on that head when `unreviewed(holder)` is false; the gate's required checks on that head
   are its verification. None when there is none.
 - `unpassed_merges(holder)` (issue 2389): the `merge_commit` of every `merge-of` result graded `review`, in `counting`
-  order (a `land-answer` round a later attempt made stale is read too), that no `merge-review` or `merge-rereview` pass, or
-  `merge-mechanical` hold, settled (a refused merge review, or a route that left it at
+  order (a `land-answer` round a later attempt made stale is read too), that no `merge-review` or `merge-rereview` pass
+  settled (a refused merge review, or a route that left it at
   `land`); a pass settles only the merge its own run's latest `merge-of` review read, so a later refusal never hides an
   earlier one; an `answer-graded` `clear` of a `land-answer` round (the owner's answer, its fix reviewed) settles only the
   merge the round's latest `answer-placed` result named while it is still pending, and only when the review that passed was sent that
@@ -124,7 +122,7 @@ EXPECT = "expect"
 # passed (or no commit of its own is on): `synced_head` takes that `expect`'s head.
 SYNCED_BY = frozenset({(MERGE_OF, "clean"), ("merge-review", "pass"), ("merge-rereview", "pass"),
                        ("ci-review", "pass"), ("ci-mechanical", "held"),
-                       ("merge-mechanical", "held")})
+                       ("merge-mechanical", "held")})  # the held pair: a ledger an ended trial wrote
 RERUN_FROM = "ci-fixed"
 UNRELATED = "unrelated"
 CI_RERUN = "ci-rerun"
@@ -144,6 +142,7 @@ INDEPENDENT_STEPS = ("lite-independent", "full-independent")
 # pass is graded again by `answer-graded` before the look run takes the commit. An answer fix whose check failed
 # (`error`, `refused`) or never ran (`exhausted`) may still have committed, so it raises the flag too: only its
 # `unchanged` does not.
+# `mechanical` is only in a ledger an ended trial wrote
 FIX_STOPS = ("committed", "untested", "not-done", "silent", "mechanical")
 COMMITS = frozenset([(proc, "merge-of", "review") for proc in COUNTING]
                     + [(proc, step, outcome) for proc in COUNTING
@@ -165,7 +164,8 @@ VERIFY_REVIEWED = frozenset({(VERIFY, "round", "passed"), (VERIFY, "retested", "
 STALE = "stale"
 COUNTED_STEPS = (ATTEMPT, *CHECK_STEPS, *LOCK_WAIT_STEPS, CI_FIX, SYNC_FIX, RERUN_FROM, STALE)
 HOLDS = ("held", "retaken")
-LINTS = ("ci-mechanical", "merge-mechanical")  # their `held` verdict is the lint's, not the lock's
+# a ledger an ended trial wrote holds these: their `held` verdict is the lint's, not the lock's
+LINTS = ("ci-mechanical", "merge-mechanical")
 FREES = ("released", "contended")
 PENDING_WAITS = 3
 MAIN = "main-wait"
@@ -324,12 +324,6 @@ def entered(runs: Sequence[Path], step: str) -> int:
     """The `step_entered` events of `step` over the runs."""
     return sum(1 for run in runs for event in _events(run)
                if event["event"] == "step_entered" and event["step"] == step)
-
-
-def latest_step(run_dir: Path, steps: Sequence[str]) -> str | None:
-    """The step of the latest graded visit among `steps`; None when none was graded."""
-    graded = [step for step, _, _ in _graded(run_dir) if step in steps]
-    return graded[-1] if graded else None
 
 
 def stored(run_dir: Path, step: str, visit: int) -> dict:
@@ -587,8 +581,8 @@ def synced_head(holder: str, root: Path | None = None) -> str | None:
 
 
 def unpassed_merges(holder: str, root: Path | None = None) -> list[str]:
-    """The `merge_commit` of each `merge-of` result graded `review` that no `merge-review` or `merge-rereview` pass (or
-    `merge-mechanical` hold) of its run followed, across the delivery's `COUNTING` runs in order, a round a later attempt
+    """The `merge_commit` of each `merge-of` result graded `review` that no `merge-review` or `merge-rereview` pass
+    of its run followed, across the delivery's `COUNTING` runs in order, a round a later attempt
     made stale included (it settles only the merge its placement named); empty when there is none (see the module
     docstring)."""
     pending: list[str] = []

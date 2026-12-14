@@ -31,7 +31,7 @@ import unittest
 from pathlib import Path
 from unittest import mock
 
-from agent_tools.delivery import engine_core, engine_ledger, engine_session, engine_trials, issue_setup, outline_record
+from agent_tools.delivery import engine_core, engine_ledger, engine_session, issue_setup, outline_record
 from agent_tools.delivery.engine_commands import PLATFORM_MODULES, CommandTable
 from agent_tools.delivery.engine_core import RunCall, StartSession, Stop
 from agent_tools.delivery.engine_graders import GRADERS
@@ -68,16 +68,14 @@ STEPS = StepCoverage(PROCEDURES, ("outline", "outline-build"), only=JUDGED)
 
 OUTLINE_PROCEDURE = load(PROCEDURES, "outline")
 SLICE_PROCEDURE = load(PROCEDURES, "outline-slice")
-TRIALS = {**engine_trials.read({}), "plan-review": False}
-INPUTS = {"holder": "h", "issue": "41", "repo": "o/r", "repo_root": "/r", "answers": [], "trials": TRIALS}
+INPUTS = {"holder": "h", "issue": "41", "repo": "o/r", "repo_root": "/r", "answers": []}
 BODY = "title\n\nAdd greet().\n\n## Acceptance criteria\n\n- [ ] [code] greet() returns the greeting\n"
 START = {"items": [{"end": "done"}], "merged_refs": [], "branch": "b", "worktree_path": "/w"}
 PREFLIGHT = {"issue_text": BODY, "worktree_path": "/w", "branch": "b", "integration_branch": "main",
              "routed": None, "route_detail": None, "adopted": None}
 CRITERIA = {"detail": "the acceptance criteria are in the checkbox form or absent"}
-READ_MEMBERS = {"questions": [], "risks": [], "files": []}  # what `issue-setup outline-read` also prints
-FIRST_READ = {"text": "FIRST", "digest": "d1", **READ_MEMBERS}
-REREAD = {"text": "REVISED", "digest": "d2", **READ_MEMBERS}
+FIRST_READ = {"text": "FIRST", "digest": "d1"}
+REREAD = {"text": "REVISED", "digest": "d2"}
 SLICE_INPUTS = {"holder": "h", "issue": "41", "item": 2, "repo": "o/r", "repo_root": "/r"}
 BUILD_PROCEDURE = load(PROCEDURES, "outline-build")
 BUILD_INPUTS = {**INPUTS, "root_dir": "/runs/r", "documents": [], "accepted": [], "stopped": None, "answered": None,
@@ -123,7 +121,7 @@ def planned(outline: dict) -> list[dict]:
 
 def read_of(outline: dict, digest: str) -> dict:
     """The reply of an outline read: the record text `outline_record.render` gives `outline`, and its digest."""
-    return {"text": outline_record.render(41, outline), "digest": digest, **READ_MEMBERS}
+    return {"text": outline_record.render(41, outline), "digest": digest}
 
 
 def to_the_design_review(outline: dict, fixed: dict | None = None, read: dict = FIRST_READ) -> list[dict]:
@@ -490,11 +488,9 @@ class OutlineCommandStepTest(OutlineRunTest):
         stale = self.run_step("outline-read")
 
         revised = outline_record.render(7, dict(OUTLINE, approach="REVISED APPROACH"))
-        members = {"questions": [], "risks": [], "files": ["fixture/greet.py"]}
         self.assertEqual(first, (0, {"verdict": "read", "text": outline_record.render(7, OUTLINE),
-                                     "digest": issue_setup.plan_digest(outline_record.render(7, OUTLINE)), **members}))
-        self.assertEqual(reread, (0, {"verdict": "read", "text": revised, "digest": issue_setup.plan_digest(revised),
-                                      **members}))
+                                     "digest": issue_setup.plan_digest(outline_record.render(7, OUTLINE))}))
+        self.assertEqual(reread, (0, {"verdict": "read", "text": revised, "digest": issue_setup.plan_digest(revised)}))
         self.assertEqual(stale, reread)
         self.assertNotEqual(first[1]["digest"], reread[1]["digest"])
 
@@ -613,6 +609,18 @@ class OutlineShapeTest(unittest.TestCase):
         self.assertIn("claim-lost", document["stops"])
         for note in ("outline-note", "outline-revised-note"):
             self.assertIs(steps[note]["mutates"], True, note)
+
+    def test_the_outline_read_goes_straight_to_the_design_review(self):
+        for name in ("outline", "default"):
+            document = json.loads((PROCEDURES / f"{name}.json").read_text("utf-8"))
+            steps = {step["id"]: step for step in document["steps"]}
+
+            self.assertEqual(steps["outline-read"]["on"]["read"], "design-review", name)
+            self.assertEqual([step["id"] for step in steps.values() if step.get("grader") == "plan-review-gate"], [], name)
+            self.assertEqual([step["id"] for step in steps.values()
+                              if any(source.startswith("run.trials") for source in step.get("in", []))], [], name)
+            self.assertNotIn("trials", document["inputs"], name)
+        self.assertNotIn("plan-review-gate", GRADERS)
 
 
 if __name__ == "__main__":

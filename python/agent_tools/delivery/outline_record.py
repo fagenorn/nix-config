@@ -19,8 +19,6 @@ function reads the worktree or derives a branch: the store is the only source.
   `depends` prints a `Needs:` line only when it is non-empty, so an outline approved without it keeps its digest. A slice's optional `decided_in`, `extends` and
   `expensive_reason` print their `Decided in`, `Extends` and `Expensive level` lines only when the slice holds them,
   for the same reason.
-- `read_members(issue, outline)` is what `outline-read` prints of an outline: `text` (`render`) and, for the
-  `plan-review-gate` grader, the outline's `questions` and `risks` and the `files` of every slice in order.
 """
 
 from __future__ import annotations
@@ -211,8 +209,3 @@ def render(issue: int, outline: Mapping) -> str:
     lines += ["", "## Risks"] + [f"- {risk}" for risk in outline["risks"] or ["none"]]
     lines += ["", "## Owner questions"] + [f"- {question}" for question in outline["questions"] or ["none"]]
     return "\n".join(lines) + "\n"
-
-
-def read_members(issue: int, outline: Mapping) -> dict:
-    return {"text": render(issue, outline), "questions": outline["questions"], "risks": outline["risks"],
-            "files": [name for item in outline["slices"] for name in item["files"]]}

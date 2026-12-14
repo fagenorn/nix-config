@@ -70,6 +70,21 @@ class PendingTest(unittest.TestCase):
         self.assertIs(land_tally.pending_spent(trans), False)
 
 
+class StoredLintVerdictTest(unittest.TestCase):
+    """A ledger an ended trial wrote: a lint step's `held` verdict is the lint's, never the lock's."""
+
+    TRANS = [("lock", "held"), ("gate", "pending"), ("fix-unlock", "released"), ("ci-mechanical", "held")]
+
+    def test_a_held_lint_verdict_after_a_release_leaves_the_lock_free(self):
+        self.assertIs(land_tally.held(self.TRANS), False)
+        self.assertIs(land_tally.held(self.TRANS[:1] + [("merge-mechanical", "held")]), True)
+
+    def test_a_held_lint_verdict_after_a_release_counts_no_lock_for_the_pending_reads(self):
+        trans = self.TRANS + [("gate", "pending")] * 2
+        self.assertIs(land_tally.pending_spent(trans), False)
+        self.assertIs(land_tally.pending_spent(trans + [("gate", "pending")]), True)
+
+
 class StaleTest(unittest.TestCase):
     def test_only_the_first_red_after_a_rerun_is_stale_eligible(self):
         rerun = [("ci-fixed", "unchanged"), ("gate", "pending"), ("gate", "red")]
@@ -120,6 +135,13 @@ class UnpassedMergeTest(LedgerMaker, unittest.TestCase):
         self.visit(run, "merge-review", 1, "findings", self.FINDINGS)
 
         self.assertEqual(land_tally.unpassed_merges(holder), [self.M1])
+
+    def test_a_stored_merge_mechanical_hold_settles_the_merge_its_run_read(self):
+        holder, run = self.attempt()
+        self.read(run, self.M1)
+        self.visit(run, "merge-mechanical", 1, "held", {"verdict": "held"})
+
+        self.assertEqual(land_tally.unpassed_merges(holder), [])
 
     def test_a_merge_rereview_pass_after_findings_names_no_merge(self):
         holder, run = self.attempt()
@@ -502,6 +524,18 @@ class LedgerTest(LedgerMaker, unittest.TestCase):
         )
         self.check_unreviewed(cases)
 
+    def test_a_stored_mechanical_fix_is_unreviewed_until_its_lint_held(self):
+        """An ended trial's ledger: `ci-fixed`/`mechanical` raises the flag a failed or interrupted lint leaves up."""
+        cases = (
+            ("look", [("ci-fixed", "mechanical")], True),
+            ("look", [("ci-fixed", "mechanical"), ("ci-mechanical", "findings")], True),
+            ("look", [("ci-fixed", "mechanical"), ("ci-mechanical", "held")], False),
+            ("land-attempt", [("merge-fixed", "mechanical")], True),
+            ("land-attempt", [("merge-fixed", "mechanical"), ("merge-mechanical", "held")], False),
+            ("land-attempt", [("merge-of", "review"), ("merge-mechanical", "held")], False),
+        )
+        self.check_unreviewed(cases)
+
     def check_unreviewed(self, cases) -> None:
         for procedure, visits, want in cases:
             with self.subTest(procedure=procedure, visits=visits):
@@ -650,6 +684,18 @@ class LedgerTest(LedgerMaker, unittest.TestCase):
         self.visit(run, "recheck", 1, "retaken", {"verdict": "retaken", "lock": {"lock_sha": "2" * 40}})
         self.visit(run, "lock", 2, "contended", {"verdict": "contended", "lock": {"lock_sha": "3" * 40}})
         self.assertEqual(land_tally.locked_shas(run), {"1" * 40, "2" * 40})
+
+    def test_a_stored_held_lint_verdict_is_no_lock_sha_and_its_head_is_a_synced_one(self):
+        run = self.run_of("land-attempt")
+        self.visit(run, "ci-mechanical", 1, "held", {"verdict": "held", "lock": {"lock_sha": "1" * 40}})
+        self.assertEqual(land_tally.locked_shas(run), set())
+        root = self.run_of("deliver")
+        attempt = self.run_of("land-attempt", parent=root)
+        self.call(root, attempt)
+        self.visit(attempt, "merge-fixed", 1, "mechanical", {})
+        self.visit(attempt, "merge-mechanical", 1, "held", {"verdict": "held"})
+        self.visit(attempt, "expect", 1, "clean", {"head": "4" * 40})
+        self.assertEqual(land_tally.synced_head("host-a/" + root.name), "4" * 40)
 
     def test_the_held_shas_span_every_attempt_of_the_delivery(self):
         root, _, a1, _, a2 = self.delivery()

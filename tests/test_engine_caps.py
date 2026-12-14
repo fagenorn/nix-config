@@ -429,6 +429,7 @@ class ShippedTreeTest(unittest.TestCase):
         self.assertLessEqual({"engine.py", "engine_check.py", "engine_core.py", "engine_graders.py",
                               "engine_ledger.py", "procedure_terms.py"}, names)
         self.assertEqual((size_caps.PACKAGE_LINES, size_caps.CORE_LINES), (12000, 600))
+        self.assertEqual(size_caps.GRADER_COUNT, 25)
 
     def test_no_engine_module_imports_the_validator_or_the_cap_checker(self):
         for path in size_caps.engine_modules(DELIVERY):
