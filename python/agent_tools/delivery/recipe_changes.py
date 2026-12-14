@@ -197,11 +197,11 @@ class _Unfollowed(NamedTuple):
     caller: str
     candidates: frozenset[str]
     reason: str
-    where: Mapping[str, frozenset[str]] = {}  # per candidate, where the caller names it, when the reason says so
+    where: Mapping[str, frozenset[str]] | None = None  # per candidate, where the caller names it, when the reason says so
 
 
 _PARAMETER_TOKEN = re.compile(
-    r"(?P<string>\"[^\"]*\"|'[^']*'|`[^`]*`)|(?P<prefix>(?<=\s)[*+$](?=[A-Za-z_]))|(?P<name>[A-Za-z_][\w-]*)|\S")
+    r"(?P<string>\"(?:[^\"\\]|\\.)*\"|'[^']*'|`[^`]*`)|(?P<prefix>(?<=\s)[*+$](?=[A-Za-z_]))|(?P<name>[A-Za-z_][\w-]*)|\S")
 
 
 def _parameter_defaults(parameters: str) -> str:
@@ -209,19 +209,27 @@ def _parameter_defaults(parameters: str) -> str:
     kept: list[str] = []
     default = False
     complete = False  # the last token ended a value, so a bare name that follows is the next parameter's
+    depth = 0  # a parameter starts, and a prefix means one, only outside a parenthesized expression
     for found in _PARAMETER_TOKEN.finditer(parameters):
         token, kind = found.group(), found.lastgroup
-        if kind == "prefix" or (kind == "name" and default and complete):
+        if depth == 0 and (kind == "prefix" or (kind == "name" and default and complete)):
             default = complete = False
-        elif token == "=":
+        elif token == "=" and depth == 0:
             default, complete = True, False
         elif default:
             kept.append(token)
+            depth += (token == "(") - (token == ")")
             complete = kind in ("string", "name") or token == ")"
     return " ".join(kept)
 
 
 _PLACES = ("in a parameter default", "on another line")
+
+
+def _places_phrase(named_in: Mapping[str, Sequence[str]], say_which: bool) -> str:
+    """The places a caller names the recipes a change reaches, each with those recipes when there are several."""
+    return " and ".join(f"{place} ({', '.join(recipes)})" if say_which else place
+                        for place, recipes in named_in.items() if recipes)
 
 
 def _recipe_calls(name: str, definitions: Sequence[Sequence[str]], recipes: Sequence[str],
@@ -322,8 +330,8 @@ def _callers(revisions: Sequence[tuple[Mapping[str, Sequence[Sequence[str]]], Se
         if caller in origin or not reached:
             continue
         if where:
-            places = {place for r in reached for place in where[r]}
-            reason = f"{reason} {' and '.join(p for p in _PLACES if p in places)} is not followed"
+            named_in = {place: [r for r in reached if place in where[r]] for place in _PLACES}
+            reason = f"{reason} {_places_phrase(named_in, len(reached) > 1)} is not followed"
         said = f"{reason}, and {reached[0]} changed or is reached by a change"
         if said not in reasons:
             reasons.append(said)

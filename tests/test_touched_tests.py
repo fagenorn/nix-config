@@ -575,6 +575,12 @@ class TableScopeTest(unittest.TestCase):
             "a recipe named in a parameter default is not followed"),
         "a recipe held by a shell variable on another line and run by $(just $r)": (
             SHELL_VARIABLE, "a recipe named on another line is not followed"),
+        "a recipe named in a header parameter default between escaped double quotes": (
+            "target:\n  echo one\n\ncaller what=\"\\\"target\\\"\":\n  just {{what}}\n",
+            "a recipe named in a parameter default is not followed"),
+        "a recipe named after a concatenation sign in a parenthesized header parameter default": (
+            "target:\n  echo one\n\ncaller what=('' +target):\n  just {{what}}\n",
+            "a recipe named in a parameter default is not followed"),
         "a reached recipe named in a default, beside an unchanged one named on another line": (
             "target:\n  echo one\n\nother:\n  echo two\n\ncaller what=\"target\":\n  just {{what}}\n  other\n",
             "a recipe named in a parameter default is not followed"),
@@ -600,7 +606,7 @@ class TableScopeTest(unittest.TestCase):
         self.assertEqual(sorted(change.names), ["other", "target"])
         self.assertEqual(len(change.whole), 1)
         self.assertIn("caller runs just where no recipe name follows it, and a recipe named "
-                      "in a parameter default and on another line is not followed", change.whole[0])
+                      "in a parameter default (target) and on another line (other) is not followed", change.whole[0])
 
     def test_a_runner_variable_that_reads_a_recipe_name_at_run_time_selects_the_whole_tier_and_one_that_only_copies_a_runner_stays_narrow(self):
         resolved = {
