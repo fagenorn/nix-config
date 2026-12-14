@@ -282,8 +282,8 @@ class HomeExceptionTest(HomeCase):
         for width, height in WIDTHS:
             with self.subTest(width=width):
                 drawn = self.draw("home-stuck", width, height)
-                # Caught up with no card: the stuck project's one sentence stands where the reassuring second line stood.
-                self.assertEqual(drawn["lines"], ["You're caught up.", STUCK])
+                # No card, but a project that may be stuck: Home does not read caught up, and the project's one sentence stands alone.
+                self.assertEqual(drawn["lines"], [STUCK])
                 self.assertNotIn("on track", " ".join(drawn["lines"]))
                 # A paused project reads Paused alone, an unconfirmed one Unable to confirm, and neither is a stuck sentence.
                 self.assertCountEqual([row["text"] for row in drawn["rows"]], [

@@ -8525,8 +8525,8 @@ function renderHome(view) {
   forYou.hidden = decisions === 0;
   // A project that may be stuck is named in the console's one sentence: it takes the reassuring second line's place when caught up, and is the line above the card otherwise. Paused and unable to confirm have no sentence; their rows say so.
   const stuck = active.filter((project) => project.state === "may_be_stuck" && project.sentence);
-  // A wait on a colleague or on the lead is not the reader's decision (issue 2801): the one set of decisions, a card or a wait with no card, is what keeps Home from reading caught up.
-  const caughtUp = decisions === 0 && !kept;
+  // A wait on a colleague or on the lead is not the reader's decision (issue 2801): the one set of decisions, a card or a wait with no card, keeps Home from reading caught up, and so does a project that may be stuck (issue 2837), whose sentence is then the only line.
+  const caughtUp = decisions === 0 && !kept && stuck.length === 0;
   const sentences = [];
   if (caughtUp) {
     sentences.push(el("p", "home-line", "You're caught up."));
