@@ -558,7 +558,7 @@ def deliver(issue: int, procedures_dir: Path, *, entry: str = ENTRY,
         if continued:
             origin = engine_resume.reload_origin(run_dir)
             parked = _parked_stop(run_dir)
-            reloaded = adopted and engine_resume.reload_stop(run_dir, installed)  # the exec of `_reload`, not an owner's continue
+            reloaded = adopted and engine_resume.reload_stop(run_dir)  # the exec of `_reload`, not an owner's continue
             try:
                 _continue(run_dir, table, inputs, answer, grant, reloaded=reloaded)
             except (engine_session.EngineStop, engine_stop.Stopped):
@@ -1234,7 +1234,7 @@ def _child(run_dir: Path, table: CommandTable, run: dict, step: dict,
             end = engine_resume.ended(child_dir) if named is not None else None
             if end is not None:
                 return {"end": end, "item": item, "run": named}
-            _reenter_child(run_dir, table, run, child_dir, held, scope.reloaded and engine_resume.reload_stop(child_dir, scope.installed))
+            _reenter_child(run_dir, table, run, child_dir, held, scope.reloaded and engine_resume.reload_stop(child_dir))
             if adopted is not None:  # named only now: a kill before this leaves the carry in force, none after it
                 _record(run_dir, "call", step=action.step, visit=action.visit, child=adopted, index=0, items=count)
         else:
