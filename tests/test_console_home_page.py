@@ -16,7 +16,7 @@ from agent_tools.console.view import encode_view
 from .accounts_sandbox import setUpModule, tearDownModule  # noqa: F401 -- module fixtures
 from .console_browser import LAUNCH_ARGS, chromium_or_skip
 from .console_home_fixtures import (
-    DAY, FIXTURES, LONG_QUESTION, LONG_STATUSES, LOOK_SPRINT, MIXED_NOW, NOW, REVIEW_SUBJECT, SHORT_QUESTION, STATUS, held_checks, home_caught_up, home_page_text, home_stuck, purchase_question, repeated_look,
+    DAY, FIXTURES, LONG_QUESTION, LONG_STATUSES, LOOK_SPRINT, MIXED_NOW, NOW, REVIEW_ASK, REVIEW_CONTEXT_FIRST, REVIEW_SUBJECT, SHORT_QUESTION, STATUS, held_checks, home_caught_up, home_page_text, home_stuck, purchase_question, repeated_look,
     reviewed_workload, with_cards, with_desk_parts, work_page_text)
 from .test_console_controls import CONSOLE_URL, PAGE_STUBS, SETTLE
 from .test_console_page import question
@@ -912,7 +912,8 @@ class ProjectViewTest(HomeCase):
         self.assertEqual(got["sections"], [
             {"heading": "Needs an answer", "rows": [
                 "Review the new login " + STATUS["asking"],
-                "Redo the settings page " + STATUS["asking"] + " Does the settings page look right now?"]},
+                "Redo the settings page " + STATUS["asking"] + " Does the settings page look right now?"
+                " This is the second time the pictures were taken; the first set showed the old header."]},  # the question whole, then the context's first sentence
             {"heading": "May be stuck", "rows": ["Speed up the export " + STATUS["going"]]},
             {"heading": "In progress", "rows": ["Import the invoices " + STATUS["going"], "Resume after a crash " + STATUS["going"]]},
             {"heading": "Paused", "rows": ["Move the billing page " + STATUS["paused"]]},
@@ -1216,6 +1217,24 @@ class ProjectViewTest(HomeCase):
         self.assertEqual(page.evaluate("[...document.querySelectorAll('#project-view .project-row-ask')].map((n) => n.textContent)"),
                          [look["headline"]])
         self.assertNotIn("manual-check", page.evaluate("document.getElementById('project-view').innerHTML"))
+
+    def test_a_140_character_question_is_whole_under_its_row_and_on_its_detail_with_the_contexts_first_sentence(self):
+        view = FIXTURES["project-reviewed"]()
+        sprint_id = view["entries"][0]["sprints"][0]["sprint_id"]
+        self.assertEqual(len(REVIEW_ASK), 140)
+        self.assertEqual(view["home"]["decisions"]["asked"], {sprint_id: view["inbox"]["open"][0]["key"]})
+        # Under its Needs an answer row: the question whole (no 90-character heading with an ellipsis), the context's first sentence beneath.
+        page = self.opened_view(view, 1440, 900, "/project/p00")
+        row = """() => ({ask: Array.from(document.querySelectorAll("#project-view .project-row-ask")).map((node) => node.textContent),
+          context: Array.from(document.querySelectorAll("#project-view .project-row-context")).map((node) => node.textContent)})"""
+        self.assertEqual(page.evaluate(row), {"ask": [REVIEW_ASK], "context": [REVIEW_CONTEXT_FIRST]})
+        # On the sprint's detail, before the update: the same question and the same context line.
+        page = self.opened_view(view, 1440, 900, "/project/p00?sprint=" + sprint_id)
+        detail = """() => ({ask: Array.from(document.querySelectorAll("#project-view .project-question")).map((node) => node.textContent),
+          context: Array.from(document.querySelectorAll("#project-view .project-question-context")).map((node) => node.textContent),
+          first: document.querySelector("#project-view .project-detail").firstElementChild.classList.contains("project-ask")})"""
+        self.assertEqual(page.evaluate(detail), {"ask": [REVIEW_ASK], "context": [REVIEW_CONTEXT_FIRST], "first": True})
+        self.assertNotIn("\u2026", page.evaluate("document.getElementById('project-view').textContent"))
 
     def test_a_needs_an_answer_row_opens_homes_card_in_place_one_at_a_time_and_its_answer_is_homes_request(self):
         look = repeated_look()

@@ -296,17 +296,28 @@ REVIEW_QUESTION = ("Does the invoice list keep the customer name and the amount 
 REVIEW_SUBJECT = "Does the invoice list keep the customer name and the amount due in view on a phone?"
 
 
+# The sprint's question (issue 2865, AC2): 140 characters in one sentence, over the 90 at which Home cuts a heading, and a context of two sentences.
+REVIEW_ASK = "Does the invoice list still truly show the customer name and the amount due on a small phone when a person scrolls on through it all, today?"
+REVIEW_CONTEXT_FIRST = "The list was rebuilt this week to fit the narrow screens."
+REVIEW_CONTEXT = REVIEW_CONTEXT_FIRST + " The pictures of the phone were taken after the last slice landed."
+
+
 def project_reviewed() -> dict:
-    """One running sprint of nix-config with the AC5 inputs: `home.conversations` lists the thread alone."""
-    project, running, held = healthy_project("p00", "nix-config", "a" * 16, 1)
+    """One sprint of nix-config waiting for the owner on a 140-character question, holding the AC5 inputs: `home.conversations` lists the thread alone."""
+    running, held = running_sprint("p00", "nix-config", "a" * 16, 1, LOOK_ISSUE, "asking")
     said = lambda n, kind, text, **extra: Message(n, kind, iso(R + n * MIN), None, text, read_at=iso(R + n * MIN), **extra)  # noqa: E731
     running = dataclasses.replace(running, messages=(
         said(1, MESSAGE_TEXT, "Slice one is ready for review"), said(2, MESSAGE_TEXT, "Slice two is building"),
         said(3, MESSAGE_RUN_STOPPED, "Your allowance is low", low_allowance="k1")))
     asked = project_question.AskedQuestion("q1", REVIEW_QUESTION, iso(R + 5 * MIN), 1, state=project_question.ANSWERED, answer="Yes.",
                                            answered_at=iso(R + 6 * MIN))
-    return derive_view([project], sprints={running.sprint_id: running}, now_ms=NOW, sessions=[held], health={"p00": READ},
-                       project_questions={"p00": [asked]})
+    project = dataclasses.replace(state("p00", 1, work=1), root="/srv/nix-config")
+    view = derive_view([project], {("p00", "look"): open_item("p00", "look", LOOK_ISSUE)}, sprints={running.sprint_id: running}, now_ms=NOW,
+                       sessions=[held], health={"p00": READ}, project_questions={"p00": [asked]})
+    card = question(0, REVIEW_ASK, ["Yes", "No"], "Yes", key=f"question/{running.sprint_id}/{LOOK_ISSUE}/0", project_id="p00",
+                    sprint_id=running.sprint_id, title="Check the invoice list", issue=LOOK_ISSUE, context=REVIEW_CONTEXT,
+                    waiting_since=iso(NOW - 4 * 60 * MIN))
+    return with_cards(view, [card])
 
 
 # Three sprints' manager sentences at the edges of a row's cut at 100 characters: 160 with spaces, 160 whose first 100 hold no space, exactly 100.

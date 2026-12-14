@@ -201,6 +201,10 @@ details.project-section > summary.project-head { cursor: pointer; }
 .project-card { margin-top: 12px; width: 100%; min-width: 0; }
 .project-card .home-focal { margin: 0; max-width: none; }
 .project-row-ask { text-align: left; margin: 0 0 12px; }
+.project-row-ask + .project-row-context { margin: -8px 0 12px; }
+.project-row-context, .project-question-context { color: var(--sub1); font-size: .875rem; overflow-wrap: anywhere; }
+.project-ask { margin: 0 0 16px; }
+.project-question { font-size: 1.125rem; line-height: 1.5; color: var(--text); overflow-wrap: anywhere; }
 .project-row-ask, .project-row-status, .project-row-pause { color: var(--sub1); font-size: .875rem; overflow-wrap: anywhere; }
 .home-left #inbox { margin-top: 0; max-width: none; }
 .home-left #inbox[hidden] { display: none; }
@@ -8578,6 +8582,16 @@ else document.getElementById("home-all").remove();
 let projectOpen = null;
 // Home's own #inbox is not redrawn while a card is open in a project's view (the two draw by the same constructors, and a card built twice would be taken from the one place by the other), so it is stale until the owner is back on Home, which then draws it again.
 let homeStale = false;
+// A sprint's question is its card's own words, whole (issue 2865): `plainText(headline || title)` as written, never a shortened heading, and beneath it the first sentence of the card's context when it has one.
+function askedQuestion(card) {
+  return plainText(card.headline || card.title);
+}
+function askedContext(card) {
+  if (typeof card.context !== "string" || card.context.trim() === "") return null;
+  const text = plainText(card.context).trim();
+  const sentence = text.match(/^[\s\S]*?[.?!](?=\s|$)/);
+  return sentence === null ? text : sentence[0];
+}
 function projectRow(sprint, card, projectId) {
   const item = el("li");
   item.dataset.sprintId = sprint.sprint_id;
@@ -8592,12 +8606,14 @@ function projectRow(sprint, card, projectId) {
   item.appendChild(row);
   if (card !== undefined) {
     // The card's own question opens that card here, in place; its answer is Home's own request. It is a button beside the row's link, not inside it.
-    const ask = actionButton("project-row-ask btn-quiet", homeTitle(card), () => {
+    const ask = actionButton("project-row-ask btn-quiet", askedQuestion(card), () => {
       projectOpen = projectOpen === itemId(card) ? null : itemId(card);
       renderProject(lastView);
     });
     ask.setAttribute("aria-expanded", projectOpen === itemId(card) ? "true" : "false");
     item.appendChild(ask);
+    const context = askedContext(card);
+    if (context !== null) item.appendChild(el("p", "project-row-context", context));
   }
   return item;
 }
@@ -8612,6 +8628,15 @@ function drawSprintDepth(host, entry, sprint) {
   const [wasOpen, moreWasOpen, threadWasOpen, earlierWasOpen] = ["details.sprint-detail", "details.sprint-more", "details.sprint-thread", "details.sprint-earlier"].map(was);
   const ended = typeof sprint.ended_at === "string";
   const nodes = [];
+  // The question the sprint waits on, whole, with the first sentence of its context beneath, before the update (issue 2865).
+  const asked = host.asked;
+  if (asked !== undefined && asked !== null) {
+    const ask = el("div", "project-ask");
+    ask.appendChild(el("p", "project-question", askedQuestion(asked)));
+    const context = askedContext(asked);
+    if (context !== null) ask.appendChild(el("p", "project-question-context", context));
+    nodes.push(ask);
+  }
   // The manager's whole status, notes and next step, outside the fold.
   const { task, notes, pics } = sprintNotes(sprint);
   const status = el("div", "project-notes");
@@ -8696,11 +8721,12 @@ function drawSprintDepth(host, entry, sprint) {
   }
   host.replaceChildren(...nodes);
 }
-function sprintDepth(entry, sprint) {
+function sprintDepth(entry, sprint, asked) {
   const fresh = !depthItems.has(sprint.sprint_id);
   const host = fresh ? el("div", "project-detail") : depthItems.get(sprint.sprint_id);
   if (fresh) host.depth = true;
   depthItems.set(sprint.sprint_id, host);
+  host.asked = asked;
   fillSprint(host, entry, sprint);
   return host;
 }
@@ -8813,7 +8839,8 @@ function renderProject(view) {
       const shown = sprints.find((sprint) => sprint.sprint_id === route.sprint);
       // The sprint's title is the page's heading.
       if (shown !== undefined) heading.textContent = shown.title;
-      nodes.push(shown === undefined ? el("p", "empty", "This sprint is not in the project.") : sprintDepth(entry, shown));
+      nodes.push(shown === undefined ? el("p", "empty", "This sprint is not in the project.") : sprintDepth(entry, shown,
+        states[shown.sprint_id] === "waiting_for_you" && Object.hasOwn(asked, shown.sprint_id) ? cards.get(asked[shown.sprint_id]) : undefined));
     } else depthItems.clear();
     for (const [state, heading] of route.sprint !== null ? [] : PROJECT_SECTIONS) {
       const held = rows(state);
