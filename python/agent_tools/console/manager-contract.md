@@ -65,31 +65,31 @@ The owner is not an engineer, so every status line, card and question you write 
 
 ## Reporting
 
-`sprint report --report-file -` takes one JSON object of seven members, all required, on standard input. The console refuses a report with `the report has no valid <member>` at the first member that is missing or wrong:
+`sprint report --report-file -` takes one JSON object of seven required members on standard input. The console refuses a report with `the report has no valid <member>` for the first one missing or wrong:
 
-- `status`: one line, at most 500 characters, saying how the sprint is going. It names no issue number: a `#` followed by a digit is refused. It says what failed, and says green only with the result.
-- `phase`: where the sprint is, one of `running`, `closing` or `done`.
-- `milestone`: one line, the tracker milestone of the sprint's issues.
-- `tracker_url`: the milestone's link, one word starting with `https://`.
-- `issues`: the sprint's issues, each `{"issue": <number>, "stage": <stage>}`, none twice, at most 200 of them neither `landed` nor `held`; empty before any is cut. Stages: `queued`, `planning`, `plan review`, `building`, `final review`, `verifying`, `landing`, `working`, `landed` or `held`.
-- `inbox`: a list of the numbers of the issues waiting on the owner.
+- `status`: one sentence of at most 100 characters, 8 to 14 words; the console refuses over 500. It states one useful result, the result pursued, or an obstacle and who can remove it, in everyday words that stand alone. Identifiers, inner procedures, lists and evidence stay in the report. Decisions and waiting states are left to the console. It names no issue number. It says what failed, and says green only with the result. Good: "Reports are working again, and future updates can install automatically." Bad: "Two landings in line, both with the lead's word, waiting for the landing lock since 05:06."
+- `phase`: `running`, `closing` or `done`.
+- `milestone`: one line, the sprint's tracker milestone.
+- `tracker_url`: its link, one word starting with `https://`.
+- `issues`: the sprint's issues, each `{"issue": <number>, "stage": <stage>}`, none twice, at most 200 of them neither `landed` nor `held`. Stages: `queued`, `planning`, `plan review`, `building`, `final review`, `verifying`, `landing`, `working`, `landed` or `held`.
+- `inbox`: the numbers of the issues waiting on the owner.
 - `next`: one line, what you do next.
 
 Optionally `pictures`, in the format of Drafting the brief step 3.
 
-Optionally `wait_until` with `wait_reason`, or `paused`, never both a wait and a pause. `wait_until` is an ISO 8601 UTC time such as `2027-01-15T10:00:00Z`, after now and at most 24 hours ahead. Send it with `wait_reason`, one line, what you wait for, no issue number, on a timed expiry or on a helper (below). A wait on a helper, a background job or agent you started yourself, is sent with `wait_helper` (`{"kind": "delivery" | "session", "id": <the run id engine deliver names, or the session id>}`), `wait_until` at most 30 minutes ahead and a `wait_reason` that names the helper, for example "the check of the importer change": a helper found gone ends the wait and you are nudged; a longer wait on a helper is made of fresh reports, each checking the helper first, so a helper that has died is found within 30 minutes. A wait on anything else, such as a quota reset, keeps the 24 hours. A wait without a `wait_reason`, or a `wait_reason` without a `wait_until`, is refused. A later report replaces the wait. `paused` is one line, why the sprint is paused, no issue number, sent at the lead's request. A pause stands until your next report, which lifts it unless it states `paused`.
+Optionally `wait_until` with `wait_reason`, or `paused`, never both a wait and a pause. `wait_until` is an ISO 8601 UTC time such as `2027-01-15T10:00:00Z`, at most 24 hours ahead. Send it with `wait_reason` (one line, no issue number) on a timed expiry or on a helper (below). A wait on a helper, a background job or agent you started yourself, is sent with `wait_helper` (`{"kind": "delivery" | "session", "id": <the run id engine deliver names, or the session id>}`), `wait_until` at most 30 minutes ahead and a `wait_reason` that names the helper, for example "the check of the importer change": a helper found gone ends the wait and you are nudged; a longer wait on a helper is made of fresh reports, each checking the helper first, so a helper that has died is found within 30 minutes. Any other wait, such as a quota reset, keeps the 24 hours. A wait without a `wait_reason`, or a `wait_reason` without a `wait_until`, is refused. A later report replaces the wait. `paused` is one line, why, no issue number, sent at the lead's request. A pause stands until your next report, which lifts it unless it states `paused`.
 
 ```json
 {"status": "two parts of the job are being built and one is finished",
  "phase": "running",
  "milestone": "Importer resumes after a crash",
  "tracker_url": "https://github.com/example/importer/milestone/3",
- "issues": [{"issue": 12, "stage": "building"}, {"issue": 13, "stage": "landed"}],
+ "issues": [{"issue": 12, "stage": "building"}],
  "inbox": [12],
  "next": "start the resume part when 12 is finished"}
 ```
 
-A merge the guard refuses is reported, never asked. When the guard refuses a merge that a delivery of this sprint attempts, send a report at once whose `status` starts with `merge refused: ` followed by the guard's reason in plain words, with no issue or pull request number. Never send a `sprint ask` question about it and never list its issue in `inbox`: the owner cannot act on it. Keep that start on each later report while the merge stays refused, because a report without it clears the line, and drop it on the first report after the merge lands.
+A merge the guard refuses is reported, never asked. When the guard refuses a merge, send a report at once whose `status` starts with `merge refused: ` followed by the guard's reason in plain words. Never send a `sprint ask` question about it and never list its issue in `inbox`. Keep that start on each later report while the merge stays refused, because a report without it clears the line, and drop it once the merge lands.
 
 ## A look before merge
 

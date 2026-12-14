@@ -57,6 +57,24 @@ class ContractPlainWordsTest(unittest.TestCase):
             with self.subTest(line=line):
                 self.assertEqual([f.word for f in sprint.words_found(line)], [])
 
+    def test_the_sprint_line_rule_states_its_limits_and_both_examples(self):
+        text = run_sprint("contract").stdout
+        section = text.partition("\n## Reporting\n")[2].partition("\n## ")[0]
+        self.assertNotEqual(section, "")
+        flat = " ".join(section.split())
+        for needle in ("at most 100 characters",
+                       "8 to 14 words",
+                       "everyday words that stand alone",
+                       "Identifiers, inner procedures, lists and evidence stay in the report",
+                       "Decisions and waiting states are left to the console",
+                       "Reports are working again, and future updates can install automatically.",
+                       "Two landings in line, both with the lead's word, waiting for the landing lock since 05:06."):
+            with self.subTest(needle=needle):
+                self.assertIn(needle, flat)
+        bad = "Two landings in line, both with the lead's word"
+        for span in re.findall(r"for example `([^`]*)`", text):
+            self.assertNotIn(bad, span)
+
 
 if __name__ == "__main__":
     unittest.main()
