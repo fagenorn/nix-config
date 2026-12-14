@@ -342,9 +342,10 @@ class MigrateTest(LedgerMaker, unittest.TestCase):
                                                 "on": {**reverified["on"], "current": "looking"}})
             path.write_text(json.dumps(document, indent=2) + "\n", encoding="utf-8")
 
-    def parked_in_the_look(self, name: str, end: str, token: str) -> Path:
+    def parked_in_the_look(self, name: str, end: str, token: str, *, graded: bool = True) -> Path:
         """A `name` delivery of a marked issue on the copy saved before ADR-delivery-055, its ledger the visits of the
-        steps up to a `looking` that ended `end`, a checks stop of the look."""
+        steps up to a `looking` that ended `end`, a checks stop of the look; with `graded` false a kill came after the
+        result of that `looking` was stored with its outcome and before the grade."""
         run = engine_ledger.create_run(
             project="project", issue=7, procedure=name, procedures_dir=self.procedures(
                 f"{name}-before-online-checks-{token}", self.before_online_checks_edit), platform_revision="revision",
@@ -360,9 +361,11 @@ class MigrateTest(LedgerMaker, unittest.TestCase):
                                                  "visit": visit, "stage": stages[event["step"]]})
             else:
                 step = event["step"]
+                killed = not graded and step == "looking"
                 engine_ledger.store_result(run, step=step, visit=seen[step], result=event.get("result", {}), at=NOW,
-                                           wall_seconds=0, turns=0, tokens=dict(NO_TOKENS), spend_usd=0)
-                for kind, extra in (("outcome_graded", {}), ("transition_taken", {"to": "next"})):
+                                           wall_seconds=0, turns=0, tokens=dict(NO_TOKENS), spend_usd=0,
+                                           outcome=event["outcome"] if killed else None)
+                for kind, extra in (() if killed else (("outcome_graded", {}), ("transition_taken", {"to": "next"}))):
                     engine_ledger.append_event(run, {"event": kind, "at": NOW, "step": step, "visit": seen[step],
                                                      "outcome": event["outcome"], **extra})
         return run
@@ -390,6 +393,28 @@ class MigrateTest(LedgerMaker, unittest.TestCase):
                                                       engine_core.group_ids(procedure))
                     point = engine_core.reentry(procedure, inputs, events)
                     self.assertEqual((point.step, point.stale), ("looking", ()))
+
+    def test_a_run_killed_between_storing_and_grading_a_checks_outcome_of_the_look_grades_it_after_the_migration(self):
+        source = self.procedures("source")
+        parked = 0
+        for name in ("deliver", "default", "outline"):
+            for end in ("checks-fix", "checks-pending"):
+                with self.subTest(procedure=name, look=end):
+                    parked += 1
+                    run = self.parked_in_the_look(name, end, f"{parked + 0x100:04x}", graded=False)
+
+                    result = engine_migrate.migrate(run, source, self.table)
+                    engine_shell._continue(run, self.table, INPUTS)
+
+                    self.assertIsInstance(result, engine_migrate.Migrated, result)
+                    ledger = engine_ledger.replay(run / "events.jsonl")
+                    moved = [e["to"] for e in ledger if e["event"] == "transition_taken" and e["step"] == "looking"]
+                    self.assertEqual(moved, [])  # the retired outcome is never graded in the source
+                    self.assertEqual([e["step"] for e in ledger if e["event"] == "procedure_reentered"], ["looking"])
+                    procedure = json.loads((run / "procedure" / f"{name}.json").read_text(encoding="utf-8"))
+                    inputs = engine_rounds.run_inputs(run, procedure, INPUTS)
+                    events = engine_shell.core_events(run, ledger, engine_core.group_ids(procedure))
+                    self.assertEqual(engine_core.reentry(procedure, inputs, events).step, "looking")
 
     def test_a_copy_that_checks_is_kept_and_nothing_is_written(self):
         run = self.run_of(self.procedures("current"))

@@ -14,7 +14,9 @@ earlier entered step of the ledger that does. `engine_core` replays from the lat
 checked first as on any continue. Only a ledger that replays through the source to another pending action stays `Moved`, except that a run at a stop is not held
 to that action: a continue re-enters it where `engine_core.reentry` puts it, so a ledger that reaches the same re-entry (step, visit, stale steps) or the same
 stop (name and need) is migrated; so is a ledger whose pending command is that of a step the source retired (`FOLDED`), when the source's
-pending action is the command of the step that took its work over (the `merge` of an outline-build copy, now in `implement`)."""
+pending action is the command of the step that took its work over (the `merge` of an outline-build copy, now in `implement`). A visit a kill left stored with
+its outcome and never graded, whose outcome the source's step no longer maps (the `checks` outcomes of the look, ADR-delivery-055), is not graded in the source:
+the migration appends `procedure_reentered` so that no visit before it is graded again, and the run re-enters at the step it stood in."""
 
 from __future__ import annotations
 
@@ -23,7 +25,7 @@ import shutil
 from dataclasses import dataclass, replace
 from pathlib import Path
 
-from agent_tools.delivery import engine_check, engine_core, engine_ledger, engine_rounds
+from agent_tools.delivery import engine_check, engine_core, engine_ledger, engine_rounds, procedure_terms
 from agent_tools.delivery.engine_commands import CommandTable
 from agent_tools.delivery.engine_runs import load
 
@@ -113,6 +115,18 @@ def _reentry(run_dir: Path, staged: Path, run: dict, source: str, target: str) -
     raise engine_core.CoreError("the ledger does not replay through the source, and no step it entered survives there")
 
 
+def _ungradable(run_dir: Path, staged: Path, run: dict) -> bool:
+    """Whether a visit the ledger stored with its outcome and never graded (a kill came between) has an outcome the staged
+    step no longer maps: a continue would grade it there and fault, so the run re-enters instead."""
+    ledger = engine_ledger.replay(run_dir / "events.jsonl")
+    since = next((i + 1 for i in range(len(ledger) - 1, -1, -1) if ledger[i]["event"] == "procedure_reentered"), 0)
+    on = {step["id"]: step.get("on", {}) for step in load(staged / f"{run['procedure']}.json")["steps"]}
+    graded = {(e["step"], e["visit"]) for e in ledger[since:] if e["event"] == "outcome_graded"}
+    return any(e["event"] == "result_stored" and "outcome" in e and (e["step"], e["visit"]) not in graded
+               and e["step"] in on and e["outcome"] not in on[e["step"]] and e["outcome"] != procedure_terms.OUT_OF_BOUNDS
+               for e in ledger[since:])
+
+
 def _on(directory: Path) -> dict[str, object]:
     return {f"{path.stem}/{step['id']}": step.get("on")
             for path in directory.glob("*.json") if path.is_file() and not path.name.endswith(".reply.json")
@@ -165,7 +179,9 @@ def migrate(run_dir: Path, source: Path, table: CommandTable) -> Kept | Migrated
         except (engine_core.CoreError, KeyError):  # the ledger does not replay through the source: re-enter in it
             reentered = _reentry(run_dir, staged, run, digest(copy), digest(staged))
         else:
-            if before is not None and before != reached and not _folded(name, before, reached) and not (isinstance(before, engine_core.Stop) and (  # a stop that re-enters elsewhere is held
+            if _ungradable(run_dir, staged, run):  # the outcome of a visit a kill left ungraded is one the source retired
+                reentered = _reentry(run_dir, staged, run, digest(copy), digest(staged))
+            elif before is not None and before != reached and not _folded(name, before, reached) and not (isinstance(before, engine_core.Stop) and (  # a stop that re-enters elsewhere is held
                     replace(before, reenter=getattr(reached, "reenter", None)) == reached or _same_continue(run_dir, copy, staged, run))):
                 raise engine_core.CoreError("the ledger reaches another pending action through the source")
     except BaseException as error:
