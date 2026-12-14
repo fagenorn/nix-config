@@ -4,6 +4,7 @@
   "inputs": ["answered", "holder", "issue", "repo", "repo_root", "rounds"],
   "stops": {
     "setup": {"need": "owner-decision", "reenter": "preflight", "answerable": false},
+    "merged-already": {"need": "nothing", "reenter": "preflight"},
     "claim-lost": {"need": "nothing", "reenter": "preflight"},
     "verify": {"need": "owner-decision", "reenter": "checks", "answerable": false},
     "verify-unrelated": {"need": "owner-decision", "reenter": "checks", "answerable": false},
@@ -15,7 +16,7 @@
   "steps": [
     {"id": "preflight", "stage": "verifying", "kind": "command", "command": "issue-setup", "subcommand": "preflight", "holds": "live",
      "in": ["run.repo_root", "run.issue"],
-     "on": {"clear": "early", "closed": "setup", "parked": "setup", "duplicate": "setup", "open-pr": "setup", "error": "setup", "refused": "setup"}},
+     "on": {"clear": "early", "closed": "setup", "parked": "setup", "duplicate": "merged-already", "open-pr": "setup", "error": "setup", "refused": "setup"}},
     {"id": "early", "stage": "verifying", "kind": "command", "command": "verify-rounds", "subcommand": "early", "holds": "live", "max_visits": 3,
      "in": ["run.holder", "preflight.worktree_path"],
      "on": {"current": "round", "moved": "narrowed", "none": "checks", "error": "checks", "refused": "verify", "out-of-bounds": "verify", "exhausted": "verify"}},

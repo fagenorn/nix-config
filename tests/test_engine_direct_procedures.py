@@ -322,6 +322,7 @@ class DirectProcedureTest(unittest.TestCase):
     def test_the_direct_stops_keep_the_programs_names_and_needs(self):
         self.assertEqual(load(PROCEDURES, "direct")["stops"], {
             "setup": {"need": "owner-decision", "reenter": "preflight", "answerable": False},
+            "merged-already": {"need": "nothing", "reenter": "preflight"},
             "claim-lost": {"need": "nothing", "reenter": "preflight"},
             "ineligible": {"need": "owner-decision", "reenter": "preflight", "answerable": False},
             "gone": {"need": "owner-decision", "reenter": "implement", "again": ["implement"]},
@@ -339,6 +340,7 @@ class DirectProcedureTest(unittest.TestCase):
             "full-round": {"need": "nothing", "reenter": "full-mark", "round": "full-rereview.findings"}})
         self.assertEqual(load(PROCEDURES, "verify")["stops"], {
             "setup": {"need": "owner-decision", "reenter": "preflight", "answerable": False},
+            "merged-already": {"need": "nothing", "reenter": "preflight"},
             "claim-lost": {"need": "nothing", "reenter": "preflight"},
             "verify": {"need": "owner-decision", "reenter": "checks", "answerable": False},
             "verify-unrelated": {"need": "owner-decision", "reenter": "checks", "answerable": False},
