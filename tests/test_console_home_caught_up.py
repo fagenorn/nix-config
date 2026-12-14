@@ -11,7 +11,7 @@ from agent_tools.console.view import encode_view
 from .accounts_sandbox import setUpModule, tearDownModule  # noqa: F401 -- module fixtures
 from .console_home_fixtures import home_stuck, purchase_question, reviewed_workload, with_cards
 from .test_console_home_answers import HOME_START, render_home
-from .test_console_page import has_class, nodes, full
+from .test_console_page import START, has_class, nodes, full, render
 
 TIER = "fast"  # the page harness under node and the standard library
 
@@ -52,6 +52,14 @@ class HomeCaughtUpRuleTest(unittest.TestCase):
         self.assertIn(WAIT, [full(n).strip() for n in bare if has_class(n, "home-next-wait")])
 
 
+class HomePhoneQueueLineTest(unittest.TestCase):
+    def test_the_phone_queue_line_counts_decisions_and_never_calls_a_wait_with_no_card_one(self):
+        bare = drawn_home(with_cards(reviewed_workload(), []))  # two waits, no card
+        self.assertEqual([full(n).strip() for n in bare if has_class(n, "home-queue-line")], ["2 waiting for you"])
+        mixed = drawn_home(with_cards(reviewed_workload(), [purchase_question()]))  # one card, one wait: the card is the featured one
+        self.assertEqual([full(n).strip() for n in mixed if has_class(n, "home-queue-line")], ["1 waiting for you"])
+
+
 class HomeSettledBannerTest(unittest.TestCase):
     """After a restart the console has read nothing yet: the page holds back 'Not up to date' while its last frame says so (issue 2837)."""
 
@@ -71,3 +79,10 @@ class HomeSettledBannerTest(unittest.TestCase):
         self.assertFalse(hidden)
         self.assertTrue(text.startswith("Not up to date since "), text)
         self.assertEqual(conn, "Reconnecting…")
+
+    def test_the_desk_page_keeps_its_banner_after_an_unsettled_frame(self):
+        framed = json.loads(encode_view(with_cards(reviewed_workload(), [])))
+        framed["home"]["settled"] = False
+        (snap,) = render([START, {"frame": framed}, {"stream_break": True}, {"snapshot": True}])
+        self.assertFalse(snap["offline"]["hidden"])
+        self.assertTrue(snap["offline"]["text"].startswith("Not up to date since "), snap["offline"]["text"])

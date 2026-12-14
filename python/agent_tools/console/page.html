@@ -8519,7 +8519,9 @@ function renderHome(view) {
   next.hidden = queue.length === 0;
   if (queue.length > 0) {
     // On a phone the queue is one line, "N more decisions", that opens the titles in place; a wider page draws the titles at once and no line.
-    const line = actionButton("more-open btn-quiet home-queue-line", queue.length === 1 ? "1 more decision" : queue.length + " more decisions", () => {
+    const cards = queue.filter((item) => item.wait === undefined).length; // a wait with no card is no decision (issue 2837)
+    const label = cards > 0 ? cards + (cards === 1 ? " more decision" : " more decisions") : queue.length + " waiting for you";
+    const line = actionButton("more-open btn-quiet home-queue-line", label, () => {
       homeQueueOpen = !homeQueueOpen;
       renderHome(lastView);
       document.querySelector("#home-next .home-queue-line").focus();
@@ -9156,7 +9158,7 @@ const offline = document.getElementById("offline");
 let lastViewAt = null;
 function showOffline() {
   // After a restart the console has read nothing yet (issue 2837): while the last frame says Home is not settled, "Not up to date" is held back; the header's signal is unchanged.
-  if (lastView !== null && lastView.home && lastView.home.settled === false) return;
+  if (homeLayout && lastView !== null && lastView.home && lastView.home.settled === false) return;
   if (lastViewAt === null) {
     offline.textContent = "Not connected yet. Trying again.";
   } else {

@@ -6,7 +6,7 @@ import dataclasses
 import unittest
 
 from agent_tools.console import guest, held_checks, sprint_time, view
-from agent_tools.console.view import InboxRecord
+from agent_tools.console.view import InboxRecord, ReadState
 
 from .accounts_sandbox import setUpModule, tearDownModule  # noqa: F401 -- module fixtures
 from .test_console_view import (
@@ -300,7 +300,8 @@ class CommandCheckOffHomeTest(unittest.TestCase):
     card_key = "held-checks/p00/2026-11-12"
 
     def shown(self, *records):
-        return derive_view([state("p00", 1)], by_key(*records), sprints={A: self.running}, now_ms=self.now)
+        read = {"p00": ReadState(True, iso(T0_MS))}  # a successful tracker read: with none, a project's row is unable to confirm and counts nothing
+        return derive_view([state("p00", 1)], by_key(*records), sprints={A: self.running}, now_ms=self.now, health=read)
 
     def test_a_memory_floor_check_is_off_home_and_for_you_and_its_project_row_but_stays_on_the_daily_card_and_the_desk(self):
         command = check("p00", "p00/k7", 7, T0, question=MEMORY_FLOOR)
@@ -308,7 +309,7 @@ class CommandCheckOffHomeTest(unittest.TestCase):
         decisions = shown["home"]["decisions"]
         self.assertEqual((decisions["order"], decisions["count"], decisions["waiting"], decisions["shown"]), ([], 0, [], {}))
         (project,) = shown["home"]["projects"]["active"]
-        self.assertNotIn("waiting_for_you", project["counts"])
+        self.assertEqual(project["counts"], {"on_track": 1})  # the row counts its sprint, and not as waiting for you
         sprint = entry(shown)
         self.assertEqual(sprint["turn"], "owner")  # the desk's sprint line is unchanged
         self.assertNotEqual(sprint["home_turn"]["turn"], "owner")
@@ -323,6 +324,14 @@ class CommandCheckOffHomeTest(unittest.TestCase):
         self.assertEqual(entry(both)["turn"], "owner")
         self.assertNotIn("home_turn", entry(both))  # the answerable check keeps the sprint on the owner's turn
         self.assertEqual([c["key"] for c in cards(both)[0]["checks"]], ["p00/k7", "p00/k8"])
+
+    def test_a_colleagues_command_check_is_left_off_the_card_home_draws_beside_the_owners_answerable_one(self):
+        records = by_key(check("p00", "p00/k7", 7, T0, question=MEMORY_FLOOR), check("p00", "p00/k9", 9, iso(T0_MS - 4 * DAY)))
+        shown = derive_view([state("p00", 1)], records, sprints={A: sprint_by(A, ONE, 7)}, now_ms=self.now)
+        (card,) = cards(shown)
+        self.assertEqual(members(card), [(9, None), (7, ONE)])  # the colleague's command is on the card, as the desk draws it
+        self.assertEqual(shown["home"]["decisions"]["shown"], {card["key"]: {"checks": ["p00/k9"], "accept_all": {
+            "members": held_checks.membership([("p00/k9", "v-p00/k9")]), "count": 1}}})
 
 
 if __name__ == "__main__":

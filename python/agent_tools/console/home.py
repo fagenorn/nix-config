@@ -205,14 +205,17 @@ def _on_home(item: Mapping) -> bool:
 
 
 def _shown(item: Mapping) -> dict | None:
-    """What Home draws of a daily card some of whose owner checks are commands: the answerable checks' keys and their Accept all."""
+    """What Home draws of a daily card some of whose displayed checks, the owner's or a colleague's, are commands: every check that is no
+    command (the card's colleague members stay) and the Accept all of the owner's answerable ones."""
     if item.get("reason") != held_checks.REASON:
         return None
-    owners = [check for check in item.get("checks", ()) if check.get("to") is None]
+    members = list(item.get("checks", ()))
+    owners = [check for check in members if check.get("to") is None]
     answerable = [check for check in owners if _answerable(check)]
-    if not answerable or len(answerable) == len(owners):
+    plain = [check for check in members if not is_command_check(check.get("headline") or "")]
+    if not answerable or len(plain) == len(members):
         return None
-    return {"checks": [check["key"] for check in answerable],
+    return {"checks": [check["key"] for check in plain],
             "accept_all": {"members": held_checks.membership([(check["key"], check.get("version")) for check in answerable]),
                            "count": len(answerable)}}
 
