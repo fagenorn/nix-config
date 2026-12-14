@@ -9,8 +9,8 @@ import tempfile
 import unittest
 from pathlib import Path
 
-from agent_tools.delivery import (brief_evidence, engine_core, engine_reply, engine_session, engine_standards, issue_setup,
-                                  outline_record, procedure_check)
+from agent_tools.delivery import (brief_evidence, engine_core, engine_reply, engine_session, engine_standards, fail_proof,
+                                  issue_setup, outline_record, procedure_check)
 from agent_tools.delivery.engine_core import RunGroup, Stop
 from agent_tools.delivery.engine_graders import GRADERS, dropped
 from tests.engine_round_fixtures import F, G, H
@@ -618,7 +618,7 @@ class DirectProcedureTest(unittest.TestCase):
                     self.assertEqual(steps[f"{route}-reprove"]["on"]["passing"], f"{route}-reprove-gate")
                     self.assertEqual(steps[f"{route}-reprove-gate"]["grader"], "prove-gate")
                     self.assertEqual(steps[f"{route}-reprove-gate"]["in"],
-                                     [path.replace("prove.", f"{route}-reprove.") for path in steps["prove-gate"]["in"]])
+                                     [path.replace("prove.", f"{route}-reprove.") for path in steps["prove-gate"]["in"] if path != "prove.test_only"])
                     self.assertEqual(steps[f"{route}-brief"], {
                         "id": f"{route}-brief", "stage": "final review", "kind": "command", "command": "issue-setup",
                         "subcommand": "rereview-brief", "holds": "run",
@@ -730,7 +730,7 @@ class ReproveNamingTest(unittest.TestCase):
                 self.assertEqual(reads["prove.tests"], PROVED_DOCUMENTED["tests"])
 
     def test_a_test_only_passing_proof_goes_on_through_prove_answer_without_a_stop_and_any_other_passing_proof_stops(self):
-        # what fail-proof reports for a change that touches only test files: its test passes without the change (nothing to remove)
+        # fail-proof's report of a change touching only test files: its test passes without the change, nothing being removed
         passing = {**REPROVE_NAMING, "test_only": True}
         for procedure in ("direct", "outline-build"):
             with self.subTest(procedure=procedure, test_only=True):
@@ -747,6 +747,34 @@ class ReproveNamingTest(unittest.TestCase):
                 stopped = self.walk(procedure, None, reported("prove", "passing", {**passing, "test_only": False}))
                 self.assertEqual(stopped.action, Stop("test-passes", "owner-decision", "prove-answer"))
                 self.assertEqual([(t.step, t.outcome) for t in stopped.transitions][-2:], [("prove", "passing"), ("prove-gate", "stop")])
+
+    def test_a_review_fix_adding_a_passing_test_to_a_test_only_change_already_answered_gets_its_own_answer_and_goes_on(self):
+        second = "checks/check_goodbye.py"
+        answered = {**DOCUMENTING_ANSWER, "documents": [{"test": second, "behaviour": "goodbye() already said farewell"}]}
+        reproved = {**PROVED_DOCUMENTED, "tests": [{**PROVED_DOCUMENTED["tests"][0], "name": second, "documents": "g"}]}
+        for procedure in ("direct", "outline-build"):
+            with self.subTest(procedure=procedure):
+                replay = self.walk(
+                    procedure, "test-passes", reported("prove", "passing", {**REPROVE_NAMING, "test_only": True}),
+                    reported("prove-answer", "done", DOCUMENTING_ANSWER),
+                    reported("prove", "proved", {**PROVED_DOCUMENTED, "test_only": True}),
+                    lite_round(lite_review("findings", [FOUND])), fixed_by(fix(1)), called("lite-repush"),
+                    reported("lite-reprove", "passing", {**REPROVE_NAMING, "test_only": True, "passing": [second]}),
+                    reported("prove-answer", "done", answered), reported("prove", "proved", reproved), called("lite-publish"))
+                self.assertEqual([(t.step, t.outcome) for t in replay.transitions][-6:],
+                                 [("lite-reprove", "passing"), ("lite-reprove-gate", "answer"), ("prove-answer", "done"),
+                                  ("prove", "proved"), ("implemented", "lite"), ("lite-publish", "done")])
+
+    def test_a_review_answer_after_an_unmeasured_first_proof_reads_the_flag_the_real_proof_reports(self):
+        # the proof the project without a tests declaration really reports: it must carry what `prove-answer` reads
+        unmeasured = fail_proof.unmeasured("no tests declaration")
+        for procedure in ("direct", "outline-build"):
+            with self.subTest(procedure=procedure):
+                asked = self.walk(procedure, "test-passes", reported("prove", "unmeasured", unmeasured),
+                                  lite_round(lite_review("findings", [FOUND])), fixed_by(fix(1)), called("lite-repush"),
+                                  reported("lite-reprove", "passing", REPROVE_NAMING))
+                self.assertEqual((type(asked.action), asked.action.step), (engine_core.StartSession, "prove-answer"))
+                self.assertIs(dict(asked.action.args)["prove.test_only"], False)
 
 
 class VerifyProcedureTest(unittest.TestCase):

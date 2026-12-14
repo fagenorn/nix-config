@@ -196,7 +196,7 @@ class ProveAnswerRouteTests(DirectWalk):
         for name, replay in self.each("test-passes", events, reported("prove", "passing", PASSING)).items():
             with self.subTest(procedure=name, proof="passing"):
                 self.assertEqual(replay.action, Stop("prove-unresolved", "owner-decision", "preflight"))
-                self.assertEqual(edges_of(replay)[-2:], [("prove-gate", "answer"), ("prove-answer", "exhausted")])
+                self.assertEqual(edges_of(replay)[-2:], [("prove", "passing"), ("prove-gate", "exhausted")])
 
     def test_an_answer_that_is_blocked_ends_at_prove_unresolved_and_one_with_no_reply_at_test_passes(self):
         passing = reported("prove", "passing", PASSING)

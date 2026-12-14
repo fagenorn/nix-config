@@ -331,6 +331,7 @@ class ProveTest(ProveFixture, unittest.TestCase):
         result = self.prove(None)
         self.assertEqual((result["verdict"], result["measured"], result["reason"], result["tests"]),
                          ("unmeasured", False, "no tests declaration", []))
+        self.assertIs(result["test_only"], False)  # the key `prove-answer` reads from the proof of a review stop
         self.assertEqual(len(self.log.read_text(encoding="utf-8").splitlines()), 2)
 
     def test_a_change_touching_only_test_files_is_test_only_and_one_with_a_non_test_file_is_not(self):

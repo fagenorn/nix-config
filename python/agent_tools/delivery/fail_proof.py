@@ -548,7 +548,7 @@ def no_test_ran(names: list[str], *runs: dict[str, dict]) -> str:
 
 
 def unmeasured(reason: str) -> dict:
-    return {"verdict": "unmeasured", "measured": False, "reason": reason, "tests": [], "passing": [], "named": []}
+    return {"verdict": "unmeasured", "measured": False, "reason": reason, "tests": [], "passing": [], "named": [], "test_only": False}
 
 
 def proof_path(root: Path, branch: str) -> Path:
