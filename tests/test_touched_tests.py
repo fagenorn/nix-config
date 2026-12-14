@@ -853,13 +853,18 @@ class ListingReadersExactPathTest(unittest.TestCase):
 
 
 class OnlineSuiteTest(FixtureRepoCase):
+    SKIPPING = ("import sys\nimport unittest\n\n\nclass T(unittest.TestCase):\n"
+                "    @unittest.skipUnless(sys.platform == 'darwin', 'darwin only')\n    def test_it(self):\n        pass\n\n"
+                "    def test_portable(self):\n        pass\n")
+
     def online_suite_world(self):
-        """A plain member, a member with a darwin skip and a guard whose pair target is no member, all touched."""
+        """A plain member, a member with a darwin-only test beside a portable one, a guard whose pair target is no member, all touched; two members the change does not touch."""
         self.write("justfile", "agent-workflow-tests *args:\n  runner {{args}} \\\n    tests/test_alpha.py \\\n"
-                               "    tests/test_beta.py \\\n    tests/test_gamma.py\n")
-        self.write("tests/test_gamma.py", "import sys\nimport unittest\nfrom pkg import alpha\n\n\n"
-                   "class T(unittest.TestCase):\n    @unittest.skipUnless(sys.platform == 'darwin', 'darwin only')\n"
-                   "    def test_it(self):\n        pass\n")
+                               "    tests/test_beta.py \\\n    tests/test_gamma.py \\\n    tests/test_delta.py \\\n"
+                               "    tests/test_epsilon.py\n")
+        self.write("tests/test_gamma.py", "from pkg import alpha\n" + self.SKIPPING)
+        self.write("tests/test_epsilon.py", self.SKIPPING)
+        self.write("tests/test_delta.py", "import unittest\n")
         self.write("tests/test_beta.py", "from pkg import alpha\n")
         self.write("python/guard.py", "VALUE = 1\n")
         self.commit("members and a guard")
@@ -869,34 +874,39 @@ class OnlineSuiteTest(FixtureRepoCase):
         return ("--base", "HEAD~1", "--source-root", "python", "--pair", "python/guard.py=tests/test_guard.py",
                 "--online-suite", "--results", "out/results.json")
 
-    def test_online_suite_runs_a_member_with_a_platform_skip_and_a_pair_target_and_leaves_out_a_plain_member(self):
+    def test_online_suite_runs_the_skipped_case_of_a_member_and_a_pair_target_and_leaves_out_a_plain_member(self):
         flags = self.online_suite_world()
         out = self.root / "selection.json"
         with mock.patch.dict(os.environ, {SELECTION_ENV: str(out)}):
             code, _, err = self.run_main(*flags)
         self.assertEqual((code, [argv for argv, _ in self.calls]),
-                         (0, [[*RUNNER, "--results", mock.ANY, "tests/test_gamma.py", "tests/test_guard.py"]]))
+                         (0, [[*RUNNER, "--results", mock.ANY, "tests/test_gamma.py::T.test_it", "tests/test_guard.py"]]))
         self.assertIn("test-touched: left out 2 that run online: tests/test_alpha.py, tests/test_beta.py", err)
-        self.assertEqual(json.loads(out.read_text())["selected"], ["tests/test_gamma.py", "tests/test_guard.py"])
+        self.assertEqual(json.loads(out.read_text())["selected"], ["tests/test_gamma.py::T.test_it", "tests/test_guard.py"])
         written = json.loads((self.root / "out/results.json").read_text(encoding="utf-8"))
         self.assertEqual([(row["name"], row["reason"]) for row in written["left_out"]],
                          [("tests/test_alpha.py", "runs online"), ("tests/test_beta.py", "runs online")])
 
     def test_online_suite_leaves_out_a_plain_member_a_retry_carries_and_a_full_selection_runs_only_the_guards(self):
         flags = self.online_suite_world()
-        with mock.patch.dict(os.environ, {MEMBERS_ENV: json.dumps(["tests/test_beta.py"])}):
+        carried = ["tests/test_delta.py", "tests/test_epsilon.py::T.test_it"]  # neither is selected by the change
+        with mock.patch.dict(os.environ, {MEMBERS_ENV: json.dumps(carried)}):
             code, _, err = self.run_main(*flags)
         self.assertEqual((code, [argv for argv, _ in self.calls]),
-                         (0, [[*RUNNER, "--results", mock.ANY, "tests/test_gamma.py", "tests/test_guard.py"]]))
-        self.assertIn("left out 2 that run online: tests/test_alpha.py, tests/test_beta.py", err)
+                         (0, [[*RUNNER, "--results", mock.ANY, "tests/test_gamma.py::T.test_it",
+                               "tests/test_epsilon.py::T.test_it", "tests/test_guard.py"]]))
+        self.assertIn("left out 3 that run online: tests/test_alpha.py, tests/test_beta.py, tests/test_delta.py", err)
+        written = json.loads((self.root / "out/results.json").read_text(encoding="utf-8"))
+        self.assertIn(("tests/test_delta.py", "runs online"), [(row["name"], row["reason"]) for row in written["left_out"]])
         self.calls.clear()
         self.write("hosts/m.nix", "{ b = 1; }\n")
         self.commit("a build input")
         code, _, err = self.run_main(*flags, "--build-command", "just build", "--build-when", "*.nix",
                                      "--pair", "hosts/m.nix=tests/test_guard.py")
         self.assertEqual((code, [argv for argv, _ in self.calls]),
-                         (0, [["just", "build"], [*RUNNER, "--results", mock.ANY, "tests/test_gamma.py", "tests/test_guard.py"]]))
-        self.assertIn("left out 2 that run online: tests/test_alpha.py, tests/test_beta.py", err)
+                         (0, [["just", "build"], [*RUNNER, "--results", mock.ANY, "tests/test_gamma.py::T.test_it",
+                                                  "tests/test_epsilon.py::T.test_it", "tests/test_guard.py"]]))
+        self.assertIn("left out 3 that run online: tests/test_alpha.py, tests/test_beta.py, tests/test_delta.py", err)
 
     def test_online_suite_with_no_local_guard_selected_runs_nothing_after_the_build(self):
         self.write("hosts/m.nix", "{ b = 1; }\n")

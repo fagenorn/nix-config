@@ -1,19 +1,22 @@
 """The local suite: what `just test-touched` can run locally (issues 2271, 2574 and 2830).
 
 `just test-touched` passes `--online-suite`: the required online checks (`Agent Workflow Tests`, `Agent Workflow Tests .NET`,
-`.NET Solution`) run the suite and the .NET projects, so a selected suite member runs locally only when its source holds a
-platform skip, which single-platform online CI cannot run. There is no online-only list or budget. The local suite is those
-members plus each `--pair` target that is no suite member (the lifecycle guard's table).
+`.NET Solution`) run the suite and the .NET projects, so a selected suite member runs locally only its cases that the online
+runners (Linux) skip, which single-platform online CI cannot run. There is no online-only list or budget. The local suite is
+the members with such a case plus each `--pair` target that is no suite member (the lifecycle guard's table).
 
 `load_online_only(path)` reads a JSON list of strings (the run-alone and by-class lists `suite_runner` reads) and raises
 `ValueError` for anything else.
 `over_ceiling(timings, members, ceiling)` is the `(member, seconds)` pairs of `members` whose recorded time is strictly
 above `ceiling`, slowest first; a member with no row is skipped. `CEILING_SECONDS` is the per-file ceiling, 60 s.
 `recipe_option_values(justfile_text, option)` is the values of every `option` (`--opt V` or `--opt=V`) on the command lines
-of the justfile's `test-touched` recipe; `platform_skipped(root, members)` is the `members` whose source holds a
-`skipIf`/`skipUnless` (a decorator or a call) whose condition reads `sys.platform` or `platform.system()`, directly, through
+of the justfile's `test-touched` recipe; `skipped_online(root, tree)` is the cases a Linux run skips, as `""` (the whole file), `Class` or `Class.test`:
+a `skipIf`/`skipUnless` (a decorator or a call) whose condition reads `sys.platform` or `platform.system()`, directly, through
 a module-level constant bound to such a read (here or in a helper of `tests/`) or through a decorator a helper binds (imported
-by name or reached as `helper.NAME`), or a `skipTest(...)` or `raise SkipTest` under an `if` on such a condition; and
+by name or reached as `helper.NAME`), or a `skipTest(...)` or `raise SkipTest` under an `if` on such a condition, counts when
+the condition, worked out with `sys.platform == "linux"` and `platform.system() == "Linux"`, makes it skip; a condition the platform
+does not decide (it calls a function) counts for nothing. `platform_skipped(root, members)` is the `members` with such a case,
+`local_cases(root, member)` its entries for the suite runner (`member::Class`, or the member whole for a skip outside a class); and
 `local_run_members(members, justfile_text, root)` is what `just test-touched` can run locally: those members, plus the
 target of each `--pair SOURCE=TARGET` that is not a member, so the ceiling and the total cover every file a local check runs.
 `recorded_total(timings, members)` is the sum of the recorded times of `members` (a member with no row adds nothing);
@@ -23,8 +26,9 @@ target of each `--pair SOURCE=TARGET` that is not a member, so the ceiling and t
 import ast
 import json
 import shlex
-from collections.abc import Collection, Mapping, Sequence
+from collections.abc import Collection, Iterable, Mapping, Sequence
 from pathlib import Path
+from typing import NamedTuple
 
 CEILING_SECONDS = 60.0
 TOTAL_SECONDS = 3000.0
@@ -78,6 +82,9 @@ def local_run_members(members: Sequence[str], justfile_text: str, root: Path) ->
 
 SKIP_NAMES = ("skipIf", "skipUnless")
 SKIP_RAISED = ("SkipTest",)
+UNKNOWN = object()  # a value the online runner's platform does not decide
+ONLINE_PLATFORM = "linux"  # `sys.platform` on the ubuntu runners of the required online checks
+ONLINE_SYSTEM = "Linux"  # `platform.system()` there
 
 
 def reads_platform(node: ast.AST, names: Collection[str] = ()) -> bool:
@@ -119,28 +126,6 @@ def parse(path: Path) -> ast.Module | None:
         return None
 
 
-def platform_names(tree: ast.Module, known: Collection[str] = ()) -> set[str]:
-    """The module-level names bound to a value that reads the platform (through `known` or another such name)."""
-    names = set(known)
-    grew = True
-    while grew:
-        grew = False
-        for node in tree.body:
-            if isinstance(node, ast.Assign) and reads_platform(node.value, names):
-                for target in node.targets:
-                    if isinstance(target, ast.Name) and target.id not in names:
-                        names.add(target.id)
-                        grew = True
-    return names
-
-
-def platform_decorators(tree: ast.Module, known: Collection[str] = ()) -> set[str]:
-    """The module-level names bound to a platform-conditioned skip decorator."""
-    names = platform_names(tree, known)
-    return {target.id for node in tree.body if isinstance(node, ast.Assign) and is_platform_skip(node.value, names)
-            for target in node.targets if isinstance(target, ast.Name)}
-
-
 def dotted(node: ast.AST) -> str:
     """`a.b.c` for a chain of attributes on a name, else an empty string."""
     if isinstance(node, ast.Name):
@@ -148,11 +133,94 @@ def dotted(node: ast.AST) -> str:
     return dotted(node.value) + "." + node.attr if isinstance(node, ast.Attribute) and dotted(node.value) else ""
 
 
-def helper_bindings(root: Path, tree: ast.Module) -> tuple[set[str], set[str], dict[str, set[str]]]:
-    """What `tree` imports from helper files in `tests/`: the platform names, the platform skip decorators, and per imported module (as written) its decorators."""
-    names: set[str] = set()
-    decorators: set[str] = set()
-    modules: dict[str, set[str]] = {}
+def known(value: object) -> bool:
+    return value is not UNKNOWN
+
+
+def online_value(node: ast.AST, values: Mapping[str, object]) -> object:
+    """What `node` is on the online runners: `sys.platform` is `linux`, `platform.system()` is `Linux`, a name of `values` is its
+    value, and a comparison, `not`, `and`, `or`, `startswith`/`endswith` or a tuple over those is worked out; `UNKNOWN` otherwise."""
+    if isinstance(node, ast.Constant):
+        return node.value
+    if isinstance(node, ast.Name):
+        return values.get(node.id, UNKNOWN)
+    if isinstance(node, ast.Attribute):
+        return ONLINE_PLATFORM if dotted(node) == "sys.platform" else UNKNOWN
+    if isinstance(node, (ast.Tuple, ast.List, ast.Set)):
+        items = [online_value(part, values) for part in node.elts]
+        return tuple(items) if all(known(item) for item in items) else UNKNOWN
+    if isinstance(node, ast.UnaryOp) and isinstance(node.op, ast.Not):
+        operand = online_value(node.operand, values)
+        return (not operand) if known(operand) else UNKNOWN
+    if isinstance(node, ast.BoolOp):
+        parts = [online_value(part, values) for part in node.values]
+        decided = isinstance(node.op, ast.Or)  # one known part of this truth decides the whole
+        if any(known(part) and bool(part) == decided for part in parts):
+            return decided
+        return (not decided) if all(known(part) for part in parts) else UNKNOWN
+    if isinstance(node, ast.Compare):
+        operands = [online_value(part, values) for part in [node.left, *node.comparators]]
+        if not all(known(operand) for operand in operands):
+            return UNKNOWN
+        tests = {ast.Eq: lambda a, b: a == b, ast.NotEq: lambda a, b: a != b, ast.In: lambda a, b: a in b,
+                 ast.NotIn: lambda a, b: a not in b, ast.Is: lambda a, b: a is b, ast.IsNot: lambda a, b: a is not b}
+        try:
+            return all(tests[type(op)](a, b) for op, a, b in zip(node.ops, operands, operands[1:]))
+        except (KeyError, TypeError):
+            return UNKNOWN
+    if isinstance(node, ast.Call):
+        if dotted(node.func) == "platform.system" and not node.args:
+            return ONLINE_SYSTEM
+        if isinstance(node.func, ast.Attribute) and node.func.attr in ("startswith", "endswith") and len(node.args) == 1:
+            subject, argument = online_value(node.func.value, values), online_value(node.args[0], values)
+            if isinstance(subject, str) and isinstance(argument, (str, tuple)):
+                return getattr(subject, node.func.attr)(argument)
+    return UNKNOWN
+
+
+def module_values(tree: ast.Module, imported: Mapping[str, object] = {}) -> dict[str, object]:
+    """The module-level names bound to a value that reads the platform (here, through `imported` or through another such name), each with its value on the online runners."""
+    values: dict[str, object] = dict(imported)
+    grew = True
+    while grew:
+        grew = False
+        for node in tree.body:
+            if isinstance(node, ast.Assign) and reads_platform(node.value, values):
+                for target in node.targets:
+                    if isinstance(target, ast.Name) and target.id not in values:
+                        values[target.id] = online_value(node.value, values)
+                        grew = True
+    return values
+
+
+def skips_online(call: ast.Call, values: Mapping[str, object]) -> bool:
+    """Whether the platform-conditioned `skipIf`/`skipUnless` `call` skips on the online runners; false when the platform does not decide it."""
+    condition = online_value(call.args[0], values)
+    if not known(condition):
+        return False
+    return bool(condition) if call_name(call) == "skipIf" else not condition
+
+
+def platform_decorators(tree: ast.Module, imported: Mapping[str, object] = {}) -> dict[str, bool]:
+    """The module-level names bound to a platform-conditioned skip decorator, each with whether it skips on the online runners."""
+    values = module_values(tree, imported)
+    return {target.id: skips_online(node.value, values) for node in tree.body
+            if isinstance(node, ast.Assign) and is_platform_skip(node.value, values)
+            for target in node.targets if isinstance(target, ast.Name)}
+
+
+class Bindings(NamedTuple):
+    """What a test file's skips can name: platform values, and the decorators (by name, or by helper module alias and name) with whether each skips online."""
+    values: dict[str, object]
+    decorators: dict[str, bool]
+    modules: dict[str, dict[str, bool]]
+
+
+def helper_bindings(root: Path, tree: ast.Module) -> Bindings:
+    """What `tree` imports from helper files in `tests/`: the platform values, the platform skip decorators, and per imported module (as written) its decorators."""
+    values: dict[str, object] = {}
+    decorators: dict[str, bool] = {}
+    modules: dict[str, dict[str, bool]] = {}
 
     def helper(stem: str) -> ast.Module | None:
         return parse(Path(root) / "tests" / (stem.split(".")[-1] + ".py"))
@@ -161,13 +229,13 @@ def helper_bindings(root: Path, tree: ast.Module) -> tuple[set[str], set[str], d
         if isinstance(node, ast.ImportFrom):
             source = helper(node.module) if node.module else None
             if source is not None:
-                bound, skips = platform_names(source), platform_decorators(source)
+                bound, skips = module_values(source), platform_decorators(source)
                 for alias in node.names:
                     local = alias.asname or alias.name
                     if alias.name in bound:
-                        names.add(local)
+                        values[local] = bound[alias.name]
                     if alias.name in skips:
-                        decorators.add(local)
+                        decorators[local] = skips[alias.name]
             imports = [(alias.asname or alias.name, alias.name) for alias in node.names]
         elif isinstance(node, ast.Import):
             imports = [(alias.asname or alias.name, alias.name) for alias in node.names]
@@ -177,33 +245,94 @@ def helper_bindings(root: Path, tree: ast.Module) -> tuple[set[str], set[str], d
             module = helper(stem)
             if module is not None:
                 modules[local] = platform_decorators(module)
-    return names, decorators, modules
+    return Bindings(values, decorators, modules)
 
 
-def holds_platform_skip(root: Path, tree: ast.Module) -> bool:
-    """Whether `tree` skips for the platform: a `skipIf`/`skipUnless` call on a platform condition (a read or a name bound to one), a `skipTest` or `raise SkipTest` under an `if` on one, or a decoration with a platform skip a helper in `tests/` binds."""
-    helper_names, imported, modules = helper_bindings(root, tree)
-    names = platform_names(tree, helper_names)
-    for node in ast.walk(tree):
-        if is_platform_skip(node, names):
+def decorator_skips(node: ast.AST, bindings: Bindings, values: Mapping[str, object]) -> bool | None:
+    """Whether the decorator `node` is a platform skip that skips online: None when it is no platform skip."""
+    if is_platform_skip(node, values):
+        return skips_online(node, values)  # type: ignore[arg-type]
+    if isinstance(node, ast.Name):
+        return bindings.decorators.get(node.id)
+    if isinstance(node, ast.Attribute):
+        return bindings.modules.get(dotted(node.value), {}).get(node.attr)
+    return None
+
+
+def skips_in(statements: Iterable[ast.AST], values: Mapping[str, object]) -> bool:
+    """Whether a skip call sits in `statements`, not counting one under a nested `if` that reads the platform (judged on its own)."""
+    stack = list(statements)
+    while stack:
+        node = stack.pop()
+        if is_skip_in_body(node):
             return True
-        if isinstance(node, (ast.If, ast.IfExp)) and reads_platform(node.test, names):
-            if any(is_skip_in_body(part) for part in ast.walk(node)):
-                return True
-        if isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef, ast.ClassDef)):
-            for decorator in node.decorator_list:
-                if isinstance(decorator, ast.Name) and decorator.id in imported:
-                    return True
-                if isinstance(decorator, ast.Attribute) and decorator.attr in modules.get(dotted(decorator.value), ()):
-                    return True
+        if isinstance(node, (ast.If, ast.IfExp)) and reads_platform(node.test, values):
+            continue
+        stack.extend(ast.iter_child_nodes(node))
     return False
 
 
+def branch_skips(node: ast.If | ast.IfExp, values: Mapping[str, object]) -> bool:
+    """Whether an `if` on a platform condition skips on the online runners: a skip in the branch the online platform takes (none when the platform does not decide it)."""
+    condition = online_value(node.test, values)
+    if not known(condition):
+        return False
+    branch = node.body if condition else node.orelse
+    return skips_in(branch if isinstance(branch, list) else [branch], values)
+
+
+def collect_units(node: ast.AST, unit: str, top: str, bindings: Bindings, values: Mapping[str, object],
+                  found: set[str]) -> None:
+    """Add to `found` the unit (`""` the file, `Class`, `Class.method`) of every skip under `node` that skips on the online runners."""
+    if isinstance(node, (ast.ClassDef, ast.FunctionDef, ast.AsyncFunctionDef)):
+        if isinstance(node, ast.ClassDef):
+            inner = node.name if not top else unit
+            inner_top = top or node.name
+        elif top and unit == top:  # a method of a top-level class: a test is its own unit, any other method (`setUp`) is the class's
+            inner, inner_top = (f"{top}.{node.name}" if node.name.startswith("test") else top), top
+        else:
+            inner, inner_top = unit, top
+        for decorator in node.decorator_list:
+            if decorator_skips(decorator, bindings, values):
+                found.add(inner)
+            collect_units(decorator, inner, inner_top, bindings, values, found)
+        for part in node.body:
+            collect_units(part, inner, inner_top, bindings, values, found)
+        return
+    if isinstance(node, (ast.If, ast.IfExp)) and reads_platform(node.test, values) and branch_skips(node, values):
+        found.add(unit)
+    elif is_platform_skip(node, values) and skips_online(node, values):  # type: ignore[arg-type]
+        found.add(unit)
+    for part in ast.iter_child_nodes(node):
+        collect_units(part, unit, top, bindings, values, found)
+
+
+def skipped_online(root: Path, tree: ast.Module) -> list[str]:
+    """The cases `tree` skips on the online runners, as `""` (the whole file), `Class` or `Class.method`, sorted; a method of a skipped class is not named."""
+    imported = helper_bindings(root, tree)
+    values = module_values(tree, imported.values)
+    bindings = Bindings(imported.values, {**platform_decorators(tree, imported.values), **imported.decorators}, imported.modules)
+    found: set[str] = set()
+    for node in tree.body:
+        if not (isinstance(node, ast.Assign) and is_platform_skip(node.value, values)):  # that binds a decorator: its decoration is what skips
+            collect_units(node, "", "", bindings, values, found)
+    if "" in found:
+        return [""]
+    return sorted(unit for unit in found if unit.partition(".")[0] not in found or "." not in unit)
+
+
 def platform_skipped(root: Path, members: Sequence[str]) -> list[str]:
-    """The `members` whose source holds a platform skip, in order."""
+    """The `members` whose source skips a case on the online runners, in order."""
     found = []
     for member in members:
         tree = parse(Path(root) / member) if member.endswith(".py") else None
-        if tree is not None and holds_platform_skip(root, tree):
+        if tree is not None and skipped_online(root, tree):
             found.append(member)
     return found
+
+
+def local_cases(root: Path, member: str) -> list[str]:
+    """What of the suite member `member` the online runners skip, as the entries the suite runner takes: the member whole, or one `member::Class` or `member::Class.method` per case; none when the online runners run it all."""
+    tree = parse(Path(root) / member) if member.endswith(".py") else None
+    units = skipped_online(root, tree) if tree is not None else []
+    return [member if not unit else f"{member}::{unit}" for unit in units]

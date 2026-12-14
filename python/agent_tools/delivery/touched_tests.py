@@ -65,10 +65,12 @@ the selection is the rules above. `--build-when` without `--build-command` is a 
 
 Online suite: `--online-suite` is what the project's recipe passes, because the required online checks run the suite
 (`Agent Workflow Tests` and `Agent Workflow Tests .NET`) and the .NET projects (`.NET Solution`). Once every merge is done
-(a retry's `VERIFIED_TREE_MEMBERS` included) the run keeps two kinds of target; there is no online-only list and no time
-budget. The first is a selected suite member whose source `local_suite.holds_platform_skip` finds a platform-conditioned
-skip in, which the single-platform online CI cannot run. The second is a pair target that is not a suite member (the guard
-table, with its `--env-from` variables). Every other selected member is left out: one stderr line,
+(a retry's `VERIFIED_TREE_MEMBERS` included, a carried `<member>::<case>` standing for its member) the run keeps two kinds of target; there is no online-only list and no time
+budget. The first is the part of a selected suite member that the online runners (Linux) skip, which the single-platform online
+CI cannot run: `local_suite.local_cases` works each `skipIf`/`skipUnless` condition on `sys.platform` or `platform.system()` out
+as Linux and names the class or test that skips as `<member>::<Class>` or `<member>::<Class>.<test>`, or the whole member for a
+skip outside a class; a skip whose condition lets Linux run the case, such as `darwin or linux`, keeps nothing. The second is a pair target that is not a suite member (the guard
+table, with its `--env-from` variables). Every other selected member, and every other case of one, is left out: one stderr line,
 `test-touched: left out <n> that run online: <paths>`, names them, and the results file's `left_out` carries each with the
 reason `runs online`. The selection file's `selected` lists what runs. A full selection with a `full_because` still builds
 first and then runs only those targets, never the whole suite; with none selected the run prints the `no suite member is
@@ -198,7 +200,7 @@ from typing import NamedTuple
 from agent_tools.delivery.dotnet_format_lint import (
     Refusal, child_env, listed_projects, solution, sources, tools_directory)
 from agent_tools.delivery.dotnet_solution import SOLUTION_ROOT
-from agent_tools.delivery.local_suite import holds_platform_skip, parse
+from agent_tools.delivery.local_suite import local_cases
 from agent_tools.delivery.member_reads import listing_readers
 from agent_tools.delivery.new_test_judges import added_files, judges, nightly_files
 from agent_tools.delivery.new_test_judges import parse as parse_judges
@@ -494,17 +496,18 @@ def online_suite_split(selected: Sequence[str], members: Sequence[str],
                       root: Path) -> tuple[list[str], list[tuple[str, str]]]:
     """Split `selected` into what runs locally, in selection order, and the members the online checks run.
 
-    A target outside the suite `members` (a `--pair` target) runs. A suite member runs only when its source holds a
-    platform skip (`local_suite.holds_platform_skip`): the single-platform online CI cannot run that case. Every other
-    member is left out as `(path, reason)` with the reason `ONLINE_REASON`, in selection order.
+    A target outside the suite `members` (a `--pair` target) runs. A suite member runs only the cases the online runners
+    skip (`local_suite.local_cases`: `member::Class` or `member::Class.method`, or the member whole when the skip is
+    not in one class), because the online checks run every other case. A member with none is left out as `(path, reason)`
+    with the reason `ONLINE_REASON`, in selection order.
     """
     suite = set(members)
     run: list[str] = []
     left_out: list[tuple[str, str]] = []
     for member in dict.fromkeys(selected):
-        tree = parse(root / member) if member in suite and member.endswith(".py") else None
-        if member not in suite or (tree is not None and holds_platform_skip(root, tree)):
-            run.append(member)
+        cases = local_cases(root, member) if member in suite else [member]
+        if cases:
+            run.extend(cases)
         else:
             left_out.append((member, ONLINE_REASON))
     return run, left_out
@@ -756,10 +759,11 @@ def main(argv: Sequence[str] | None = None, *,
         _say(sys.stderr, "test-touched: no file matches the cover-table glob(s): "
                          + " ".join(chosen["unmatched"]))
     if added is not None:
+        carried = [m.partition("::")[0] if m.partition("::")[0] in members else m for m in added]  # a case stands for its member
         targets = {t for tests in pairs.values() for t in tests}  # a pair's target may lie outside the suite
-        wanted = {m for m in added if m in members or m in targets} | set(chosen["selected"])
+        wanted = {m for m in carried if m in members or m in targets} | set(chosen["selected"])
         chosen["selected"] = [m for m in members if m in wanted] + [
-            t for t in dict.fromkeys([*chosen["selected"], *added]) if t not in members and t in wanted]
+            t for t in dict.fromkeys([*chosen["selected"], *carried]) if t not in members and t in wanted]
     left_out: list[tuple[str, float, str]] = []
     if args.online_suite:  # once, after every merge: the online checks run the rest
         chosen["selected"], online = online_suite_split(chosen["selected"], members, root)
