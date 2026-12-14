@@ -12,6 +12,7 @@ pull request in `tests/test_engine_look_closed.py`, the owner's first answers in
 
 from __future__ import annotations
 
+import json
 import subprocess
 import sys
 import unittest
@@ -21,6 +22,7 @@ from tests.engine_look_support import FIXING, LookRun
 from tests.engine_procedure_copies import PROCEDURES
 from tests.engine_step_coverage import StepCoverage
 from tests.engine_stubbed_scenario import LOOK_BODY, Scenario
+from tests.engine_stubbed_world import GREEN
 from tests.guard_policy_world import REAL_GIT, install_platform_manifest_in_environ
 
 TIER = "integration"  # every run case builds a repository and runs the engine as a child process
@@ -52,8 +54,9 @@ class LookTest(LookRun):
         """The one delivery of the owner-fix scenario: the helper's verdict decides the moved head. The answer
         `changes` takes the same route as a replay of the shipped `look` procedure in `test_engine_look_land_on_dotnet` (for the
         head land moved), and as a replay of the shipped `look` procedure in `test_engine_look_sync`."""
-        run = self.stubbed(body=LOOK_BODY, replies=FIXING)
+        run = self.stubbed(body=LOOK_BODY, replies=FIXING, rollups=[GREEN])
         procedures, pr, h1 = self.asked(run)
+        self.assertEqual(json.loads(run.pulls_state.read_text("utf-8"))["rollup_heads"], [])  # the first look read no check
         self.assertEqual(run.lock_refs(), {})  # a look takes no lock, so the first stop leaves none on the forge
         self.changes(run, pr, h1, answer="fix", words="make it bold")
 
