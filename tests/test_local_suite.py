@@ -86,6 +86,10 @@ class LocalRunMembersTest(unittest.TestCase):
             local_suite.local_run_members([], "build:\n  true\n", REPO_ROOT)
 
 
+DARWIN = local_suite.Host("darwin", "Darwin", False)
+LINUX = local_suite.ONLINE
+
+
 class PlatformSkipTest(unittest.TestCase):
     DARWIN_CLASS = (
         "import platform\nimport unittest\n\n\n"
@@ -110,8 +114,8 @@ class PlatformSkipTest(unittest.TestCase):
     def platform_skipped(self, files):
         return self.in_tree(files, local_suite.platform_skipped)
 
-    def cases(self, text):
-        return self.in_tree({"tests/test_m.py": text}, lambda root, members: local_suite.local_cases(root, members[0]))
+    def cases(self, text, host=DARWIN):
+        return self.in_tree({"tests/test_m.py": text}, lambda root, members: local_suite.local_cases(root, members[0], host))
 
     def test_a_member_with_a_darwin_only_class_is_found_and_a_plain_one_is_not(self):
         files = {"tests/test_darwin.py": self.DARWIN_CLASS, "tests/test_local.py": "import unittest\n"}
@@ -121,8 +125,7 @@ class PlatformSkipTest(unittest.TestCase):
         files = {
             "tests/helper.py": self.HELPER,
             "tests/test_call.py": "import platform\nimport unittest\n\n\nclass T(unittest.TestCase):\n"
-                                  "    def test_it(self):\n        if platform.system() == 'Linux':\n"
-                                  "            unittest.skipIf(platform.system() == 'Linux', 'r')(lambda: None)\n",
+                                  "    @unittest.skipIf(platform.system() == 'Linux', 'r')\n    def test_it(self):\n        pass\n",
             "tests/test_sys.py": "import sys\nfrom unittest import skipUnless\n\n\n"
                                  "class T:\n    @skipUnless(sys.platform == 'darwin', 'r')\n    def test_it(self):\n        pass\n",
             "tests/test_imported.py": "from .helper import ON_DARWIN\n\n\nclass T:\n    @ON_DARWIN\n    def test_it(self):\n        pass\n",
@@ -193,6 +196,39 @@ class PlatformSkipTest(unittest.TestCase):
                 "    @unittest.skipUnless(sys.platform == 'darwin', 'r')\n    def test_a(self):\n        pass\n")
         self.assertEqual(["tests/test_m.py"], self.cases(text))
         self.assertEqual([], self.cases("import unittest\n\n\nclass T(unittest.TestCase):\n    def test_a(self):\n        pass\n"))
+
+    def test_a_case_a_linux_run_skips_runs_locally_only_where_the_host_does_not_skip_it(self):
+        """Linux skips a darwin-only case and a Linux host skips it too: it has nothing to run there, and a run of only skipped cases exits 5."""
+        text = ("import sys\nimport unittest\n\n\n"
+                "@unittest.skipUnless(sys.platform == 'darwin', 'r')\nclass MacTest(unittest.TestCase):\n"
+                "    def test_a(self):\n        pass\n\n\n"
+                "class PortableTest(unittest.TestCase):\n"
+                "    @unittest.skipUnless(sys.platform == 'darwin', 'r')\n    def test_mac(self):\n        pass\n\n"
+                "    def test_b(self):\n        pass\n")
+        self.assertEqual(["tests/test_m.py::MacTest", "tests/test_m.py::PortableTest.test_mac"], self.cases(text, DARWIN))
+        self.assertEqual([], self.cases(text, LINUX))
+        whole = "import sys\nimport unittest\n\n\ndef setUpModule():\n    if sys.platform != 'darwin':\n        raise unittest.SkipTest('r')\n"
+        self.assertEqual(["tests/test_m.py"], self.cases(whole, DARWIN))
+        self.assertEqual([], self.cases(whole, LINUX))
+
+    def test_a_skip_call_that_decorates_nothing_skips_no_test(self):
+        """`skipIf(...)(lambda: None)` builds a decorator and applies it to a discarded function: the test beside it runs on Linux."""
+        text = ("import platform\nimport unittest\n\n\nclass T(unittest.TestCase):\n    def test_it(self):\n"
+                "        if platform.system() == 'Linux':\n            unittest.skipIf(platform.system() == 'Linux', 'r')(lambda: None)\n")
+        self.assertEqual([], self.cases(text, DARWIN))
+        self.assertEqual([], self.in_tree({"tests/test_m.py": text}, local_suite.platform_skipped))
+
+    def test_a_skip_for_a_case_sensitive_volume_runs_locally_on_a_volume_that_is_not(self):
+        """Linux's volume is case sensitive, so the online runners skip these probes; a host whose volume tells `A` from `a` skips them too."""
+        text = ("import unittest\n\n\nclass T(unittest.TestCase):\n    def test_alias(self):\n"
+                "        if not self.path.exists():\n            self.skipTest('the temporary volume is case-sensitive')\n\n"
+                "    def test_checkout(self):\n        if not self.path.exists():\n"
+                "            raise unittest.SkipTest(\"the checkout's filesystem is case sensitive\")\n\n"
+                "    def test_other(self):\n        if not self.path.exists():\n            self.skipTest('no procfs')\n")
+        blind, sensitive = local_suite.Host("darwin", "Darwin", False), local_suite.Host("darwin", "Darwin", True)
+        self.assertEqual(["tests/test_m.py::T.test_alias", "tests/test_m.py::T.test_checkout"], self.cases(text, blind))
+        self.assertEqual([], self.cases(text, sensitive))
+        self.assertEqual([], self.cases(text, LINUX))
 
 
 if __name__ == "__main__":

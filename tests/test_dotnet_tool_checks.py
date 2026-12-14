@@ -415,7 +415,9 @@ class TouchedRecipeTest(unittest.TestCase):
         done, seen, builds, _ = self.run_touched(plain_skips=True, build_slots=2)
         self.assertEqual(done.returncode, 0, done.stdout + done.stderr)
         self.assertNotIn(build_slot_run.WAITING_LINE.format(count=2), done.stderr)
-        self.assertEqual(seen, {"test_plain": UNSET})  # its local guard ran and the on-dotnet member was left out
+        # Its local guard ran and the on-dotnet member was left out; a Linux host skips what the online runners skip, so
+        # the plain member has no case to run there and is left out too (a run of only skipped cases exits 5).
+        self.assertEqual(seen, {} if sys.platform == "linux" else {"test_plain": UNSET})
         self.assertEqual(builds, 0)
         self.assertEqual(self.locked, "2")  # both holders still held their slots when it ended
 

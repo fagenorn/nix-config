@@ -69,8 +69,8 @@ Online suite: `--online-suite` is what the project's recipe passes, because the 
 budget. The first is the part of a selected suite member that the online runners (Linux) skip, which the single-platform online
 CI cannot run: `local_suite.local_cases` works each `skipIf`/`skipUnless` condition on `sys.platform` or `platform.system()` out
 as Linux and names the class or test that skips as `<member>::<Class>` or `<member>::<Class>.<test>`, or the whole member for a
-skip outside a class; a skip whose condition lets Linux run the case, such as `darwin or linux`, keeps nothing. The second is a pair target that is not a suite member (the guard
-table, with its `--env-from` variables). Every other selected member, and every other case of one, is left out: one stderr line,
+skip outside a class (a case-sensitive-volume skip counts as a skip on Linux); a skip whose condition lets Linux run the case, such as `darwin or linux`, keeps nothing, and a case this host skips too (every case on a Linux host) keeps nothing, because a run of only skipped cases exits 5. The second is a pair target that is not a suite member (the guard
+table, with its `--env-from` variables). Every other selected member is left out whole (the other cases of one that runs are not named): one stderr line,
 `test-touched: left out <n> that run online: <paths>`, names them, and the results file's `left_out` carries each with the
 reason `runs online`. The selection file's `selected` lists what runs. A full selection with a `full_because` still builds
 first and then runs only those targets, never the whole suite; with none selected the run prints the `no suite member is
@@ -200,7 +200,7 @@ from typing import NamedTuple
 from agent_tools.delivery.dotnet_format_lint import (
     Refusal, child_env, listed_projects, solution, sources, tools_directory)
 from agent_tools.delivery.dotnet_solution import SOLUTION_ROOT
-from agent_tools.delivery.local_suite import local_cases
+from agent_tools.delivery.local_suite import Host, local_cases
 from agent_tools.delivery.member_reads import listing_readers
 from agent_tools.delivery.new_test_judges import added_files, judges, nightly_files
 from agent_tools.delivery.new_test_judges import parse as parse_judges
@@ -492,20 +492,21 @@ def selection(changed: Sequence[str], members: Sequence[str], read: Callable[[st
     return result
 
 
-def online_suite_split(selected: Sequence[str], members: Sequence[str],
-                      root: Path) -> tuple[list[str], list[tuple[str, str]]]:
+def online_suite_split(selected: Sequence[str], members: Sequence[str], root: Path,
+                      host: Host | None = None) -> tuple[list[str], list[tuple[str, str]]]:
     """Split `selected` into what runs locally, in selection order, and the members the online checks run.
 
     A target outside the suite `members` (a `--pair` target) runs. A suite member runs only the cases the online runners
-    skip (`local_suite.local_cases`: `member::Class` or `member::Class.method`, or the member whole when the skip is
-    not in one class), because the online checks run every other case. A member with none is left out as `(path, reason)`
-    with the reason `ONLINE_REASON`, in selection order.
+    skip and `host` (this host unless told) does not (`local_suite.local_cases`: `member::Class` or `member::Class.method`,
+    or the member whole when the skip is not in one class), because the online checks run every other case and a run of
+    only skipped cases exits 5. A member with none is left out as `(path, reason)` with the reason `ONLINE_REASON`, in
+    selection order; only a member left out whole is named, never the cases of one that runs.
     """
     suite = set(members)
     run: list[str] = []
     left_out: list[tuple[str, str]] = []
     for member in dict.fromkeys(selected):
-        cases = local_cases(root, member) if member in suite else [member]
+        cases = local_cases(root, member, host) if member in suite else [member]
         if cases:
             run.extend(cases)
         else:

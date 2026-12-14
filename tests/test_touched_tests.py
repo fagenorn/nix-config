@@ -22,7 +22,7 @@ import unittest
 from pathlib import Path
 from unittest import mock
 
-from agent_tools.delivery import comment_lint, member_reads
+from agent_tools.delivery import comment_lint, local_suite, member_reads
 from agent_tools.delivery import touched_tests as touched_tests_module
 from agent_tools.delivery.member_reads import listing_readers
 from agent_tools.delivery.never_rise import Snapshot
@@ -853,6 +853,15 @@ class ListingReadersExactPathTest(unittest.TestCase):
 
 
 class OnlineSuiteTest(FixtureRepoCase):
+    def setUp(self):
+        super().setUp()
+        self.on_host(local_suite.Host("darwin", "Darwin", False))  # the cases a Linux run skips are the local host's to run
+
+    def on_host(self, host):
+        patcher = mock.patch.object(local_suite, "local_host", return_value=host)
+        patcher.start()
+        self.addCleanup(patcher.stop)
+
     SKIPPING = ("import sys\nimport unittest\n\n\nclass T(unittest.TestCase):\n"
                 "    @unittest.skipUnless(sys.platform == 'darwin', 'darwin only')\n    def test_it(self):\n        pass\n\n"
                 "    def test_portable(self):\n        pass\n")
@@ -886,6 +895,15 @@ class OnlineSuiteTest(FixtureRepoCase):
         written = json.loads((self.root / "out/results.json").read_text(encoding="utf-8"))
         self.assertEqual([(row["name"], row["reason"]) for row in written["left_out"]],
                          [("tests/test_alpha.py", "runs online"), ("tests/test_beta.py", "runs online")])
+
+    def test_online_suite_leaves_out_a_member_whose_only_skipped_case_the_linux_host_skips_too(self):
+        """A Linux host skips what the online runners skip: running only that exits 5, so the member is left out whole."""
+        flags = self.online_suite_world()
+        self.on_host(local_suite.ONLINE)
+        code, _, err = self.run_main(*flags)
+        self.assertEqual((code, [argv for argv, _ in self.calls]),
+                         (0, [[*RUNNER, "--results", mock.ANY, "tests/test_guard.py"]]))
+        self.assertIn("test-touched: left out 3 that run online: tests/test_alpha.py, tests/test_beta.py, tests/test_gamma.py", err)
 
     def test_online_suite_leaves_out_a_plain_member_a_retry_carries_and_a_full_selection_runs_only_the_guards(self):
         flags = self.online_suite_world()

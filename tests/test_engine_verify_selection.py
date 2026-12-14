@@ -20,6 +20,7 @@ import unittest
 from pathlib import Path
 
 from agent_tools.delivery.engine_core import Done
+from agent_tools.delivery.local_suite import Host
 from agent_tools.delivery.suite_runner import suite_members
 from agent_tools.delivery.touched_tests import online_suite_split, selection
 from tests.engine_look_support import edges_of
@@ -29,6 +30,8 @@ from tests.engine_verify_replay import PREFLIGHT, Verification, replayed_case
 from tests.test_verify_rounds import document
 
 TIER = "fast"  # the shipped procedure is replayed in this process; no repository is built and no child runs
+
+MAC = Host("darwin", "Darwin", False)  # a darwin host whose volume ignores case: what the runs here are for
 
 JUDGED = ("preflight", "checks", "round")
 STEPS = StepCoverage(PROCEDURES, ("verify",), only=JUDGED)
@@ -79,9 +82,12 @@ class LocalRoundTest(unittest.TestCase):
     RUN_ONLINE = ("tests/test_console_service.py", "tests/test_console_guest_service.py", "tests/test_console_peer.py",
                   "tests/test_console_peer_service.py")
     # The cases the online ubuntu runners skip, read from the files: the darwin-only class and the darwin-only test of
-    # files whose other cases the online checks run.
+    # files whose other cases the online checks run, and the case-alias probes of a volume that ignores case (Linux's does not).
     ONLY_LOCAL = {"tests/test_console_bypass_proof_wakes.py": ["tests/test_console_bypass_proof_wakes.py::BypassProofWakesMacTest"],
-                  "tests/test_console_guest.py": ["tests/test_console_guest.py::AclTest.test_acl_grants_reads_an_allow_entry_not_a_deny_one"]}
+                  "tests/test_console_guest.py": ["tests/test_console_guest.py::AclTest.test_acl_grants_reads_an_allow_entry_not_a_deny_one"],
+                  "tests/test_console_own_reads.py": ["tests/test_console_own_reads.py::OwnReadsTest.test_a_case_alias_of_the_root_is_the_root"],
+                  "tests/test_console_project_question.py": ["tests/test_console_project_question.py::HookConfinementTest.test_a_case_alias_of_the_console_state_is_confined_like_its_own_spelling"],
+                  "home/common/agent-skills/tests/test_adopt_migrate.py": ["home/common/agent-skills/tests/test_adopt_migrate.py::RetirePlatformConstantsTest.test_a_projection_target_in_another_case_is_refused_on_a_case_insensitive_checkout"]}
 
     def setUp(self):
         self.justfile = (REPO_ROOT / "justfile").read_text(encoding="utf-8")
@@ -106,7 +112,7 @@ class LocalRoundTest(unittest.TestCase):
                 chosen = selection([changed], members, lambda path: (REPO_ROOT / path).read_text(encoding="utf-8"),
                                    source_roots=self.values("--source-root"), pairs=pairs, covers=covers,
                                    cover_table=cover_table, build_globs=self.values("--build-when"))
-                run, left_out = online_suite_split(chosen["selected"], members, REPO_ROOT)
+                run, left_out = online_suite_split(chosen["selected"], members, REPO_ROOT, MAC)
                 whole = [m for m in run if m in members]
                 self.assertEqual(whole, [], "a member runs whole locally, with its cases the online checks run")
                 selected_engine = engine_tests & set(chosen["selected"])
