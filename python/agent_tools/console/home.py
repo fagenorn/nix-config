@@ -1,6 +1,6 @@
 """A project's state on Home (issue 2801, ADR-console-144): what the console already shows on each running sprint's own line, regrouped
 into six states. Home has no threshold, wait or limit of its own; it reads the ones already decided, and a sprint has ONE state
-(issue 2845), `sprint_state`, taken from the members the view publishes for its line (`state`, `turn`, `turn_text`, `turn_until`, `turn_to`; the owner's `home_line` in their place when held checks alone make the sprint wait):
+(issue 2845), `sprint_state`, taken from the members the view publishes for its line (`state`, `turn`, `turn_text`, `turn_until`, `turn_to`; the owner's `home_line` in their place when held checks or failed checks alone make the sprint wait, a failed check counting as they do, issue 2892):
 
 | the sprint's own line                                     | Home state                | decided in                                                       |
 |-----------------------------------------------------------|---------------------------|------------------------------------------------------------------|
@@ -47,7 +47,7 @@ sprint, quiet or active (issue 2844); the stalled project's `sentence` stays on 
 project's "waiting for you" (ADR-console-144): `{"order": [<key>, ...], "waiting": [{"project_id", "sprint_id"}, ...], "count": <n>,
 "projects": {<project id>: <n>}, "asked": {<sprint id>: <key>}}`. `asked` holds, for each owner-reading sprint with a card among the cards that are Home decisions
 (a daily card of held checks is none, ADR-console-146, so it is never named), the first card of `order` that is for it (issue 2844: the project view shows that card's question
-and opens it); a wait is in `waiting` and not in `asked`. It holds each of the `items` (`inbox.open`, every kind of card but a daily card of held checks) addressed to the owner (`to` null,
+and opens it); a wait is in `waiting` and not in `asked`. It holds each of the `items` (`inbox.open`, every kind of card but a daily card of held checks and a failed check) addressed to the owner (`to` null,
 ADR-console-118; a card addressed to a colleague is not counted) and each running sprint whose `sprint_state` is `waiting_for_you` (its own line, issue 2845: `turn` owner,
 `turn_to` null) that no such card is for (the card's `sprint_id` is the sprint's, or one of its issues is the sprint's in the
 project): that is `waiting`, a wait with no question asked yet. Counts are of questions the owner can answer (issue 2837): `count` is
@@ -55,9 +55,10 @@ the number of cards, and `projects` is each project's number of cards; a wait is
 page draws it as a plain queue line that keeps Home from caught up. A project's row does not read `projects`: it counts sprints, so
 the two numbers differ by design (a card is a question, a row counts the sprints in each state). `order` is the cards' keys by, in turn:
 
-A daily card of held checks (`held_checks.REASON`) is no decision on Home, for the owner and a guest alike (issue 2845, ADR-console-146): it is not featured,
-not queued and not counted, and the desk and today's page still list it. It is still a question asked: `asked` counts it (its sprint, and the issue of each
-owner member, `_issues`), so a sprint whose only card is a held check is no wait.
+A daily card of held checks (`held_checks.REASON`) is no decision on Home, for the owner and a guest alike (issue 2845, ADR-console-146), and nor is a failed
+check (`verify_owner.FAILURE`, issue 2892), `owner_decision` being the one place that says so: it is not featured, not queued and not counted, and the desk and
+today's page still list it. It is still a question asked: `asked` counts it (its sprint, and the issue of each owner member, `_issues`), so a sprint whose only
+card is a held check or a failed check is no wait.
 
 1. blocked work first: the item's sprint, or the sprint that builds the item's issue, reads the owner's turn (`turn` owner, `turn_to`
    null) in the project `entries`, or a
@@ -71,6 +72,7 @@ from datetime import datetime, timedelta, timezone
 from pathlib import PurePosixPath
 
 from agent_tools.console import clock_due, held_checks, prompt_card, sprints, turns
+from agent_tools.verification import verify_owner
 
 ON_TRACK, WAITING_FOR_YOU, WAITING_FOR_SOMEONE_ELSE = "on_track", "waiting_for_you", "waiting_for_someone_else"
 PAUSED, MAY_BE_STUCK, UNABLE_TO_CONFIRM = "paused", "may_be_stuck", "unable_to_confirm"
@@ -114,7 +116,7 @@ def _reading_of(sprint: Mapping) -> str | None:
 
 def sprint_state(sprint: Mapping, now_ms: int | None = None) -> str | None:
     """The one Home state of a sprint entry, taken from what its own line publishes (issue 2845, ADR-console-144), or from its `home_line`
-    when the owner's view published one (the line read again without the owner's held checks, issue 2855); None for an ended
+    when the owner's view published one (the line read again without the owner's held checks and failed checks, issues 2855 and 2892); None for an ended
     sprint (no `turn`). In order: the line reads quiet (`sprints.QUIET`, "may be stuck"), so `MAY_BE_STUCK`; it reads waiting (`sprints.WAITING`),
     so `WAITING_FOR_SOMEONE_ELSE` when `turn_to` names a colleague (ADR-console-118), else `WAITING_FOR_YOU`; any other state takes
     the line's turn reading (`READING_STATE`), except that an on track line whose turn reads paused, paused until or may be stuck is `ON_TRACK` (its own quiet is `sprints.QUIET`).
@@ -234,10 +236,16 @@ def _sprint_issues(sprint: Mapping) -> set:
     return {i["issue"] for i in sprint["issues"]} | set(sprint.get("movement", {}).get("issues", ()))
 
 
+def owner_decision(item: Mapping) -> bool:
+    """Whether a card is a decision the owner holds on Home: False for a daily card of held checks (`held_checks.REASON`, issue 2845) and for a failed
+    check (`verify_owner.FAILURE`, issue 2892), True for every other card. Neither is featured, queued or counted, and both still ask their sprint."""
+    return item.get("reason") not in (held_checks.REASON, verify_owner.FAILURE)
+
+
 def decision_order(items: Iterable[Mapping], entries: Iterable[Mapping], now_ms: int | None = None) -> dict:
     """`home.decisions`: the one set of the owner's decisions, the cards addressed to the owner (blocked work first, then by
     deadline, then by age) and the running sprints that read the owner's turn with no such card, which are listed as waits but counted in neither number.
-    A daily card of held checks (`held_checks.REASON`) is none of them (issue 2845): it is not featured, queued or counted, though it still asks its sprints."""
+    A card `owner_decision` rejects (a daily card of held checks, issue 2845, or a failed check, issue 2892) is none of them: it is not featured, queued or counted, though it still asks its sprints."""
     projects = [p for entry in entries for p in entry.get("projects", (entry,)) if "sprints" in p]
     owners = [(p["project_id"], s) for p in projects for s in p["sprints"] if sprint_state(s, now_ms) == WAITING_FOR_YOU]
     held = {s["sprint_id"] for _, s in owners}
@@ -254,7 +262,7 @@ def decision_order(items: Iterable[Mapping], entries: Iterable[Mapping], now_ms:
                 since is None, since or datetime.max.replace(tzinfo=timezone.utc), item["key"])
 
     owned = [item for item in items if item.get("to") is None]
-    mine = sorted((item for item in owned if item.get("reason") != held_checks.REASON), key=rank)
+    mine = sorted((item for item in owned if owner_decision(item)), key=rank)
 
     def first(project: str, sprint: Mapping) -> str | None:
         """The key of the first card of `mine` (so the first of `order`) that is for the sprint, None for a sprint no such card is for."""

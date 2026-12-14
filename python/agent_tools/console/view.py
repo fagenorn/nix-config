@@ -99,11 +99,11 @@ Wire format, one object:
 `console_faults`, each active project's Home state (`home.project_health`, each running sprint counted once by `home.sprint_state`, the one state of its own line, its table in `home.py`) and
 the number of quiet projects, which Home counts for All. Each project health carries `sprints` (`{sprint_id: state}`, every sprint of the project once: a running sprint in the state its row counts it in, an ended one `completed`, issue 2844)
 and `home.projects.all` lists every project, the quiet ones too, as `{project_id, name, state, text}` (a quiet one `on_track`; `text` is Home's row text, or `No active work` for a project with no running sprint). `home.decisions` is `home.decision_order` over `inbox.open` and the entries, the one set of the owner's decisions: the keys (`order`) of the
-cards addressed to the owner (a colleague's are not counted, ADR-console-118; no daily card of held checks is one, for the owner and a guest alike, issue 2845: it still asks its sprints, so they are no wait), blocked work first, then a stated deadline, then age, and
-`waiting`, each running sprint that reads the owner's turn with no card (a wait with no question asked yet, counted in neither number), and `asked`, each owner-reading sprint's first card of `order` (a held check is none, so it is never named, issue 2844); `count` is the number of cards and `projects`
+cards addressed to the owner (a colleague's are not counted, ADR-console-118; no daily card of held checks and no failed check is one, for the owner and a guest alike, issues 2845 and 2892: each still asks its sprints, so they are no wait), blocked work first, then a stated deadline, then age, and
+`waiting`, each running sprint that reads the owner's turn with no card (a wait with no question asked yet, counted in neither number), and `asked`, each owner-reading sprint's first card of `order` (a held check or a failed check is none, so it is never named, issues 2844 and 2892); `count` is the number of cards and `projects`
 each project's number of them. `home.outcomes` is `outcomes.recent` (issue 2844, ADR-console-148, amended by issue 2865): for every project, quiet ones too, at most five finished sprints, newest first, each `{kind, text, at}` (`kind` `sprint`, `text` the sprint's title alone, `at` the UTC instant it ended, which the page draws as its day), read from the entries' finished sprints and from nothing else: no landed issue, no activation, no release (a release card names no project) and no purchase row (the console holds no purchase record), so a project with no finished sprint has an empty list. `home.conversations` is `conversations.recent` (issue 2865, ADR-console-149): for every project, at most five of the owner's own conversations, newest first, each `{kind, subject, at, thread_id | sprint_id}` (`kind` `thread` for an Ask thread no guest started, `message` for a kind-text message the owner typed in a Tell box, that is `typed` and sent by no guest; the lead's posts, the console's own messages, answers and a guest's message are none; `subject` is the first question or message whole when at most 100 characters, else its first sentence when that is at most 100, else cut at its last whole word and ended with an ellipsis, 100 characters at most with it (ADR-console-150); a question asked again, its first line the same in any letter case, is listed once as its newest conversation, before the five are taken). A guest's view has no `home`, so none, and a message entry carries no `typed` member. `home.production_gaps` (issue 2784, ADR-console-151) is `derive_view`'s `production_gaps` (the service's fold of the `project.production_gap` and `.closed` rows, `project_question.production_gaps`): the projects whose contract declares no read-only production command and whose gap is open, each `{reason, since}` (`since` the time of the row that opened it), `{}` when none is; the lead reads it through `GET /api/state` on the owner port, the page draws nothing for it, and a guest's view, having no `home`, has none. A project's row in `home.projects` counts sprints only (issue 2837): each running sprint once, in the state
 of its own line (`state` quiet is may be stuck, waiting is waiting for you or for the colleague `turn_to` names, any other state its turn), so a sprint on the owner's turn is one `waiting_for_you` with a card or without; a run stopped with its manager is no state of a sprint (ADR-console-144). No held check is a Home decision (ADR-console-146): `inbox.open` keeps every daily card whole, and a sprint entry keeps its own `state` and `turn` on the
-desk. On the owner's view only, a sprint those cards' owner members hold up carries `home_line` (`state`, `turn`, `turn_text`, `turn_until`, `turn_to`: its line read again without them, set only when it differs, issue 2855), which `home.sprint_state` reads in their place. The row does not read `home.decisions`: "For you" counts questions, a row counts sprints, and the two differ by design.
+desk. On the owner's view only, a sprint those cards' owner members hold up, or a failed check does (it counts as they do, issue 2892), carries `home_line` (`state`, `turn`, `turn_text`, `turn_until`, `turn_to`: its line read again without them, set only when it differs, issue 2855), which `home.sprint_state` reads in their place. A `checks` line ("Your check") whose record `home.owner_decision` rejects (a failed check, issue 2892) carries `decision` false, left out of every other line, so the project view draws none for it; `sprint_checks`, `waiting`, `asked` and the ball are unchanged. The row does not read `home.decisions`: "For you" counts questions, a row counts sprints, and the two differ by design.
 A sprint whose turn reads paused until a time after `now_ms` is `paused` on any line, in Home's row, its counts and `home.projects` sprints, and raises no stuck sentence; its end is named to `clock_due` (`home.sprint_state`, ADR-console-149).
 `home.settled` is `derive_view`'s `settled` (default True, so a caller that passes none is unchanged): the service passes `ConsoleService._home_settled`, False from a start until
 one `_poll_round` has returned and every served project's tracker and movement have been read since (the console's own first complete read, per-project marks held in memory and never logged; a failed read counts as read).
@@ -714,7 +714,7 @@ only. `unmanaged` is always present, possibly empty, sorted by `root`.
                       "tracker_url": "<url>" | null,
                       "issues": [{"issue": <int>, "stage": "<stage>", "stage_text": "<text>"}, ...],
                       "waiting": <int>,
-                      "checks": [{"project_id", "key", "issue", "question", "text"}, ...],
+                      "checks": [{"project_id", "key", "issue", "question", "text", "decision"?}, ...],
                       "waits": [<wait entry>, ...],
                       "live_faults": [<live fault entry>, ...],
                       "sessions": [<session entry>, ...],
@@ -3088,7 +3088,8 @@ def _sprint_entry(state: SprintState, now_ms: int | None, managers: bool, sessio
         "waiting": waiting,
         "checks": [{"project_id": r.item["project_id"], "key": r.item["key"],
                     "issue": r.item["issue"], "question": r.item["question"],
-                    "text": CHECK_LINE_TEXT.format(question=r.item["question"])}
+                    "text": CHECK_LINE_TEXT.format(question=r.item["question"]),
+                    **({} if home.owner_decision(r.item) else {"decision": False})}
                    for r in checks],
         "waits": [dict(w) for w in wait_lines],
         "live_faults": [{**fault_entry(f), "text": LIVE_FAULT_TEXT.format(
@@ -3741,8 +3742,11 @@ def derive_view(
     held_away = frozenset((m.record.item["project_id"], m.record.item["key"])
                           for card in check_cards for m in card.members if m.to is not None and owner_view)
     # The owner's own members of those cards: their sprints read again for Home (`home_away`, issue 2855), on the owner's view only.
+    # A failed check is no decision on Home either (`home.owner_decision`, issue 2892): the owner's own open records it rejects join them.
     home_away = frozenset((m.record.item["project_id"], m.record.item["key"])
-                          for card in check_cards for m in card.members if m.to is None and owner_view)
+                          for card in check_cards for m in card.members if m.to is None and owner_view) | frozenset(
+        (r.item["project_id"], r.item["key"]) for r in placed
+        if owner_view and r.item.get("to") is None and not home.owner_decision(r.item))
     card_entries_open, card_entries_coming = [], []
     for card in check_cards:
         built = _held_card_entry(card, health, owner_view)

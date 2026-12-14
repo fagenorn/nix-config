@@ -109,6 +109,47 @@ class HeldChecksOffHomeTest(unittest.TestCase):
         self.assertEqual((decisions["order"], decisions["count"], decisions["waiting"], decisions["projects"]), ([], 0, [], {}))
 
 
+class FailedCheckOffHomeTest(unittest.TestCase):
+    """A failed check is no decision on Home either (issue 2892), though it still asks its sprint and the desk keeps its card."""
+
+    def test_one_question_and_one_failed_check_count_one_decision_and_order_only_the_question(self):
+        sprint_ = reported(with_manager(started(A)), R, issues=((7, "building"), (8, "building")))
+        failed = check("p00", "p00/k8", 8, iso(NOW - MIN), kind="failed-check", reason="verify-failure",
+                       answers=["fix", "rerun", "accept"])
+        records = {**by_key(failed), ("p00", "k1"): open_item("p00", "k1", 7)}
+        shown = derive_view([state("p00", 1, work=1)], records, sprints={A: sprint_}, now_ms=NOW, managers=True,
+                            health={"p00": READ}, sessions=[session("s1", "idle", name=NAME)])
+        decisions = shown["home"]["decisions"]
+        self.assertEqual((decisions["order"], decisions["count"], decisions["projects"], decisions["waiting"]),
+                         (["k1"], 1, {"p00": 1}, []))
+
+    def test_the_failed_check_stays_in_the_owners_open_list_with_its_three_answers(self):
+        sprint_ = reported(with_manager(started(A)), R, issues=((7, "building"), (8, "building")))
+        failed = check("p00", "p00/k8", 8, iso(NOW - MIN), kind="failed-check", reason="verify-failure",
+                       answers=["fix", "rerun", "accept"])
+        records = {**by_key(failed), ("p00", "k1"): open_item("p00", "k1", 7)}
+        shown = derive_view([state("p00", 1, work=1)], records, sprints={A: sprint_}, now_ms=NOW, managers=True,
+                            health={"p00": READ}, sessions=[session("s1", "idle", name=NAME)])
+        cards = {item["key"]: item for item in shown["inbox"]["open"]}
+        self.assertIn("k1", cards)
+        card = cards["p00/k8"]
+        self.assertEqual((card["kind"], card["reason"], card["answers"]), ("failed-check", "verify-failure", ["fix", "rerun", "accept"]))
+
+    def test_a_failed_check_line_under_its_sprint_is_published_as_no_owner_decision(self):
+        # Both checks sit on issues the sprint holds (not open) and block none of its open issue 7, so each is a "Your check" line.
+        sprint_ = reported(with_manager(started(A)), R, issues=((7, "building"),), inbox=(12, 13))
+        failed = check("p00", "p00/k12", 12, iso(NOW - 2 * MIN), blocking=[], kind="failed-check", reason="verify-failure",
+                       answers=["fix", "rerun", "accept"])
+        manual = check("p00", "p00/k13", 13, iso(NOW - MIN), blocking=[])
+        shown = derive_view([state("p00", 1, work=1)], by_key(failed, manual), sprints={A: sprint_}, now_ms=NOW, managers=True,
+                            health={"p00": READ}, sessions=[session("s1", "idle", name=NAME)])
+        (entry,) = [s for e in shown["entries"] for p in e.get("projects", (e,)) for s in p["sprints"]]
+        lines = {line["key"]: line for line in entry["checks"]}
+        self.assertEqual(sorted(lines), ["p00/k12", "p00/k13"])
+        self.assertIs(lines["p00/k12"]["decision"], False)
+        self.assertNotIn("decision", lines["p00/k13"])
+
+
 class OneSetTest(unittest.TestCase):
     """The inbox total counts questions and a project's row counts its sprints, so the two differ by design (issues 2801 and 2837, ADR-console-144)."""
 

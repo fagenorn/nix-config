@@ -8674,7 +8674,8 @@ function drawSprintDepth(host, entry, sprint) {
   }
   // The checks, waits, declared faults and the unreachable line are technical records: they open the Details fold, ahead of its history (issue 2865).
   const records = [];
-  const checks = sprint.checks || [];
+  // A failed check is no decision of the owner's (`decision` false, issue 2892): the project view draws no line for it.
+  const checks = (sprint.checks || []).filter((check) => check.decision !== false);
   const waits = Array.isArray(sprint.waits) ? sprint.waits : [];
   const faults = Array.isArray(sprint.live_faults) ? sprint.live_faults : [];
   if (faults.length > 0 || checks.length > 0 || waits.length > 0) {
