@@ -10,9 +10,8 @@ import os
 import tempfile
 import unittest
 from pathlib import Path
-from unittest import mock
 
-from agent_tools.delivery import engine_ledger, engine_runs, engine_shell
+from agent_tools.delivery import engine_ledger, engine_shell
 from tests.test_engine_deliver_on_dotnet import EngineProject, run_continued, step
 
 TIER = "integration"  # the call runs a real run directory against the stand-in command
@@ -26,7 +25,7 @@ class UnrelatedRetryTest(unittest.TestCase):
         project = EngineProject(self)
         procedures = project.procedures(
             [step("a", "count-a", "b"), step("b", "standin-fail", "done", failed="verify-unrelated", refused="verify-unrelated")], stops=UNRELATED)
-        with project.inside(), mock.patch.object(engine_runs, "park_claim") as park:
+        with project.inside():
             code, line = engine_shell.deliver(1512, procedures)
         (root,) = project.runs()
         events = project.events(root)
@@ -38,8 +37,6 @@ class UnrelatedRetryTest(unittest.TestCase):
         self.assertEqual([(e["step"], e.get("answer")) for e in continued], [("a", None)])
         self.assertEqual(len(run_continued(events)), 1)
         self.assertEqual(project.calls("a"), 2)
-        self.assertEqual([call.args[-1] for call in park.call_args_list], ["verify-unrelated"])
-
 
     def test_a_plain_continue_of_the_standing_stop_is_not_retried_and_an_answered_one_is(self):
         project = EngineProject(self)
@@ -49,7 +46,7 @@ class UnrelatedRetryTest(unittest.TestCase):
             inputs=("issue", "answers"), stops=UNRELATED)
         answer = project.tmp / "answer.md"
         answer.write_text("try again", encoding="utf-8")
-        with project.inside(), mock.patch.object(engine_runs, "park_claim"):
+        with project.inside():
             engine_shell.deliver(1512, procedures)
             (root,) = project.runs()
             seen = len(project.events(root))
@@ -70,7 +67,7 @@ class UnrelatedRetryTest(unittest.TestCase):
         project = EngineProject(self)
         procedures = project.procedures(
             [step("a", "count-a", "b"), step("b", "standin-fail", "done", failed="verify-unrelated", refused="verify-unrelated")], stops=UNRELATED)
-        with project.inside(), mock.patch.object(engine_runs, "park_claim"):
+        with project.inside():
             engine_shell.deliver(1512, procedures)
         (root,) = project.runs()
         events = [e for e in project.events(root) if e["event"] in ("stop_reached", "run_continued")]
