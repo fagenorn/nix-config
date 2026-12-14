@@ -179,6 +179,8 @@ class VerificationJudgesTest(FixtureBranch):
         self.assertIn("tests/test_judge_tier.py", self.ran)
 
     def test_the_selection_records_the_judge_list_it_ran_with(self):
+        """Passes without issue 2828's change, by design: it follows the deletion of `compare()`, so it keeps
+        only what main already does, that the selection record carries the judge list and the selected members."""
         self.write("tests/test_new_thing.py", "import unittest\n")
         self.commit("add a test file")
         record = self.root / "selection.json"
