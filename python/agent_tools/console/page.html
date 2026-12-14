@@ -8455,7 +8455,8 @@ function foldHeldMembers(card) {
   return expanded;
 }
 // Everything of the card but its question, its pictures, its answer and its action sits behind one Details; the writing space opens from Something else or from a choice that needs words.
-function dressHomeCard(card, item) {
+// `whole` (the project view's opened question, issue 2865) keeps the question's own words as its heading, never shortened with an ellipsis.
+function dressHomeCard(card, item, whole = false) {
   card.classList.add("home-focal");
   card.dataset.key = item.key;
   plainCardText(card);
@@ -8478,7 +8479,7 @@ function dressHomeCard(card, item) {
   if (blocks !== null) blocks.remove();
   // A question over HOME_HEADING characters is a short heading, and its whole text is the first paragraph after it, an existing `p.context` that HOME_KEPT keeps out of Details.
   const lead = Array.from(card.children).find((node) => node.matches(".q"));
-  if (lead !== undefined) {
+  if (lead !== undefined && !whole) {
     const { heading, body } = homeHeading(lead.textContent.trim());
     if (body !== null) {
       lead.textContent = heading;
@@ -8891,7 +8892,7 @@ function renderProject(view) {
   holdPictures(() => drawInbox(view, null, { project: card.project_id, key: card.key }, view, slot));
   const focal = Array.from(slot.children).find((node) => !node.classList.contains("kept-words"));
   for (const node of Array.from(slot.children)) if (node !== focal) node.remove();
-  if (focal !== undefined) dressHomeCard(focal, card);
+  if (focal !== undefined) dressHomeCard(focal, card, true);
   const again = typing === null ? undefined : fields.get(typing.key);
   if (again !== undefined) {
     again.focus();

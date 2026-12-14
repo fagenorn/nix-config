@@ -1292,6 +1292,11 @@ class ProjectViewTest(HomeCase):
           first: document.querySelector("#project-view .project-detail").firstElementChild.classList.contains("project-ask")})"""
         self.assertEqual(page.evaluate(detail), {"ask": [REVIEW_ASK], "context": [REVIEW_CONTEXT_FIRST], "first": True})
         self.assertNotIn("\u2026", page.evaluate("document.getElementById('project-view').textContent"))
+        # Opened in place from its row, the card keeps the question whole as its heading, with no ellipsis anywhere (issue 2865).
+        page = self.opened_view(view, 1440, 900, "/project/p00")
+        page.click(f"#project-view li[data-sprint-id='{sprint_id}'] .project-row-ask")
+        self.assertEqual(page.evaluate("[...document.querySelectorAll('#project-view .home-focal .q')].map((node) => node.textContent.trim())"), [REVIEW_ASK])
+        self.assertNotIn("\u2026", page.evaluate("document.getElementById('project-view').textContent"))
 
     def test_a_needs_an_answer_row_opens_homes_card_in_place_one_at_a_time_and_its_answer_is_homes_request(self):
         look = repeated_look()
