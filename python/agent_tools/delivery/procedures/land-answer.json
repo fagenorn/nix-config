@@ -25,7 +25,7 @@
      "on": {"done": "answer-fixed", "blocked": "answer-fixed", "no-reply": "answer-fixed", "out-of-bounds": "answer-fixed", "exhausted": "fix-stopped"}},
     {"id": "answer-fixed", "stage": "landing", "kind": "command", "command": "landing", "subcommand": "fixed", "holds": "live", "max_visits": 1,
      "in": ["run.holder", "answer-placed.worktree_path", "answer-placed.head", "answer-placed.base", "answer-placed.integration_branch"],
-     "on": {"committed": "answer-review", "unchanged": "done", "silent": "fix-stopped", "untested": "fix-stopped", "not-done": "fix-stopped",
+     "on": {"committed": "answer-review", "mechanical": "answer-review", "unchanged": "done", "silent": "fix-stopped", "untested": "fix-stopped", "not-done": "fix-stopped",
             "error": "fix-stopped", "refused": "fix-stopped", "exhausted": "fix-stopped"}},
     {"id": "answer-review", "stage": "landing", "kind": "agent", "role": "reviewer", "prompt": "land-answer-review.md", "reply": "direct-rereview.reply.json",
      "outcome_from": "verdict", "holds": "run", "max_visits": 1,

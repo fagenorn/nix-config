@@ -167,6 +167,18 @@ class ReportTest(unittest.TestCase):
         self.assertEqual(arm["fix_round_spend_usd"], 1.0)                       # (2 + 0 + 1) over three issues
         self.assertEqual(arm["after_merge_faults"], 2)
 
+    def test_the_fix_round_spend_counts_the_verify_and_landing_fix_and_review_sessions_the_mechanical_trial_removes(self):
+        steps = [step("implement", "implementer", 5.0, 9), step("fix", "implementer", 1.0, 2),
+                 step("fix-review", "reviewer", 0.5, 2), step("fix-review-again", "reviewer", 0.25, 2),
+                 step("retest", "implementer", 2.0, 4), step("ci-review", "reviewer", 0.75, 2),
+                 step("merge-rereview", "reviewer", 1.5, 3), step("review", "reviewer", 9.0, 4)]
+        self.history.write_text(json.dumps(line("301-a", 301, "2026-12-09T10:00:00Z", steps, ON)) + "\n",
+                                encoding="utf-8")
+
+        arm = self.arms(f"on=on:{SWITCH}", evidence=False)["on"]
+
+        self.assertEqual(arm["fix_round_spend_usd"], 6.0)                       # 1 + 0.5 + 0.25 + 2 + 0.75 + 1.5
+
     def test_the_switch_off_arm_holds_the_runs_with_it_off_and_those_with_no_record(self):
         arm = self.arms(f"off=off:{SWITCH}")["off"]
 
