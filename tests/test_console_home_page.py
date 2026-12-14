@@ -1472,17 +1472,17 @@ class ProjectViewTest(HomeCase):
         page.click("#project-view .project-conversation:has-text('Hold the release until Friday')")
         self.assertEqual(page.evaluate("location.pathname + location.search"), "/project/p00?sprint=" + sprint_id)
 
-    def test_conversations_list_a_repeated_question_once_and_a_long_one_within_100_characters_with_no_ellipsis(self):
+    def test_conversations_list_a_repeated_question_once_and_a_long_one_within_100_characters_ended_with_an_ellipsis(self):
         view = FIXTURES["project-on-track"]()
         rows = """() => Array.from(document.querySelectorAll("#project-view .project-conversation .project-line-text")).map((node) => node.textContent)"""
-        expected = ["Could you go through every open issue in the tracker and tell me which of them are blocked on",  # whole words within 100 characters
+        expected = ["Could you go through every open issue in the tracker and tell me which of them are blocked on\u2026",  # whole words, then the ellipsis
                     "IS THE IMPORT STILL ON SCHEDULE?",  # asked twice (the older in lower case): once, as its newest thread
                     "Does the invoice list keep the customer name and the amount due in view on a phone?"]  # the first of two sentences
         for width, height in ((1440, 900), (390, 844)):
             with self.subTest(width=width):
                 page = self.opened_view(view, width, height, "/project/p00")
                 self.assertEqual(page.evaluate(rows), expected)
-                self.assertNotIn("\u2026", page.evaluate("document.getElementById('project-view').textContent"))
+                self.assertEqual(page.evaluate("document.getElementById('project-view').textContent").count("\u2026"), 1)  # only the cut line
                 self.assertEqual(page.evaluate("""() => Array.from(document.querySelectorAll("#project-view .project-conversation .project-line-text"))
                     .map((node) => getComputedStyle(node).textOverflow)"""), ["clip"] * 3)
 
