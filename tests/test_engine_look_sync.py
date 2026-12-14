@@ -14,8 +14,9 @@ run under a temporary `HOME` that holds every step of the walk, the sync and the
 (`landing sync-fixes` under `merge-fixes`: `fix`), and `look-approval status` as the `answer` step names it, over the
 fake forge and the head the sync produced (the `changes` answer was posted at the head before it, so the answer for the
 new head is `needed` with no answer). A step that declares a `wait: checks` is what the engine shell emits a
-`wait_started` event for at each visit: `engine_shell._visit` runs here for each such visit the replay hands, and the
-events it wrote are counted; the walk from `opened` to the look hands none. The owner-fix prompt is rendered by
+`wait_started` event for at each visit: `engine_shell._visit` runs here for every command the replay hands, each with
+the outcome the walk gives it, and the `wait_started` events it wrote are counted; the walk from `opened` to the look
+hands none, and a resumed look's `kept` hands one. The owner-fix prompt is rendered by
 `engine_session.render_prompt` from the `StartSession` the replay hands.
 
 Commands whose branch has a step-level test elsewhere are not run again: `probe`, `merge-of` and `fixed` in
@@ -134,17 +135,18 @@ class LookSyncTest(LedgerMaker, unittest.TestCase):
         return answer["verdict"]
 
     def announced_waits(self, *steps: tuple) -> int:
-        """The `wait_started` events the engine's shell (`engine_shell._visit`) writes for every visit of a step that
-        declares a `wait`, along the visits the core hands over `steps`; the command it runs answers `pending`."""
+        """The `wait_started` events the engine's shell (`engine_shell._visit`) writes while it visits every command the
+        core hands along `steps`, each answering the outcome (and result) the walk gives it."""
         specs = {step["id"]: step for step in LOOK["steps"]}
         shell = self.run_of("look", parent=self.root)
-        ran = engine_commands.Ran("pending", {}, 0, 0.0)
-        with (mock.patch.object(engine_commands, "run", return_value=ran),
-              mock.patch.object(engine_shell, "_guard", return_value=object()),
+        with (mock.patch.object(engine_shell, "_guard", return_value=object()),
               mock.patch.object(engine_shell, "_forward")):
-            for action in self.actions(*steps):
-                if isinstance(action, RunCommand) and specs[action.step].get("wait"):
-                    engine_shell._visit(shell, mock.Mock(), specs[action.step], action, lambda: False)
+            for length, (step, outcome, *result) in enumerate(steps):
+                action = replayed(*steps[:length]).action
+                self.assertEqual((type(action), action.step), (RunCommand, step))
+                ran = engine_commands.Ran(outcome, result[0] if result else {}, 0, 0.0)
+                with mock.patch.object(engine_commands, "run", return_value=ran):
+                    engine_shell._visit(shell, mock.Mock(), specs[step], action, lambda: False)
         return [event["event"] for event in engine_ledger.replay(shell / "events.jsonl")].count("wait_started")
 
     def test_a_marked_delivery_is_asked_for_its_look_with_no_check_wait_before_it(self):
@@ -158,6 +160,9 @@ class LookSyncTest(LedgerMaker, unittest.TestCase):
         waiting = {step["id"] for step in LOOK["steps"] if step.get("wait") == "checks"}
         self.assertEqual({step for step, _ in edges[:edges.index(("answer", "needed"))]} & waiting, set())
         self.assertEqual(self.announced_waits(*steps), 0)  # `engine_shell._visit` announces no wait on the way to the look
+        resumed = [("renew", "renewed"), LOOKED, ("reread", "approved", {"answer": "approved", "words": None}),
+                   ("kept", "clear")]
+        self.assertEqual(self.announced_waits(*resumed), 1)  # the same count sees the one wait a resumed look keeps
 
     def test_a_pull_request_whose_head_moved_after_the_push_stops_the_look_before_it_is_asked_for(self):
         result = self.replay(*FIRST_READ[:-1], ("published", "head-moved"))
