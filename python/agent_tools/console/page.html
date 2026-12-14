@@ -134,12 +134,12 @@ body.layout-home .top {
 body.layout-home .top-in { padding-block: 6px; }
 body.layout-home .home-bar > button, body.layout-home .home-menu > button { color: #cad3f5; }
 body.layout-home .home-bar > button, body.layout-home .home-menu > button,
-#home-left .home-focal .btn-quiet.home-else, #home-left .home-queue-line {
+:is(#home-left, .project-card) .home-focal .btn-quiet.home-else, #home-left .home-queue-line {
   min-height: 44px; background: rgb(225 232 255 / 6%); border-color: transparent; border-radius: 12px;
 }
 body.layout-home .home-bar > button:hover:not(:disabled):not([aria-disabled="true"]),
 body.layout-home .home-menu > button:hover:not(:disabled):not([aria-disabled="true"]),
-#home-left .home-focal .btn-quiet.home-else:hover:not(:disabled):not([aria-disabled="true"]),
+:is(#home-left, .project-card) .home-focal .btn-quiet.home-else:hover:not(:disabled):not([aria-disabled="true"]),
 #home-left .home-queue-line:hover:not(:disabled):not([aria-disabled="true"]) { background: rgb(225 232 255 / 10%); border-color: transparent; }
 .home { max-width: 1360px; margin: 0 auto; padding: 56px 48px 72px; display: grid; grid-template-columns: minmax(0, 1fr) 360px; grid-template-areas: "lines ." "main side"; column-gap: 88px; align-items: start; }
 .home[hidden] { display: none; }
@@ -189,10 +189,13 @@ details.project-section > summary.project-head { cursor: pointer; }
 .project-detail details.sprint-detail { font-size: .875rem; }
 .project-row { cursor: pointer; }
 .project-row-title { color: var(--text); overflow-wrap: anywhere; }
+.project-card { margin-top: 12px; width: 100%; min-width: 0; }
+.project-card .home-focal { margin: 0; max-width: none; }
+.project-row-ask { text-align: left; }
 .project-row-ask, .project-row-status, .project-row-pause { color: var(--sub1); font-size: .875rem; overflow-wrap: anywhere; }
 .home-left #inbox { margin-top: 0; max-width: none; }
 .home-left #inbox[hidden] { display: none; }
-.home-left #inbox .home-focal {
+:is(.home-left #inbox, .project-card) .home-focal {
   margin: 0; padding: 28px; border-radius: 22px;
   background: linear-gradient(135deg, rgb(255 255 255 / 8%) 0%, rgb(255 255 255 / 3%) 38%, rgb(255 255 255 / 1%) 75%), rgb(30 32 48 / 54%);
   -webkit-backdrop-filter: blur(26px) saturate(125%); backdrop-filter: blur(26px) saturate(125%);
@@ -204,47 +207,47 @@ details.project-section > summary.project-head { cursor: pointer; }
     0 18px 48px -16px rgb(8 10 24 / 42%);
 }
 @supports not ((backdrop-filter: blur(1px)) or (-webkit-backdrop-filter: blur(1px))) {
-  .home-left #inbox .home-focal { background: #30344b; }
+  :is(.home-left #inbox, .project-card) .home-focal { background: #30344b; }
   body.layout-home .top { background: #1e2030; }
 }
 @media (prefers-reduced-transparency: reduce) {
-  .home-left #inbox .home-focal { background: #30344b; }
+  :is(.home-left #inbox, .project-card) .home-focal { background: #30344b; }
   body.layout-home .top { background: #1e2030; }
-  .home-left #inbox .home-focal, body.layout-home .top { -webkit-backdrop-filter: none; backdrop-filter: none; }
+  :is(.home-left #inbox, .project-card) .home-focal, body.layout-home .top { -webkit-backdrop-filter: none; backdrop-filter: none; }
 }
-#home-left .home-focal .head { flex-wrap: nowrap; align-items: baseline; gap: 0 8px; font: 400 .8125rem/1.1875rem var(--ui); color: var(--sub1); }
-#home-left .home-focal .head .proj { color: var(--sub1); }
-#home-left .home-focal .head .kind.needs { color: var(--sub1); }
-#home-left .home-focal .head .wait { margin-top: 0; margin-left: 0; font: inherit; color: var(--sub1); }
-#home-left .home-focal .head .home-dot { color: var(--sub1); }
-#home-left .home-focal .q { margin-top: 12px; font: 600 1.625rem/2.125rem var(--display); letter-spacing: -.012em; color: #e9edff; }
-#home-left .home-focal .context, #home-left .home-focal .check-part { margin-top: 12px; font-size: 1rem; line-height: 1.5625rem; color: var(--text); }
-#home-left .home-focal .abox .opts { margin-top: 16px; gap: 8px; }
-#home-left .home-focal .opts .opt.btn-option {
+:is(#home-left, .project-card) .home-focal .head { flex-wrap: nowrap; align-items: baseline; gap: 0 8px; font: 400 .8125rem/1.1875rem var(--ui); color: var(--sub1); }
+:is(#home-left, .project-card) .home-focal .head .proj { color: var(--sub1); }
+:is(#home-left, .project-card) .home-focal .head .kind.needs { color: var(--sub1); }
+:is(#home-left, .project-card) .home-focal .head .wait { margin-top: 0; margin-left: 0; font: inherit; color: var(--sub1); }
+:is(#home-left, .project-card) .home-focal .head .home-dot { color: var(--sub1); }
+:is(#home-left, .project-card) .home-focal .q { margin-top: 12px; font: 600 1.625rem/2.125rem var(--display); letter-spacing: -.012em; color: #e9edff; }
+:is(#home-left, .project-card) .home-focal .context, :is(#home-left, .project-card) .home-focal .check-part { margin-top: 12px; font-size: 1rem; line-height: 1.5625rem; color: var(--text); }
+:is(#home-left, .project-card) .home-focal .abox .opts { margin-top: 16px; gap: 8px; }
+:is(#home-left, .project-card) .home-focal .opts .opt.btn-option {
   min-height: 48px; padding-inline: 14px; border-radius: 12px; color: #e9edff;
   background: rgb(24 25 38 / 24%); border-color: rgb(226 232 255 / 13%);
 }
-#home-left .home-focal .opts .opt.btn-option[aria-pressed="true"] {
+:is(#home-left, .project-card) .home-focal .opts .opt.btn-option[aria-pressed="true"] {
   background: #3f4464; border-color: #b7bdf8; box-shadow: inset 0 1px 0 rgb(255 255 255 / 6%);
 }
-#home-left .home-focal .btn-option kbd { background: rgb(226 232 255 / 9%); border-color: transparent; color: #e9edff; }
-#home-left .home-focal .btn-option[aria-pressed="true"] kbd { background: #c6ccff; color: var(--crust); }
-#home-left .home-focal .opt .ot { font: 500 1rem/1.4375rem var(--ui); }
-#home-left .home-focal .abox .opts li .rec { border: 0; padding: 0; font: 500 .8125rem/1.1875rem var(--ui); color: var(--sub1); }
-#home-left .home-focal .abox { display: flex; flex-wrap: wrap; align-items: center; column-gap: 12px; margin-top: 0; }
-#home-left .home-focal .abox > * { flex: 0 0 100%; min-width: 0; }
-#home-left .home-focal > .act { margin-top: 16px; }
-#home-left .home-focal .abox > .act, #home-left .home-focal .abox > .home-else { flex: 0 0 auto; margin-top: 16px; }
-#home-left .home-focal .abox > .act { order: 1; }
-#home-left .home-focal .abox > .home-else { order: 2; }
-#home-left .home-focal .btn-primary { min-height: 44px; padding-inline: 20px; border-radius: 12px; font-size: .9375rem; font-weight: 600; }
-#home-left .home-focal .btn-primary:not(:disabled):not([aria-disabled="true"]) {
+:is(#home-left, .project-card) .home-focal .btn-option kbd { background: rgb(226 232 255 / 9%); border-color: transparent; color: #e9edff; }
+:is(#home-left, .project-card) .home-focal .btn-option[aria-pressed="true"] kbd { background: #c6ccff; color: var(--crust); }
+:is(#home-left, .project-card) .home-focal .opt .ot { font: 500 1rem/1.4375rem var(--ui); }
+:is(#home-left, .project-card) .home-focal .abox .opts li .rec { border: 0; padding: 0; font: 500 .8125rem/1.1875rem var(--ui); color: var(--sub1); }
+:is(#home-left, .project-card) .home-focal .abox { display: flex; flex-wrap: wrap; align-items: center; column-gap: 12px; margin-top: 0; }
+:is(#home-left, .project-card) .home-focal .abox > * { flex: 0 0 100%; min-width: 0; }
+:is(#home-left, .project-card) .home-focal > .act { margin-top: 16px; }
+:is(#home-left, .project-card) .home-focal .abox > .act, :is(#home-left, .project-card) .home-focal .abox > .home-else { flex: 0 0 auto; margin-top: 16px; }
+:is(#home-left, .project-card) .home-focal .abox > .act { order: 1; }
+:is(#home-left, .project-card) .home-focal .abox > .home-else { order: 2; }
+:is(#home-left, .project-card) .home-focal .btn-primary { min-height: 44px; padding-inline: 20px; border-radius: 12px; font-size: .9375rem; font-weight: 600; }
+:is(#home-left, .project-card) .home-focal .btn-primary:not(:disabled):not([aria-disabled="true"]) {
   background: #f5a97f linear-gradient(180deg, #f8b58f, #f5a97f); color: #181926;
   border: 1px solid rgb(255 213 187 / 50%);
   box-shadow: inset 0 1px 0 rgb(255 255 255 / 32%), 0 3px 8px rgb(12 13 24 / 20%);
 }
-#home-left .home-focal textarea[hidden] { display: none; }
-#home-left .home-focal .words-text { margin-top: 16px; border-radius: 12px; }
+:is(#home-left, .project-card) .home-focal textarea[hidden] { display: none; }
+:is(#home-left, .project-card) .home-focal .words-text { margin-top: 16px; border-radius: 12px; }
 .home-details { margin-top: 12px; color: var(--sub1); font-size: .9375rem; }
 .home-details > summary { display: inline-flex; min-height: 24px; padding: 0; border: 0; background: none; color: var(--sub1); font-weight: 500; cursor: pointer; }
 .home-details > summary:hover { color: #e9edff; }
@@ -847,8 +850,8 @@ html:has(#viewer:not([hidden])) { overflow: hidden; }
   body.layout-home .goal-box { position: static; width: 100%; max-height: none; margin-top: 8px; overflow: visible; }
   .home { padding: 16px 16px 32px; }
   .home-notes { padding-inline: 16px; }
-  .home-left #inbox .home-focal { padding: 18px; border-radius: 18px; }
-  #home-left .home-focal .q { font-size: 1.375rem; line-height: 1.8125rem; text-wrap: balance; }
+  :is(.home-left #inbox, .project-card) .home-focal { padding: 18px; border-radius: 18px; }
+  :is(#home-left, .project-card) .home-focal .q { font-size: 1.375rem; line-height: 1.8125rem; text-wrap: balance; }
   .home-queue-line { display: flex; width: 100%; justify-content: flex-start; }
   .home-next:not([data-open]) .home-next-body { display: none; }
   .home-view-all { min-height: 44px; }
@@ -6499,11 +6502,12 @@ function pageSignins(view, named) {
 // `guest` is null on the owner's door; on the guest's it is { fresh }, the guest's own cards only: renderGuest alone assigns lastView, to the whole frame.
 // `only` is the key of the one item Home seats (issue 2801; "" seats none): every item still holds its state, but nothing else is drawn but the words of a question that left before they were sent, and the key hint, the answered lines and the Coming up lines are left out. An item is matched by its key, as the sign-ins `pageSignins` makes anew on each call have no identity to match.
 // `whole` is the real frame when `view` is a copy of it (Home's narrowed cards): lastView and the newness of the frame are the real frame's.
-function drawInbox(view, guest = null, only = null, whole = view) {
+// `place` is the element the cards are seated in: the inbox, or the one open card of a project's view (issue 2844).
+function drawInbox(view, guest = null, only = null, whole = view, place = document.getElementById("inbox")) {
   const fresh = guest === null ? whole !== lastView : guest.fresh;
   const seated = (items) => only === null ? items : items.filter((item) => item.key === only);
   if (guest === null) lastView = whole;
-  const section = document.getElementById("inbox");
+  const section = place;
   const active = document.activeElement;
   const held = active && active.dataset && active.dataset.draft !== undefined
     ? { key: active.dataset.draft, start: active.selectionStart, end: active.selectionEnd }
@@ -6516,7 +6520,7 @@ function drawInbox(view, guest = null, only = null, whole = view) {
   permissionButtons = new Map();
   fields = new Map();
   const wasOpen = new Set();
-  for (const fold of document.querySelectorAll("#inbox details[open]")) wasOpen.add(fold.dataset.key);
+  for (const fold of section.querySelectorAll("details[open]")) wasOpen.add(fold.dataset.key);
   const open = view.inbox.open;
   const allBriefs = open.filter(isBrief);
   const briefs = allBriefs.filter((item) => !toColleague(item));
@@ -6708,7 +6712,7 @@ function drawInbox(view, guest = null, only = null, whole = view) {
     for (const item of answered) done.appendChild(answeredLine(item));
     section.appendChild(done);
   }
-  for (const fold of document.querySelectorAll("#inbox details")) {
+  for (const fold of section.querySelectorAll("details")) {
     if (wasOpen.has(fold.dataset.key)) fold.open = true;
   }
   // The one key hint sits on the current card (else on the first waiting one); a brief card outlives a render, so the last hint is removed first.
@@ -8530,6 +8534,10 @@ function appLink(link, path) {
   });
 }
 if (homeLayout) appLink(document.getElementById("home-all"), "/projects");
+// The card open in a project's view (issue 2844): the key of one card of `home.decisions.order`, drawn by `drawInbox` under its sprint's row with the answer controls Home gives it. One is open at a time; selecting its question again, or another's, closes it.
+let projectOpen = null;
+// Home's own #inbox is not redrawn while a card is open in a project's view (the two draw by the same constructors, and a card built twice would be taken from the one place by the other), so it is stale until the owner is back on Home, which then draws it again.
+let homeStale = false;
 function projectRow(sprint, card, projectId) {
   const row = el("div", "home-row project-row");
   row.dataset.sprintId = sprint.sprint_id;
@@ -8541,16 +8549,13 @@ function projectRow(sprint, card, projectId) {
   });
   row.appendChild(el("span", "project-row-title", sprint.title));
   if (card !== undefined) {
-    // The card's own question links back to Home with that card featured.
-    const ask = el("a", "project-row-ask", homeTitle(card));
-    ask.setAttribute("href", "/");
-    ask.addEventListener("click", (event) => {
-      event.preventDefault();
-      event.stopPropagation();
-      homeSelected = card.key;
-      routeTo("/");
-      renderHome(lastView);
+    // The card's own question opens that card here, in place; its answer is Home's own request.
+    const ask = actionButton("project-row-ask btn-quiet", homeTitle(card), () => {
+      projectOpen = projectOpen === card.key ? null : card.key;
+      renderProject(lastView);
     });
+    ask.setAttribute("aria-expanded", projectOpen === card.key ? "true" : "false");
+    ask.addEventListener("click", (event) => event.stopPropagation());
     row.append(" ", ask);
   }
   if (typeof sprint.status === "string" && sprint.status !== "") row.append(" ", el("span", "project-row-status", cutStatus(sprint.status)));
@@ -8673,7 +8678,19 @@ function renderProject(view) {
   const place = document.getElementById("project-view");
   document.getElementById("home").hidden = route.kind !== "home";
   place.hidden = route.kind === "home";
-  if (route.kind === "home") return;
+  if (route.kind === "home") {
+    projectOpen = null;
+    if (homeStale) {
+      homeStale = false;
+      renderHome(view);
+    }
+    return;
+  }
+  const typing = place.contains(document.activeElement) && document.activeElement.dataset.draft !== undefined
+    ? { key: document.activeElement.dataset.draft, start: document.activeElement.selectionStart, end: document.activeElement.selectionEnd }
+    : null;
+  const fresh = view !== lastView;
+  const slots = [];
   const back = el("button", "project-back btn-quiet btn-bare", "Back");
   back.type = "button";
   back.addEventListener("click", () => {
@@ -8714,10 +8731,17 @@ function renderProject(view) {
     const states = found !== undefined ? found.sprints : Object.fromEntries(sprints.map((sprint) => [sprint.sprint_id, "completed"]));
     const asked = view.home.decisions.asked || {};
     // The question of a row is the card Home draws: one of `home.decisions.order`, which names no held check (ADR-console-146).
-    const cards = new Map(homeDecisions(view, view.home.decisions.order).map((item) => [item.key, item]));
+    // A card the owner has answered leaves its row at once, as it leaves Home's focal place.
+    const cards = new Map(homeDecisions(view, view.home.decisions.order).filter((item) => !homeAnswered(item, fresh)).map((item) => [item.key, item]));
     const rows = (state) => sprints.filter((sprint) => states[sprint.sprint_id] === state).map((sprint) => {
       const card = state === "waiting_for_you" && Object.hasOwn(asked, sprint.sprint_id) ? cards.get(asked[sprint.sprint_id]) : undefined;
-      return projectRow(sprint, card, route.id);
+      const item = projectRow(sprint, card, route.id);
+      if (card !== undefined && card.key === projectOpen) {
+        const slot = el("div", "project-card");
+        item.appendChild(slot);
+        slots.push([card, slot]);
+      }
+      return item;
     });
     if (route.sprint !== null) {
       const shown = sprints.find((sprint) => sprint.sprint_id === route.sprint);
@@ -8748,6 +8772,24 @@ function renderProject(view) {
     }
   }
   place.replaceChildren(...nodes);
+  if (slots.length === 0) {
+    // The card is gone from the view, or the route is no longer the project's sections: nothing is open, and this frame is the page's own.
+    if (projectOpen !== null) lastView = view;
+    projectOpen = null;
+    return;
+  }
+  // The one open card is drawn by Home's own constructors into its slot, then dressed as Home dresses its focal card.
+  const [card, slot] = slots[0];
+  homeStale = true;
+  holdPictures(() => drawInbox(view, null, card.key, view, slot));
+  const focal = Array.from(slot.children).find((node) => !node.classList.contains("kept-words"));
+  for (const node of Array.from(slot.children)) if (node !== focal) node.remove();
+  if (focal !== undefined) dressHomeCard(focal, card);
+  const again = typing === null ? undefined : fields.get(typing.key);
+  if (again !== undefined) {
+    again.focus();
+    again.setSelectionRange(typing.start, typing.end);
+  }
 }
 if (homeLayout) {
   window.addEventListener("popstate", () => {
@@ -8779,13 +8821,15 @@ function renderHome(view) {
   const featured = items.find((item) => item.key === homeSelected) || items[0];
   homeSelected = featured === undefined ? null : featured.key;
   homeFeatured = featured === undefined ? null : featured;
-  // Every item keeps its state; the card of the featured one alone is seated.
-  holdPictures(() => drawInbox(view, null, featured === undefined ? "" : featured.key, view));
+  // Every item keeps its state; the card of the featured one alone is seated, but not while a card is open in a project's view (`homeStale`).
+  const away = projectOpen !== null && homeRoute().kind !== "home";
+  if (away) homeStale = true;
+  else holdPictures(() => drawInbox(view, null, featured === undefined ? "" : featured.key, view));
   // Words a question left unsent stay on Home, whole, until the owner dismisses them: they are not a card of the order, and Home is not caught up while they are there.
   const kept = Array.from(inbox.children).some((node) => node.classList.contains("kept-words"));
   inbox.hidden = featured === undefined && !kept;
   const focal = Array.from(inbox.children).find((node) => !node.classList.contains("kept-words"));
-  if (featured !== undefined && focal !== undefined) dressHomeCard(focal, featured);
+  if (!away && featured !== undefined && focal !== undefined) dressHomeCard(focal, featured);
   const queue = [...items.filter((item) => item !== featured), ...waits.map((wait) => ({ wait }))];
   next.replaceChildren();
   next.hidden = queue.length === 0;

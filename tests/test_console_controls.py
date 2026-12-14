@@ -85,7 +85,7 @@ GUEST_CONTROLS: dict = {"pool-add": QUIET_ONLY, "guest-signin": PRIMARY_ONLY, "g
                         "guest-cancel": QUIET_ONLY, "pool-signout": QUIET_ONLY, "pool-remove": DANGER_ONLY,
                         "pool-remove-send": DANGER_ONLY, "pool-remove-cancel": QUIET_ONLY}
 # Home's project view (issue 2844) is drawn only on the owner's Home layout, which the desk scenarios never open.
-HOME_CONTROLS: dict = {"project-back": QUIET_ONLY}
+HOME_CONTROLS: dict = {"project-back": QUIET_ONLY, "project-row-ask": QUIET_ONLY}
 GUEST_CHECKBOXES = frozenset({"guest-tick"})  # a native tick has no kind: it is neither a button nor a typed field
 SPEND_CONTROLS: dict = {"span": QUIET_ONLY}
 BARE_BUTTONS = frozenset({"cap", "pic-thumb", "sprint-check", "draft-pick", "thread-open", "chat-thread"})

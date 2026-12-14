@@ -1079,15 +1079,20 @@ class ProjectViewTest(HomeCase):
             page.click(row)
             self.assertEqual(page.evaluate(path), "/project/p00")
 
-        # A Needs-an-answer row's link is the card's own question and returns to Home with that card featured.
+        # A Needs-an-answer row's question opens that card in the view, and Home's own featured decision and its half-written answer are not taken from it.
         self.assertNotEqual(page.evaluate(FOCAL), [look])
         page.click("#project-view .project-row-ask")
+        self.assertEqual(page.evaluate("document.querySelectorAll('#project-view .home-focal').length"), 1)
+        page.click("#project-view .project-back")
         page.wait_for_function("() => location.pathname === '/'")
-        self.assertEqual(page.evaluate(FOCAL), [look])
-        self.assertEqual(page.evaluate(SECTIONS)["view"], False)
+        self.assertEqual(page.evaluate(FOCAL), [chosen])
+        self.assertEqual(page.evaluate(FIELD)["value"], "half written")
+        page.click(row)
 
         # A reload of the view's address draws the same sections.
-        page.go_back()
+        page.click("#project-view .project-back")  # the opened card closes with the view
+        page.wait_for_function("() => location.pathname === '/'")
+        page.click(row)
         page.wait_for_function("() => location.pathname === '/project/p00'")
         before = page.evaluate(SECTIONS)
         page.reload()
@@ -1188,6 +1193,54 @@ class ProjectViewTest(HomeCase):
         self.assertEqual(page.evaluate("[...document.querySelectorAll('#project-view .project-row-ask')].map((n) => n.textContent)"),
                          [look["headline"]])
         self.assertNotIn("manual-check", page.evaluate("document.getElementById('project-view').innerHTML"))
+
+    def test_a_needs_an_answer_row_opens_homes_card_in_place_one_at_a_time_and_its_answer_is_homes_request(self):
+        look = repeated_look()
+        login_sprint = "c" * 16
+        login = question(0, "Which login page keeps the old header?", ["the first", "the second"], "the first",
+                         key=f"question/{login_sprint}/104/0", project_id="p00", sprint_id=login_sprint,
+                         title="Review the new login", issue=104, waiting_since="2026-11-12T08:00:00+00:00")
+        view = with_cards(FIXTURES["project-mixed"](), [look, login])
+        self.assertEqual(view["home"]["decisions"]["asked"], {LOOK_SPRINT: look["key"], login_sprint: login["key"]})
+        page = self.opened_view(view, 1440, 900, "/project/p00")
+        asks = "() => Array.from(document.querySelectorAll('#project-view .project-row-ask')).map((node) => node.textContent.trim())"
+        opened = "() => Array.from(document.querySelectorAll('#project-view .home-focal')).map((node) => ({key: node.dataset.key, row: node.closest('li').querySelector('.project-row-title').textContent, options: Array.from(node.querySelectorAll('.opt .ot')).map((o) => o.textContent.trim())}))"
+        # Each row shows the question of its card, and no card is open until one is selected.
+        self.assertEqual(page.evaluate(asks), [login["headline"], look["headline"]])
+        self.assertEqual(page.evaluate(opened), [])
+        page.click(f"#project-view .project-row[data-sprint-id='{LOOK_SPRINT}'] .project-row-ask")
+        self.assertEqual(page.evaluate("location.pathname + location.search"), "/project/p00")  # opened in place, no navigation
+        self.assertEqual(page.evaluate(opened), [{"key": look["key"], "row": "Redo the settings page", "options": look["questions"][0]["options"]}])
+        # Selecting the second closes the first.
+        page.click(f"#project-view .project-row[data-sprint-id='{login_sprint}'] .project-row-ask")
+        self.assertEqual(page.evaluate(opened), [{"key": login["key"], "row": "Review the new login", "options": login["questions"][0]["options"]}])
+        self.assertEqual(page.evaluate("document.querySelectorAll('#project-view .home-focal').length"), 1)
+        # An answer sent from the view is the request Home sends for the same card and option: the same path and body.
+        record = """() => { window.__sent = []; const real = window.fetch; window.fetch = (url, options, ...rest) => { window.__sent.push([(options && options.method) || "GET", String(url), (options && options.body) || null]); return real(url, options, ...rest); }; }"""
+        posts = "() => window.__sent.filter((call) => call[0] === 'POST')"
+
+        def answered(opened_page, picked: int, scope: str):
+            opened_page.evaluate(record)
+            opened_page.click(f"{scope} .home-focal .opt >> nth={picked}")
+            opened_page.click(f"{scope} .home-focal .send")
+            opened_page.clock.install(time=NOW / 1000)
+            opened_page.clock.run_for(6000)  # past the undo window, when an answer is sent
+            return opened_page.evaluate(posts)
+
+        for card, row in ((login, "the second"), (look, "approve")):
+            with self.subTest(card=card["key"]):
+                index = card["questions"][0]["options"].index(row)
+                home = self.opened_view(view, 1440, 900, "/")
+                if card["key"] != view["home"]["decisions"]["order"][0]:
+                    home.get_by_role("button", name=card["headline"]).click()
+                self.assertEqual(home.evaluate(FOCAL), [card["key"]])
+                from_home = answered(home, index, "#home-left")
+                viewed = self.opened_view(view, 1440, 900, "/project/p00")
+                viewed.click(f"#project-view .project-row[data-sprint-id='{card['sprint_id']}'] .project-row-ask")
+                from_view = answered(viewed, index, "#project-view")
+                self.assertEqual(len(from_home), 1, from_home)
+                self.assertTrue(from_home[0][2])  # the request carries the answer, so equal requests are not two empty ones
+                self.assertEqual(from_view, from_home)
 
     def test_at_390_px_the_view_the_depth_and_the_list_scroll_no_wider_than_the_screen_and_draw_no_overlay(self):
         view = FIXTURES["project-mixed"]()
