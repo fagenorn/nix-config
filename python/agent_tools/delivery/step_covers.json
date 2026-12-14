@@ -12,6 +12,7 @@
         "tests/test_engine_look_land_on_dotnet.py",
         "tests/test_engine_look_moves.py",
         "tests/test_engine_look_shape.py",
+        "tests/test_engine_mechanical_fix.py",
         "tests/test_engine_step_problems.py"
       ]
     },
@@ -35,6 +36,7 @@
       ],
       "members": [
         "tests/test_engine_verify_*.py",
+        "tests/test_engine_mechanical_fix.py",
         "tests/test_engine_step_problems.py"
       ]
     },
