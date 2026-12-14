@@ -171,8 +171,10 @@ MUTATING = _mutating()
 NAMED = (CutPoint("direct#1", "session_starting", "implement", 1, 1),
          CutPoint("direct#1", RESULT_FILE, "implement", 1, 1))
 SAMPLE = (NAMED[0], BROKEN_CUT, NAMED[1], CutPoint("land-attempt#1", RESULT_FILE, "merge-pr", 1, 1))
-# one named cut inside the parallel `build-lanes` call: the first lane's slice session has started its process
-OUTLINE_SAMPLE = (CutPoint("outline-slice#1", "process_started", "build", 1, 1),)
+# one named cut at the end of the parallel `build-lanes` call: its result file is written and every lane and slice
+# child has finished. A cut inside a lane lands with the sibling lane at a different point from run to run, and a
+# continued run can end differently from the record; no child can pass this point first.
+OUTLINE_SAMPLE = (CutPoint("outline-build#1", RESULT_FILE, "build-lanes", 1, 1),)
 # outline cuts after a slice's builder answered or published its result: a continued run launches it no more
 OUTLINE_ANSWERED = (CutPoint("outline-slice#1", "session_answered", "build", 1, 1),
                     CutPoint("outline-slice#2", "session_answered", "build", 1, 1),
