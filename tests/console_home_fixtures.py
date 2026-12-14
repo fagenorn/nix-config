@@ -229,7 +229,7 @@ def live_reading() -> list:
             for pid, folder in (("p00", "nix-config"), ("p01", "jarbird"), ("p02", "nodocom"))]
 
 
-MIXED_NOW = R + 20 * MIN
+MIXED_NOW = R + 70 * MIN  # past ADR-console-042's sixty minutes since the quiet sprint last reported at R, so its line reads may be stuck (issue 2855)
 MIXED_SPRINTS = (("a" * 16, 100, "going"), ("b" * 16, 101, "going"), (LOOK_SPRINT, LOOK_ISSUE, "asking"), ("s" * 16, 103, "quiet"),
                  ("c" * 16, 104, "wait"), ("f" * 16, 105, "paused"), ("g" * 16, 106, "done"))
 MIXED_TITLES = {"a" * 16: "Import the invoices", "b" * 16: "Resume after a crash", LOOK_SPRINT: "Redo the settings page",
@@ -242,11 +242,10 @@ def project_mixed(**extra) -> dict:
     ended sprint, each titled; arcwave has no work. `extra` is what `derive_view` is also given (its deliveries and their issue titles)."""
     made, records = [], {("p00", "look"): open_item("p00", "look", LOOK_ISSUE)}
     for seq, (sid, issue, mode) in enumerate(MIXED_SPRINTS, 1):
+        # A paused sprint is a quota pause (its manager's account is out, `capacity` below): a pause the lead states beside an on track line reads on track (issue 2855).
         sprint, held = running_sprint("p00", "nix-config", sid, seq, issue, "going" if mode in ("quiet", "wait") else mode)
         at = R if mode == "quiet" else MIXED_NOW - MIN
         sprint = reported(sprint, at, issues=((issue, "building"),), status=STATUS[{"quiet": "going", "wait": "asking"}.get(mode, mode)])
-        if mode == "paused":
-            sprint = dataclasses.replace(sprint, report=dataclasses.replace(sprint.report, paused="the lead paused it"))
         if mode == "wait":
             records[("p00", "wait")] = open_item("p00", "wait", issue)
         sprint = dataclasses.replace(sprint, brief=dataclasses.replace(sprint.brief, parts={**sprint.brief.parts, "title": MIXED_TITLES[sid]}))
@@ -254,7 +253,8 @@ def project_mixed(**extra) -> dict:
     projects = [dataclasses.replace(state("p00", 1, work=len(made)), root="/srv/nix-config"),
                 dataclasses.replace(state("p01", 2), root="/srv/arcwave")]
     view = derive_view(projects, records, sprints={sid: sprint for sid, sprint, _ in made}, now_ms=MIXED_NOW,
-                       sessions=[run for _, _, run in made], health={"p00": READ, "p01": READ}, **extra)
+                       sessions=[run for _, _, run in made], health={"p00": READ, "p01": READ},
+                       **{"capacity": out(PAUSED_PROFILE), **extra})
     return with_cards(view, [repeated_look()])
 
 
