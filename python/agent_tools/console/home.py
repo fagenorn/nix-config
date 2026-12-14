@@ -14,7 +14,7 @@ into six states. Home has no threshold, wait or limit of its own; it reads the o
 | `colleague`, `lead`, `cards`                              | `waiting_for_someone_else`| ADR-console-118, the merge refusal, #2401 (a stated wait beside its cards) |
 | `paused`, `paused_until`                                  | `paused`                  | `turns.sprint_turn`: a stated pause or wait, a quota wait until its reset, a usage limit |
 | `stuck`                                                   | `may_be_stuck`            | ADR-console-042                                                  |
-| a missing or failed tracker read, or a `listing_unreadable` fault on the account of a running sprint | `unable_to_confirm` | ADR-console-111 (the readable tracker), the console fault (#2528) |
+| a missing or failed tracker read, a failed movement read (`movement_failed`), or a `listing_unreadable` fault on the account of a running sprint | `unable_to_confirm` | ADR-console-111 (the readable tracker), ADR-console-144, the console fault (#2528) |
 
 A run reading `since` (ADR-console-129) is no state of a sprint: the run exception is withdrawn (ADR-console-144). Every key of `turns.READINGS`
 has a state (`READING_STATE`), so a reading added there without one fails `tests/test_console_home_state.py`. No manager sentence (`status`,
@@ -136,7 +136,7 @@ def project_health(project: Mapping, faults: Iterable[Mapping] = (), accounts: M
     running = [s for s in project["sprints"] if sprint_state(s) is not None]
     read = project.get("tracker_read")
     unreadable = [f for f in faults if f["kind"] == "listing_unreadable"]
-    unable = (read is None or not read["ok"]
+    unable = (read is None or not read["ok"] or (project.get("movement_failed", False) and bool(running))
               or any(_on_account(f, accounts[s["sprint_id"]] if s.get("sprint_id") in accounts else s.get("manager_profile"))
                     for f in unreadable for s in running))
     health = {"project_id": project["project_id"], "name": name}
@@ -186,6 +186,11 @@ def _issues(item: Mapping) -> list:
             *(check.get("issue") for check in item.get("checks", ()) if check.get("to") is None)]
 
 
+def _sprint_issues(sprint: Mapping) -> set:
+    """The issues a sprint entry holds as the view counts its waits: the ones its line shows and the report's `inbox` ones (`movement.issues`)."""
+    return {i["issue"] for i in sprint["issues"]} | set(sprint.get("movement", {}).get("issues", ()))
+
+
 def decision_order(items: Iterable[Mapping], entries: Iterable[Mapping]) -> dict:
     """`home.decisions`: the one set of the owner's decisions, the cards addressed to the owner (blocked work first, then by
     deadline, then by age) and the running sprints that read the owner's turn with no such card, which are listed as waits but counted in neither number.
@@ -210,7 +215,7 @@ def decision_order(items: Iterable[Mapping], entries: Iterable[Mapping]) -> dict
 
     def asked(project: str, sprint: Mapping) -> bool:
         # A daily card of held checks is no decision on Home, but it asks its sprints a question: they are no wait.
-        issues = {i["issue"] for i in sprint["issues"]}
+        issues = _sprint_issues(sprint)
         return any(item.get("sprint_id") == sprint["sprint_id"]
                    or (item.get("project_id") == project and issues.intersection(_issues(item))) for item in owned)
 

@@ -179,6 +179,7 @@ class LiveReadingTest(unittest.TestCase):
 STATE_KEYS = {"state", "state_text", "turn", "turn_text", "turn_to", "home_turn"}
 HOME = Path(home.__file__)
 ALLOWED = {"sprint_state", "_reading_of"}  # the one function and its private helper
+READING_HELPERS = {"_reading_of", "READING_STATE"}  # used by `sprint_state` alone: any other use skips the line's precedence
 
 
 def state_key_reads(source: str) -> list[tuple[str | None, int, str]]:
@@ -204,6 +205,22 @@ def state_key_reads(source: str) -> list[tuple[str | None, int, str]]:
     return reads
 
 
+def reading_uses(source: str) -> list[tuple[str | None, int, str]]:
+    """The (enclosing function, line, name) of every use of the turn-reading helpers, `_reading_of` and `READING_STATE`, which give a state without the line's precedence."""
+    reads = []
+
+    def visit(node: ast.AST, function: str | None) -> None:
+        if isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef)):
+            function = node.name
+        if isinstance(node, ast.Name) and isinstance(node.ctx, ast.Load) and node.id in READING_HELPERS:
+            reads.append((function, node.lineno, node.id))
+        for child in ast.iter_child_nodes(node):
+            visit(child, function)
+
+    visit(ast.parse(source), None)
+    return reads
+
+
 def calls_of(source: str, function: str) -> set[str]:
     (node,) = [n for n in ast.walk(ast.parse(source)) if isinstance(n, ast.FunctionDef) and n.name == function]
     return {c.func.id for c in ast.walk(node) if isinstance(c, ast.Call) and isinstance(c.func, ast.Name)}
@@ -217,6 +234,11 @@ class SingleSourceTest(unittest.TestCase):
         self.assertEqual([r for r in reads if r[0] not in ALLOWED], [])
         for function in ("project_health", "decision_order"):
             self.assertIn("sprint_state", calls_of(source, function), function)
+        uses = reading_uses(source)
+        self.assertTrue(uses)  # the scan finds the use sprint_state makes
+        self.assertEqual([u for u in uses if u[0] != "sprint_state"], [])
+        bypass = "def count(s):\n    return READING_STATE[_reading_of(s)]\n"
+        self.assertEqual([(f, name) for f, _, name in reading_uses(bypass)], [("count", "READING_STATE"), ("count", "_reading_of")])
         planted = "def other(s):\n    return s.get('turn_to'), s['state']\n"
         self.assertEqual([(f, key) for f, _, key in state_key_reads(planted)], [("other", "turn_to"), ("other", "state")])
 

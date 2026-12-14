@@ -646,7 +646,7 @@ A project entry is `{"type": "project", "project_id", "root", "quiet",
 "questions": null | {"label": "Questions", "count": <int>,
 "threads": [{"id", "questions": [<question entry>, ...], "follow_up": <bool>}, ...]},
 "tracker_read": {"ok": <bool>, "read_at": "<ISO time>" | null,
-"began_at": "<ISO time>" | null} | null}`; a group entry is
+"began_at": "<ISO time>" | null} | null, ["movement_failed": true]}`; a group entry is
 `{"type": "quiet_group", "label": "<n> quiet projects", "count": <n>,
 "projects": [<project entry>]}`. `project_count` counts registered projects
 only. `unmanaged` is always present, possibly empty, sorted by `root`.
@@ -3175,6 +3175,7 @@ def _project_entry(state: ProjectState, sessions: Sequence[SessionState],
         "questions": questions,
         "tracker_read": None if read is None else {"ok": read.ok, "read_at": read.read_at, "began_at": read.began_at},
         **({} if suite_time is None else {"suite_time": suite_time_wire(suite_time)}),
+        **({"movement_failed": True} if movement is not None and movement.failed else {}),
     }
 
 

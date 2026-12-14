@@ -95,6 +95,19 @@ class HeldChecksOffHomeTest(unittest.TestCase):
         self.assertEqual((decisions["order"], decisions["count"], decisions["waiting"], decisions["projects"]),
                          (["k1"], 1, [], {"p00": 1}))  # the p01 sprint is asked by its card, so it is no wait either
 
+    def test_a_held_check_on_an_issue_only_the_reports_inbox_names_is_a_question_asked_of_its_sprint_so_no_wait_is_queued(self):
+        # Issue 12 is in the sprint's `inbox`, not in its displayed `issues`; the wait count reads it as the sprint's (`sprint_issue_numbers`).
+        sprint = reported(with_manager(started(A)), R, issues=((7, "building"),), inbox=(12,))
+        records = by_key(check("p00", "p00/k12", 12, iso(NOW - MIN), blocking=[7]))  # held check on 12 blocks the building 7
+        shown = derive_view([state("p00", 1, work=1)], records, sprints={A: sprint}, now_ms=NOW, managers=True,
+                            health={"p00": READ}, sessions=[session("s1", "idle", name=NAME)])
+        self.assertEqual([item["reason"] for item in shown["inbox"]["open"]], ["held_checks"])
+        entry = next(s for e in shown["entries"] for p in e.get("projects", (e,)) for s in p["sprints"])
+        self.assertEqual(entry["turn"], "owner")  # the check on 12 blocks the open issue 7, so it counts as a wait on the owner
+        self.assertEqual([issue["issue"] for issue in entry["issues"]], [7])
+        decisions = shown["home"]["decisions"]
+        self.assertEqual((decisions["order"], decisions["count"], decisions["waiting"], decisions["projects"]), ([], 0, [], {}))
+
 
 class OneSetTest(unittest.TestCase):
     """The inbox total counts questions and a project's row counts its sprints, so the two differ by design (issues 2801 and 2837, ADR-console-144)."""

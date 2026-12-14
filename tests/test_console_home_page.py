@@ -222,7 +222,7 @@ def later_frame(view: dict, order: list, answered: str | None = None) -> dict:
         for each in entry.get("projects", (entry,)):
             for sprint in each["sprints"]:
                 if any(item.get("sprint_id") == sprint["sprint_id"] for item in gone):
-                    sprint.update(turn="moving", turn_text="moving on its own")
+                    sprint.update(state="on_track", state_text="on track", turn="moving", turn_text="moving on its own")
     decisions = {**home.decision_order(cards, entries), "order": order}
     return json.loads(encode_view({**view, "entries": entries, "inbox": {**view["inbox"], "open": cards},
                                    "home": {"projects": home.projects(entries, ()), "decisions": decisions}}))

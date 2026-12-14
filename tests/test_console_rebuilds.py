@@ -1873,7 +1873,7 @@ class HomeSettledServiceTest(Case):
         cut._poll_round()
         cut.poll_tracker()  # the stop arrives while the first project is read: the pass returns early
         self.assertIs(self.settled(cut), False)
-        self.assertEqual(cut._home_tracker_read, set())  # the project the stop cut was not read
+        self.assertEqual(cut._first_read.trackers, set())  # the project the stop cut was not read
 
     def test_with_two_projects_of_which_one_is_read_home_is_not_settled_and_marks_nothing_stuck_and_once_both_are_read_it_is(self):
         now = [time.time()]
@@ -1900,6 +1900,32 @@ class HomeSettledServiceTest(Case):
         self.assertNotIn("may_be_stuck", states.values())
         svc._stop.clear()
         svc.poll_movement()  # a whole pass
+        self.assertEqual(rows(), (True, {"owner/p00": "may_be_stuck", "owner/p01": "may_be_stuck"}))
+
+    def test_a_project_whose_movement_read_failed_is_unable_to_confirm_not_stuck_and_reads_again_once_its_pulls_are_read(self):
+        now = [time.time()]
+        down = ["owner/p01"]
+
+        def pulls_of(slug):
+            if slug in down:
+                raise RuntimeError("the forge is down")
+
+        svc, _ = self.opened(now=now, forge_down=None, on_pull=pulls_of)
+        for project in ("owner/p00", "owner/p01"):
+            svc.state_goal(project, GOAL_TEXT)
+        now[0] += 20 * MINUTE  # both sprints have been quiet for twenty minutes in the log
+
+        def rows():
+            support.wait_drawn(svc)
+            home = json.loads(svc.view_bytes)["home"]
+            return home["settled"], {row["project_id"]: row["state"] for row in home["projects"]["active"]}
+
+        svc._poll_round()
+        svc.poll_tracker()
+        svc.poll_movement()  # the pull read of p01 failed: its movement could not be established, and it holds no one back
+        self.assertEqual(rows(), (True, {"owner/p00": "may_be_stuck", "owner/p01": "unable_to_confirm"}))
+        down.clear()
+        svc.poll_movement()
         self.assertEqual(rows(), (True, {"owner/p00": "may_be_stuck", "owner/p01": "may_be_stuck"}))
 
 
