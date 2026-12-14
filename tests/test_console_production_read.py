@@ -36,8 +36,11 @@ class Runner:
         self.outcomes, self.calls = outcomes, []
 
     def __call__(self, argv, **kwargs):
-        self.calls.append((tuple(argv), kwargs))
-        outcome = self.outcomes[tuple(argv)]
+        argv = tuple(argv)
+        if argv[3:5] == ("sh", "-c"):  # started behind a marker line: the declared argv is what follows the marker word
+            argv = argv[:3] + argv[7:]
+        self.calls.append((argv, kwargs))
+        outcome = self.outcomes[argv]
         if isinstance(outcome, BaseException):
             raise outcome
         return outcome
@@ -103,6 +106,37 @@ class ProductionReadTest(unittest.TestCase):
             Path(root, "devenv.nix").write_text("{}\n")
             (route,) = project_question.read_only_routes(snapshot)
             self.assertEqual(route.argv, ("devenv", "shell", "--", str(program), "status"))
+
+    def test_the_lines_devenv_prints_before_the_program_starts_are_not_the_programs_output(self):
+        launched = []
+
+        def run(argv, **kwargs):
+            launched.append(list(argv))
+            self.assertEqual(argv[:5], ["devenv", "shell", "--", "sh", "-c"])
+            mark = argv[6]  # `sh -c <script> <mark> <declared argv>`: the script's `$0`, which it prints on both streams first
+            self.assertEqual(argv[7:], ["just", "version"])
+            return subprocess.CompletedProcess(argv, 0, f"10.0.401\n{mark}\nok commit abc1234\n", f"hint\n{mark}\n")
+
+        (result,) = production_read.read_production([ROUTE], run=run, env={}, clock=lambda: NOW)
+        self.assertEqual(result, {"id": "live-version", "state": "ok", "output": "ok commit abc1234\n", "at": NOW})
+
+        def fail(argv, **kwargs):
+            mark = argv[6]
+            return subprocess.CompletedProcess(argv, 1, f"10.0.401\n{mark}\n", f"See https://devenv.sh/hint\n{mark}\nreal reason\n")
+
+        (result,) = production_read.read_production([ROUTE], run=fail, env={}, clock=lambda: NOW)
+        self.assertEqual(result["reason"], "exited 1: real reason")
+
+        def broken(argv, **kwargs):  # devenv itself failed: no mark was printed, and its last line is the reason
+            return subprocess.CompletedProcess(argv, 1, "", "error: devenv.nix is broken\n")
+
+        (result,) = production_read.read_production([ROUTE], run=broken, env={}, clock=lambda: NOW)
+        self.assertEqual(result["reason"], "exited 1: error: devenv.nix is broken")
+        (result,) = production_read.read_production([OTHER], run=lambda argv, **kw: launched.append(list(argv)) or completed(argv, 0, "3\n"),
+                                                    env={}, clock=lambda: NOW)
+        self.assertEqual(launched[-1], ["just", "queue"])
+        ran = subprocess.run(production_read.launch_argv(["devenv", "shell", "--", "echo", "hi"])[3:], capture_output=True, text=True)
+        self.assertEqual((ran.stdout, ran.stderr), (f"{production_read.START_MARK}\nhi\n", f"{production_read.START_MARK}\n"))
 
     def test_no_routes_give_no_results_and_run_nothing(self):
         results, runner = read([], {})
