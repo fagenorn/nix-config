@@ -34,17 +34,19 @@ setUpModule = install_platform_manifest_in_environ
 
 SLUG = "example/setup"
 BRANCH = "issue-7-x"
+PREFIX = "issue-7-"
 OPEN = {"state": "open", "labels": []}
 MERGED = {"number": 9, "state": "MERGED", "headRefName": "x", "closingIssuesReferences": [{"number": 7}]}
 MENTION = {"number": 9, "state": "MERGED", "headRefName": "x", "closingIssuesReferences": []}
-ELSEWHERE = {"number": 11, "state": "OPEN", "headRefName": "other", "closingIssuesReferences": []}
+ELSEWHERE = {"number": 11, "state": "OPEN", "headRefName": "other", "closingIssuesReferences": [],
+             "body": "Refs #7. Delivered by the engine."}
 OWN = {"number": 11, "state": "OPEN", "headRefName": BRANCH, "closingIssuesReferences": []}
 LANE_BODY = "Fix `a/b.py`.\n\n## Acceptance criteria\n\n- [ ] [code] x\n"
 ISSUE_READ = ["api", f"repos/{SLUG}/issues/7"]
 OPEN_PULLS = ["api", "--paginate", "--slurp", f"repos/{SLUG}/pulls?state=open&per_page=100"]
 COMMENTS = ["api", "--paginate", "--slurp", f"repos/{SLUG}/issues/7/comments?per_page=100"]
 PR_LIST = ["pr", "list", "--repo", SLUG, "--state", "all", "--search", "7", "--json",
-           "number,state,headRefName,closingIssuesReferences,isCrossRepository"]
+           "number,state,headRefName,closingIssuesReferences,isCrossRepository,body"]
 HEAD_LIST = ["pr", "list", "--repo", SLUG, "--head", "issue-7-add-a-greeting", "--state", "open", "--json", "number,baseRefName"]
 
 
@@ -69,14 +71,19 @@ class JudgeTest(unittest.TestCase):
             (OPEN, [OWN], ("clear", None)),
             (OPEN, [MERGED, ELSEWHERE], ("duplicate", 9)),
             ({"state": "closed", "labels": [{"name": "parked"}]}, [ELSEWHERE], ("closed", None)),
+            (OPEN, [dict(ELSEWHERE, body="Size findings: service.py:7")], ("clear", None)),
+            (OPEN, [dict(ELSEWHERE, body="Closes #7")], ("open-pr", 11)),
+            (OPEN, [dict(ELSEWHERE, body="unrelated", closingIssuesReferences=[{"number": 7}])], ("open-pr", 11)),
+            (OPEN, [dict(ELSEWHERE, headRefName="issue-7-old", body="unrelated")], ("open-pr", 11)),
+            (OPEN, [dict(ELSEWHERE, body="Refs #77")], ("clear", None)),
         ]
         for issue, pulls, want in rows:
             with self.subTest(issue=issue, pulls=pulls):
-                self.assertEqual(issue_setup.judge(issue, pulls, BRANCH, 7, frozenset()), want)
+                self.assertEqual(issue_setup.judge(issue, pulls, BRANCH, 7, frozenset(), PREFIX), want)
 
     def test_an_open_pull_request_the_run_may_close_does_not_refuse_and_another_still_does(self):
-        self.assertEqual(issue_setup.judge(OPEN, [ELSEWHERE], BRANCH, 7, frozenset({11})), ("clear", None))
-        self.assertEqual(issue_setup.judge(OPEN, [ELSEWHERE], BRANCH, 7, frozenset({12})), ("open-pr", 11))
+        self.assertEqual(issue_setup.judge(OPEN, [ELSEWHERE], BRANCH, 7, frozenset({11}), PREFIX), ("clear", None))
+        self.assertEqual(issue_setup.judge(OPEN, [ELSEWHERE], BRANCH, 7, frozenset({12}), PREFIX), ("open-pr", 11))
 
     def test_the_issue_text_holds_the_title_the_body_and_each_comment_in_order(self):
         self.assertEqual(
@@ -86,7 +93,8 @@ class JudgeTest(unittest.TestCase):
 
     def test_merged_refs_lists_each_merged_pull_and_whether_it_closes_the_issue(self):
         self.assertEqual(
-            issue_setup.merged_refs([MERGED, dict(MENTION, number=10), ELSEWHERE], 7),
+            issue_setup.merged_refs([MERGED, dict(MENTION, number=10, body="Refs #7"),
+                                     dict(MENTION, number=12, body="service.py:7"), ELSEWHERE], 7, BRANCH, PREFIX),
             [{"number": 9, "closes": True}, {"number": 10, "closes": False}])
 
     def test_planning_paths_reads_the_lane_rule_grammar_and_drops_line_references(self):
@@ -368,7 +376,7 @@ class ForgeCommandTest(unittest.TestCase):
 
     def test_preflight_leaves_a_retired_name_pull_request_of_a_fork_or_of_another_issue_open(self):
         """A pull request found by the issue number is closed only when it is headed in this repository on a
-        retired branch of this issue; a fork's same-named branch, another issue's retired branch that mentions
+        retired branch of this issue; a fork's same-named branch, another issue's retired branch that references
         this issue and a pull request with no cross-repository answer all still refuse as `open-pr`."""
         issue = {"number": 7, "title": "Add a greeting", "body": "Say hi.", "state": "open", "labels": []}
         pull = {"number": 31, "state": "OPEN", "headRefName": "issue-7-old", "closingIssuesReferences": [],
@@ -376,7 +384,7 @@ class ForgeCommandTest(unittest.TestCase):
         self.world.git(self.root, "config", "retiredbranch.issue-7-old.run", "run-1 abc")
         self.world.git(self.root, "config", "retiredbranch.issue-9-old.run", "run-2 abc")
         rows = {"fork": dict(pull, isCrossRepository=True),
-                "another issue": dict(pull, headRefName="issue-9-old"),
+                "another issue": dict(pull, headRefName="issue-9-old", body="Refs #7"),
                 "no answer": {key: value for key, value in pull.items() if key != "isCrossRepository"}}
         for name, row in rows.items():
             with self.subTest(name):
@@ -476,7 +484,7 @@ class ForgeCommandTest(unittest.TestCase):
 
     def test_preflight_reports_the_merged_references_and_routes_nothing(self):
         self.routing_world()
-        self.register_reads(self.issue("Fix `src/a.py`."), pulls=[MENTION])
+        self.register_reads(self.issue("Fix `src/a.py`."), pulls=[dict(MENTION, body="Refs #7")])
         code, report = self.preflight()
         self.assertEqual((code, report["verdict"]), (0, "clear"), report)
         self.assertEqual(report["merged_refs"], [{"number": 9, "closes": False}])
