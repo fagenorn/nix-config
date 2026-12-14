@@ -1,7 +1,7 @@
 {
   "format": 1,
   "keep_alive": {"command": "forge-claim", "subcommand": "renew", "in": ["run.repo", "run.issue", "run.holder"]},
-  "inputs": ["holder", "issue", "repo", "repo_root", "root_dir", "documents", "accepted", "stopped", "answered", "rounds", "answers", "trials"],
+  "inputs": ["holder", "issue", "repo", "repo_root", "root_dir", "documents", "accepted", "stopped", "answered", "rounds", "answers"],
   "stops": {
     "setup": {"need": "owner-decision", "reenter": "preflight", "answerable": false},
     "claim-lost": {"need": "owner-decision", "reenter": "preflight", "answerable": false},

@@ -473,7 +473,8 @@ class CalibrationTest(ReviewCase):
 
         code, reply = self.run_review()
 
-        self.assertEqual((code, reply["verdict"], reply.get("calibrated", False)), (0, "none", False), reply)
+        self.assertEqual((code, reply["verdict"]), (0, "none"), reply)
+        self.assertNotIn("calibrated", reply)
 
     def test_a_held_finding_is_named_in_the_detail_even_when_nothing_blocks(self):
         self.arrange([answer([STYLE])])
@@ -503,6 +504,7 @@ class CalibrationTest(ReviewCase):
         self.assertEqual(reply["findings"], [finding(FAULT, "fault")])
         self.assertEqual(reply["held"], [finding(STYLE, "style")])
         self.assertEqual(reply["detail"], "runtime: boom; 1 held as not a fault")
+        self.assertIs(reply["calibrated"], True)
 
     def test_a_review_no_reviewer_answered_says_it_was_not_calibrated_and_a_clean_answer_says_it_was(self):
         broken = {"stdout": "not json", "exit": 0}
@@ -513,7 +515,11 @@ class CalibrationTest(ReviewCase):
 
                 code, reply = self.run_review()
 
-                self.assertEqual((code, reply.get("calibrated", False)), (0, calibrated), reply)
+                self.assertEqual(code, 0, reply)
+                if calibrated:
+                    self.assertIs(reply["calibrated"], True)
+                else:
+                    self.assertNotIn("calibrated", reply)
 
     def test_a_failed_fallback_returns_the_codex_reply_split(self):
         self.arrange([answer([STYLE, FAULT]), LIMIT], files=[f"src/f{n:02d}.py" for n in range(1, 22)])

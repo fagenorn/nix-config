@@ -10,7 +10,6 @@ import shutil
 import tempfile
 import unittest
 from unittest import mock
-from datetime import datetime, timezone
 from pathlib import Path
 
 from agent_tools.delivery import (calibration_body, engine_ledger,
@@ -72,10 +71,6 @@ class CalibrationWiringTest(unittest.TestCase):
     """No trial switch reaches the independent review steps: neither procedure gives them the run's `trials`, so the
     command is called with no `--trials`."""
 
-    def setUp(self):
-        self.root = Path(tempfile.mkdtemp(prefix="calibration-wiring-"))
-        self.addCleanup(shutil.rmtree, self.root, ignore_errors=True)
-
     def invocation(self, procedure, step):
         args = [(path, "x") for path in step_in(procedure, step)]
         return CommandTable(PLATFORM_MODULES, {}, "/root").invocation("independent-review", "code", args)
@@ -88,6 +83,18 @@ class CalibrationWiringTest(unittest.TestCase):
                     invocation = self.invocation(procedure, step)
                     self.assertNotIn("--trials", invocation.argv)
                     self.assertNotIn("--trials", dict(json.loads(invocation.stdin)) if invocation.stdin else {})
+
+    def test_a_stored_procedure_copy_that_still_gives_the_run_trials_runs_the_review_with_no_trials_flag(self):
+        stored = ["run.repo_root", "run.issue", "preflight.worktree_path", "preflight.branch",
+                  "preflight.integration_branch", "preflight.base", "implement.acceptance", "run.trials"]   # direct.json before #2848
+        args = [(path, "[]" if path == "implement.acceptance" else "1" if path == "run.issue"
+                 else '{"review-calibration":true}' if path == "run.trials" else "x") for path in stored]
+
+        invocation = CommandTable(PLATFORM_MODULES, {}, "/root").invocation("independent-review", "code", args)
+
+        self.assertNotIn("--trials", invocation.argv)
+        parsed = independent_review._parser().parse_args(list(invocation.argv[invocation.argv.index("code"):]))
+        self.assertEqual(parsed.issue, 1)
 
     def test_the_command_takes_no_trials_flag(self):
         with self.assertRaises(SystemExit):
