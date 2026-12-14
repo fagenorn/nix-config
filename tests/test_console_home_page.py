@@ -16,7 +16,8 @@ from agent_tools.console.view import encode_view
 from .accounts_sandbox import setUpModule, tearDownModule  # noqa: F401 -- module fixtures
 from .console_browser import LAUNCH_ARGS, chromium_or_skip
 from .console_home_fixtures import (
-    DAY, FIXTURES, LONG_QUESTION, LONG_STATUSES, LOOK_SPRINT, MIXED_NOW, NOW, REVIEW_ASK, REVIEW_CONTEXT_FIRST, REVIEW_SUBJECT, SHORT_QUESTION, STATUS, held_checks, home_caught_up, home_page_text, home_stuck, purchase_question, repeated_look,
+    DAY, FIXTURES, LONG_QUESTION, LOOK_SPRINT, MIXED_NOW, NOW, REVIEW_ASK, REVIEW_CONTEXT_FIRST, REVIEW_DONE, REVIEW_LONG, REVIEW_LONG_UPDATE, REVIEW_PAUSED, REVIEW_SUBJECT,
+    REVIEW_TITLES, REVIEW_TWO, REVIEW_TWO_UPDATE, SHORT_QUESTION, STATUS, held_checks, home_caught_up, home_page_text, home_stuck, purchase_question, repeated_look,
     reviewed_workload, with_cards, with_desk_parts, work_page_text)
 from .test_console_controls import CONSOLE_URL, PAGE_STUBS, SETTLE
 from .test_console_page import question
@@ -908,6 +909,8 @@ class ProjectViewTest(HomeCase):
         page = self.opened_view(view, 1440, 900, "/project/p00")
         got = page.evaluate(SECTIONS)
         self.assertEqual((got["view"], got["home"], got["name"], got["back"]), (True, False, ["nix-config"], ["\u2039 Projects"]))
+        for section in got["sections"]:
+            section["rows"] = [re.sub(r"(Resumes) .*$", r"\1", row) for row in section["rows"]]
         # The sections of the issue's order, only those that hold a sprint; the question is the card's own, a state word is only where the heading is silent.
         self.assertEqual(got["sections"], [
             {"heading": "Needs an answer", "rows": [
@@ -916,7 +919,7 @@ class ProjectViewTest(HomeCase):
                 " This is the second time the pictures were taken; the first set showed the old header."]},  # the question whole, then the context's first sentence
             {"heading": "May be stuck", "rows": ["Speed up the export " + STATUS["going"]]},
             {"heading": "In progress", "rows": ["Import the invoices " + STATUS["going"], "Resume after a crash " + STATUS["going"]]},
-            {"heading": "Paused", "rows": ["Move the billing page " + STATUS["paused"]]},
+            {"heading": "Paused", "rows": ["Move the billing page " + STATUS["paused"] + " Resumes"]},  # its quota reset, whose time the zone writes
             {"heading": "1 completed", "rows": ["Fix the empty list " + STATUS["done"]]}])
         drawn = page.evaluate(DRAWN)
         self.assertEqual(drawn["header"][-3:], ["Ask", "New goal", "Menu"])
@@ -935,7 +938,7 @@ class ProjectViewTest(HomeCase):
     def test_a_row_shows_only_the_managers_status_or_the_consoles_pause_line_and_no_invented_sentence(self):
         view = FIXTURES["project-rows"]()
         paused = next(s for s in view["entries"][0]["sprints"] if s["sprint_id"] == "f" * 16)
-        self.assertEqual((paused["turn_text"], paused["stated_until"] is not None), ("paused until", True))
+        self.assertEqual((paused["turn_text"], paused["turn_until"] is not None), ("paused until", True))
         page = self.opened_view(view, 1440, 900, "/project/p00")
         rows = page.evaluate("""() => Object.fromEntries(Array.from(document.querySelectorAll("#project-view .project-row")).map((row) => [
           row.querySelector(".project-row-title").textContent, {
@@ -950,56 +953,65 @@ class ProjectViewTest(HomeCase):
         # A sprint on the owner's turn with no card asks no question and states no turn.
         self.assertEqual(rows["Review the new login"]["text"], "Review the new login The login pages are ready for you to read. \u203a")
         self.assertEqual(rows["Review the new login"]["parts"], ["project-row-title", "project-row-status", "project-chevron"])
-        # A paused sprint adds the console's pause line: the entry's turn words and its stated until.
+        # A paused sprint adds the console's pause line, "Resumes" and the time its turn is paused until, and prints neither the turn's words nor the stated until.
         pause = rows["Move the billing page"]
         self.assertEqual(pause["parts"], ["project-row-title", "project-row-status", "project-row-pause", "project-chevron"])
-        self.assertTrue(pause["text"].startswith("Move the billing page Waiting for the build to finish. paused until "), pause["text"])
-        self.assertEqual(pause["stamps"], [paused["stated_until"]])
+        self.assertTrue(pause["text"].startswith("Move the billing page Waiting for the build to finish. Resumes "), pause["text"])
+        self.assertNotIn("paused until", pause["text"])
+        self.assertEqual(pause["stamps"], [paused["turn_until"]])
         words = page.evaluate("document.getElementById('project-view').textContent")
         for invented in ("A question about the next step is waiting for you", "moving on its own", "waits on you", "waiting for you"):
             self.assertNotIn(invented, words)
 
-    def test_a_long_status_is_cut_at_a_word_or_at_100_with_no_space_in_the_row_and_whole_in_the_opened_depth(self):
-        view = FIXTURES["project-statuses"]()
+    def test_a_paused_sprint_reads_resumes_under_paused_alone_and_no_row_carries_a_clipped_update_or_a_removed_text(self):
+        view = FIXTURES["project-reviewed"]()
+        paused = next(s for s in view["entries"][0]["sprints"] if s["sprint_id"] == REVIEW_PAUSED)
+        self.assertEqual((paused["state"], paused["turn_text"], view["home"]["projects"]["active"][0]["sprints"][REVIEW_PAUSED]), ("quiet", "paused until", "paused"))
+        self.assertIsNone(view["home"]["projects"]["active"][0]["sentence"])
         page = self.opened_view(view, 1440, 900, "/project/p00")
-        spaced, unbroken, short = (LONG_STATUSES[sid * 16] for sid in "abc")
-        shown = page.evaluate("""() => Object.fromEntries(Array.from(document.querySelectorAll("#project-view .project-row")).map((row) =>
-          [row.querySelector(".project-row-title").textContent, row.querySelector(".project-row-status").textContent]))""")
-        cut = shown["Sprint a"]
-        self.assertTrue(cut.endswith("\u2026") and len(cut) <= 101)
-        self.assertTrue(spaced.startswith(cut[:-1]) and spaced[len(cut) - 1] == " ")  # a word boundary: the next character is a space
-        self.assertEqual(shown["Sprint b"], unbroken[:100] + "\u2026")
-        self.assertEqual(len(shown["Sprint b"]), 101)
-        self.assertEqual(shown["Sprint c"], short)
-
-        page.click(".project-row:has(.project-row-title:text-is('Sprint a'))")
-        self.assertEqual(page.evaluate("location.pathname + location.search"), "/project/p00?sprint=" + "a" * 16)
-        depth = """() => {
-          const shown = (node) => node.checkVisibility({checkOpacity: true, checkVisibilityCSS: true});
-          const status = Array.from(document.querySelectorAll("#project-view .report-status")).filter(shown);
-          const fold = document.querySelector("#project-view details.sprint-detail");
-          return {status: status.map((node) => node.textContent), folded: fold !== null && !fold.open,
-                  before: fold !== null && status.length === 1 && Boolean(status[0].compareDocumentPosition(fold) & Node.DOCUMENT_POSITION_FOLLOWING),
-                  sprints: document.querySelectorAll("#project-view li.sprint, #project-view .sprint").length,
-                  sections: document.querySelectorAll("#project-view .project-section").length,
-                  lanes: document.querySelectorAll(".sp-lane, .lane, .lane-axis, .lane-legend, .timeline").length};
-        }"""
-        got = page.evaluate(depth)
-        self.assertEqual(got, {"status": [spaced], "folded": True, "before": True, "sprints": 0, "sections": 0, "lanes": 0})
-
-        page.reload()
-        page.evaluate(SETTLE)
-        page.evaluate("(view) => window.__step({ frame: view })", json.loads(encode_view(view)))
-        page.evaluate(SETTLE)
-        self.assertEqual(page.evaluate("location.pathname + location.search"), "/project/p00?sprint=" + "a" * 16)
-        self.assertEqual(page.evaluate(depth), got)
-
-        page.click("#project-view .project-back")
-        self.assertEqual(page.evaluate("location.pathname + location.search"), "/project/p00")
-        back = page.evaluate(SECTIONS)
-        self.assertEqual([section["heading"] for section in back["sections"]], ["In progress"])
-        self.assertEqual(len(back["sections"][0]["rows"]), 3)
-        self.assertEqual(page.evaluate(depth)["sprints"], 0)
+        got = page.evaluate("""() => ({
+          sections: Array.from(document.querySelectorAll("#project-view .project-section")).map((section) => ({
+            heading: section.querySelector(".project-head").textContent.trim(),
+            rows: Array.from(section.querySelectorAll(".project-row")).map((row) => ({
+              title: row.querySelector(".project-row-title").textContent,
+              status: Array.from(row.querySelectorAll(".project-row-status")).map((node) => node.textContent),
+              pause: Array.from(row.querySelectorAll(".project-row-pause")).map((node) => ({text: node.textContent.trim().replace(/\\s+/g, " "),
+                stamps: Array.from(node.querySelectorAll("time")).map((time) => time.getAttribute("datetime"))}))}))})),
+          stuck: document.querySelectorAll("#project-view .project-sentence").length})""")
+        under = {section["heading"]: [row["title"] for row in section["rows"]] for section in got["sections"] if section["rows"]}
+        self.assertEqual(under, {"Needs an answer": [REVIEW_TITLES["a" * 16]], "In progress": [REVIEW_TITLES[REVIEW_LONG], REVIEW_TITLES[REVIEW_TWO]],
+                                 "Paused": [REVIEW_TITLES[REVIEW_PAUSED]], "1 completed": [REVIEW_TITLES[REVIEW_DONE]]})  # in no May be stuck, and no stuck line above the sections
+        self.assertEqual(got["stuck"], 0)
+        rows = {row["title"]: row for section in got["sections"] for row in section["rows"]}
+        pause = rows[REVIEW_TITLES[REVIEW_PAUSED]]
+        self.assertEqual(pause["status"], ["Waiting for the build to finish."])  # one sentence of at most 100 characters
+        self.assertEqual([(each["text"].startswith("Resumes "), each["stamps"]) for each in pause["pause"]], [(True, [paused["turn_until"]])])
+        # An update of 120 characters, and one of two sentences, are not in their rows.
+        self.assertEqual([rows[REVIEW_TITLES[sid]]["status"] for sid in (REVIEW_LONG, REVIEW_TWO)], [[], []])
+        # Each is whole on its detail, with no ellipsis anywhere on the page, and none of the removed texts.
+        removed = ("Work has stopped progressing", "card open", "Finished the sprint", "paused until")
+        ends = """() => { const walk = document.createTreeWalker(document.getElementById("project-view"), NodeFilter.SHOW_TEXT); const found = [];
+          while (walk.nextNode()) if (walk.currentNode.textContent.trim().endsWith("\u2026")) found.push(walk.currentNode.textContent.trim());
+          return {ends: found, text: document.getElementById("project-view").textContent}; }"""
+        for sid, update in ((REVIEW_LONG, REVIEW_LONG_UPDATE), (REVIEW_TWO, REVIEW_TWO_UPDATE)):
+            detail = self.opened_view(view, 1440, 900, "/project/p00?sprint=" + sid)
+            shown = detail.evaluate("""() => Array.from(document.querySelectorAll("#project-view .report-status")).filter((node) =>
+              node.checkVisibility({checkOpacity: true, checkVisibilityCSS: true})).map((node) => node.textContent)""")
+            self.assertEqual(shown, [update])
+            drawn = detail.evaluate(ends)
+            self.assertEqual(drawn["ends"], [])
+            for text in removed[:3]:
+                self.assertNotIn(text, drawn["text"])
+        for path in ("/project/p00", "/projects"):
+            drawn = self.opened_view(view, 1440, 900, path).evaluate(ends)
+            self.assertEqual(drawn["ends"], [], path)
+            for text in removed:
+                self.assertNotIn(text, drawn["text"], path)
+        # The finished sprint is a Recent outcome by its title alone.
+        outcomes = page.evaluate("""() => Array.from(document.querySelectorAll("#project-view .project-section")).filter((section) =>
+          section.querySelector(".project-head").textContent.trim() === "Recent outcomes").flatMap((section) =>
+          Array.from(section.querySelectorAll(".project-line-text")).map((node) => node.textContent))""")
+        self.assertEqual(outcomes, [REVIEW_TITLES[REVIEW_DONE]])
 
     def test_sprint_detail_is_headed_by_its_title_with_the_managers_notes_before_folded_details_and_end_the_sprint_last(self):
         view = FIXTURES["project-mixed"]()
@@ -1368,8 +1380,9 @@ class ProjectViewTest(HomeCase):
                   stuck: color("may_be_stuck"), calm: color("on_track"),
                   heads: Array.from(view.querySelectorAll("section > h2")).map((node) => node.className)};
         }""")
-        self.assertEqual(got["sentences"], [home.STUCK_SENTENCE.format(name="nix-config")])
+        self.assertEqual(got["sentences"], ["nix-config may be stuck."])  # the page's own line; Home's sentence is not drawn here
         self.assertTrue(got["above"])
+        self.assertNotIn("Work has stopped progressing", page.evaluate("document.getElementById('project-view').textContent"))
         self.assertEqual(got["stuck"], "rgb(243, 229, 189)")
         self.assertNotEqual(got["calm"], got["stuck"])
         self.assertTrue(got["heads"] and all("home-head" in each for each in got["heads"]), got["heads"])

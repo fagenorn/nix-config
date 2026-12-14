@@ -8516,14 +8516,10 @@ function dressHomeCard(card, item) {
 // A project's view lists its sprints in sections, in the order the manager decided; a section is drawn only when it holds a sprint. Ended sprints are one folded line.
 const PROJECT_SECTIONS = [["waiting_for_you", "Needs an answer"], ["may_be_stuck", "May be stuck"], ["on_track", "In progress"],
   ["waiting_for_someone_else", "Waiting for someone else"], ["paused", "Paused"], ["unable_to_confirm", "Unable to confirm"]];
-// A sprint's row carries the manager's sentence cut here: a text of at most PROJECT_STATUS characters is whole; a longer one is cut at its last word boundary within them, or at exactly PROJECT_STATUS characters when they hold no space, and ends with an ellipsis.
+// A sprint's row carries the manager's update only when it is one sentence (no ., ? or ! followed by more text) of at most PROJECT_STATUS characters; any other update is not in the row and is whole on the sprint's detail. The page cuts nothing and appends no ellipsis (issue 2865).
 const PROJECT_STATUS = 100;
-function cutStatus(text) {
-  if (text.length <= PROJECT_STATUS) return text;
-  const room = text.slice(0, PROJECT_STATUS);
-  const space = room.search(/\s\S*$/);
-  const cut = /\s/.test(text.charAt(PROJECT_STATUS)) || space <= 0 ? room : room.slice(0, space);
-  return cut.trimEnd() + "\u2026";
+function rowUpdate(text) {
+  return text.length <= PROJECT_STATUS && !/[.?!]\s+\S/.test(text);
 }
 // Moving inside a project's view keeps the history: the project's sections, or one sprint's depth at `?sprint=<sid>`.
 // Home is only hidden while a project's view is drawn and never redrawn by moving, so the featured decision and an unfinished answer are there when it is shown again.
@@ -8592,16 +8588,14 @@ function askedContext(card) {
   const sentence = text.match(/^[\s\S]*?[.?!](?=\s|$)/);
   return sentence === null ? text : sentence[0];
 }
-function projectRow(sprint, card, projectId) {
+function projectRow(sprint, card, projectId, state) {
   const item = el("li");
   item.dataset.sprintId = sprint.sprint_id;
   const row = rowLink("home-row project-row project-link", projectPath(projectId, sprint.sprint_id));
   row.appendChild(el("span", "project-row-title", sprint.title));
-  // A row says nothing it was not told: the manager's status, and for a paused sprint the console's own pause line (the entry's turn words and its stated until).
-  if (typeof sprint.status === "string" && sprint.status !== "") row.append(" ", el("span", "project-row-status", cutStatus(sprint.status)));
-  if (sprint.turn === "paused" && typeof sprint.stated_until === "string" && typeof sprint.turn_text === "string") {
-    row.append(" ", phrase("span", "project-row-pause", sprint.turn_text + " ", timeEl("weekday", sprint.stated_until, "")));
-  }
+  // A row says nothing it was not told: the manager's update when it is one short sentence, and for a paused sprint the console's own pause line, "Resumes" and the time its turn is paused until.
+  if (typeof sprint.status === "string" && sprint.status !== "" && rowUpdate(sprint.status)) row.append(" ", el("span", "project-row-status", sprint.status));
+  if (state === "paused" && typeof sprint.turn_until === "string") row.append(" ", phrase("span", "project-row-pause", "Resumes ", timeEl("weekday", sprint.turn_until, "")));
   row.append(" ", chevron());
   item.appendChild(row);
   if (card !== undefined) {
@@ -8812,8 +8806,8 @@ function renderProject(view) {
   const named = heading.textContent;
   bar.append(route.sprint !== null ? backAction(projectPath(route.id), named) : backAction("/projects", "Projects"), heading);
   const nodes = [bar];
-  // A project that may be stuck says so above its sections, in Home's own sentence (`home.project_health`'s `sentence`, set only for a project that may be stuck).
-  if (found !== undefined && typeof found.sentence === "string") nodes.push(el("p", "project-sentence", found.sentence));
+  // A project that may be stuck says so above its sections, in the page's own line, its name and "may be stuck." (issue 2865; `home.project_health`'s `sentence` is set only for such a project, and Home keeps drawing it).
+  if (found !== undefined && typeof found.sentence === "string") nodes.push(el("p", "project-sentence", found.name + " may be stuck."));
   const entry = view.entries.flatMap((each) => each.type === "quiet_group" ? each.projects : [each]).find((project) => project.project_id === route.id);
   if (entry !== undefined) {
     const sprints = [...(entry.sprints || []), ...((entry.finished_sprints || {}).sprints || [])];
@@ -8827,7 +8821,7 @@ function renderProject(view) {
     const cards = new Map(view.inbox.open.filter((item) => item.project_id === route.id && published.has(item.key) && !homeAnswered(item, fresh)).map((item) => [item.key, item]));
     const rows = (state) => sprints.filter((sprint) => states[sprint.sprint_id] === state).map((sprint) => {
       const card = state === "waiting_for_you" && Object.hasOwn(asked, sprint.sprint_id) ? cards.get(asked[sprint.sprint_id]) : undefined;
-      const item = projectRow(sprint, card, route.id);
+      const item = projectRow(sprint, card, route.id, state);
       if (card !== undefined && itemId(card) === projectOpen) {
         const slot = el("div", "project-card");
         item.appendChild(slot);

@@ -302,31 +302,49 @@ REVIEW_CONTEXT_FIRST = "The list was rebuilt this week to fit the narrow screens
 REVIEW_CONTEXT = REVIEW_CONTEXT_FIRST + " The pictures of the phone were taken after the last slice landed."
 
 
+# The reviewed project's other sprints (issue 2865, AC1 and AC3): one paused until a time ahead on a line quiet for over an hour, one whose update is
+# 120 characters in one sentence, one whose update is two sentences, and one finished. `REVIEW_NOW` is past the sixty minutes of `sprints.STUCK_AFTER_MS`.
+REVIEW_NOW = R + 70 * MIN
+REVIEW_PAUSED, REVIEW_LONG, REVIEW_TWO, REVIEW_DONE = "p" * 16, "l" * 16, "w" * 16, "d" * 16
+REVIEW_LONG_UPDATE = "This importer reads each invoice, checks every total against its order and files the odd ones for a person to read next."
+REVIEW_TWO_UPDATE = "The importer is building. The third slice waits for review."
+REVIEW_TITLES = {"a" * 16: "Check the invoice list", REVIEW_PAUSED: "Move the billing page", REVIEW_LONG: "Import the invoices",
+                 REVIEW_TWO: "Resume after a crash", REVIEW_DONE: "Fix the empty list"}
+assert len(REVIEW_LONG_UPDATE) == 120 and len(REVIEW_TWO_UPDATE) <= 100
+
+
 def project_reviewed() -> dict:
-    """One sprint of nix-config waiting for the owner on a 140-character question, holding the AC5 inputs: `home.conversations` lists the thread alone."""
-    running, held = running_sprint("p00", "nix-config", "a" * 16, 1, LOOK_ISSUE, "asking")
+    """One sprint of nix-config waiting for the owner on a 140-character question, holding the AC5 inputs (`home.conversations` lists the thread alone),
+    and beside it a sprint paused until a time ahead on a quiet line, a sprint with a 120-character update, one with a two-sentence update and a finished one."""
+    running, held = running_sprint("p00", "nix-config", "a" * 16, 1, LOOK_ISSUE, "asking", REVIEW_NOW - MIN)
     said = lambda n, kind, text, **extra: Message(n, kind, iso(R + n * MIN), None, text, read_at=iso(R + n * MIN), **extra)  # noqa: E731
     running = dataclasses.replace(running, messages=(
         said(1, MESSAGE_TEXT, "Slice one is ready for review"), said(2, MESSAGE_TEXT, "Slice two is building"),
         said(3, MESSAGE_RUN_STOPPED, "Your allowance is low", low_allowance="k1")))
+    made = [(running.sprint_id, running, held)]
+    for seq, (sid, issue, mode, status, at) in enumerate((
+            (REVIEW_PAUSED, 105, "going", "Waiting for the build to finish.", R),
+            (REVIEW_LONG, 100, "going", REVIEW_LONG_UPDATE, REVIEW_NOW - MIN),
+            (REVIEW_TWO, 101, "going", REVIEW_TWO_UPDATE, REVIEW_NOW - MIN),
+            (REVIEW_DONE, 106, "done", STATUS["done"], REVIEW_NOW - MIN)), 2):
+        sprint, other = running_sprint("p00", "nix-config", sid, seq, issue, mode, at)
+        sprint = reported(sprint, at, issues=((issue, "building"),), status=status)
+        if sid == REVIEW_DONE:  # ended more than a day before the view, so it is a finished sprint and an outcome
+            sprint = dataclasses.replace(sprint, stopped_at=iso(REVIEW_NOW - 2 * DAY))
+        if sid == REVIEW_PAUSED:
+            sprint = dataclasses.replace(sprint, report=dataclasses.replace(sprint.report, wait_until=iso(REVIEW_NOW + 30 * MIN), wait_reason="the build"))
+        made.append((sid, sprint, other))
+    made = [(sid, dataclasses.replace(sprint, brief=dataclasses.replace(sprint.brief, parts={**sprint.brief.parts, "title": REVIEW_TITLES[sid]})), other)
+            for sid, sprint, other in made]
     asked = project_question.AskedQuestion("q1", REVIEW_QUESTION, iso(R + 5 * MIN), 1, state=project_question.ANSWERED, answer="Yes.",
                                            answered_at=iso(R + 6 * MIN))
-    project = dataclasses.replace(state("p00", 1, work=1), root="/srv/nix-config")
-    view = derive_view([project], {("p00", "look"): open_item("p00", "look", LOOK_ISSUE)}, sprints={running.sprint_id: running}, now_ms=NOW,
-                       sessions=[held], health={"p00": READ}, project_questions={"p00": [asked]})
+    project = dataclasses.replace(state("p00", 1, work=len(made)), root="/srv/nix-config")
+    view = derive_view([project], {("p00", "look"): open_item("p00", "look", LOOK_ISSUE)}, sprints={sid: sprint for sid, sprint, _ in made},
+                       now_ms=REVIEW_NOW, sessions=[other for _, _, other in made], health={"p00": READ}, project_questions={"p00": [asked]})
     card = question(0, REVIEW_ASK, ["Yes", "No"], "Yes", key=f"question/{running.sprint_id}/{LOOK_ISSUE}/0", project_id="p00",
                     sprint_id=running.sprint_id, title="Check the invoice list", issue=LOOK_ISSUE, context=REVIEW_CONTEXT,
-                    waiting_since=iso(NOW - 4 * 60 * MIN))
+                    waiting_since=iso(REVIEW_NOW - 4 * 60 * MIN))
     return with_cards(view, [card])
-
-
-# Three sprints' manager sentences at the edges of a row's cut at 100 characters: 160 with spaces, 160 whose first 100 hold no space, exactly 100.
-LONG_STATUSES = {
-    "a" * 16: ("The importer reads each invoice, checks the totals and files the odd ones for a person to look at next. " * 2)[:160],
-    "b" * 16: "u" * 100 + " and then " + "v" * 50,
-    "c" * 16: ("The report is short enough to be shown whole. " * 3)[:100]}
-assert [len(s) for s in LONG_STATUSES.values()] == [160, 160, 100] and " " not in LONG_STATUSES["b" * 16][:100]
-assert LONG_STATUSES["a" * 16][99:101] != "  " and not LONG_STATUSES["c" * 16].endswith(" ")
 
 
 ROWS_SPRINTS = (("a" * 16, 100, "going", "Import the invoices", STATUS["going"]), ("b" * 16, 101, "going", "Resume after a crash", ""),
@@ -350,19 +368,6 @@ def project_rows() -> dict:
     view = derive_view(projects, records, sprints={sid: sprint for sid, sprint, _ in made}, now_ms=MIXED_NOW,
                        sessions=[held for _, _, held in made], health={"p00": READ})
     return with_cards(view, [])
-
-
-def project_statuses() -> dict:
-    """nix-config holding three running sprints, each on track and each with one of the LONG_STATUSES as its sentence."""
-    made = []
-    for seq, (sid, status) in enumerate(LONG_STATUSES.items(), 1):
-        sprint, held = running_sprint("p00", "nix-config", sid, seq, 100 + seq, "going")
-        sprint = reported(sprint, MIXED_NOW - MIN, issues=((100 + seq, "building"),), status=status)
-        sprint = dataclasses.replace(sprint, brief=dataclasses.replace(sprint.brief, parts={**sprint.brief.parts, "title": f"Sprint {sid[0]}"}))
-        made.append((sid, sprint, held))
-    projects = [dataclasses.replace(state("p00", 1, work=len(made)), root="/srv/nix-config")]
-    return derive_view(projects, {}, sprints={sid: sprint for sid, sprint, _ in made}, now_ms=MIXED_NOW,
-                       sessions=[held for _, _, held in made], health={"p00": READ})
 
 
 ON_TRACK_TITLES = (("a" * 16, "Import the invoices"), ("b" * 16, "Send the monthly statements"), ("c" * 16, "Tidy the settings page"))
@@ -394,6 +399,6 @@ def with_desk_parts(view: dict) -> dict:
 
 
 FIXTURES = {"project-history": project_history, "project-reviewed": project_reviewed, "home-caught-up": home_caught_up, "home-stuck": home_stuck, "home-reviewed": home_reviewed, "home-one": home_one,
-            "home-every-kind": home_every_kind, "project-mixed": project_mixed, "project-statuses": project_statuses, "project-rows": project_rows,
+            "home-every-kind": home_every_kind, "project-mixed": project_mixed, "project-rows": project_rows,
             "project-on-track": project_on_track,
             "home-long-question": home_long_question, "home-short-question": home_short_question}
