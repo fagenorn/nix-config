@@ -63,6 +63,9 @@ class CutSaveTest(OutlineScenario):
         self.assertNotEqual(head, first["head"])
         self.assertEqual(second["head"], head)
         self.assertEqual(second["status"], "")
+        self.assertEqual(self.git(run, tree, "rev-parse", "HEAD~1"), first["head"])
+        subjects = self.git(run, tree, "log", "--format=%s").splitlines()
+        self.assertEqual([s for s in subjects if s.startswith("unfinished:")], [subjects[0]])
         self.assertTrue(self.git(run, tree, "log", "-1", "--format=%s").startswith("unfinished: build visit 1 cut at "))
         self.assertEqual(self.git(run, tree, "show", "--name-only", "--format=", "HEAD").splitlines(),
                          ["README.md", "fixture/new.txt"])
