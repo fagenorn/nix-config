@@ -123,6 +123,8 @@ class ProjectHealthTest(unittest.TestCase):
                 self.assertEqual((got["state"], got["text"]), ("on_track", "On track"))
         drafting = home_of(with_manager(sprint(A)), LATE)  # the line says drafting, which has no quiet of its own: only its turn can say stuck
         self.assertEqual((drafting["state"], drafting["text"]), ("may_be_stuck", "1 may be stuck"))
+        soon = home_of(with_manager(sprint(A)), R + 30 * MIN)  # the same brief nobody runs, quiet 31 minutes: not yet an hour (issue 2855)
+        self.assertEqual((soon["state"], soon["text"]), ("on_track", "On track"))
 
     def test_a_project_of_six_sprints_with_many_runs_and_cards_counts_each_sprint_once_and_adds_up_to_six(self):
         def sprint(sid, turn, text, issue):

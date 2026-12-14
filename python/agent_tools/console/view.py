@@ -2934,8 +2934,8 @@ def _sprint_entry(state: SprintState, now_ms: int | None, managers: bool, sessio
                   and not any(e.get("owner") for e in capacity["profiles"] if e["profile"] == live))
     if self_moved and name == QUOTA:
         text = MOVING_TO_ROOM_TEXT
-    wait = sprint_wait(state, now_ms, listed, waits)
-    quiet = sprint_quiet_for(state, now_ms, [*listed, *associated], waits)
+    wait = sprint_wait(state, now_ms, own_sessions, waits)
+    quiet = sprint_quiet_for(state, now_ms, own_sessions, waits)
     closed = _closed_ms(state)
     if quiet is not None and closed is not None:
         quiet = min(quiet, max(0, now_ms - closed))
@@ -2987,8 +2987,14 @@ def _sprint_entry(state: SprintState, now_ms: int | None, managers: bool, sessio
         theirs = (colleague if rule == RULE_OWNER and not deaf
                   and waiting - len(open_questions(state)) - len(pending_looks(state)) == 0 else None)
         moved = self_moved and rule == RULE_QUOTA
+        # The turn says may be stuck only from the hour the line says it (issue 2855), a brief being drafted included; an ended
+        # helper's wait nobody picked up (#2753) says it at once, as its own moment reads.
+        stuck_ball = ball
+        if (ball == BALL_NOBODY and waits.unnoticed_ms is None
+                and (quiet_for := sprint_quiet_for(state, now_ms, own_sessions, waits)) is not None and quiet_for < STUCK_AFTER_MS):
+            stuck_ball = BALL_MANAGER
         return ball, now_text, until, sprint_turn(None if ended is not None else RULE_LATER if limit else RULE_MOVED if moved else rule,
-                                                  ball, until, theirs, waiting)
+                                                  stuck_ball, until, theirs, waiting)
 
     ball, now_text, until, turn = read(waiting)
     # The owner's Home reads the line again without the owner's held checks (`home_away`, issue 2855): they ask their sprints

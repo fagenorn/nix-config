@@ -1863,6 +1863,10 @@ class SprintReportViewTest(unittest.TestCase):
                 (None, ("on_track", "on track"), ("on_track", "On track"))):
             with self.subTest(now_ms=now_ms):
                 self.assertEqual(shown_at(now_ms), (expected_line, expected_row))
+        for now_ms, turn in ((R + 59 * MIN, ("moving", "moving on its own")), (R + 61 * MIN, ("moving", "may be stuck"))):
+            with self.subTest(turn_at=now_ms):  # the desk's turn label reads stuck only as the line does (issue 2855)
+                shown = entry(line(it, now_ms, sessions=[idle_session]))
+                self.assertEqual((shown["turn"], shown["turn_text"]), turn)
         moved = observed(it, R + 50 * MIN, IssueStage(4, "final review"))
         shown = entry(line(moved, R + 100 * MIN))  # the minutes count from the latest movement, not the report
         self.assertEqual((shown["state"], shown["state_text"]), ("on_track", "quiet for 50 min"))
@@ -1877,6 +1881,17 @@ class SprintReportViewTest(unittest.TestCase):
         self.assertNotIn("may be stuck", shown["state_text"])
         self.assertEqual((shown["state"], project["state"]), ("on_track", "on_track"))
         self.assertEqual((shown["ball"], shown["turn_text"]), ("manager", "moving on its own"))  # the desk label reads the worker too
+
+    def test_a_delivery_worker_running_beside_a_fresh_release_step_names_no_wait(self):
+        it = reported(started(A), R, issues=SEVEN)
+        worker = session("w1", "working")  # a worker running a delivery of its issue moves the sprint on its own (issue 2855)
+        now = R + 20 * MIN
+        movement = moving(release_ms=now - MIN)
+        for label, sessions, deliveries in (("a worker", [idle_session, worker], run("w1", "wf_w", R, IssueStage(4, "building"))),
+                                            ("none", [idle_session], None)):
+            with self.subTest(label):
+                shown = entry(line(it, now, sessions=sessions, deliveries=deliveries, movement=movement))
+                self.assertEqual(shown["now_text"] == "waiting for a release step", label == "none")
 
     def test_between_reports_an_issue_follows_its_delivery_run(self):
         it = reported(started(A), R, issues=((12, "queued"), (13, "building"), (14, "landing")))

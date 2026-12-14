@@ -61,7 +61,7 @@ class SprintTurnTest(unittest.TestCase):
             ("a CI wait", shown(BASE, movement=ci), ("moving", "moving on its own", None)),
             ("a lock wait", shown(BASE, movement=moving(locks=((4, NOW - MIN),))),
              ("moving", "moving on its own", None)),
-            ("a quiet sprint", shown(BASE), ("moving", "may be stuck", None)),
+            ("a quiet sprint", shown(BASE, now=R + 61 * MIN), ("moving", "may be stuck", None)),
             ("a stated wait", shown(STATED), ("paused", "paused until", iso(R + 120 * MIN))),
             ("a stated pause", shown(PAUSED), ("paused", "paused", None)),
             ("a manager out of quota", shown(BASE, capacity=out()), ("paused", "paused until", U)),
@@ -113,7 +113,7 @@ class SprintTurnTest(unittest.TestCase):
             STATED.report, wait_reason="the daily verification workflow"))
         readings = (
             ("moving on its own", BASE, {"movement": moving(locks=((4, NOW - MIN),))}),
-            ("may be stuck", BASE, {}),
+            ("may be stuck", BASE, {"now": R + 61 * MIN}),
             ("moving to another account", BASE, {"capacity": out(), "room": [A]}),
             ("waits on you", BASE, {"records": OPEN_QUESTION}),
             ("waits on <login>", asked_at(BASE, NOW - DAY), {}),
@@ -129,7 +129,8 @@ class SprintTurnTest(unittest.TestCase):
         for label, sprint_state, extra in readings:
             for company, more in beside:
                 with self.subTest(f"{label} beside {company}"):
-                    got = entry(line(sprint_state, NOW, **{**extra, **more}))
+                    given = {**extra, **more}
+                    got = entry(line(sprint_state, given.pop("now", NOW), **given))
                     seen.add(got["turn_text"])
                     self.assertEqual(got["sign"], sign_named[got["turn_text"]], got["turn_text"])
         self.assertEqual(seen, set(sign_named), "every reading a row can show was drawn")
