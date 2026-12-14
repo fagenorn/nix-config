@@ -157,14 +157,18 @@ class ProveFixture:
         return {"paths": ["tests/*"], "run": "prove", "results": {"file": "out/results.json"},
                 **change}
 
+    def commit_all(self, message):
+        """Stage and commit everything in the root; the new head."""
+        git(self.root, "add", "-A")
+        git(self.root, "commit", "-q", "-m", message)
+        return git(self.root, "rev-parse", "HEAD")
+
     def branch_from_main(self, name, *moves):
         """Commit on a new branch off `main` what `moves` does at the root; the new head."""
         git(self.root, "checkout", "-q", "-b", name, "main")
         for move in moves:
             move()
-        git(self.root, "add", "-A")
-        git(self.root, "commit", "-q", "-m", "x")
-        return git(self.root, "rev-parse", "HEAD")
+        return self.commit_all("x")
 
     def hold_the_only_host_slot(self):
         """Declare one host build slot and start a holder of it; the holder's `AGENT_BUILD_SLOT` value."""
@@ -213,7 +217,7 @@ class ProveTest(ProveFixture, unittest.TestCase):
         with build_slot.hold(1, on_wait=lambda: None, on_waited=lambda: None, wait_limit=30):
             measured = self.prove(self.declared())
         self.assertEqual((measured["verdict"], measured["measured"], measured["passing"]),
-                         ("passing", True, ["tests/indep.sh"]))
+                         ("proved", True, []))
         self.assertEqual(len(self.log.read_text(encoding="utf-8").splitlines()), 2)
 
     def test_the_adapter_inherits_the_build_slot_and_an_unusable_host_declaration_or_slot_directory_is_an_error_verdict(self):
@@ -311,9 +315,9 @@ class ProveTest(ProveFixture, unittest.TestCase):
             "fails_without_change": True, "seconds": 7.5})
         self.assertEqual(by_name["tests/indep.sh"], {
             "name": "tests/indep.sh", "passes_with_change": True,
-            "fails_without_change": False, "seconds": 7.5})
+            "fails_without_change": False, "seconds": 7.5, "documents": fail_proof.DOCUMENTING})
         self.assertEqual((result["verdict"], result["measured"], result["passing"]),
-                         ("passing", True, ["tests/indep.sh"]))
+                         ("proved", True, []))
         # The command ran twice, each with the base sha then the changed test paths only.
         calls = self.log.read_text(encoding="utf-8").splitlines()
         expected = f"{self.tip} tests/dep.sh tests/indep.sh"
@@ -354,7 +358,7 @@ class ProveTest(ProveFixture, unittest.TestCase):
         result = self.prove(self.declared(), which=["--branch", "issue"],
                             texts="tests/dep.sh=d tests/indep.sh=i")
         proof = suite_record.read_proof(kept)
-        self.assertEqual((proof["verdict"], proof["head"]), ("passing", self.head))
+        self.assertEqual((proof["verdict"], proof["head"]), ("proved", self.head))
         self.assertEqual(proof["tests"], result["tests"])
         self.assertEqual({row["name"]: row["text"] for row in proof["tests"]},
                          {"tests/dep.sh": "d", "tests/indep.sh": "i"})
@@ -420,6 +424,9 @@ class ProveTest(ProveFixture, unittest.TestCase):
         self.assertIn("could not be kept", result["reason"])
 
     def test_a_document_with_a_blank_behaviour_documents_nothing(self):
+        git(self.root, "rm", "-q", "-f", "tests/dep.sh")
+        git(self.root, "commit", "-q", "-m", "drop")
+        self.head = git(self.root, "rev-parse", "HEAD")
         for behaviour in ("", "  \n"):
             result = self.prove(self.declared(), documents=[{"test": "tests/indep.sh", "behaviour": behaviour}])
             self.assertEqual((result["verdict"], result["passing"]), ("passing", ["tests/indep.sh"]))
@@ -431,13 +438,36 @@ class ProveTest(ProveFixture, unittest.TestCase):
         self.assertEqual(result["verdict"], "error")
         self.assertIn("not name, passed and seconds", result["reason"])
 
-    def test_every_test_failing_without_the_change_is_proved(self):
+    def test_a_proof_needs_one_test_failing_without_the_change_and_records_the_others_as_documenting(self):
         git(self.root, "rm", "-q", "-f", "tests/indep.sh")
-        git(self.root, "commit", "-q", "-m", "drop")
-        self.head = git(self.root, "rev-parse", "HEAD")
+        self.head = self.commit_all("move")
         result = self.prove(self.declared())
         self.assertEqual((result["verdict"], result["passing"]), ("proved", []))
         self.assertEqual([row["name"] for row in result["tests"]], ["tests/dep.sh"])
+        # Passing tests sort on both sides of the failing `tests/dep.sh`.
+        early = ["tests/a_early.sh", "tests/b_early.sh"]
+        late = ["tests/indep.sh", "tests/z_late.sh"]
+        for name in early + late:
+            self.write(name, "passes\n")
+        self.head = self.commit_all("move")
+        result = self.prove(self.declared())
+        by_name = {row["name"]: row for row in result["tests"]}
+        self.assertEqual(list(by_name), early + ["tests/dep.sh"] + late)
+        self.assertEqual((result["verdict"], result["passing"], result["named"]), ("proved", [], []))
+        self.assertNotIn("documents", by_name["tests/dep.sh"])
+        for name in early + late:
+            with self.subTest(name):
+                self.assertFalse(by_name[name]["fails_without_change"])
+                self.assertEqual(by_name[name]["documents"], fail_proof.DOCUMENTING)
+        result = self.prove(self.declared(), documents=[{"test": "tests/indep.sh", "behaviour": "it already held"}])
+        by_name = {row["name"]: row for row in result["tests"]}
+        self.assertEqual(by_name["tests/indep.sh"]["documents"], "it already held")
+        self.assertEqual(by_name["tests/a_early.sh"]["documents"], fail_proof.DOCUMENTING)
+        git(self.root, "rm", "-q", "-f", "tests/dep.sh")
+        self.head = self.commit_all("move")
+        result = self.prove(self.declared())
+        self.assertEqual((result["verdict"], result["passing"]), ("passing", early + late))
+        self.assertTrue(all("documents" not in row for row in result["tests"]))
 
     def test_a_test_the_removed_run_does_not_report_is_an_error_not_a_proof(self):
         self.write("tests/gone.sh", "gone\n")
@@ -486,7 +516,7 @@ class ProveTest(ProveFixture, unittest.TestCase):
 
     def test_a_results_command_is_read_in_the_checkout(self):
         result = self.prove(self.declared(results={"command": "form"}))
-        self.assertEqual((result["verdict"], result["passing"]), ("passing", ["tests/indep.sh"]))
+        self.assertEqual((result["verdict"], result["passing"]), ("proved", []))
 
     def test_a_branch_behind_its_integration_branch_is_merged_with_it_and_proved_at_the_merge(self):
         main_tip = self.move_main("tests/main.sh", "main\n")
@@ -767,13 +797,13 @@ class ProveTest(ProveFixture, unittest.TestCase):
         main_tip = self.behind_with_origin()
         result, fetches, pauses = self.prove_with_failing_fetches(
             "error: cannot lock ref 'refs/remotes/origin/main': is at aaa but expected bbb", 1)
-        self.assertEqual((result["verdict"], len(fetches), len(pauses)), ("passing", 2, 1))
+        self.assertEqual((result["verdict"], len(fetches), len(pauses)), ("proved", 2, 1))
         self.assertEqual(git(self.root, "rev-parse", "HEAD^2"), main_tip)
 
     def test_a_fetch_the_network_failed_is_run_once_more(self):
         self.behind_with_origin()
         result, fetches, pauses = self.prove_with_failing_fetches("fatal: unable to access: Connection timed out", 1)
-        self.assertEqual((result["verdict"], len(fetches), len(pauses)), ("passing", 2, 1))
+        self.assertEqual((result["verdict"], len(fetches), len(pauses)), ("proved", 2, 1))
 
     def test_a_fetch_that_fails_again_is_an_error_after_one_retry(self):
         self.behind_with_origin()
@@ -797,7 +827,7 @@ class ProveTest(ProveFixture, unittest.TestCase):
         finally:
             stop.set()
             thread.join()
-        self.assertEqual((result["verdict"], len(fetches), len(pauses)), ("passing", 2, 1))
+        self.assertEqual((result["verdict"], len(fetches), len(pauses)), ("proved", 2, 1))
 
     def test_a_fetch_that_fails_for_another_reason_is_an_error_with_no_retry(self):
         self.behind_with_origin()
@@ -889,9 +919,7 @@ class AcceptedProofTest(ProveFixture, unittest.TestCase):
     def commit(self, message, **files):
         for name, text in files.items():
             self.write(name.replace("__", "/").replace("_dot_", "."), text)
-        git(self.root, "add", "-A")
-        git(self.root, "commit", "-q", "-m", message)
-        return git(self.root, "rev-parse", "HEAD")
+        return self.commit_all(message)
 
     def test_an_accepted_failing_test_is_kept_unmeasured_until_a_fix_edits_its_file_or_another_test_fails(self):
         git(self.root, "rm", "-q", "-f", "tests/indep.sh")
