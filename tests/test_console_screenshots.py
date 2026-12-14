@@ -1214,6 +1214,54 @@ class ProjectLookStatesTest(unittest.TestCase):
         (fault,) = fixtures.FIXTURES["project-reviewed"]()["entries"][0]["sprints"][0]["live_faults"]
         self.assertTrue(fault["hit_text"])
 
+    def test_the_answer_state_is_shot_at_both_widths_with_its_form_opened_and_over_a_live_copy_at_the_answer_sprint(self) -> None:
+        from . import console_home_fixtures as fixtures
+        path = f"/project/p00?sprint={'a' * 16}"
+        listed = shots.shoot_list()
+        for width in (1440, 390):
+            self.assertEqual(listed.count(("project-sprint-answer", width, path)), 1)
+        self.assertEqual(shots.HOME_FIXTURES["project-sprint-answer"], ("project-reviewed", "REVIEW_NOW"))
+        self.assertNotIn("project-sprint-answer", shots.PROJECT_STATES)
+        # Over a live copy it is at the sprint --answer-sprint names, its project read from the copy's card; an id that awaits no answer is refused.
+        self.assertIn("a" * 16, fixtures.FIXTURES["project-reviewed"]()["home"]["decisions"]["asked"])  # the stand-in's sprint awaits an answer
+        waiting = "c" * 16
+        login = fixtures.question(0, "Which login page keeps the old header?", ["the first", "the second"], "the first",
+                                  key=f"question/{waiting}/104/0", project_id="p00", sprint_id=waiting, title="Review the new login", issue=104,
+                                  waiting_since="2026-11-12T08:00:00+00:00")
+        view = fixtures.with_cards(fixtures.FIXTURES["project-mixed"](), [login])
+        self.assertEqual(view["home"]["decisions"]["asked"].get(waiting), login["key"])
+        copy = Path(tempfile.mkdtemp(prefix="live-answer-", dir="/tmp"))
+        self.addCleanup(shutil.rmtree, copy, True)
+        held = copy / "live.json"
+        held.write_text(json.dumps({"taken_at": 1796898000.0, "view": view}), encoding="utf-8")
+        live = shots.load_live_view(held, project="p00", on_track="p01", sprint=waiting, answer_sprint=waiting)
+        self.assertEqual((live.answer_project, live.answer_sprint), ("p00", waiting))
+        self.assertEqual(shots.shoot_list(("project-sprint-answer",), live=live),
+                         [("project-sprint-answer", width, f"/project/p00?sprint={waiting}") for width in (1440, 390)])
+        self.assertEqual(shots.live_path("project-sprint-answer", shots.LiveView({}, 0.0, "o/a", "o/t", "s", "o/a", "x y")), "/project/o%2Fa?sprint=x%20y")
+        for none in ("a" * 16, "z" * 16):  # a sprint of the project with no waiting question, and one the copy does not hold
+            with self.subTest(none=none), self.assertRaises(ValueError):
+                shots.load_live_view(held, project="p00", on_track="p01", sprint=waiting, answer_sprint=none)
+        self.assertIsNone(shots.load_live_view(held, project="p00", on_track="p01", sprint=waiting).answer_sprint)
+        self.assertIn("a" * 16, view["home"]["projects"]["active"][0]["sprints"])  # a real sprint of the project, which asks nothing
+        self.assertNotIn("a" * 16, view["home"]["decisions"]["asked"])
+
+    def test_the_answer_sprints_project_is_the_one_that_holds_the_sprint_when_two_projects_share_a_card_key(self) -> None:
+        from . import console_home_fixtures as fixtures
+        waiting, shared = "c" * 16, f"question/{'c' * 16}/104/0"
+        login = fixtures.question(0, "Which login page keeps the old header?", ["the first", "the second"], "the first", key=shared,
+                                  project_id="p00", sprint_id=waiting, title="Review the new login", issue=104, waiting_since="2026-11-12T08:00:00+00:00")
+        twin = fixtures.question(0, "Does the other project want a dark theme?", ["dark", "light"], "dark", key=shared,
+                                 project_id="p01", sprint_id="z" * 16, title="Theme", issue=900, waiting_since="2026-11-12T08:00:00+00:00")
+        view = fixtures.with_cards(fixtures.FIXTURES["project-mixed"](), [twin, login])  # the other project's card is listed first
+        self.assertEqual(view["home"]["decisions"]["asked"].get(waiting), shared)
+        copy = Path(tempfile.mkdtemp(prefix="live-answer-twin-", dir="/tmp"))
+        self.addCleanup(shutil.rmtree, copy, True)
+        held = copy / "live.json"
+        held.write_text(json.dumps({"taken_at": 1796898000.0, "view": view}), encoding="utf-8")
+        live = shots.load_live_view(held, project="p00", on_track="p01", sprint=waiting, answer_sprint=waiting)
+        self.assertEqual(live.answer_project, "p00")
+
     def test_a_live_copy_is_one_get_written_outside_the_repository_and_the_project_states_draw_it_at_the_chosen_addresses(self) -> None:
         from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
         from agent_tools.console import view as console_view
@@ -1372,7 +1420,7 @@ class ScreenshotFixtureTest(unittest.TestCase):
     def test_the_home_set_is_five_states_and_todays_page_before_at_two_widths(self) -> None:
         # Home's pictures (issue 2801): kept apart from STATES, so the state count and the desk style checks over it are unchanged.
         self.assertEqual(shots.HOME_STATES[:6], ("home-caught-up", "home-one", "home-four", "home-stuck", "home-phone", "work-before"))
-        self.assertEqual(shots.HOME_STATES[6:], (*shots.PROJECT_STATES, shots.PROJECT_REVIEWED_STATE))  # issue 2844's four, beside them, and issue 2865's sprint detail
+        self.assertEqual(shots.HOME_STATES[6:], (*shots.PROJECT_STATES, shots.PROJECT_REVIEWED_STATE, shots.PROJECT_ANSWER_STATE))  # issue 2844's four, beside them, issue 2865's sprint detail and issue 2878's opened Answer
         self.assertFalse(set(shots.HOME_STATES) & set(shots.STATES))
         self.assertEqual(shots.HOME_WIDTHS, (1440, 390))
         listed = shots.shoot_list()
@@ -1381,7 +1429,7 @@ class ScreenshotFixtureTest(unittest.TestCase):
                 path = "/work" if state == "work-before" else dict(shots.PROJECT_ADDRESSES).get(state, "/")
                 with self.subTest(state=state, width=width):
                     self.assertEqual(listed.count((state, width, path)), 1)
-        self.assertEqual(len([entry for entry in listed if entry[0] in shots.HOME_STATES]), 22)
+        self.assertEqual(len([entry for entry in listed if entry[0] in shots.HOME_STATES]), 24)
         # The desk states stay what they were: each at its own widths, at today's page, the guest's and Spend at theirs.
         self.assertIn(("live-several", 1440, "/work"), listed)
         self.assertIn(("guest-page", 480, "/"), listed)

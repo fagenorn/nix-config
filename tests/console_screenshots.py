@@ -3,9 +3,10 @@
 Run: just console-screenshots [out]   (Playwright and its Chromium come from nixpkgs)
 
 The project view's real-projects pictures (issue 2844, AC8): `--live-copy FILE [--console-port N]` reads the owner's `/api/state` once with a loopback GET and writes it
-to FILE (mode 0600, with the second it was taken at), refusing a FILE inside the repository, and stops; `--out DIR --view FILE --project ID --on-track ID --sprint ID` shoots
+to FILE (mode 0600, with the second it was taken at), refusing a FILE inside the repository, and stops; `--out DIR --view FILE --project ID --on-track ID --sprint ID [--answer-sprint ID]` shoots
 `PROJECT_STATES` at 1440 and 390 px over that copy instead of the stand-in, at `/project/<--project>`, `/project/<--on-track>`, `/project/<--project>?sprint=<--sprint>` and `/projects`,
-the page clock frozen at the copy's time. The copy holds the owner's real titles and cards: it stays outside the repository, is replaced only by taking it again, and is never
+and with `--answer-sprint` (a sprint in the copy's `home.decisions.asked`, its project read from the copy; one that awaits no answer is refused) also `project-sprint-answer`, that sprint's detail with its
+Answer pressed and the card's form opened under the question (issue 2878); a stuck sprint's detail is shot through `--sprint`; the page clock frozen at the copy's time. The copy holds the owner's real titles and cards: it stays outside the repository, is replaced only by taking it again, and is never
 committed or attached anywhere but the look card; nothing is written to the live console, and the tests keep the stand-in fixtures.
 
 Contract:
@@ -390,16 +391,20 @@ WORK_BEFORE_STATE = "work-before"
 PROJECT_STATES = ("project-mixed", "project-on-track", "project-sprint-open", "projects-all")
 # The sprint detail of the reviewed project (issue 2865, AC4): the question, the update and Tell before Details, the live fault inside it. A stand-in picture only, so it is no live-copy state.
 PROJECT_REVIEWED_STATE = "project-reviewed"
+# The sprint detail with its Answer pressed (issue 2878): the card's form opened under the question. Over a live copy it is at `--answer-sprint`, so it is no `PROJECT_STATES` member (the copy's default states are those).
+PROJECT_ANSWER_STATE = "project-sprint-answer"
 PROJECT_ADDRESSES = {"project-mixed": "/project/p00", "project-on-track": "/project/p00", "project-sprint-open": f"/project/p00?sprint={'a' * 16}",
-                     "projects-all": "/projects", PROJECT_REVIEWED_STATE: f"/project/p00?sprint={'a' * 16}"}
-HOME_STATES = ("home-caught-up", "home-one", "home-four", "home-stuck", "home-phone", WORK_BEFORE_STATE, *PROJECT_STATES, PROJECT_REVIEWED_STATE)
+                     "projects-all": "/projects", PROJECT_REVIEWED_STATE: f"/project/p00?sprint={'a' * 16}",
+                     PROJECT_ANSWER_STATE: f"/project/p00?sprint={'a' * 16}"}
+HOME_STATES = ("home-caught-up", "home-one", "home-four", "home-stuck", "home-phone", WORK_BEFORE_STATE, *PROJECT_STATES, PROJECT_REVIEWED_STATE, PROJECT_ANSWER_STATE)
 HOME_WIDTHS = (1440, PHONE_WIDTH)
 # The fixture each Home state draws (`console_home_fixtures.FIXTURES`) and the name of the clock its views were derived at.
 HOME_FIXTURES = {"home-caught-up": ("home-caught-up", "NOW"), "home-one": ("home-one", "NOW"), "home-four": ("home-reviewed", "NOW"),
                  "home-stuck": ("home-stuck", "STUCK_NOW"), "home-phone": ("home-reviewed", "NOW"),
                  WORK_BEFORE_STATE: ("home-reviewed", "NOW"), "project-mixed": ("project-mixed", "MIXED_NOW"),
                  "project-on-track": ("project-on-track", "MIXED_NOW"), "project-sprint-open": ("project-mixed", "MIXED_NOW"),
-                 "projects-all": ("project-mixed", "MIXED_NOW"), PROJECT_REVIEWED_STATE: ("project-reviewed", "REVIEW_NOW")}
+                 "projects-all": ("project-mixed", "MIXED_NOW"), PROJECT_REVIEWED_STATE: ("project-reviewed", "REVIEW_NOW"),
+                 PROJECT_ANSWER_STATE: ("project-reviewed", "REVIEW_NOW")}
 HEIGHT = 900
 GOAL_NEAR_CHARS = 1900
 GOAL_OVER_CHARS = 2100
@@ -3351,12 +3356,15 @@ LOOPBACK_HOSTS = ("127.0.0.1", "localhost", "::1")
 @dataclass(frozen=True)
 class LiveView:
     """A read-only copy of the owner's view (issue 2844, AC8): `view` is its `/api/state`, `taken_at` the epoch second it was taken at, and the three ids are the
-    project of the mixed-work picture and of the sprint's detail, the project that is on track, and the sprint opened."""
+    project of the mixed-work picture and of the sprint's detail, the project that is on track, and the sprint opened. `answer_sprint` is the sprint awaiting an answer whose
+    detail is shot with its Answer pressed (`--answer-sprint`, issue 2878) and `answer_project` its project, read from the copy's card; both are None when none is named."""
     view: dict
     taken_at: float
     project: str
     on_track: str
     sprint: str
+    answer_project: str | None = None
+    answer_sprint: str | None = None
 
 
 def take_live_copy(address: tuple[str, int], dest: Path, *, repo: Path = REPO_ROOT, now=time.time) -> Path:
@@ -3392,8 +3400,8 @@ def take_live_copy(address: tuple[str, int], dest: Path, *, repo: Path = REPO_RO
     return dest
 
 
-def load_live_view(path: Path, *, project: str, on_track: str, sprint: str) -> LiveView:
-    """The copy in `path`, with the ids the pictures are shot at; an id the copy does not hold is refused, so a wrong one is not a blank picture."""
+def load_live_view(path: Path, *, project: str, on_track: str, sprint: str, answer_sprint: str | None = None) -> LiveView:
+    """The copy in `path`, with the ids the pictures are shot at; an id the copy does not hold is refused, so a wrong one is not a blank picture, and an `answer_sprint` that awaits no answer (it is not in `home.decisions.asked`) is refused."""
     held = json.loads(Path(path).read_text(encoding="utf-8"))
     view_, taken_at = held["view"], float(held["taken_at"])
     projects = {each["project_id"]: each for each in view_["home"]["projects"]["all"]}
@@ -3405,14 +3413,25 @@ def load_live_view(path: Path, *, project: str, on_track: str, sprint: str) -> L
     active = {each["project_id"]: each for each in view_["home"]["projects"]["active"]}
     if sprint not in active.get(project, {}).get("sprints", {}):
         raise ValueError(f"--sprint names {sprint!r}, which is no sprint of {project!r} in the copy")
-    return LiveView(view_, taken_at, project, on_track, sprint)
+    answer_project = None
+    if answer_sprint is not None:
+        key = view_["home"]["decisions"]["asked"].get(answer_sprint)
+        owner = next((each["project_id"] for each in active.values() if answer_sprint in each.get("sprints", {})), None)
+        # Two projects can share a card's key: the card is the one of the sprint's own project.
+        card = next((each for each in view_["inbox"]["open"] if each["key"] == key and each["project_id"] == owner), None) if key is not None else None
+        if card is None:
+            raise ValueError(f"--answer-sprint names {answer_sprint!r}, which has no question waiting for an answer in the copy")
+        answer_project = card["project_id"]
+    return LiveView(view_, taken_at, project, on_track, sprint, answer_project, answer_sprint)
 
 
 def live_path(state: str, live: LiveView) -> str:
     """The address a project state is shot at over the copy: ids are one URL-encoded segment (`/project/<id>`), a sprint's depth its `?sprint=`."""
     project, on_track = (f"/project/{quote(each, safe='')}" for each in (live.project, live.on_track))
-    return {"project-mixed": project, "project-on-track": on_track, "project-sprint-open": f"{project}?sprint={quote(live.sprint, safe='')}",
-            "projects-all": "/projects"}[state]
+    paths = {"project-mixed": project, "project-on-track": on_track, "project-sprint-open": f"{project}?sprint={quote(live.sprint, safe='')}", "projects-all": "/projects"}
+    if state == PROJECT_ANSWER_STATE:
+        paths[state] = f"/project/{quote(live.answer_project, safe='')}?sprint={quote(live.answer_sprint, safe='')}"
+    return paths[state]
 
 
 def live_frame(live: LiveView) -> bytes:
@@ -3482,7 +3501,7 @@ def _shoot_home(browser, state: str, width: int, out: Path, live: LiveView | Non
     from agent_tools.console import service as console_service
     from . import console_home_fixtures as fixtures  # lazily: a base run, which has no Home, never reaches it
     name, clock = HOME_FIXTURES[state]
-    live = live if state in PROJECT_STATES else None
+    live = live if state in (*PROJECT_STATES, PROJECT_ANSWER_STATE) else None
     path = state_path(state, live)
     layout = "desk" if path == support.WORK_PAGE_PATH else "home"
     html = (console_service.PAGE if layout == "desk" else console_service.HOME_PAGE).replace(b"__CONSOLE_TOKEN__", b"shot-token")
@@ -3491,8 +3510,11 @@ def _shoot_home(browser, state: str, width: int, out: Path, live: LiveView | Non
     page = shot_clock.open_page(browser, width, HEIGHT, getattr(fixtures, clock) / 1000 if live is None else live_clock(live))
     try:
         page.goto(f"http://127.0.0.1:{door.server_address[1]}{path}")
-        page.wait_for_selector("#projects h2" if layout == "desk" else "#project-view .home-row, #project-view .project-detail" if state in (*PROJECT_STATES, PROJECT_REVIEWED_STATE)
+        page.wait_for_selector("#projects h2" if layout == "desk" else "#project-view .home-row, #project-view .project-detail" if state in (*PROJECT_STATES, PROJECT_REVIEWED_STATE, PROJECT_ANSWER_STATE)
                                else "#home-rows .home-row")
+        if state == PROJECT_ANSWER_STATE:  # the Answer is pressed, and the card's form is drawn in place under the question
+            page.click("#project-view .project-answer")
+            page.wait_for_selector(".project-card .home-focal")
         drawn = page.evaluate("() => document.getElementById('console-layout').content")
         if drawn != layout:
             raise RuntimeError(f"the {state} shot at {path} draws the {drawn} layout, not {layout}")
@@ -4077,6 +4099,8 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument("--project", help="with --view, the project of project-mixed and project-sprint-open (its id as the copy lists it)")
     parser.add_argument("--on-track", help="with --view, the project of project-on-track, one that reads on track")
     parser.add_argument("--sprint", help="with --view, the sprint project-sprint-open opens, a sprint of --project")
+    parser.add_argument("--answer-sprint", help="with --view, the sprint project-sprint-answer opens with its Answer pressed, one in the copy's home.decisions.asked "
+                                                "(its project is read from the copy)")
     parser.add_argument("--widths", help="a comma list of the viewport widths to shoot, in pixels "
                                          f"(default {','.join(map(str, WIDTHS))})")
     args = parser.parse_args(argv)
@@ -4098,13 +4122,13 @@ def main(argv: list[str] | None = None) -> int:
         if None in (args.project, args.on_track, args.sprint):
             parser.error("--view goes with --project, --on-track and --sprint")
         try:
-            live = load_live_view(Path(args.view), project=args.project, on_track=args.on_track, sprint=args.sprint)
+            live = load_live_view(Path(args.view), project=args.project, on_track=args.on_track, sprint=args.sprint, answer_sprint=args.answer_sprint)
         except (ValueError, OSError, KeyError) as error:
             parser.error(f"--view {args.view}: {error}")
         if args.states is None:
-            args.states = ",".join(PROJECT_STATES)
-    elif any(given is not None for given in (args.project, args.on_track, args.sprint)):
-        parser.error("--project, --on-track and --sprint go with --view")
+            args.states = ",".join((*PROJECT_STATES, *(PROJECT_ANSWER_STATE,) * (args.answer_sprint is not None)))
+    elif any(given is not None for given in (args.project, args.on_track, args.sprint, args.answer_sprint)):
+        parser.error("--project, --on-track, --sprint and --answer-sprint go with --view")
     states = (*STATES, *HOME_STATES)
     if args.states is not None:
         states = tuple(args.states.split(","))
@@ -4122,8 +4146,10 @@ def main(argv: list[str] | None = None) -> int:
         parser.error("--composite goes with --sheets")
     if (args.question is None) != (args.answer_file is None):
         parser.error("--question and --answer-file go together")
-    if live is not None and not set(states) <= set(PROJECT_STATES):
-        parser.error(f"--view shoots the project states only ({', '.join(PROJECT_STATES)})")
+    if live is not None and not set(states) <= {*PROJECT_STATES, PROJECT_ANSWER_STATE}:
+        parser.error(f"--view shoots the project states only ({', '.join((*PROJECT_STATES, PROJECT_ANSWER_STATE))})")
+    if live is not None and PROJECT_ANSWER_STATE in states and live.answer_sprint is None:
+        parser.error(f"--view shoots {PROJECT_ANSWER_STATE} only with --answer-sprint")
     now = shot_clock.parsed_reading(parser, args.now)
     real = args.question is not None
     if real:

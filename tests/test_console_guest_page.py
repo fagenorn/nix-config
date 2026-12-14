@@ -442,7 +442,7 @@ class GuestPageTest(unittest.TestCase):
         shown = [n for child in snap["page"]["children"] if child != snap["viewer"] for n in nodes(child)]
         in_goal = nodes(snap["goal"]) + nodes(snap["own_account"])
         roles = {role(n["cls"]) for n in shown if n["cls"]}
-        for banned in ("activation", "ask-box", "ask-text", "register-open", "sprint-acts", "sprint-more"):
+        for banned in ("activation", "ask-box", "ask-text", "register-open", "sprint-acts", "sprint-more", "project-answer"):
             self.assertNotIn(banned, roles)
         self.assertLessEqual(
             {role(n["cls"]) for n in shown if n["tag"] in CONTROLS and n["cls"] and n not in in_goal},
