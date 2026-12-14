@@ -39,7 +39,7 @@ class CutSaveResidueTest(unittest.TestCase):
         git(self.tree, "commit", "-q", "-m", "add the submodule")
 
     def save(self) -> str | None:
-        return cut_save.save(str(self.tree), step="build", visit=1, bound="spend", run="run-1")
+        return cut_save.save(str(self.tree), step="build", visit=1, ending="spend", run="run-1")
 
     def test_an_edit_inside_a_submodule_is_a_failed_save_that_leaves_the_edit_and_makes_no_commit(self):
         head = git(self.tree, "rev-parse", "HEAD")
