@@ -213,6 +213,12 @@ class MessageRouteTest(Case):
         (row,) = rows[len(before):]
         self.assertEqual(row[2], "sprint.messaged")
         self.assertEqual(json.loads(row[4]), {"sprint_id": sid, "goal": GOAL_TEXT, "text": TEXT})
+        # The page's Tell box says `typed` (ADR-console-149): the row then carries it, and it folds into the message.
+        typed = self.page(svc, MESSAGE, {"project_id": "owner/p01", "sprint_id": sid, "text": TEXT, "typed": True})
+        self.assertEqual(typed[0], 204)
+        (row,) = support.log_rows(self.store)[len(rows):]
+        self.assertEqual(json.loads(row[4]), {"sprint_id": sid, "goal": GOAL_TEXT, "text": TEXT, "typed": True})
+        self.assertEqual([m.typed for m in self.sprint_state(svc, sid).messages], [False, True])
 
     def test_message_refusals_append_nothing(self):
         svc = self.open()
@@ -228,6 +234,7 @@ class MessageRouteTest(Case):
             ("too long", {**valid, "text": "x" * 2001}, 409,
              b"a message is at most 2000 characters"),
             ("missing text", {"project_id": "owner/p01"}, 400, b"bad message"),
+            ("typed is no boolean", {**valid, "typed": "yes"}, 400, b"bad message"),
             ("too large", b" " * 16385, 413, b"too large"),
         ]
         for name, body, status, text in table:

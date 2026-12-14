@@ -201,6 +201,10 @@ details.project-section > summary.project-head { cursor: pointer; }
 .project-card { margin-top: 12px; width: 100%; min-width: 0; }
 .project-card .home-focal { margin: 0; max-width: none; }
 .project-row-ask { text-align: left; margin: 0 0 12px; }
+.project-row-ask + .project-row-context { margin: -8px 0 12px; }
+.project-row-context, .project-question-context { color: var(--sub1); font-size: .875rem; overflow-wrap: anywhere; }
+.project-ask { margin: 0 0 16px; }
+.project-question { font-size: 1.125rem; line-height: 1.5; color: var(--text); overflow-wrap: anywhere; }
 .project-row-ask, .project-row-status, .project-row-pause { color: var(--sub1); font-size: .875rem; overflow-wrap: anywhere; }
 .home-left #inbox { margin-top: 0; max-width: none; }
 .home-left #inbox[hidden] { display: none; }
@@ -1864,7 +1868,7 @@ async function tell(item, entry, sprint) {
     const response = await fetch("/api/message", {
       method: "POST",
       headers: { "X-Console-Token": token, "Content-Type": "application/json" },
-      body: JSON.stringify({ project_id: entry.project_id, sprint_id: id, text }),
+      body: JSON.stringify({ project_id: entry.project_id, sprint_id: id, text, typed: true }),
     });
     if (response.status !== 204) {
       reason = (await response.text()).trim() || "HTTP " + response.status;
@@ -1949,7 +1953,7 @@ async function retry(item, entry, sprint) {
 function redrawSprint(id) {
   refillRows(id);
 }
-// A sprint's declared live faults as the first lines of a sprint-checks list: one sentence (`Users hit: ...`) with its closed evidence fold, and for the owner a Withdraw. redraw runs when a withdraw starts and when it ends.
+// A sprint's declared live faults as the first lines of a sprint-checks list: one sentence (`Users hit: ...`) with its closed evidence fold, and for the owner a "Withdraw notice" (issue 2865). redraw runs when a withdraw starts and when it ends.
 function liveFaultLines(list, sprint, projectId, redraw) {
   const faults = Array.isArray(sprint.live_faults) ? sprint.live_faults : [];
   for (const fault of faults) {
@@ -1968,7 +1972,7 @@ function liveFaultLines(list, sprint, projectId, redraw) {
     line.appendChild(evidence);
     if (!guestDoor) {
       const sending = state !== undefined && state.phase === "sending";
-      const withdraw = actionButton("live-fault-withdraw btn-quiet", "Withdraw", () => withdrawLiveFault(sprint, projectId, fault, redraw));
+      const withdraw = actionButton("live-fault-withdraw btn-quiet", "Withdraw notice", () => withdrawLiveFault(sprint, projectId, fault, redraw));
       withdraw.disabled = sending;
       markBusy(withdraw, sending);
       line.appendChild(withdraw);
@@ -8451,7 +8455,8 @@ function foldHeldMembers(card) {
   return expanded;
 }
 // Everything of the card but its question, its pictures, its answer and its action sits behind one Details; the writing space opens from Something else or from a choice that needs words.
-function dressHomeCard(card, item) {
+// `whole` (the project view's opened question, issue 2865) keeps the question's own words as its heading, never shortened with an ellipsis.
+function dressHomeCard(card, item, whole = false) {
   card.classList.add("home-focal");
   card.dataset.key = item.key;
   plainCardText(card);
@@ -8474,7 +8479,7 @@ function dressHomeCard(card, item) {
   if (blocks !== null) blocks.remove();
   // A question over HOME_HEADING characters is a short heading, and its whole text is the first paragraph after it, an existing `p.context` that HOME_KEPT keeps out of Details.
   const lead = Array.from(card.children).find((node) => node.matches(".q"));
-  if (lead !== undefined) {
+  if (lead !== undefined && !whole) {
     const { heading, body } = homeHeading(lead.textContent.trim());
     if (body !== null) {
       lead.textContent = heading;
@@ -8512,14 +8517,10 @@ function dressHomeCard(card, item) {
 // A project's view lists its sprints in sections, in the order the manager decided; a section is drawn only when it holds a sprint. Ended sprints are one folded line.
 const PROJECT_SECTIONS = [["waiting_for_you", "Needs an answer"], ["may_be_stuck", "May be stuck"], ["on_track", "In progress"],
   ["waiting_for_someone_else", "Waiting for someone else"], ["paused", "Paused"], ["unable_to_confirm", "Unable to confirm"]];
-// A sprint's row carries the manager's sentence cut here: a text of at most PROJECT_STATUS characters is whole; a longer one is cut at its last word boundary within them, or at exactly PROJECT_STATUS characters when they hold no space, and ends with an ellipsis.
+// A sprint's row carries the manager's update only when it is one sentence (no ., ? or ! followed by more text) of at most PROJECT_STATUS characters; any other update is not in the row and is whole on the sprint's detail. The page cuts nothing and appends no ellipsis (issue 2865).
 const PROJECT_STATUS = 100;
-function cutStatus(text) {
-  if (text.length <= PROJECT_STATUS) return text;
-  const room = text.slice(0, PROJECT_STATUS);
-  const space = room.search(/\s\S*$/);
-  const cut = /\s/.test(text.charAt(PROJECT_STATUS)) || space <= 0 ? room : room.slice(0, space);
-  return cut.trimEnd() + "\u2026";
+function rowUpdate(text) {
+  return text.length <= PROJECT_STATUS && !/[.?!]\s+\S/.test(text);
 }
 // Moving inside a project's view keeps the history: the project's sections, or one sprint's depth at `?sprint=<sid>`.
 // Home is only hidden while a project's view is drawn and never redrawn by moving, so the featured decision and an unfinished answer are there when it is shown again.
@@ -8578,30 +8579,42 @@ else document.getElementById("home-all").remove();
 let projectOpen = null;
 // Home's own #inbox is not redrawn while a card is open in a project's view (the two draw by the same constructors, and a card built twice would be taken from the one place by the other), so it is stale until the owner is back on Home, which then draws it again.
 let homeStale = false;
-function projectRow(sprint, card, projectId) {
+// A sprint's question is its card's own words, whole (issue 2865): `plainText(headline || title)` as written, never a shortened heading, and beneath it the first sentence of the card's context when it has one.
+function askedQuestion(card) {
+  return plainText(card.headline || card.title);
+}
+function askedContext(card) {
+  if (typeof card.context !== "string" || card.context.trim() === "") return null;
+  const text = plainText(card.context).trim();
+  const sentence = text.match(/^[\s\S]*?[.?!](?=\s|$)/);
+  return sentence === null ? text : sentence[0];
+}
+function projectRow(sprint, card, projectId, state) {
   const item = el("li");
   item.dataset.sprintId = sprint.sprint_id;
   const row = rowLink("home-row project-row project-link", projectPath(projectId, sprint.sprint_id));
   row.appendChild(el("span", "project-row-title", sprint.title));
-  // A row says nothing it was not told: the manager's status, and for a paused sprint the console's own pause line (the entry's turn words and its stated until).
-  if (typeof sprint.status === "string" && sprint.status !== "") row.append(" ", el("span", "project-row-status", cutStatus(sprint.status)));
-  if (sprint.turn === "paused" && typeof sprint.stated_until === "string" && typeof sprint.turn_text === "string") {
-    row.append(" ", phrase("span", "project-row-pause", sprint.turn_text + " ", timeEl("weekday", sprint.stated_until, "")));
-  }
+  // A row says nothing it was not told: the manager's update when it is one short sentence, and for a paused sprint the console's own pause line, "Resumes" and the time its turn is paused until.
+  if (typeof sprint.status === "string" && sprint.status !== "" && rowUpdate(sprint.status)) row.append(" ", el("span", "project-row-status", sprint.status));
+  // The line Home reads is `home_line` when the owner's held checks alone hid the pause, and its time is that line's.
+  const resumes = (sprint.home_line || sprint).turn_until;
+  if (state === "paused" && typeof resumes === "string") row.append(" ", phrase("span", "project-row-pause", "Resumes ", timeEl("weekday", resumes, "")));
   row.append(" ", chevron());
   item.appendChild(row);
   if (card !== undefined) {
     // The card's own question opens that card here, in place; its answer is Home's own request. It is a button beside the row's link, not inside it.
-    const ask = actionButton("project-row-ask btn-quiet", homeTitle(card), () => {
+    const ask = actionButton("project-row-ask btn-quiet", askedQuestion(card), () => {
       projectOpen = projectOpen === itemId(card) ? null : itemId(card);
       renderProject(lastView);
     });
     ask.setAttribute("aria-expanded", projectOpen === itemId(card) ? "true" : "false");
     item.appendChild(ask);
+    const context = askedContext(card);
+    if (context !== null) item.appendChild(el("p", "project-row-context", context));
   }
   return item;
 }
-// A sprint opened on its own (issue 2844): its title is the page's heading (`renderProject`), then the manager's whole status, notes and next step, Tell the manager, a closed Details fold with the report, issues, runs and history, and End the sprint apart, last. It reuses today's parts and none of the desk row's: no `li.sprint` wrapper, head, lane, legend or progress figure. A finished sprint has the same shape without Tell and End.
+// A sprint opened on its own (issue 2844): its title is the page's heading (`renderProject`), then the manager's whole status, notes and next step, Tell the manager, a closed Details fold with the live faults, held checks, waits, the report, issues, runs and history, and End the sprint apart, last. It reuses today's parts and none of the desk row's: no `li.sprint` wrapper, head, lane, legend or progress figure. A finished sprint has the same shape without Tell and End.
 const depthItems = new Map();
 function drawSprintDepth(host, entry, sprint) {
   const id = sprint.sprint_id;
@@ -8612,11 +8625,19 @@ function drawSprintDepth(host, entry, sprint) {
   const [wasOpen, moreWasOpen, threadWasOpen, earlierWasOpen] = ["details.sprint-detail", "details.sprint-more", "details.sprint-thread", "details.sprint-earlier"].map(was);
   const ended = typeof sprint.ended_at === "string";
   const nodes = [];
-  // The manager's whole status, notes and next step, outside the fold.
-  const { task, notes, pics } = sprintNotes(sprint);
+  // The question the sprint waits on, whole, with the first sentence of its context beneath, before the update (issue 2865).
+  const asked = host.asked;
+  if (asked !== undefined && asked !== null) {
+    const ask = el("div", "project-ask");
+    ask.appendChild(el("p", "project-question", askedQuestion(asked)));
+    const context = askedContext(asked);
+    if (context !== null) ask.appendChild(el("p", "project-question-context", context));
+    nodes.push(ask);
+  }
+  // The manager's whole update, Next and the pictures, outside the fold, with no Task list line (issue 2865).
+  const { notes, pics } = sprintNotes(sprint);
   const status = el("div", "project-notes");
-  for (const node of [...notes, task, pics]) if (node !== null) status.appendChild(node);
-  if (typeof sprint.reach_text === "string") status.appendChild(el("span", "unreachable", sprint.reach_text));
+  for (const node of [...notes, pics]) if (node !== null) status.appendChild(node);
   if (status.children.length > 0) nodes.push(status);
   const stopping = [];
   let stopButton = null;
@@ -8636,7 +8657,8 @@ function drawSprintDepth(host, entry, sprint) {
     stopButton = sprint.stoppable === true ? stopControls(stopping, host, entry, sprint) : null;
     if (typeof sprint.stop_text === "string") stopping.push(el("span", "stop-fail", sprint.stop_text));
   }
-  // The checks, waits and declared faults the sprint holds are what the owner may act on: they stay before the fold.
+  // The checks, waits, declared faults and the unreachable line are technical records: they open the Details fold, ahead of its history (issue 2865).
+  const records = [];
   const checks = sprint.checks || [];
   const waits = Array.isArray(sprint.waits) ? sprint.waits : [];
   const faults = Array.isArray(sprint.live_faults) ? sprint.live_faults : [];
@@ -8646,8 +8668,9 @@ function drawSprintDepth(host, entry, sprint) {
     // A held check's card is no decision of Home's and no card is seated in a sprint's detail: its line is read, not a button that opens nothing.
     for (const check of checks) list.appendChild(el("li", "wait", ownerWords(check.text)));
     for (const wait of waits) list.appendChild(waitLine(wait, "li"));
-    nodes.push(list);
+    records.push(list);
   }
+  if (typeof sprint.reach_text === "string") records.push(el("span", "unreachable", sprint.reach_text));
   // The technical history: when the goal was set and the report made, who started it, its spend and the manager's own state.
   const history = [];
   const words = el("p", "sp-status");
@@ -8676,7 +8699,7 @@ function drawSprintDepth(host, entry, sprint) {
     for (const node of Array.from(exchange.children)) messages.appendChild(node);
     thread.push(messages);
   }
-  const fold = sprintDetail(sprint, history, thread, true);
+  const fold = sprintDetail(sprint, [...records, ...history], thread, true);
   if (wasOpen) fold.open = true;
   nodes.push(fold);
   if (!ended) {
@@ -8696,15 +8719,16 @@ function drawSprintDepth(host, entry, sprint) {
   }
   host.replaceChildren(...nodes);
 }
-function sprintDepth(entry, sprint) {
+function sprintDepth(entry, sprint, asked) {
   const fresh = !depthItems.has(sprint.sprint_id);
   const host = fresh ? el("div", "project-detail") : depthItems.get(sprint.sprint_id);
   if (fresh) host.depth = true;
   depthItems.set(sprint.sprint_id, host);
+  host.asked = asked;
   fillSprint(host, entry, sprint);
   return host;
 }
-// Below the active sections a project's view draws what the console holds of its past (issue 2844): Recent outcomes (`home.outcomes`, at most five, each with its day) and Conversations, the project's question threads and its sprints' messages to the manager, newest first, at most five, no unread count. A section with nothing is not drawn. A thread opens where it opens on Today's page, in the Ask box; a message opens in its sprint's detail.
+// Below the active sections a project's view draws what the console holds of its past (issue 2844): Recent outcomes (`home.outcomes`, at most five, each with its day) and Conversations (`home.conversations`, ADR-console-149: the owner's own question threads and the messages typed in a Tell box, each by its subject, newest first, at most five, no unread count). A section with nothing is not drawn. A thread opens where it opens on Today's page, in the Ask box; a message opens in its sprint's detail.
 const PROJECT_LINES = 5;
 function outcomeLines(view, projectId) {
   const held = view.home.outcomes !== undefined && view.home.outcomes !== null ? view.home.outcomes[projectId] : undefined;
@@ -8716,22 +8740,20 @@ function outcomeLines(view, projectId) {
     return item;
   });
 }
-function conversationLines(entry, sprints) {
-  const found = askThreads(entry).map((thread) => ({
-    at: Date.parse(thread.questions[thread.questions.length - 1].asked_at), stamp: thread.questions[thread.questions.length - 1].asked_at,
-    text: thread.questions[0].question, path: projectPath(entry.project_id), open: () => { openChatFor(entry.project_id); openChatThread(entry.project_id, thread); } }));
-  for (const sprint of sprints) {
-    for (const message of sprint.messages || []) {
-      if (typeof message.text !== "string" || message.text === "") continue;
-      found.push({ at: Date.parse(message.at), stamp: message.at, text: message.text, where: sprint.title, path: projectPath(entry.project_id, sprint.sprint_id), open: () => openProject(entry.project_id, sprint.sprint_id) });
-    }
-  }
-  const time = (line) => (Number.isNaN(line.at) ? 0 : line.at);
-  return found.map((line, order) => ({ ...line, order })).sort((a, b) => time(b) - time(a) || a.order - b.order).slice(0, PROJECT_LINES).map((line) => {
-    const row = rowLink("home-row project-conversation project-link", line.path, line.open);
-    row.append(el("span", "project-line-text", cutStatus(line.text)));
-    if (line.where !== undefined) row.append(" ", el("span", "project-line-where", line.where));
-    row.append(" ", timeEl("day", line.stamp, "project-line-day"), " ", chevron());
+function conversationLines(view, entry, sprints) {
+  const held = view.home.conversations !== undefined && view.home.conversations !== null ? view.home.conversations[entry.project_id] : undefined;
+  return (Array.isArray(held) ? held : []).slice(0, PROJECT_LINES).map((conversation) => {
+    const isThread = conversation.kind === "thread";
+    const sprint = isThread ? undefined : sprints.find((one) => one.sprint_id === conversation.sprint_id);
+    const row = rowLink("home-row project-conversation project-link", projectPath(entry.project_id, isThread ? null : conversation.sprint_id), () => {
+      if (!isThread) return openProject(entry.project_id, conversation.sprint_id);
+      openChatFor(entry.project_id);
+      const thread = askThreads(entry).find((one) => one.id === conversation.thread_id);
+      if (thread !== undefined) openChatThread(entry.project_id, thread);
+    });
+    row.append(el("span", "project-line-text", conversation.subject));
+    if (sprint !== undefined) row.append(" ", el("span", "project-line-where", sprint.title));
+    row.append(" ", timeEl("day", conversation.at, "project-line-day"), " ", chevron());
     const item = el("li");
     item.appendChild(row);
     return item;
@@ -8788,13 +8810,18 @@ function renderProject(view) {
   const named = heading.textContent;
   bar.append(route.sprint !== null ? backAction(projectPath(route.id), named) : backAction("/projects", "Projects"), heading);
   const nodes = [bar];
-  // A project that may be stuck says so above its sections, in Home's own sentence (`home.project_health`'s `sentence`, set only for a project that may be stuck).
-  if (found !== undefined && typeof found.sentence === "string") nodes.push(el("p", "project-sentence", found.sentence));
   const entry = view.entries.flatMap((each) => each.type === "quiet_group" ? each.projects : [each]).find((project) => project.project_id === route.id);
   if (entry !== undefined) {
     const sprints = [...(entry.sprints || []), ...((entry.finished_sprints || {}).sprints || [])];
     // A quiet project is none of Home's active ones and holds only the sprints that ended: they read completed.
     const states = found !== undefined ? found.sprints : Object.fromEntries(sprints.map((sprint) => [sprint.sprint_id, "completed"]));
+    // A project that may be stuck says so above its sections, in the page's own line, its name and "may be stuck." (issue 2865; `home.project_health`'s `sentence` is set only for such a project, and Home keeps drawing it). A sprint opened on its own says so only when that sprint may be stuck, by its title, never for the project's.
+    if (route.sprint === null) {
+      if (found !== undefined && typeof found.sentence === "string") nodes.push(el("p", "project-sentence", found.name + " may be stuck."));
+    } else if (states[route.sprint] === "may_be_stuck") {
+      const stuck = sprints.find((sprint) => sprint.sprint_id === route.sprint);
+      if (stuck !== undefined) nodes.push(el("p", "project-sentence", stuck.title + " may be stuck."));
+    }
     const asked = view.home.decisions.asked || {};
     // The question of a row is the card Home draws: one of `home.decisions.order`, which names no held check (ADR-console-146).
     // A card the owner has answered leaves its row at once, as it leaves Home's focal place.
@@ -8803,7 +8830,7 @@ function renderProject(view) {
     const cards = new Map(view.inbox.open.filter((item) => item.project_id === route.id && published.has(item.key) && !homeAnswered(item, fresh)).map((item) => [item.key, item]));
     const rows = (state) => sprints.filter((sprint) => states[sprint.sprint_id] === state).map((sprint) => {
       const card = state === "waiting_for_you" && Object.hasOwn(asked, sprint.sprint_id) ? cards.get(asked[sprint.sprint_id]) : undefined;
-      const item = projectRow(sprint, card, route.id);
+      const item = projectRow(sprint, card, route.id, state);
       if (card !== undefined && itemId(card) === projectOpen) {
         const slot = el("div", "project-card");
         item.appendChild(slot);
@@ -8815,7 +8842,8 @@ function renderProject(view) {
       const shown = sprints.find((sprint) => sprint.sprint_id === route.sprint);
       // The sprint's title is the page's heading.
       if (shown !== undefined) heading.textContent = shown.title;
-      nodes.push(shown === undefined ? el("p", "empty", "This sprint is not in the project.") : sprintDepth(entry, shown));
+      nodes.push(shown === undefined ? el("p", "empty", "This sprint is not in the project.") : sprintDepth(entry, shown,
+        states[shown.sprint_id] === "waiting_for_you" && Object.hasOwn(asked, shown.sprint_id) ? cards.get(asked[shown.sprint_id]) : undefined));
     } else depthItems.clear();
     for (const [state, heading] of route.sprint !== null ? [] : PROJECT_SECTIONS) {
       const held = rows(state);
@@ -8830,7 +8858,7 @@ function renderProject(view) {
       nodes.push(section);
     }
     if (route.sprint === null) {
-      for (const [heading, held] of [["Recent outcomes", outcomeLines(view, route.id)], ["Conversations", conversationLines(entry, sprints)]]) {
+      for (const [heading, held] of [["Recent outcomes", outcomeLines(view, route.id)], ["Conversations", conversationLines(view, entry, sprints)]]) {
         if (held.length === 0) continue;
         const section = el("section", "project-section");
         const list = el("ul", "home-rows");
@@ -8869,7 +8897,7 @@ function renderProject(view) {
   holdPictures(() => drawInbox(view, null, { project: card.project_id, key: card.key }, view, slot));
   const focal = Array.from(slot.children).find((node) => !node.classList.contains("kept-words"));
   for (const node of Array.from(slot.children)) if (node !== focal) node.remove();
-  if (focal !== undefined) dressHomeCard(focal, card);
+  if (focal !== undefined) dressHomeCard(focal, card, true);
   const again = typing === null ? undefined : fields.get(typing.key);
   if (again !== undefined) {
     again.focus();

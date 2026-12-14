@@ -1013,10 +1013,10 @@ for an open sprint (`reply` only with `changes`), `withdrawn` for an id in `_wit
 `sprints.withdrawn_ids` fold of the log, kept beside the sprints), else `Refused(UNKNOWN)`. The
 secret, presented or stored, appears in no stderr line, answer, view or row.
 
-Messages (#889): `send_message(project_id, sprint_id, text)`, under the ingest lock, raises
+Messages (#889): `send_message(project_id, sprint_id, text, typed=False)`, under the ingest lock, raises
 `Refused(NOT_OPEN)` unless the sprint is open and belongs to that project, then applies
 `sprints.checked_message`; it appends exactly one `sprint.messaged` row `{"sprint_id", "goal",
-"text"}` with the text exactly as sent, folds and publishes, and returns the row's `seq`, the
+"text"}` (and `"typed": true` when the page's Tell box sent it, ADR-console-149) with the text exactly as sent, folds and publishes, and returns the row's `seq`, the
 message's id. An approval and a change request need no new code to become messages: the fold makes
 them of the `brief.approved` and `brief.replied` rows. `POST /api/inbox` and `POST
 /api/message-reply` are manager writes dispatched like `/api/brief`, before `PAGE_WRITES`:
@@ -10692,9 +10692,10 @@ class ConsoleService(ActionPermit):
         if reserved:
             self._dispatch_nudge(sprint_id)
 
-    def send_message(self, project_id: str, sprint_id: str, text: str, *,
+    def send_message(self, project_id: str, sprint_id: str, text: str, typed: bool = False, *,
                      by: "guest.GuestActor | None" = None) -> int:
-        """Append one `sprint.messaged` event with the owner's text exactly as sent; its id."""
+        """Append one `sprint.messaged` event with the owner's text exactly as sent; its id. `typed` (the page's Tell box, ADR-console-149)
+        stores `"typed": true` on the row, and a message sent without it stores no member."""
         with self._ingest:
             self._guest_refusal(by, project_id)
             sprint = self._steered(by, project_id, sprint_id)
@@ -10702,7 +10703,7 @@ class ConsoleService(ActionPermit):
                 raise sprints.Refused(sprints.ENDED)
             sprints.checked_message(text)
             appended = self.log.append([(SPRINT_MESSAGED, project_id, {
-                "sprint_id": sprint_id, "goal": sprint.goal, "text": text, **_by(by)})])
+                "sprint_id": sprint_id, "goal": sprint.goal, "text": text, **({"typed": True} if typed else {}), **_by(by)})])
             self._apply(appended)
             away = self._manager_away(sprint_id)
             reserved = not away and self._reserve_nudge(sprint_id)

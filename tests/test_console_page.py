@@ -5341,7 +5341,7 @@ class PageMessageTest(unittest.TestCase):
         self.assertEqual(post["method"], "POST")
         self.assertEqual(post["headers"], GOAL_HEADERS)
         self.assertEqual(json.loads(post["body"]), {
-            "project_id": "owner/p00", "sprint_id": "a" * 16, "text": TELL_TEXT})
+            "project_id": "owner/p00", "sprint_id": "a" * 16, "text": TELL_TEXT, "typed": True})
         self.assertEqual([full(n) for n in nodes(line) if has_class(n, "fail")],
                          ["Could not send: this sprint is not open"])
         self.assertEqual(tell_field(refused)["value"], TELL_TEXT)
@@ -5371,7 +5371,7 @@ class PageMessageTest(unittest.TestCase):
         )
         (post,) = [p for p in snap["posts"] if p["url"] == "/api/message"]
         self.assertEqual(json.loads(post["body"]), {
-            "project_id": "owner/p00", "sprint_id": "a" * 16, "text": TELL_TEXT})
+            "project_id": "owner/p00", "sprint_id": "a" * 16, "text": TELL_TEXT, "typed": True})
         self.assertEqual([n for n in nodes(line) if has_class(n, "fail")], [])
 
     def test_a_typed_message_keeps_its_focus_and_selection_across_frames(self) -> None:
@@ -12736,7 +12736,7 @@ class PageLiveFaultTest(unittest.TestCase):
         self.assertEqual(full(text), FAULT_ENTRY["hit_text"])
         buttons = [n for n in nodes(line) if n["tag"] == "button"]
         self.assertEqual([(has_class(b, "live-fault-withdraw"), full(b)) for b in buttons],
-                         [(True, "Withdraw")])
+                         [(True, "Withdraw notice")])
 
     def test_a_live_fault_reads_users_hit_with_its_evidence_folded_and_withdraw_apart(self) -> None:
         key = "evidence:" + "a" * 16 + "#41"

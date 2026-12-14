@@ -1078,7 +1078,7 @@ class GuestSteerPageTest(unittest.TestCase):
         self.assertEqual(len(named(other, "tell-open")), 0)
         (post,) = posts_to(sent, "/api/message")
         self.assertEqual(json.loads(post["body"]), {
-            "project_id": "owner/p01", "sprint_id": "b" * 16, "text": "keep the reader"})
+            "project_id": "owner/p01", "sprint_id": "b" * 16, "text": "keep the reader", "typed": True})
         self.assertEqual(len(sent["posts"]), 1)
 
     def test_the_guest_door_asks_no_sign_in_link_from_an_owner_frame(self) -> None:
