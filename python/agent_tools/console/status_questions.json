@@ -1,0 +1,51 @@
+{
+ "questions": [
+  {
+   "question_id": "4c28e00b2b7b59ab",
+   "project": "jarbird",
+   "asked_at": "2026-12-12T23:17:57.904512+00:00",
+   "text": "what's the status of the project? is anything not deployed yet?",
+   "requires": [
+    "live",
+    "as_of",
+    "landing",
+    "waiting",
+    "asks_nothing"
+   ]
+  },
+  {
+   "question_id": "8b74d5ab458d6d93",
+   "project": "jarbird",
+   "asked_at": "2026-12-13T22:48:33.999243+00:00",
+   "text": "What is the live version right now, and what is merged but not released yet?",
+   "requires": [
+    "live",
+    "as_of",
+    "landing",
+    "asks_nothing"
+   ]
+  },
+  {
+   "question_id": "83c2bd648d3ece60",
+   "project": "jarbird",
+   "asked_at": "2026-12-13T17:58:43.148951+00:00",
+   "text": "What shipped, and what is live, in the last 7 days?",
+   "requires": [
+    "live",
+    "as_of",
+    "asks_nothing"
+   ]
+  },
+  {
+   "question_id": "8d149ed0ef1644eb",
+   "project": "fagenorn/nix-config",
+   "asked_at": "2026-12-13T17:33:45.056977+00:00",
+   "text": "Which sprints are waiting on me right now, and what merged today?",
+   "requires": [
+    "as_of",
+    "waiting",
+    "asks_nothing"
+   ]
+  }
+ ]
+}

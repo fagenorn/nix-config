@@ -863,5 +863,128 @@ class QuestionCheckTest(unittest.TestCase):
         self.assertEqual(raised.exception.code, 2)
 
 
+STATUS_TEXT_Q = "what's the status of the project? is anything not deployed yet?"
+STATUS_REQUIRES = ["live", "as_of", "landing", "waiting", "asks_nothing"]
+STATUS_SET = [{"question_id": "4c28e00b2b7b59ab", "project": PROJECT, "asked_at": "2026-12-12T23:17:57+00:00",
+               "text": STATUS_TEXT_Q, "requires": STATUS_REQUIRES}]
+# The `status` part as the console wrote it for the question (`question_records.status_part`), the figures the answer is judged on.
+STATUS_RECORDS = json.dumps({"status": {
+    "gathered_at": "2026-12-14T09:15:00+00:00",
+    "releases": {"items": [{"tag": "v1.79.0", "name": "Release", "published_at": "2026-12-12T20:00:00Z", "url": "u"}], "omitted": 0},
+    "production": {"items": [{"id": "live-version", "state": "ok", "output": "running 1.78.2\n", "at": "2026-12-14T09:15:00+00:00"}],
+                   "omitted": 0},
+    "building": {"deliveries": {"items": [{"run_id": "wf_a", "issues": {"items": [{"issue": 2784, "stage": "landing"}], "omitted": 0}}],
+                                "omitted": 0},
+                 "sprints": {"items": [], "omitted": 0}},
+    "waiting": {"cards": {"items": [{"reason": "ready", "headline": "Card", "waiting_since": "2026-12-11T08:00:00+00:00",
+                                     "waits_on": "you"}], "omitted": 0},
+                "held_checks": {"items": [{"issue": 7, "reason": "verify-wait", "question": "q", "waiting_since": "2026-12-10T08:00:00+00:00",
+                                           "wait_until": "2026-12-20T09:00:00+00:00"}], "omitted": 0}}}}, indent=1) + "\n"
+GOOD_STATUS_ANSWER = ("Answer: As of 14 Dec 2026, 09:15 version 1.78.2 is live. Issue #2784 is landing. "
+                      "Checks wait until 20 Dec and a card has waited since 11 Dec.")
+PUT_OFF = {"live": "version 1.78.2", "as_of": "As of 14 Dec 2026, 09:15", "landing": "Issue #2784 is landing.",
+           "waiting": "Checks wait until 20 Dec and a card has waited since 11 Dec."}
+
+
+def status_answer(**changes):
+    """The shown answer text of the fixture status part with the named pieces replaced (None: left out)."""
+    parts = {**PUT_OFF, **changes}
+    return "Answer: " + " ".join(text for text in (parts[k] for k in ("as_of", "live", "landing", "waiting")) if text)
+
+
+class StatusSetTest(unittest.TestCase):
+    def run_status(self, answer, back="none", unknown="none", status=STATUS_SET, records=STATUS_RECORDS):
+        h = Harness(self)
+        h.add(h.asked("q1", STATUS_TEXT_Q, KEYS[0]),
+              h.answered("q1", f"{answer}\nCould not find out: {unknown}\nQuestion for you: {back}"))
+        h.record_texts["q1"] = records
+        code, line = h.run("--set", "status", status_set=lambda: status)
+        return h, code, line
+
+    def test_a_status_answer_passes_only_when_it_names_live_as_of_landing_and_waiting_and_asks_nothing(self):
+        h, code, line = self.run_status(GOOD_STATUS_ANSWER)
+        self.assertEqual((code, line["status"], line["verdicts"]), (0, "met", ["grounded"]))
+        judged = h.result()["questions"][0]
+        self.assertEqual((judged["required"], judged["missing"]), (STATUS_REQUIRES, []))
+        self.assertEqual(judged["shown"]["answer"], GOOD_STATUS_ANSWER.removeprefix("Answer: "))
+        self.assertEqual(judged["found"]["landing"], ["#2784"])
+        self.assertEqual(sorted(judged["found"]["waiting"]), ["2026-12-11", "2026-12-20"])
+        self.assertEqual(h.documents(), [], "the question was already asked under its key")
+
+        newest_tag = status_answer(live="Release v1.79.0 is the newest.")
+        for name, answer, missing in (
+                ("the live version", status_answer(live="Something is live."), "live"),
+                ("as of when", status_answer(as_of=None), "as_of"),
+                ("the time only", status_answer(as_of="As of 14 Dec 2026"), "as_of"),
+                ("the landing issue", status_answer(landing="Work is landing."), "landing"),
+                ("what waits", status_answer(waiting="Some checks wait."), "waiting"),
+                ("one of two waiting dates", status_answer(waiting="Checks wait until 20 Dec."), "waiting")):
+            with self.subTest(name):
+                h, code, line = self.run_status(answer)
+                self.assertEqual((code, line["status"], line["verdicts"]), (1, "not_met", ["ungrounded"]))
+                judged = h.result()["questions"][0]
+                self.assertEqual([m.split(":")[0] for m in judged["missing"]], [missing])
+        with self.subTest("the newest release tag alone is the live version"):
+            h, code, line = self.run_status(newest_tag)
+            self.assertEqual((code, line["verdicts"]), (0, ["grounded"]))
+        with self.subTest("a date in its ISO form is named"):
+            h, code, line = self.run_status(status_answer(
+                as_of="As of 2026-12-14 09:15", waiting="Waiting until 2026-12-20 and since December 11th."))
+            self.assertEqual((code, line["verdicts"]), (0, ["grounded"]))
+
+        for name, kwargs in (
+                ("a question for the owner", {"back": "Should I retry the production read?\n- yes\n- no"}),
+                ("a question about a tool", {"back": "Can you arrange a tool so I can read production?"}),
+                ("a retry said in the answer", {"answer": status_answer() + " Please retry later."}),
+                ("a tool said while it could not find out", {"unknown": "the tool devenv is not installed"})):
+            with self.subTest(name):
+                h, code, line = self.run_status(kwargs.pop("answer", GOOD_STATUS_ANSWER), **kwargs)
+                self.assertEqual((code, line["verdicts"]), (1, ["ungrounded"]))
+                self.assertEqual({m.split(":")[0] for m in h.result()["questions"][0]["missing"]}, {"asks_nothing"})
+
+        with self.subTest("a records file with no status part fails whatever the answer says"):
+            h, code, line = self.run_status(GOOD_STATUS_ANSWER, records=RECORDS)
+            self.assertEqual((code, line["verdicts"]), (1, ["ungrounded"]))
+
+        with self.subTest("the set file lists the Jarbird question first and its kinds are known"):
+            committed = question_check.load_status_set()
+            first = committed[0]
+            self.assertEqual((first["question_id"], first["project"], first["asked_at"][:16]),
+                             ("4c28e00b2b7b59ab", "jarbird", "2026-12-12T23:17"))
+            for item in committed:
+                self.assertTrue(set(item["requires"]) <= set(STATUS_REQUIRES))
+                self.assertTrue(item["text"].strip() and item["project"])
+            self.assertEqual(len({(i["project"], i["text"]) for i in committed}), len(committed))
+
+        for extra in (["--deep"], ["--run", "r1"]):
+            with self.subTest(extra):
+                h = Harness(self)
+                code, line = h.run("--set", "status", *extra, status_set=lambda: STATUS_SET)
+                self.assertEqual((code, line, h.posts), (2, {"status": "bad_usage"}, []))
+        with contextlib.redirect_stderr(io.StringIO()), self.assertRaises(SystemExit) as raised:
+            question_check.main(["--project", "x", "--set", "other"])
+        self.assertEqual(raised.exception.code, 2)
+
+    def test_a_status_retry_finds_its_keys_and_a_new_revision_replaces_them(self):
+        h = Harness(self)
+        directory = Path(self.enterContext(tempfile.TemporaryDirectory()))
+        h.keys = iter(KEYS + ("d" * 32,))
+        with mock.patch.object(manager_check, "_state_dir", return_value=directory):
+            code, line = h.run("--set", "status", "--wait", "1", files=False, status_set=lambda: STATUS_SET)
+            self.assertEqual((code, line["status"]), (75, "waiting"))
+            h.run("--set", "status", "--wait", "1", files=False, status_set=lambda: STATUS_SET)
+            self.assertEqual([d["request_key"] for d in h.documents()], [KEYS[0], KEYS[0]])
+            h.rev = "2" * 40
+            h.run("--set", "status", "--wait", "1", files=False, status_set=lambda: STATUS_SET)
+        self.assertEqual([d["request_key"] for d in h.documents()], [KEYS[0], KEYS[0], KEYS[1]])
+        self.assertEqual(h.documents()[0], {"project_id": PROJECT, "question": STATUS_TEXT_Q, "request_key": KEYS[0]})
+        state = json.loads((directory / "checks" / "question-check-status.json").read_text(encoding="utf-8"))
+        self.assertEqual(state["projects"][PROJECT], {"revision": "2" * 40, "keys": {STATUS_TEXT_Q: KEYS[1]}})
+        result = json.loads((directory / "checks" / "question-check-status-result.json").read_text(encoding="utf-8"))
+        self.assertEqual((result["revision"], result["status"]), ("2" * 40, "waiting"))
+        self.assertEqual(sorted(path.name for path in (directory / "checks").iterdir() if not path.name.endswith(".lock")),
+                         ["question-check-status-result.json", "question-check-status.json"])
+
+
 if __name__ == "__main__":
     unittest.main()
