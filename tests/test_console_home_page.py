@@ -1360,6 +1360,47 @@ class ProjectViewTest(HomeCase):
                 self.assertTrue(from_home[0][2])  # the request carries the answer, so equal requests are not two empty ones
                 self.assertEqual(from_view, from_home)
 
+    def test_a_sprint_awaiting_an_answer_has_an_answer_button_below_its_question_that_opens_homes_card_in_place_and_a_sprint_with_none_has_no_button(self):
+        look = repeated_look()
+        login_sprint = "c" * 16
+        login = question(0, "Which login page keeps the old header?", ["the first", "the second"], "the first",
+                         key=f"question/{login_sprint}/104/0", project_id="p00", sprint_id=login_sprint,
+                         title="Review the new login", issue=104, waiting_since="2026-11-12T08:00:00+00:00")
+        view = with_cards(FIXTURES["project-mixed"](), [look, login])
+        order = view["home"]["decisions"]["order"]
+        page = self.opened_view(view, 1440, 900, "/project/p00?sprint=" + login_sprint)
+        # One button "Answer", the element after the question block's text, as the last line of the first .project-ask.
+        ask = """() => { const block = document.querySelector('#project-view .project-ask'); const last = block.lastElementChild;
+          return {buttons: Array.from(block.querySelectorAll('button')).map((n) => n.textContent.trim()), last: last.tagName + '.' + last.className.split(' ')[0],
+                  before: last.previousElementSibling.className, expanded: last.getAttribute('aria-expanded'),
+                  all: document.querySelectorAll('#project-view .project-answer').length}; }"""
+        self.assertEqual(page.evaluate(ask), {"buttons": ["Answer"], "last": "BUTTON.project-answer", "before": "project-question", "expanded": "false", "all": 1})
+        opened = """() => Array.from(document.querySelectorAll('#project-view .home-focal')).map((node) => ({key: node.dataset.key,
+          under: node.closest('.project-card').previousElementSibling.querySelector('.project-answer') !== null,
+          options: Array.from(node.querySelectorAll('.opt .ot')).map((o) => o.textContent.trim()), send: node.querySelectorAll('.send').length}))"""
+        self.assertEqual(page.evaluate(opened), [])
+        page.click("#project-view .project-answer")
+        self.assertEqual(page.evaluate("location.pathname + location.search"), "/project/p00?sprint=" + login_sprint)  # opened in place
+        shown = [{"key": login["key"], "under": True, "options": ["the first", "the second"], "send": 1}]
+        self.assertEqual(page.evaluate(opened), shown)
+        self.assertEqual(page.get_attribute("#project-view .project-answer", "aria-expanded"), "true")
+        # A frame arriving with the form open keeps it open.
+        page.evaluate("(view) => window.__step({ frame: view })", later_frame(view, order))
+        page.evaluate(SETTLE)
+        self.assertEqual(page.evaluate(opened), shown)
+        # A second press closes it.
+        page.click("#project-view .project-answer")
+        self.assertEqual(page.evaluate(opened), [])
+        # Back to the project does not show the card open on its row.
+        page.click("#project-view .project-answer")
+        self.assertEqual(len(page.evaluate(opened)), 1)
+        page.click("#project-view .project-back")
+        page.wait_for_function("() => location.pathname === '/project/p00' && location.search === ''")
+        self.assertEqual(page.evaluate("document.querySelectorAll('#project-view .home-focal').length"), 0)
+        # A sprint with no question has no button.
+        quiet = self.opened_view(view, 1440, 900, "/project/p00?sprint=" + "a" * 16)
+        self.assertEqual(quiet.evaluate("document.querySelectorAll('#project-view .project-answer').length"), 0)
+
     def test_recent_outcomes_and_conversations_follow_active_work_with_no_unread_count_completed_last_and_empty_ones_absent(self):
         view = FIXTURES["project-history"]()
         self.assertEqual(len(view["home"]["outcomes"]["p00"]), 5)  # seven finished sprints are held; the view keeps the five newest
