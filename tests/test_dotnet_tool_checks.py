@@ -273,10 +273,10 @@ class TouchedRecipeTest(unittest.TestCase):
         "import sys\n"
         "import unittest\n\n\n"
         "class T(unittest.TestCase):\n"
-        "    {skip}def test_it(self):\n"
+        "    def test_it(self):\n"
         "        value = os.environ.get('AGENT_TOOLS_DOTNET', '<unset>')\n"
         "        open({seen!r}, 'w').write(value)\n"
-        "{check}"
+        "{skip}{check}"
     )
 
     def run_under_whole_run_holder(self, work, recipe, run_env, build_slots):
@@ -342,7 +342,7 @@ class TouchedRecipeTest(unittest.TestCase):
     def run_touched(self, *, edit=("tests/test_plain.py", "tests/test_fixture_on_dotnet.py"), plain_skips=False, env=None,
                     build_slots=None):
         """Return (completed process, what each member saw by stem, number of .NET builds, work directory). With
-        `plain_skips`, the plain member holds a platform skip whose condition never holds, so it is a local guard that runs.
+        `plain_skips`, the plain member skips on Linux (after it records what it saw), so it is a local guard that runs here.
         With `build_slots`, the recipe runs as the child of a holder that hands nothing down, every slot of that many held."""
         with tempfile.TemporaryDirectory() as tmp:
             work = Path(tmp).resolve()
@@ -358,7 +358,7 @@ class TouchedRecipeTest(unittest.TestCase):
             (work / "tests").mkdir()
             for stem, check in (("test_plain", ""),
                                 ("test_fixture_on_dotnet", "        self.assertNotEqual(value, '<unset>')\n")):
-                skip = "@unittest.skipIf(sys.platform == 'no-such-platform', 'never')\n    " if plain_skips and stem == "test_plain" else ""
+                skip = "        if sys.platform == 'linux':\n            self.skipTest('the online runners are Linux')\n" if plain_skips and stem == "test_plain" else ""
                 (work / "tests" / f"{stem}.py").write_text(
                     self.SOURCE.format(seen=str(work / "seen" / f"{stem}.txt"), check=check, skip=skip), encoding="utf-8")
             stub(work / "fakebin" / "nix",
