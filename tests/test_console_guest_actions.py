@@ -1169,8 +1169,8 @@ class GuestWriteDocsTest(unittest.TestCase):
                 "`owner_only` go-aheads, action cards and held checks) goes to the starter. "
                 "The owner sees it too and the first answer wins. Ask each thing once, on one card, "
                 "and never ask the starter a separate question to copy onto another card.",
-                "An entry with `by` is the starter's answer, a look's included, and answers the look "
-                "like the owner's: give it back under this step exactly as the owner's.",
+                "An entry with `by` is the starter's answer, a look's included: "
+                "give it back under this step exactly as the owner's.",
                 "`owner_only` marks a go-ahead, which the starter of the sprint may give."):
             with self.subTest(sentence=sentence[:40]):
                 self.assertIn(sentence, contract)
