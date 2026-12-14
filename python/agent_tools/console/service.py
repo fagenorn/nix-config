@@ -1478,8 +1478,8 @@ replace by its card) and has a GitHub checkout (`slug_of`), one project after an
 `inbox.MAX_CALLS` calls. The stop flag is checked between projects and, through `cancelled`, before every page, so
 `close()` waits for at most the one `gh` call already running and a read cancelled or finished after the stop appends
 and publishes nothing.
-Settled (issue 2837, ADR-console-144): `_settled`, a `VIEW_INPUTS` member held in memory only (never in the log), is False at each construction and set True once,
-under `_ingest`, when both have happened since the start: a `_poll_round` has returned (it notes it at its end), and a `poll_tracker` pass has run to its end
+Settled (issue 2837, ADR-console-144): `_home_settled` (not `_settled`, the sprints' settle times), a `VIEW_INPUTS` member held in memory only (never in the log), is False at each construction and set True once,
+under `_ingest`, when both have happened since the start (a console with no tracker counts the tracker pass as run from its construction, since it starts no tracker thread): a `_poll_round` has returned (it notes it at its end), and a `poll_tracker` pass has run to its end
 without returning early on the stop (it notes it after its loop over the projects, and also when there is no tracker; each registered project was read, succeeded
 or failed, or passed over as inactive or slug-less). It never goes back to False until a restart. `derive_view` takes it as `settled` and publishes `home.settled`;
 while it is False no project reads may be stuck. The read also lists held issues (#1129): the due evaluation's forge reads are outside
@@ -5226,12 +5226,12 @@ VIEW_INPUTS: tuple[str, ...] = (
     "_access", "_account_identities", "_account_numbers", "_account_owners", "_accounts_added", "_activation",
     "_activation_after", "_activation_run", "_adoptions", "_answer_refusal", "_answering", "_approving", "_capacity",
     "_closed_issues", "_copy_faults", "_deferred", "_deliveries", "_engine_earlier", "_engine_events", "_engine_roots",
-    "_engine_states", "_enrolling", "_excluded", "_gone_sessions", "_guest_epoch", "_guest_reading", "_health", "_host_alerts_entry",
+    "_engine_states", "_enrolling", "_excluded", "_gone_sessions", "_guest_epoch", "_guest_reading", "_health", "_home_settled", "_host_alerts_entry",
     "_identities_seen", "_inbox", "_inbox_past", "_issue_repos", "_last_listed", "_listed_profiles", "_listing_faults",
     "_looked", "_moments", "_move_notes", "_movement", "_no_room", "_numbers_established", "_other_device_seen",
     "_owner_notices", "_pending", "_pin_launches", "_pinned", "_probe_failed", "_probe_returned", "_probe_started",
     "_probing", "_profiles_read", "_project_questions", "_project_questions_gone", "_prompt_contact", "_prompts", "_question_progress", "_question_zone", "_registering",
-    "_registration", "_release_cards", "_retired_numbers", "_room", "_serve_status", "_sessions", "_settled", "_shown_under", "_signin_ends",
+    "_registration", "_release_cards", "_retired_numbers", "_room", "_serve_status", "_sessions", "_shown_under", "_signin_ends",
     "_signin_generation", "_signin_live", "_signins", "_spend_state", "_spend_view", "_sprints", "_states", "_steps", "_suite_time",
     "_tailnet_addresses", "_tailnet_name", "_titles", "_trust_failures", "_unmoved", "_use", "_worked")
 # The inputs the service changes in place (a key set or a nested entry), not by replacing the object a fold or a poll step
@@ -5612,9 +5612,9 @@ class ConsoleService(ActionPermit):
         self._no_room: frozenset[str] = frozenset()
         self._unmoved: frozenset[str] = frozenset()
         # Home's `settled` (issue 2837): False at each start, True once one `_poll_round` and one whole `poll_tracker` pass have both run since; memory only, never logged.
-        self._settled = False
+        self._home_settled = False
         self._round_ran = False
-        self._tracker_ran = False
+        self._tracker_ran = tracker is None  # no tracker thread is started without one: its pass is counted as run
         self._moved: dict[str, int] = {}
         self._worked = worked_activity.Fold()
         self._absences: dict[str, presence.Absence] = {}
@@ -6276,7 +6276,7 @@ class ConsoleService(ActionPermit):
             console_faults=[{"kind": "listing_unreadable", "account": label, "root": root}
                             for (_, root), label in self._listing_faults.items()]
             + [{"kind": "copy_standing", **fault} for fault in self._copy_faults.values()],
-            owner_view=True, settled=self._settled)
+            owner_view=True, settled=self._home_settled)
         return inputs
 
     @property
@@ -7465,8 +7465,8 @@ class ConsoleService(ActionPermit):
 
         Under the ingest lock the card is derived again for the viewer from the current records, sprints and clock; it is
         refused `answer.CARD_CHANGED`, with nothing written, when the card is gone, none of its members is the viewer's
-        or their digest is not `shown_digest` (for the owner, the digest of the members that are no command, `home.is_command_check`, which Home
-        shows, is taken too and answers only those). Each member is then answered in card order through `answer_check`, which
+        or their digest is not `shown_digest` (for the owner, `home.shown_digest` of the members that are no command, `home.is_command_check`, which Home
+        shows, is taken too and answers only those; the card's own digest never matches it). Each member is then answered in card order through `answer_check`, which
         judges it again when it reserves the slot (still that version, eligible and addressed to the viewer); the tracker
         writes run outside the lock. The first refusal or failure stops the rest, and earlier answers stay."""
         viewer = None if by is None else by.login
@@ -7490,8 +7490,8 @@ class ConsoleService(ActionPermit):
             current_digest = held_checks.membership(held_checks.pairs(members))
             if by is None and members and current_digest != shown_digest:
                 # Home draws the card without the owner's checks that are commands (issue 2837, ADR-console-146): its digest covers the rest.
-                answerable = [m for m in members if not home.is_command_check(item_headline(m.record.item)[0])]
-                if answerable and held_checks.membership(held_checks.pairs(answerable)) == shown_digest:
+                answerable = [m for m in members if not home.is_command_check(home.check_text(m.record.item, item_headline(m.record.item)[0]))]
+                if answerable and home.shown_digest(held_checks.pairs(answerable)) == shown_digest:
                     members, current_digest = answerable, shown_digest
             if not members or current_digest != shown_digest:
                 raise answer.Refused(answer.CARD_CHANGED)
@@ -13780,8 +13780,8 @@ class ConsoleService(ActionPermit):
         with self._ingest:
             self._round_ran = self._round_ran or poll_round
             self._tracker_ran = self._tracker_ran or tracker_pass
-            if self._round_ran and self._tracker_ran and not self._settled:
-                self._settled = True
+            if self._round_ran and self._tracker_ran and not self._home_settled:
+                self._home_settled = True
                 self._publish(cause="settled")
 
     def _poll_loop(self) -> None:
@@ -14018,7 +14018,6 @@ class ConsoleService(ActionPermit):
     def poll_tracker(self) -> None:
         """One refresh of the inbox of every active project; see the module docstring."""
         if self._tracker is None:
-            self._note_settled(tracker_pass=True)
             return
         now = self._clock()
         with self._ingest:

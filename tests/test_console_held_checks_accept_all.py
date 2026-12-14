@@ -128,6 +128,22 @@ class AcceptAllTest(unittest.TestCase):
         self.assertTrue(self.answered(svc, plain["key"]))
         self.assertFalse(self.answered(svc, command["key"]))  # the command check stays open
 
+    def test_a_digest_taken_before_a_command_check_joined_the_card_is_refused_whole(self):
+        """Home's narrowed digest differs from the card's own, so the old digest of the unchanged answerable members is a stale card, not Home's."""
+        plain = [check(101), check(102)]
+        svc = self.serve(plain)
+        card = held_card(view_of(svc))
+        stale = body(card)  # the card's own digest, as the page posts it for a card Home does not narrow
+        command = items(103, C + 103, ask(f"{MEMORY_FLOOR}\n\n{ASK_BOXES}"))[0]
+        svc._tracker = Scripted([*plain, command])
+        svc.poll_tracker()
+        shown = view_of(svc)["home"]["decisions"]["shown"][card["key"]]
+        self.assertEqual(shown["checks"], [c["key"] for c in plain])
+        self.assertEqual(self.post(svc, stale), (409, answer.CARD_CHANGED.encode() + b"\n"))
+        self.assertEqual(self.calls, [])
+        self.assertEqual(self.post(svc, body(card, members=shown["accept_all"]["members"])), (204, b""))
+        self.assertEqual(len(self.calls), 2)
+
     def test_a_member_blocked_after_display_refuses_the_whole_write(self):
         tracked = [check(n) for n in (101, 102, 103)]
         svc = self.serve(tracked)

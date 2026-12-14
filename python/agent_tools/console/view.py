@@ -104,7 +104,7 @@ a sprint entry holding one carries `home_turn` ({`turn`, `turn_text`, `turn_to`}
 `turn`, which stays as the desk reads it; Home reads `home_turn`, so the row and the wait lines leave the sprint, and `inbox.open` keeps the daily card whole.
 A card none of whose owner checks is answerable leaves `home.decisions`; a card of some is narrowed in `decisions.shown` (its answerable checks and their
 Accept all digest and count). The row does not read `home.decisions`: "For you" counts questions, a row counts sprints, and the two differ by design.
-`home.settled` is `derive_view`'s `settled` (default True, so a caller that passes none is unchanged): the service passes `ConsoleService._settled`, False from a start until
+`home.settled` is `derive_view`'s `settled` (default True, so a caller that passes none is unchanged): the service passes `ConsoleService._home_settled`, False from a start until
 one `_poll_round` has returned and one whole `poll_tracker` pass has run to its end since (the console's own first complete read, held in memory and never logged).
 While it is False no project is `may_be_stuck`: a `stuck` reading counts as on track and a run reading `since` marks nothing.
 
@@ -3714,7 +3714,7 @@ def derive_view(
     # `home_away`: the owner's checks that are commands, which Home leaves to the manager (issue 2837, ADR-console-146); the desk keeps them.
     home_away = frozenset((m.record.item["project_id"], m.record.item["key"])
                           for card in check_cards for m in card.members
-                          if m.to is None and owner_view and home.is_command_check(item_headline(m.record.item)[0]))
+                          if m.to is None and owner_view and home.is_command_check(home.check_text(m.record.item, item_headline(m.record.item)[0])))
     card_entries_open, card_entries_coming = [], []
     for card in check_cards:
         built = _held_card_entry(card, health, owner_view)

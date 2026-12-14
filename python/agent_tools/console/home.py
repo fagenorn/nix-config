@@ -23,7 +23,7 @@ added there without one fails `tests/test_console_home_state.py`. No manager sen
   the running sprint whose issues include the run's issue, only when that sprint otherwise reads on track (a paused, waiting or owner
   sprint keeps its own state, and a run no running sprint builds marks nothing). `text` is "On track" when every one is on track (or
   none is running), else the distribution in that order, as "4 on track · 1 waiting for you · 1 paused".
-- `settled` (default True) is the console's own first complete read since its start (`ConsoleService._settled`). While it is False a `stuck`
+- `settled` (default True) is the console's own first complete read since its start (`ConsoleService._home_settled`). While it is False a `stuck`
   reading counts as on track and a run reading `since` marks nothing, so no project is `may_be_stuck` and no stuck sentence is drawn.
 - `state` is the first of `ATTENTION` the project holds (the one that most needs a look), `on_track` with nothing running.
 - `sentence` is `STUCK_SENTENCE` naming the project for `may_be_stuck`, else None.
@@ -45,7 +45,7 @@ A held check that is a command (`is_command_check`, ADR-console-146) is the mana
 `home_turn` (its turn read again without such checks, published only when it differs) is the reading Home takes for it, so such a sprint
 is neither "waiting for you" in its row nor a wait; an owner member of a daily card that is a command is not answerable here, a card none
 of whose owner members is answerable leaves `order` and `count`, and a card with some answerable members stays and `shown` maps its key to
-`{"checks": [the answerable members' keys], "accept_all": {"members": <digest of their pairs>, "count": <n>}}`. `_issues` ignores command members.
+`{"checks": [the answerable members' keys], "accept_all": {"members": <`shown_digest` of their pairs>, "count": <n>}}`. `_issues` ignores command members.
 
 1. blocked work first: the item's sprint, or the sprint that builds the item's issue, reads the owner's turn (`turn` owner, `turn_to`
    null) in the project `entries`, or a
@@ -112,6 +112,18 @@ def is_command_check(text: str) -> bool:
     relative path of at least two segments (not starting with `~` or `/`) together with a `--flag` or an `exit N` phrase. A plain
     question that merely mentions a path or a flag is not one."""
     return _REPOSITORY_PATH.search(text) is not None and (_FLAG.search(text) is not None or _EXIT_PHRASE.search(text) is not None)
+
+
+def check_text(item: Mapping, headline: str) -> str:
+    """The text a held check is judged a command by (issue 2837): the criterion's whole text of an owner-review item, which its display `headline`
+    has cut paths out of (`inbox.heading_text`), else the `headline`. The view, the service and `_answerable` all judge by this one text."""
+    return item.get("criterion_text") or headline
+
+
+def shown_digest(pairs: Iterable[tuple[str, str | None]]) -> str:
+    """The digest of the `(key, version)` pairs Home's Accept all covers on a narrowed card: `held_checks.membership` under a `home:` mark, so a
+    digest taken of the whole card (the desk's, or a Home's from before a command check joined) never matches it and is refused `CARD_CHANGED`."""
+    return "home:" + held_checks.membership(list(pairs))
 
 
 def _on_account(fault: Mapping, profile: str | None) -> bool:
@@ -186,7 +198,7 @@ def _deadline(item: Mapping) -> datetime | None:
 
 def _answerable(check: Mapping) -> bool:
     """Whether a member of a daily card is the owner's to answer on Home: addressed to the owner and no command (ADR-console-146)."""
-    return check.get("to") is None and not is_command_check(check.get("headline") or "")
+    return check.get("to") is None and not is_command_check(check_text(check, check.get("headline") or ""))
 
 
 def _issues(item: Mapping) -> list:
@@ -212,11 +224,11 @@ def _shown(item: Mapping) -> dict | None:
     members = list(item.get("checks", ()))
     owners = [check for check in members if check.get("to") is None]
     answerable = [check for check in owners if _answerable(check)]
-    plain = [check for check in members if not is_command_check(check.get("headline") or "")]
+    plain = [check for check in members if not is_command_check(check_text(check, check.get("headline") or ""))]
     if not answerable or len(plain) == len(members):
         return None
     return {"checks": [check["key"] for check in plain],
-            "accept_all": {"members": held_checks.membership([(check["key"], check.get("version")) for check in answerable]),
+            "accept_all": {"members": shown_digest((check["key"], check.get("version")) for check in answerable),
                            "count": len(answerable)}}
 
 

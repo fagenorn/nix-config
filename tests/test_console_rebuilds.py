@@ -1799,7 +1799,7 @@ class HomeSettledServiceTest(Case):
 
     SLUGS = {"/srv/p00": "owner/p00", "/srv/p01": "owner/p01"}
 
-    def opened(self, store=None, on_read=None):
+    def opened(self, store=None, on_read=None, no_tracker=False):
         """A service built and not started (no thread reads the tracker or rounds the polls, so the test orders them itself),
         over two registered active projects and a tracker that succeeds for the first and raises for the second."""
         support.write_registry(self.registry, support.entries(2))
@@ -1815,8 +1815,8 @@ class HomeSettledServiceTest(Case):
 
         runs = pathlib.Path(tempfile.mkdtemp(prefix="console-engine-runs-"))
         self.addCleanup(shutil.rmtree, runs, True)
-        svc = service.ConsoleService(store or self.store, self.registry, port=0, tracker=tracker, activity=lambda root: time.time(),
-                                     slug_of=self.SLUGS.get, session_dirs=lambda: [], repo_of=lambda cwd: cwd,
+        svc = service.ConsoleService(store or self.store, self.registry, port=0, tracker=None if no_tracker else tracker,
+                                     activity=lambda root: time.time(), slug_of=self.SLUGS.get, session_dirs=lambda: [], repo_of=lambda cwd: cwd,
                                      branch_pattern_of=lambda repo: "issue-<num>-<slug>", peer_reader=support.OWNER_PEER,
                                      ping_log=lambda: None, memory_reader=lambda: 0,
                                      engine_runs_root=runs, **support.SYNC_REBUILD)
@@ -1827,6 +1827,14 @@ class HomeSettledServiceTest(Case):
     def settled(self, svc):
         support.wait_drawn(svc)
         return json.loads(svc.view_bytes)["home"]["settled"]  # the bytes `/api/state` serves; an unstarted service has no server thread
+
+    def test_a_console_with_no_tracker_settles_after_a_poll_round_alone_and_keeps_its_sprints_settle_times(self):
+        svc, calls = self.opened(no_tracker=True)  # no tracker thread is started, so no tracker pass would ever note it
+        self.assertIs(self.settled(svc), False)
+        svc._poll_round()
+        self.assertIs(self.settled(svc), True)
+        self.assertEqual(calls, [])
+        self.assertIsInstance(svc._settled, dict)  # the sprints' settle times, not Home's flag (`_home_settled`)
 
     def test_home_settles_only_after_a_poll_round_and_a_whole_tracker_pass_since_start_and_a_restart_unsettles_it(self):
         svc, calls = self.opened()

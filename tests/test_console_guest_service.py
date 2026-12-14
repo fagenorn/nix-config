@@ -914,6 +914,7 @@ class ScopedReadTest(GuestCase):
             inputs = svc._view_inputs()
         kept = guest.scoped(inputs, frozenset({"owner/p01"}))
         self.assertLessEqual(set(inputs), set(kept))
+        self.assertEqual(kept["settled"], inputs["settled"])  # a guest's Home holds back a stuck reading while the console is unsettled, as the owner's does
         self.assertEqual(self.guest(svc, "GET", "/api/state")[0], 200)
 
     def test_a_guest_reads_the_pictures_of_their_projects_goals_and_no_other_projects(self):
