@@ -81,21 +81,6 @@ session was cut by its wall bound after committing and `outside_diff` empty, so 
 goes on to the fix review and the checks; any other worktree with no reply answers `uncommitted`, which stops
 `verify-fix`. Nothing is stored: the reply, or its absence, is read from the ledger and the worktree each call.
 
-With the `mechanical-fix` trial switch on for the current verify run (`mechanical_fix.switched_on`) and no `id: review`
-problem in its latest `round` result (a fix of a failed check, not of a review finding), a `read` or `unread` answer is
-`mechanical` in its place, with the same members: the fix goes to the skipped-test lint (`mechanical-fix lint`) and the rerun, not
-to a fix review. An untested fix whose own `fix-lint` graded `held` is covered by that lint, as a `retested` done covers
-it, so `untested_start` no longer holds it pending and no retest follows; a fix with no such lint (a review finding's fix, a
-lint that rose, a fix the run stopped before the lint) stays pending and is retested as ever. The switch is read from the
-run's `run_started` event on each call and with it off nothing here changes.
-
-A lint rise fails the round as a review's finding does: `lint-narrowing` counts as a narrowing and `fix-lint` as a review, so
-a `lint-narrowing` that graded `findings`, with no later `fix-lint` or fix review graded, makes `round-reviewed` answer `fix`
-with each finding of that `fix-lint` result added to `problems` as `{id: skipped-test-lint, status: finding, summary, file,
-failing_input, kind, reran: false}` (the check's failure is the one the fix addressed and no rerun graded). A finding keyed
-`(review, file, failing_input)` like a review finding, repeated by a later fix, is `review-spent`, so a skip the fixes keep
-adding stops the run at `verify-fix-review` and never reaches `done`. Nothing is stored: the keys are re-derived on each call.
-
 `retested` (`deliver-standard.js:2942-2944`): `untested` unless the latest `retest` reply is `done`, names the
 latest `round` result's head as its start and commit, the worktree's HEAD is that head and its `tests` hold a
 non-blank string; then `dirty` unless the reply says `clean` and `git status --porcelain --untracked-files=all`
@@ -145,7 +130,7 @@ import sys
 from collections.abc import Mapping, Sequence
 from pathlib import Path
 
-from agent_tools.delivery import engine_ledger, land_tally, mechanical_fix
+from agent_tools.delivery import engine_ledger, land_tally
 from agent_tools.delivery.land_tally import TallyError
 from agent_tools.delivery.procedure_terms import VERIFY_UNRELATED, WALKED_ON
 from agent_tools.verification import verified_tree
@@ -167,10 +152,7 @@ WS_CHECK = "ws-check"
 RETEST = "retest"
 RETESTED = "retested"
 REVIEWS = ("fix-review", "fix-review-again")
-NARROWINGS = ("narrowing", "narrowing-again", "lint-narrowing")
-LINT = "fix-lint"
-LINT_NARROWING = "lint-narrowing"
-LINT_ID = "skipped-test-lint"
+NARROWINGS = ("narrowing", "narrowing-again")
 DIRTY = "the worktree has uncommitted changes, so the verified tree is not the pushed head"
 MOVED = "the head moved while the verification ran, so no result speaks for one commit"
 UNTESTED = "the fix report records no test command, so its commit is not pushed"
@@ -245,11 +227,10 @@ def untested_start(runs: Sequence[Path]) -> str | None:
         fix: dict | None = None
         anchor: str | None = None
         unchecked = False
-        own = False  # the pending start is this fix's own
         for event in _events(run):
             step = event.get("step")
             if event["event"] == "step_entered" and step == FIX:
-                fix, anchor, unchecked, own = {}, head, True, False
+                fix, anchor, unchecked = {}, head, True
             elif event["event"] == "transition_taken" and step == RETESTED and event["outcome"] == "done":
                 pending = None
             elif event["event"] == "transition_taken" and step == RETESTED and event["outcome"] == "cut":
@@ -273,10 +254,7 @@ def untested_start(runs: Sequence[Path]) -> str | None:
                 unchecked = False
                 if (pending is None and not _tested(fix) and isinstance(start, str) and start
                         and (not commit or commit != start)):
-                    pending, own = start, True
-            elif (event["event"] == "outcome_graded" and step == LINT and own
-                  and land_tally.stored(run, LINT, event["visit"]).get("verdict") == "held"):
-                pending, own = None, False
+                    pending = start
         if unchecked and pending is None and fix is not None and not _tested(fix) and anchor:
             pending = anchor
     return pending
@@ -315,33 +293,20 @@ def _problems(read: Mapping) -> list[dict]:
 
 def _findings(run: Path) -> list[dict] | None:
     """The blocking findings of the fix review that a narrowing took to `round` and no later review has
-    graded: a continue's preflight and checks between them never hide the finding. None when there are none.
-
-    `lint-narrowing` is a narrowing and `fix-lint` a review: the findings of a lint rise a `lint-narrowing` took to
-    `round` and no later `fix-lint` or review has graded are the round's, each `{id: skipped-test-lint, status:
-    finding, ...}` of the lint's own findings, keyed per file and input as a review finding is."""
+    graded: a continue's preflight and checks between them never hide the finding. None when there are none."""
     outstanding: str | None = None
     for event in _events(run):
         if event["event"] == "transition_taken" and event["step"] in NARROWINGS:
             outstanding = event["step"] if event["outcome"] == "findings" else None
-        elif event["event"] == "outcome_graded" and event["step"] in (*REVIEWS, LINT):
+        elif event["event"] == "outcome_graded" and event["step"] in REVIEWS:
             outstanding = None
     if outstanding is None:
         return None
-    if outstanding == LINT_NARROWING:
-        return _lint_findings(land_tally.latest_result(run, (LINT,)) or {})
     review = land_tally.latest_result(run, REVIEWS) or {}
     found = review.get("findings")
     return [{"id": "review", "status": "finding", "summary": f.get("summary", ""), "file": f.get("file", ""),
              "failing_input": f.get("failing_input", ""), "kind": f.get("kind", ""), "reran": False}
             for f in found if isinstance(f, dict) and f.get("severity") != "minor"] if isinstance(found, list) else []
-
-
-def _lint_findings(lint: Mapping) -> list[dict]:
-    found = lint.get("findings")
-    return [{"id": LINT_ID, "status": "finding", "summary": f.get("summary", ""), "file": f.get("file", ""),
-             "failing_input": f.get("failing_input", ""), "kind": f.get("kind", ""), "reran": False}
-            for f in found if isinstance(f, dict)] if isinstance(found, list) else []
 
 
 def _keys(results: Sequence, problems: Sequence) -> list[tuple[str, ...]]:
@@ -483,14 +448,6 @@ def _committed_since(root: Path, start_head: str) -> bool:
         return False
 
 
-def _mechanical(run: Path) -> bool:
-    """Whether the run recorded the `mechanical-fix` switch on and its latest round holds no review finding."""
-    if not mechanical_fix.switched_on(run):
-        return False
-    problems = (land_tally.latest_result(run, (ROUND,)) or {}).get("problems")
-    return not (isinstance(problems, list) and any(isinstance(p, dict) and p.get("id") == "review" for p in problems))
-
-
 def fix_range(worktree: str, start_head: str, holder: str | None = None, root: Path | None = None) -> dict:
     """The live head and the fix range `start_head`..HEAD; `unread` when git cannot read them.
 
@@ -498,10 +455,8 @@ def fix_range(worktree: str, start_head: str, holder: str | None = None, root: P
     cut after committing when its commit is in the worktree, else `uncommitted`."""
     tree = Path(worktree)
     members: dict = {}
-    mechanical = False
     if holder is not None:
         current = verify_runs(holder, root)[-1]
-        mechanical = _mechanical(current)
         reply = _fix_reply(current)
         if reply is not None:
             outside = reply.get("outside_diff")
@@ -517,9 +472,9 @@ def fix_range(worktree: str, start_head: str, holder: str | None = None, root: P
         commit = verified_tree._git(["rev-parse", "HEAD"], tree)
         read = verified_tree.fix_range(tree, start_head, commit)
     except verified_tree.VerifiedTreeError as error:
-        return {"verdict": "mechanical" if mechanical else "unread", "start_head": start_head, "commit": commit,
+        return {"verdict": "unread", "start_head": start_head, "commit": commit,
                 "whitespace_only": False, "changed_paths": [], "detail": str(error), **members}
-    return {"verdict": "mechanical" if mechanical else "read", "start_head": start_head, "commit": commit,
+    return {"verdict": "read", "start_head": start_head, "commit": commit,
             "whitespace_only": read["whitespace_only"], "changed_paths": read["changed_paths"], **members}
 
 

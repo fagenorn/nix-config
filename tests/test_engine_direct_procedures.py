@@ -755,6 +755,17 @@ class VerifyProcedureTest(unittest.TestCase):
                          (engine_core.RunCommand, "rerun", "verified-tree"))
         self.assertIn("b" * 40, [value for _, value in narrowed.action.args])
 
+    def test_no_shipped_procedure_reaches_the_mechanical_fix_lint(self):
+        steps = [(path.name, step) for path in sorted(PROCEDURES.glob("*.json"))
+                 for step in json.loads(path.read_text("utf-8")).get("steps", [])]
+        self.assertTrue(steps)
+        self.assertEqual([(name, step["id"]) for name, step in steps if step.get("command") == "mechanical-fix"], [])
+        self.assertEqual([(name, step["id"]) for name, step in steps if "mechanical" in step.get("on", {})], [])
+        verdicts = json.loads((REPO_ROOT / "python/agent_tools/delivery/command_verdicts.json").read_text("utf-8"))
+        self.assertNotIn("mechanical-fix", verdicts)
+        self.assertNotIn("mechanical", verdicts["landing"]["subcommands"]["fixed"])
+        self.assertNotIn("mechanical", verdicts["verify-rounds"]["subcommands"]["fix-range"])
+
 
 REVIEWERS_RUN_NO_SUITES = ("Read the diff, the named tests and the evidence the implementer gave; do not run test "
                            "suites or the project's checks, which verify runs; run one named test only when a "

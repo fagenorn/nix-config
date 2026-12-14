@@ -13,9 +13,8 @@ run was created under, never from what the host has set since. A record may name
 (a run made while `one-builder` or `review-calibration` was one): `recorded` hands it back as written and only the trial report reads it (to compare the arms of such runs).
 Review calibration (#2484) was a switch until #2848 and is what every run does: the independent review holds back its
 non-fault critical and important findings (`independent_review.calibrate`), with no switch.
-`mechanical-fix` replaces the review of a mechanical fix (a failed check's fix on the verify route, a red required check's
-fix and a merge from main on the landing and look routes) with the skipped-test lint of `mechanical_fix`; a route reads it
-through `mechanical_fix.switched_on` and, with it off, walks the steps it always walked. `plan-review` (#2487) gates the design review of the outline route: with it
+The `mechanical-fix` switch (a skipped-test lint in place of the review of a mechanical fix) is ended: no route reads it, and
+its name stays in `SWITCHES` until it moves to `ENDED`. `plan-review` (#2487) gates the design review of the outline route: with it
 on, an outline listing no question, no risk and no path under a lane path set is posted and built with no design review
 (`engine_graders`, `plan-review-gate`, read from `recorded` through the `trials` input of the `outline` procedure); a run that
 recorded the switch off, or none, reviews every outline as before."""

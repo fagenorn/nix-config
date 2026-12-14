@@ -60,14 +60,12 @@ Rules, each with the program line it ports:
   across its counting runs (the latest first): the `head` of a `merge-of` result graded `clean` (a merge commit with no
   commit of its own on it), or of an `expect` result graded `clean` that the graded step before it in its run led
   to: a `merge-of` that was `clean`, or a `merge-review` or `merge-rereview` that passed (a sync fix or merge fix tree
-  the review passed) or a `ci-review` that passed (a check fix the review passed), or a `ci-mechanical` or
-  `merge-mechanical` that held (a check fix or merge fix the skipped-test lint of the `mechanical-fix` trial passed in
-  the review's place). A fix no review passed is no such `expect`'s predecessor. `landing prepare --holder` answers
+  the review passed) or a `ci-review` that passed (a check fix the review passed). A fix no review passed is no such `expect`'s predecessor. `landing prepare --holder` answers
   `synced` for a clean worktree on that head when `unreviewed(holder)` is false; the gate's required checks on that head
   are its verification. None when there is none.
 - `unpassed_merges(holder)` (issue 2389): the `merge_commit` of every `merge-of` result graded `review`, in `counting`
-  order (a `land-answer` round a later attempt made stale is read too), that no `merge-review` or `merge-rereview` pass, or
-  `merge-mechanical` hold, settled (a refused merge review, or a route that left it at
+  order (a `land-answer` round a later attempt made stale is read too), that no `merge-review` or `merge-rereview` pass
+  settled (a refused merge review, or a route that left it at
   `land`); a pass settles only the merge its own run's latest `merge-of` review read, so a later refusal never hides an
   earlier one; an `answer-graded` `clear` of a `land-answer` round (the owner's answer, its fix reviewed) settles only the
   merge the round's latest `answer-placed` result named while it is still pending, and only when the review that passed was sent that
@@ -123,8 +121,7 @@ EXPECT = "expect"
 # The `(step, outcome)` of a graded step that leads straight to an `expect` of a head the landing itself made and a review
 # passed (or no commit of its own is on): `synced_head` takes that `expect`'s head.
 SYNCED_BY = frozenset({(MERGE_OF, "clean"), ("merge-review", "pass"), ("merge-rereview", "pass"),
-                       ("ci-review", "pass"), ("ci-mechanical", "held"),
-                       ("merge-mechanical", "held")})
+                       ("ci-review", "pass")})
 RERUN_FROM = "ci-fixed"
 UNRELATED = "unrelated"
 CI_RERUN = "ci-rerun"
@@ -144,7 +141,7 @@ INDEPENDENT_STEPS = ("lite-independent", "full-independent")
 # pass is graded again by `answer-graded` before the look run takes the commit. An answer fix whose check failed
 # (`error`, `refused`) or never ran (`exhausted`) may still have committed, so it raises the flag too: only its
 # `unchanged` does not.
-FIX_STOPS = ("committed", "untested", "not-done", "silent", "mechanical")
+FIX_STOPS = ("committed", "untested", "not-done", "silent")
 COMMITS = frozenset([(proc, "merge-of", "review") for proc in COUNTING]
                     + [(proc, step, outcome) for proc in COUNTING
                        for step in ("ci-fixed", "owner-fixed", "merge-fixed", "answer-fixed")
@@ -154,8 +151,7 @@ COMMITS = frozenset([(proc, "merge-of", "review") for proc in COUNTING]
 REVIEWED = frozenset((proc, step, outcome) for proc in COUNTING
                      for step, outcome in (("ci-review", "pass"), ("owner-graded", "clear"),
                                            ("answer-graded", "clear"),
-                                           ("merge-review", "pass"), ("merge-rereview", "pass"),
-                                           ("ci-mechanical", "held"), ("merge-mechanical", "held")))
+                                           ("merge-review", "pass"), ("merge-rereview", "pass")))
 # a `moved` merge-of may leave a resolved conflict no review passed (a flag of its own); a `clean` one grades every
 # merge since the published head, so it settles that flag and no other, and a review pass settles the merge it covers
 MOVES = frozenset((proc, "merge-of", "moved") for proc in COUNTING)
@@ -165,7 +161,6 @@ VERIFY_REVIEWED = frozenset({(VERIFY, "round", "passed"), (VERIFY, "retested", "
 STALE = "stale"
 COUNTED_STEPS = (ATTEMPT, *CHECK_STEPS, *LOCK_WAIT_STEPS, CI_FIX, SYNC_FIX, RERUN_FROM, STALE)
 HOLDS = ("held", "retaken")
-LINTS = ("ci-mechanical", "merge-mechanical")  # their `held` verdict is the lint's, not the lock's
 FREES = ("released", "contended")
 PENDING_WAITS = 3
 MAIN = "main-wait"
@@ -275,7 +270,7 @@ def held(trans: Sequence[tuple[str, str]]) -> bool:
     """Whether the transitions leave the land lock held."""
     holding = False
     for step, outcome in trans:
-        if outcome in HOLDS and step not in LINTS:
+        if outcome in HOLDS:
             holding = True
         elif outcome in FREES:
             holding = False
@@ -298,7 +293,7 @@ def pending_spent(trans: Sequence[tuple[str, str]]) -> bool:
                     spent = pends >= PENDING_WAITS
             elif not holding:
                 pends = 0
-        if outcome in HOLDS and step not in LINTS:
+        if outcome in HOLDS:
             holding = True
         elif outcome in FREES:
             holding = False
@@ -324,12 +319,6 @@ def entered(runs: Sequence[Path], step: str) -> int:
     """The `step_entered` events of `step` over the runs."""
     return sum(1 for run in runs for event in _events(run)
                if event["event"] == "step_entered" and event["step"] == step)
-
-
-def latest_step(run_dir: Path, steps: Sequence[str]) -> str | None:
-    """The step of the latest graded visit among `steps`; None when none was graded."""
-    graded = [step for step, _, _ in _graded(run_dir) if step in steps]
-    return graded[-1] if graded else None
 
 
 def stored(run_dir: Path, step: str, visit: int) -> dict:
@@ -457,7 +446,7 @@ def locked_shas(run_dir: Path) -> set[str]:
     """The `lock.lock_sha` of every result of the run graded in `HOLDS`."""
     shas: set[str] = set()
     for step, visit, outcome in _graded(run_dir):
-        if outcome in HOLDS and step not in LINTS:
+        if outcome in HOLDS:
             lock = stored(run_dir, step, visit).get("lock")
             sha = lock.get("lock_sha") if isinstance(lock, dict) else None
             if isinstance(sha, str):
@@ -587,8 +576,8 @@ def synced_head(holder: str, root: Path | None = None) -> str | None:
 
 
 def unpassed_merges(holder: str, root: Path | None = None) -> list[str]:
-    """The `merge_commit` of each `merge-of` result graded `review` that no `merge-review` or `merge-rereview` pass (or
-    `merge-mechanical` hold) of its run followed, across the delivery's `COUNTING` runs in order, a round a later attempt
+    """The `merge_commit` of each `merge-of` result graded `review` that no `merge-review` or `merge-rereview` pass
+    of its run followed, across the delivery's `COUNTING` runs in order, a round a later attempt
     made stale included (it settles only the merge its placement named); empty when there is none (see the module
     docstring)."""
     pending: list[str] = []
@@ -604,8 +593,7 @@ def unpassed_merges(holder: str, root: Path | None = None) -> list[str]:
                     raise TallyError("ledger_unreadable", f"the {MERGE_OF} result {visit} of {run.name} names no merge commit")
                 if read not in pending:
                     pending.append(read)
-            elif (step, outcome) in (("merge-review", "pass"), ("merge-rereview", "pass"),
-                                     ("merge-mechanical", "held")) and read in pending:
+            elif (step, outcome) in (("merge-review", "pass"), ("merge-rereview", "pass")) and read in pending:
                 pending.remove(read)
             elif (step, outcome) == ("answer-placed", "placed") and answering:
                 placed, covered = stored(run, step, visit).get("merge"), False

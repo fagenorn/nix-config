@@ -1578,9 +1578,6 @@ SHIPPED_MEMBERS = {
     "ws-check": ({"start_head": "s", "commit": "c", "whitespace_only": True, "changed_paths": ["a.json"],
                   "notes": "n", "outside_diff": []},),
     "fix": ({}, {"unrelated": {"test": "", "evidence": ""}}),
-    "fix-lint": ({"findings": []},
-                 {"findings": [{"severity": "important", "file": "t.py", "failing_input": "B23", "summary": "s"}]},
-                 {"findings": [{"severity": "important", "file": "", "failing_input": "", "summary": "s"}]}),
     **{review: ({}, {"findings": []}, UNNAMED,
                 {"findings": [], "whitespace_insignificant": True, "whitespace_evidence": "e"})
        for review in ("fix-review", "fix-review-again")},
@@ -1640,7 +1637,7 @@ UNREACHABLE_EXHAUSTED = {
         ("repush", ("lite", "escalated", "full")), ("reprove", ("lite", "escalated", "full")),
         ("settled", ("lite", "escalated", "full"))) for route in routes) + REPROVE_CYCLE,
     "verify": tuple((name, "exhausted") for name in (
-        "early", "narrowed", "checks", "round", "fix", "fixed", "ws-check", "fix-lint", "lint-narrowing", "fix-review", "narrowing", "fix-review-again",
+        "early", "narrowed", "checks", "round", "fix", "fixed", "ws-check", "fix-review", "narrowing", "fix-review-again",
         "narrowing-again", "rerun", "retested")) + (("spent-gate", "answer"), ("spent-gate", "exhausted")),  # `SHIPPED_INPUTS` holds no answer
 }
 
