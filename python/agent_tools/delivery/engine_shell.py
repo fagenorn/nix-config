@@ -146,7 +146,7 @@ step, a mutating one checked first. A migration that is `Moved` (the source lack
 survives, or the ledger reaches another pending action through it) ends a root run at the engine's own stop `procedure-moved` (need `owner-decision`, exit 3, a history line) at its
 last entered step, its copy untouched and every later continue trying again; a child's raises `EngineStop`; each ends the leftover process groups of its run family first
 (a stop request the holder accepted ends the root instead). The command outcomes and code are never pinned, they are the running process's. A walk that ends at `engine-updated`
-(an installed file changed since the process started, `engine_reloading`; a command step that finished after one changed keeps its result and is named in `engine_reloading`'s `kept`, issue 2729) is continued by
+(an installed file changed since the process started, `engine_reloading`; a command step that finished after one changed keeps its result and is named in `engine_reloading`'s `kept`, also before a `run_done` or stop that no later step precedes, issue 2729; ADR-delivery-058) is continued by
 `engine deliver`, which execs the active `engine` on PATH (`engine._reload`); with none on PATH the stop stands, and a call walks its child runs on. The reloaded engine that
 continues a run whose last stop is `engine-updated` appends `run_reloaded {from, to}` after the continue (`from` the `engine_reloading` event's fingerprint, `to` this process's),
 which clears the folded stop (copying `kept` when the stop had one). That exec'd continue (`_adopt_started`, `engine_resume.reload_stop`) re-enters the pending action in place, with no rewind to the earliest stale `live` or `read` result (ADR-delivery-057); an owner's continue of a stop that stood keeps the rewind.
@@ -776,7 +776,7 @@ class _Scope:
     standards: tuple[str, ...] = ()  # the contract's `paths.standards`, as the run resolved it
     repo: str | None = None  # the tracker's `repo_slug`
     reloaded: bool = False  # this process is the exec of `engine._reload`: a child's `engine-updated` stop goes on in place
-    kept: list = field(default_factory=list)  # command steps (`{step, visit, minutes}`) that finished after an installed file changed, in any walk of the process
+    kept: list = field(default_factory=list)  # command steps (`{step, visit, minutes, heavy}`) that finished after an installed file changed, in any walk of the process
 
     def stop(self) -> bool:
         return engine_stop.requested(self.root, self.holder)
@@ -847,6 +847,7 @@ def _walk(run_dir: Path, table: CommandTable, scope: _Scope,
         _record_core_transitions(run_dir, ledger, walk)
         action = walk.action
         if isinstance(action, engine_core.Done):
+            _note_kept(run_dir, scope)
             with engine_stop.publication(run_dir):  # a request is honored or published after
                 if stop():
                     return _record_stop(run_dir, walk.transitions[-1].step, "", "", "", True)
@@ -862,6 +863,7 @@ def _walk(run_dir: Path, table: CommandTable, scope: _Scope,
                 engine_rounds.next_round(run_dir, procedure, inputs,
                                          core_events(run_dir, ledger, computed), action.name)
                 continue
+            _note_kept(run_dir, scope)
             step = walk.transitions[-1].step
             named = engine_rounds.stop_names(run_dir, ledger, walk.transitions[-1])
             look = engine_rounds.stop_look(run_dir, ledger, walk.transitions[-1])
@@ -920,7 +922,8 @@ def _walk(run_dir: Path, table: CommandTable, scope: _Scope,
             if not isinstance(action, (engine_core.RunGroup, engine_core.RunCall)):
                 raise
             # the engine's own stop of a group or call, recorded once its members or children ended: a member's
-            # step names it, else the group's or call's
+            # step names it, else the group's or call's; a child's kept step reaches this run's ledger first
+            _note_kept(run_dir, scope)
             return _stop(run_dir, ended.step or action.step, ended.name, ended.need, ended.detail, stop)
 
 
@@ -931,16 +934,34 @@ def _visit_kept(run_dir: Path, table: CommandTable, step: dict, action: engine_c
     began = time.monotonic()
     _visit(run_dir, table, step, action, scope.stop, member=member, root=scope.root, repository=scope.repo)
     if installed_fingerprint() != scope.installed:
-        scope.kept.append({"step": action.step, "visit": action.visit, "minutes": int((time.monotonic() - began) // 60)})
+        scope.kept.append({"step": action.step, "visit": action.visit, "minutes": int((time.monotonic() - began) // 60),
+                           "heavy": step.get("heavy") is True})
+
+
+def _reloading(run_dir: Path, scope: _Scope, now: Mapping[str, str | None]) -> dict | None:
+    """Append `engine_reloading`, naming the step kept across the change (`scope.kept`) when one finished after it, and
+    return that step. The verification round (`heavy`, then the longest) is named whatever order the steps ended in."""
+    kept = None
+    if scope.kept:
+        best = max(reversed(scope.kept), key=lambda each: (each["heavy"], each["minutes"]))
+        kept = {member: best[member] for member in ("step", "visit", "minutes")}
+    engine_ledger.append_event(run_dir, {"event": "engine_reloading", "at": _now(), "from": dict(scope.installed),
+                                         "to": dict(now), **({"kept": kept} if kept else {})})
+    return kept
+
+
+def _note_kept(run_dir: Path, scope: _Scope) -> None:
+    """A run that ends or stops with no further step still shows the step it kept: `engine_reloading` is appended
+    before its `run_done` or `stop_reached`, only when a step finished after an installed file changed."""
+    if scope.kept:
+        _reloading(run_dir, scope, installed_fingerprint())
 
 
 def _engine_updated(run_dir: Path, step: str, scope: _Scope, now: Mapping[str, str | None]) -> tuple[int, dict]:
     """The stop before `step` when an installed file changed since the process started: `step` is not entered. The
-    last command step that finished under this engine across the change (`scope.kept`) keeps its result (issue 2729):
+    verification step that finished under this engine across the change keeps its result (issue 2729):
     `engine_reloading` carries it as `kept` and the detail names the step and its minutes."""
-    kept = scope.kept[-1] if scope.kept else None
-    engine_ledger.append_event(run_dir, {"event": "engine_reloading", "at": _now(),
-                                         "from": dict(scope.installed), "to": dict(now), **({"kept": dict(kept)} if kept else {})})
+    kept = _reloading(run_dir, scope, now)
     done = "" if kept is None else (f" Step {kept['step']} finished under this engine in {kept['minutes']} "
                                     f"minute{'' if kept['minutes'] == 1 else 's'} and its result is kept.")
     return _stop(run_dir, step, procedure_terms.ENGINE_UPDATED, procedure_terms.ENGINE_UPDATED_NEED,
