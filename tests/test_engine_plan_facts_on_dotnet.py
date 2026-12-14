@@ -58,7 +58,8 @@ class PlanFactsTest(unittest.TestCase):
         return {key: next(launch for launch in launches if launch["key"] == key)["prompt"] for key in PLAN_STEPS}
 
     def test_the_plan_and_revise_prompts_carry_the_merged_references_and_start_returns_no_details(self):
-        pulls = [{"number": 5, "state": "MERGED", "headRefName": "docs-5", "closingIssuesReferences": []}]
+        pulls = [{"number": 5, "state": "MERGED", "headRefName": "docs-5", "closingIssuesReferences": [],
+                  "body": "Refs #41. Delivered by the engine."}]
 
         run, _ = self.refused(replies=REFUSED_REPLIES, pulls=pulls)
 
