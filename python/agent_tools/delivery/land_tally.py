@@ -170,6 +170,7 @@ VERIFY_REVIEWED = frozenset({(VERIFY, "round", "passed"), (VERIFY, "retested", "
 STALE = "stale"
 COUNTED_STEPS = (ATTEMPT, *CHECK_STEPS, *LOCK_WAIT_STEPS, CI_FIX, SYNC_FIX, RERUN_FROM, STALE)
 HOLDS = ("held", "retaken")
+LINTS = ("ci-mechanical", "merge-mechanical")  # their `held` verdict is the lint's, not the lock's
 FREES = ("released", "contended")
 PENDING_WAITS = 3
 MAIN = "main-wait"
@@ -278,8 +279,8 @@ def transitions(run_dir: Path) -> list[tuple[str, str]]:
 def held(trans: Sequence[tuple[str, str]]) -> bool:
     """Whether the transitions leave the land lock held."""
     holding = False
-    for _, outcome in trans:
-        if outcome in HOLDS:
+    for step, outcome in trans:
+        if outcome in HOLDS and step not in LINTS:
             holding = True
         elif outcome in FREES:
             holding = False
@@ -302,7 +303,7 @@ def pending_spent(trans: Sequence[tuple[str, str]]) -> bool:
                     spent = pends >= PENDING_WAITS
             elif not holding:
                 pends = 0
-        if outcome in HOLDS:
+        if outcome in HOLDS and step not in LINTS:
             holding = True
         elif outcome in FREES:
             holding = False
@@ -466,7 +467,7 @@ def locked_shas(run_dir: Path) -> set[str]:
     """The `lock.lock_sha` of every result of the run graded in `HOLDS`."""
     shas: set[str] = set()
     for step, visit, outcome in _graded(run_dir):
-        if outcome in HOLDS:
+        if outcome in HOLDS and step not in LINTS:
             lock = stored(run_dir, step, visit).get("lock")
             sha = lock.get("lock_sha") if isinstance(lock, dict) else None
             if isinstance(sha, str):

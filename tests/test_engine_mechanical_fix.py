@@ -400,6 +400,19 @@ class LookRouteTest(LookReplayed):
                          ["prepare", "prepare"])
 
 
+class LintVerdictIsNotALockTest(unittest.TestCase):
+    def test_a_held_lint_verdict_neither_takes_the_landing_lock_nor_counts_a_wait(self):
+        released = [("lock", "held"), ("unlock", "released")]
+        pending = [("gate", "pending")] * 2
+
+        self.assertFalse(land_tally.held([*released, ("ci-mechanical", "held")]))
+        self.assertFalse(land_tally.held([*released, ("merge-mechanical", "held")]))
+        self.assertTrue(land_tally.held([*released, ("lock", "held")]))
+        # two pending reads after a lint verdict are two polls of an unlocked landing, not waits holding the lock
+        self.assertFalse(land_tally.pending_spent([*released, ("ci-mechanical", "held"), *pending, ("gate", "green"),
+                                                   *pending]))
+
+
 class SkippedFixTest(LandWalk):
     def rose(self, step: str) -> dict:
         """What the shipped lint `step` answers over a branch whose fix added a skipped test."""
