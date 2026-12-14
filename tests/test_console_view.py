@@ -2359,7 +2359,7 @@ class SprintWaitViewTest(unittest.TestCase):
         with self.subTest("not the sprint's pull request"):
             other = reported(with_manager(started(A)), R, issues=((1, "landed"), (2, "building")))
             shown = self.shown(movement, sprint_state=other)
-            self.assertTrue(shown["state_text"].startswith("quiet for"))
+            self.assertEqual((shown["state"], shown["state_text"].startswith("quiet for")), ("on_track", True))
             self.assertEqual(shown["ball"], "nobody")
             self.assertEqual(shown["now_text"], "nothing is running")
 
@@ -2376,8 +2376,8 @@ class SprintWaitViewTest(unittest.TestCase):
                 self.assertEqual(shown["ball"], "manager")
                 self.assertEqual(shown["now_text"], "a delivery is saving its changes")
         with self.subTest("a branch of another issue"):
-            self.assertTrue(
-                self.shown(moving(branches=((99, now - 5 * MIN),)))["state_text"].startswith("quiet for"))
+            other = self.shown(moving(branches=((99, now - 5 * MIN),)))
+            self.assertEqual((other["state"], other["state_text"].startswith("quiet for")), ("on_track", True))
 
     def test_a_release_in_progress_reads_waiting_for_a_release_step(self):
         shown = self.shown(moving(release_ms=self.now - MIN))
@@ -2417,7 +2417,7 @@ class SprintWaitViewTest(unittest.TestCase):
                 self.assertNotIn("stalled", json.dumps(shown))
         with self.subTest("not the sprint's issue"):
             shown = self.shown(moving(locks=((99, now - MIN),)))
-            self.assertTrue(shown["state_text"].startswith("quiet for"))
+            self.assertEqual((shown["state"], shown["state_text"].startswith("quiet for")), ("on_track", True))
             self.assertEqual(shown["now_text"], "nothing is running")
         with self.subTest("an open question is read first"):
             text = self.shown(moving(locks=((4, now - MIN),)),

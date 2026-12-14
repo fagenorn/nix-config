@@ -2818,7 +2818,8 @@ class MovementTest(Case):
                     svc.ingest_hook(support.hook_body("session end", session_id=sid, cwd="/srv/p00"))
                 self.now = t + 20 * 60
                 self.poll(svc)
-                self.assertTrue(sprint_entry(svc)["state_text"].startswith("quiet for"))
+                shown = sprint_entry(svc)
+                self.assertEqual((shown["state"], shown["state_text"]), ("on_track", "quiet for 19 min"))
 
     def test_a_run_that_died_holding_the_lock_ages_out_to_may_be_stuck(self):
         self.now = 1_800_000_000.0

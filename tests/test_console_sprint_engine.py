@@ -61,7 +61,7 @@ class SprintEngineMovementTest(unittest.TestCase):
                          ("on_track", "manager", "moving on its own", "Building 1 issue"))
         self.assertNotIn("stuck", json.dumps(got))
         with self.subTest("no engine run"):
-            self.assertTrue(shown()["state_text"].startswith("quiet for"))
+            self.assertEqual((shown()["state"], shown()["state_text"].startswith("quiet for")), ("on_track", True))
 
     def test_a_run_whose_engine_is_gone_stops_moving_its_sprint_at_once_whatever_its_sessions_wrote(self):
         dead = engine_state("sprint-moving.jsonl", DEAD)
@@ -95,7 +95,8 @@ class SprintEngineMovementTest(unittest.TestCase):
         self.assertEqual((got["state"], got["ball"]), ("on_track", "manager"))
 
     def test_a_stopped_run_moves_its_sprint_no_more(self):
-        self.assertTrue(shown(engine_runs=[engine_state("stopped.jsonl", LIVE)])["state_text"].startswith("quiet for"))
+        got = shown(engine_runs=[engine_state("stopped.jsonl", LIVE)])
+        self.assertEqual((got["state"], got["state_text"].startswith("quiet for")), ("on_track", True))
 
     def test_a_faulted_or_crashed_run_holds_its_sprint_for_the_manager_like_any_stop(self):
         reading = ("state", "ball", "ball_text", "now_text", "turn", "turn_text", "waiting", "messages", "held_since")
@@ -116,7 +117,8 @@ class SprintEngineMovementTest(unittest.TestCase):
         for label, state in (("issue", engine_state("sprint-moving.jsonl", LIVE, issue=99)),
                              ("project", engine_state("sprint-moving.jsonl", LIVE, project="other"))):
             with self.subTest(label):
-                self.assertTrue(shown(engine_runs=[state])["state_text"].startswith("quiet for"))
+                got = shown(engine_runs=[state])
+                self.assertEqual((got["state"], got["state_text"].startswith("quiet for")), ("on_track", True))
 
     def test_with_no_clock_the_sprint_reads_as_before(self):
         dead = engine_state("sprint-moving.jsonl", DEAD)
@@ -204,7 +206,8 @@ class SprintEngineWaitTest(unittest.TestCase):
         ci_on_4 = moving(pulls=(PullMovement(40, frozenset({4}), NOW - MIN, None),), read_ms=NOW - MIN)
         dead = engine_state("sprint-moving.jsonl", DEAD)
         self.assertEqual(shown(movement=ci_on_4)["now_text"], NOW_CI_TEXT)
-        self.assertTrue(shown(engine_runs=[dead], movement=ci_on_4)["state_text"].startswith("quiet for"))
+        got = shown(engine_runs=[dead], movement=ci_on_4)
+        self.assertEqual((got["state"], got["state_text"].startswith("quiet for")), ("on_track", True))
         ci_on_5 = moving(pulls=(PullMovement(41, frozenset({5}), NOW - MIN, None),), read_ms=NOW - MIN)
         self.assertEqual(shown(engine_runs=[dead], movement=ci_on_5)["now_text"], NOW_CI_TEXT)
         placed = shown(engine_runs=[engine_state("sprint-lock.jsonl", LIVE)], movement=moving(positions=((4, 2),)))
