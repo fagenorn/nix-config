@@ -333,6 +333,14 @@ class ProveTest(ProveFixture, unittest.TestCase):
                          ("unmeasured", False, "no tests declaration", []))
         self.assertEqual(len(self.log.read_text(encoding="utf-8").splitlines()), 2)
 
+    def test_a_change_touching_only_test_files_is_test_only_and_one_with_a_non_test_file_is_not(self):
+        only_tests = self.branch_from_main("only-tests", lambda: self.write("tests/indep.sh", "indep\n"))
+        result = self.prove(self.declared(), which=["--head", only_tests])
+        self.assertEqual((result["verdict"], result["measured"], result["test_only"]), ("passing", True, True))
+        # The fixture change also edits src/lib.txt and adds src/feature.txt: its non-test part is not empty.
+        result = self.prove(self.declared())
+        self.assertEqual((result["verdict"], result["test_only"]), ("proved", False))
+
     def test_an_untouched_test_that_passes_without_the_change_is_a_warning_and_never_a_stop(self):
         result = self.prove(self.declared(), untouched="tests/indep.sh")
         self.assertEqual((result["verdict"], result["passing"], result["warnings"]),
