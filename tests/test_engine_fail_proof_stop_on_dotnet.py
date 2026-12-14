@@ -50,7 +50,7 @@ HELPED = {**IMPLEMENTED, "reply": {**IMPLEMENTED["reply"], "tests": [GUARDS]},
           "commit_again": {"path": GUARDS, "text": HELPER_EDITED}}
 
 NAMED = [{"finding": NEW_TEST, "restates": "a test that passes without the change"}]
-PASSING = {"verdict": "passing", "measured": True, "reason": "", "passing": [NEW_TEST], "named": NAMED,
+PASSING = {"verdict": "passing", "measured": True, "reason": "", "passing": [NEW_TEST], "named": NAMED, "test_only": False,
            "tests": [{"name": NEW_TEST, "passes_with_change": True, "fails_without_change": False, "seconds": 0.5}]}
 PROVED = {**PASSING, "verdict": "proved", "passing": [], "named": []}
 ANSWERED = {"status": "done", "start_head": SHA, "commit": SHA, "notes": "n", "tests": [],
@@ -196,7 +196,7 @@ class ProveAnswerRouteTests(DirectWalk):
         for name, replay in self.each("test-passes", events, reported("prove", "passing", PASSING)).items():
             with self.subTest(procedure=name, proof="passing"):
                 self.assertEqual(replay.action, Stop("prove-unresolved", "owner-decision", "preflight"))
-                self.assertEqual(edges_of(replay)[-2:], [("prove-gate", "answer"), ("prove-answer", "exhausted")])
+                self.assertEqual(edges_of(replay)[-2:], [("prove", "passing"), ("prove-gate", "exhausted")])
 
     def test_an_answer_that_is_blocked_ends_at_prove_unresolved_and_one_with_no_reply_at_test_passes(self):
         passing = reported("prove", "passing", PASSING)

@@ -328,7 +328,7 @@ class OutlineBuildRouteTest(Replayed):
 class ReproveGateRouteTest(Replayed):
     """A re-prove that still passes reaches its own route's gate, which stops the run at `test-passes` naming the test."""
 
-    PASSING = {"verdict": "passing", "measured": True, "reason": "", "passing": ["checks/check_a.py"], "tests": [],
+    PASSING = {"verdict": "passing", "measured": True, "reason": "", "passing": ["checks/check_a.py"], "tests": [], "test_only": False,
                "named": [{"finding": "checks/check_a.py", "restates": "a test that passes without the change"}]}
 
     def test_a_reprove_that_still_passes_stops_at_the_gate_of_its_route_in_each_route(self):
