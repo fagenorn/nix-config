@@ -37,8 +37,9 @@ has a state (`READING_STATE`), so a reading added there without one fails `tests
   `completed`; an `unable_to_confirm` project reads each running sprint `unable_to_confirm`. A sprint entry with no `sprint_id` is left out.
 
 `projects(entries, faults, accounts, settled)` is the view's `home.projects`: `{"active": [project_health ...], "quiet": <n>, "all": [...]}`, the
-quiet projects counted for All. `all` is every project's `{project_id, name, state}` for the all-projects list: Home's active rows in their order,
-then the quiet projects by name, each `on_track`. `derive_view` publishes it on the owner's view only.
+quiet projects counted for All. `all` is every project's `{project_id, name, state, text}` for the all-projects list: Home's active rows in their order,
+then the quiet projects by name, each `on_track`. `text` is Home's own row text (`project_health`'s), or `NO_WORK_TEXT` "No active work" for a project with no running
+sprint, quiet or active (issue 2844); the stalled project's `sentence` stays on `project_health` for the project's page. `derive_view` publishes it on the owner's view only.
 
 `decision_order(items, entries)` is the view's `home.decisions`, the one set of the owner's decisions behind "For you" and behind each
 project's "waiting for you" (ADR-console-144): `{"order": [<key>, ...], "waiting": [{"project_id", "sprint_id"}, ...], "count": <n>,
@@ -81,7 +82,7 @@ ATTENTION = (MAY_BE_STUCK, WAITING_FOR_YOU, WAITING_FOR_SOMEONE_ELSE, PAUSED, ON
 ON_TRACK_TEXT = "On track"
 UNABLE_TEXT = "Unable to confirm"
 COMPLETED = "completed"
-ALL_KEYS = ("project_id", "name", "state")  # a project's own members that `home.projects.all` lists (the project's state, not a sprint's)
+NO_WORK_TEXT = "No active work"  # the row text of a project with no running sprint in the all-projects list
 STUCK_SENTENCE = "{name} may be stuck. Work has stopped progressing."
 
 READING_STATE = {
@@ -174,11 +175,18 @@ def projects(entries: Iterable[Mapping], faults: Iterable[Mapping] = (), account
     how many are quiet."""
     faults = list(faults)
     every = [p for entry in entries for p in entry.get("projects", (entry,))]
-    active = [project_health(p, faults, accounts, settled) for p in every if not p["quiet"]]
+    pairs = [(p, project_health(p, faults, accounts, settled)) for p in every if not p["quiet"]]
     quiet = sorted((p for p in every if p["quiet"]), key=_name)
-    return {"active": active, "quiet": len(quiet),
-            "all": [{key: health[key] for key in ALL_KEYS} for health in active]
-                   + [{"project_id": p["project_id"], "name": _name(p), "state": ON_TRACK} for p in quiet]}
+
+    def listed(project: Mapping, health: Mapping) -> dict:
+        # A project with no running sprint reads "No active work" (an unable one keeps its own words: Home cannot say there is none).
+        idle = all(sprint_state(s) is None for s in project["sprints"]) and health["state"] != UNABLE_TO_CONFIRM
+        return {"project_id": health["project_id"], "name": health["name"], "state": health["state"],
+                "text": NO_WORK_TEXT if idle else health["text"]}
+
+    return {"active": [health for _, health in pairs], "quiet": len(quiet),
+            "all": [listed(p, health) for p, health in pairs]
+                   + [{"project_id": p["project_id"], "name": _name(p), "state": ON_TRACK, "text": NO_WORK_TEXT} for p in quiet]}
 
 
 def _instant(text: str | None) -> datetime | None:

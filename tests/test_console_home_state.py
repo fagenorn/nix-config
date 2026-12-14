@@ -272,10 +272,15 @@ class ProjectSectionsTest(unittest.TestCase):
         self.assertEqual(unsettled["sprints"]["stuck"], "on_track")
         self.assertEqual(unsettled["counts"]["on_track"], 3)
 
-        every = home.projects([quiet, project])
-        self.assertEqual(every["all"], [{"project_id": "acme/app", "name": "app", "state": "may_be_stuck"},
-                                        {"project_id": "acme/quiet", "name": "quiet", "state": "on_track"}])
+        # `all` carries Home's row text and state; a project with no running sprint, quiet or active, reads "No active work" (issue 2844).
+        idle = {**project_row([ended]), "project_id": "acme/idle", "root": "/srv/idle"}
+        every = home.projects([quiet, project, idle])
+        self.assertEqual(every["all"], [
+            {"project_id": "acme/app", "name": "app", "state": "may_be_stuck", "text": "2 on track · 1 waiting for you · 1 waiting for someone else · 1 paused · 1 may be stuck"},
+            {"project_id": "acme/idle", "name": "idle", "state": "on_track", "text": "No active work"},
+            {"project_id": "acme/quiet", "name": "quiet", "state": "on_track", "text": "No active work"}])
         self.assertEqual(every["active"][0]["sprints"], got["sprints"])
+        self.assertEqual(every["active"][0]["text"], every["all"][0]["text"])  # Home's own row text, not a second reading
 
     def test_an_unable_project_reads_each_running_sprint_unable_and_an_ended_one_completed(self):
         running, ended = ({"sprint_id": "run", **sprint_row("moving", "moving on its own")}, {"sprint_id": "end", **sprint_row(None, None)})

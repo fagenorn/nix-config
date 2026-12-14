@@ -78,7 +78,7 @@ Wire format, one object:
      "unstopped": [{"project_id", "sprint_id", "title", "text", "failed_at"}, ...],
      "console_faults": [{"kind": "listing_unreadable" | "copy_standing", "text"}, ...],
      "home": {"projects": {"active": [<project health>, ...], "quiet": <int>,
-                           "all": [{"project_id", "name", "state"}, ...]},
+                           "all": [{"project_id", "name", "state", "text"}, ...]},
               "decisions": {"order": [<key>, ...], "waiting": [{"project_id", "sprint_id"}, ...],
                            "count": <int>, "projects": {"<project id>": <int>, ...},
                            "asked": {"<sprint id>": <key>, ...}},
@@ -97,7 +97,7 @@ Wire format, one object:
 `home` (issue 2801, ADR-console-144) is on the owner's view only (`owner_view`): `home.projects` is `home.projects` over the entries and
 `console_faults`, each active project's Home state (`home.project_health`, each running sprint counted once by `home.sprint_state`, the one state of its own line, its table in `home.py`) and
 the number of quiet projects, which Home counts for All. Each project health carries `sprints` (`{sprint_id: state}`, every sprint of the project once: a running sprint in the state its row counts it in, an ended one `completed`, issue 2844)
-and `home.projects.all` lists every project, the quiet ones too, as `{project_id, name, state}` (a quiet one `on_track`). `home.decisions` is `home.decision_order` over `inbox.open` and the entries, the one set of the owner's decisions: the keys (`order`) of the
+and `home.projects.all` lists every project, the quiet ones too, as `{project_id, name, state, text}` (a quiet one `on_track`; `text` is Home's row text, or `No active work` for a project with no running sprint). `home.decisions` is `home.decision_order` over `inbox.open` and the entries, the one set of the owner's decisions: the keys (`order`) of the
 cards addressed to the owner (a colleague's are not counted, ADR-console-118; no daily card of held checks is one, for the owner and a guest alike, issue 2845: it still asks its sprints, so they are no wait), blocked work first, then a stated deadline, then age, and
 `waiting`, each running sprint that reads the owner's turn with no card (a wait with no question asked yet, counted in neither number), and `asked`, each owner-reading sprint's first card of `order` (a held check is none, so it is never named, issue 2844); `count` is the number of cards and `projects`
 each project's number of them. `home.outcomes` is `outcomes.recent` (issue 2844, ADR-console-148): for every project, quiet ones too, at most five outcomes the console holds, newest first, each `{kind, text, at}` (`kind` `issue` for an issue its delivery runs landed, `activation` for the host's activation of a merged change at the project's root, `sprint` for a finished sprint; `at` the UTC instant, which the page draws as its day), read from `deliveries`, `issue_titles`, `activation_run` and the entries' finished sprints and from nothing else: no release is attributed (a release card names no project) and no purchase row exists (the console holds no purchase record). A guest's view has no `home`, so none. A project's row in `home.projects` counts sprints only (issue 2837): each running sprint once, in the state

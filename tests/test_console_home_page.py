@@ -1285,6 +1285,39 @@ class ProjectViewTest(HomeCase):
                 self.assertNotIn("Recent outcomes", heads)
                 self.assertNotIn("Conversations", heads)
 
+    def test_all_projects_shows_homes_state_words_and_no_active_work_and_a_stalled_page_carries_the_amber_sentence_and_heading(self):
+        view = FIXTURES["project-mixed"]()
+        rows = """(root) => Array.from(document.querySelectorAll(root + " .home-row")).filter((row) => row.checkVisibility()).map((row) => ({
+          text: row.textContent.trim().replace(/\\s+/g, " "), marks: row.querySelectorAll(".home-mark").length}))"""
+        on_home = self.opened_view(view, 1440, 900).evaluate(rows, "#home-rows")
+        self.assertEqual(len(on_home), 1)
+        self.assertIn("may be stuck", on_home[0]["text"])
+        # Each row of All reads what Home's own row reads, with its mark; a project with no running sprint reads "No active work", unmarked.
+        listed = self.opened_view(view, 1440, 900, "/projects").evaluate(rows, "#project-view")
+        self.assertEqual(listed, [on_home[0], {"text": "arcwave No active work", "marks": 0}])
+        self.assertEqual(on_home[0]["marks"], 1)
+
+        # A stalled project's page shows Home's sentence above its sections, and its May be stuck heading is amber.
+        page = self.opened_view(view, 1440, 900, "/project/p00")
+        got = page.evaluate("""() => {
+          const view = document.getElementById("project-view");
+          const sentences = Array.from(view.querySelectorAll(".project-sentence"));
+          const first = view.querySelector(".project-section");
+          const color = (state) => { const head = view.querySelector('h2.home-head[data-state="' + state + '"]'); return head === null ? null : getComputedStyle(head).color; };
+          return {sentences: sentences.map((node) => node.textContent.trim()),
+                  above: sentences.length === 1 && Boolean(sentences[0].compareDocumentPosition(first) & Node.DOCUMENT_POSITION_FOLLOWING),
+                  stuck: color("may_be_stuck"), calm: color("on_track"),
+                  heads: Array.from(view.querySelectorAll("section > h2")).map((node) => node.className)};
+        }""")
+        self.assertEqual(got["sentences"], [home.STUCK_SENTENCE.format(name="nix-config")])
+        self.assertTrue(got["above"])
+        self.assertEqual(got["stuck"], "rgb(243, 229, 189)")
+        self.assertNotEqual(got["calm"], got["stuck"])
+        self.assertTrue(got["heads"] and all("home-head" in each for each in got["heads"]), got["heads"])
+        # A project that is not stalled has no sentence.
+        steady = self.opened_view(FIXTURES["project-on-track"](), 1440, 900, "/project/p00")
+        self.assertEqual(steady.evaluate("document.querySelectorAll('#project-view .project-sentence').length"), 0)
+
     def test_at_390_px_the_view_the_depth_and_the_list_scroll_no_wider_than_the_screen_and_draw_no_overlay(self):
         view = FIXTURES["project-mixed"]()
         # A title and a project name with no break in them, as a long identifier is: they wrap inside the column.

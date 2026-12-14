@@ -180,6 +180,8 @@ body.layout-home .home-menu > button:hover:not(:disabled):not([aria-disabled="tr
 .project-name { font: 650 2.25rem/2.5625rem var(--display); letter-spacing: -.02em; text-wrap: balance; overflow-wrap: anywhere; color: #e9edff; }
 .project-section { margin-top: 28px; }
 .project-head { font: 600 .875rem/1.25rem var(--display); letter-spacing: .02em; color: var(--sub1); margin-bottom: 4px; }
+h2.home-head[data-state="may_be_stuck"] { color: #f3e5bd; }
+.project-sentence { color: #f3e5bd; font-size: 1rem; line-height: 1.5rem; overflow-wrap: anywhere; margin: 0; }
 details.project-section > summary.project-head { cursor: pointer; }
 .project-row { flex-direction: column; align-items: flex-start; gap: 4px; }
 .project-detail { display: flex; flex-direction: column; align-items: stretch; gap: 16px; margin: 0; padding: 0; min-width: 0; }
@@ -8753,9 +8755,7 @@ function renderProject(view) {
       link.setAttribute("href", path);
       appLink(link, path);
       link.dataset.state = project.state;
-      const words = PROJECT_SECTIONS.find(([state]) => state === project.state);
-      link.append(el("span", "home-row-name", project.name));
-      if (words !== undefined && project.state !== "on_track") link.append(" ", el("span", "home-row-state", words[1]));
+      link.append(el("span", "home-row-name", project.name), " ", homeRowState(project));
       const item = el("li");
       item.appendChild(link);
       list.appendChild(item);
@@ -8769,6 +8769,8 @@ function renderProject(view) {
   const heading = el("h1", "project-name", found !== undefined ? found.name : listed !== undefined ? listed.name : route.id);
   bar.append(back, heading);
   const nodes = [bar];
+  // A stalled project says so above its sections, in Home's own sentence (`home.project_health`'s `sentence`, set only for a project that may be stuck).
+  if (found !== undefined && typeof found.sentence === "string") nodes.push(el("p", "project-sentence", found.sentence));
   const entry = view.entries.flatMap((each) => each.type === "quiet_group" ? each.projects : [each]).find((project) => project.project_id === route.id);
   if (entry !== undefined) {
     const sprints = [...(entry.sprints || []), ...((entry.finished_sprints || {}).sprints || [])];
@@ -8801,7 +8803,9 @@ function renderProject(view) {
       section.dataset.state = state;
       const list = el("ul", "home-rows");
       list.append(...held);
-      section.append(el("h2", "project-head", heading), list);
+      const head = el("h2", "home-head project-head", heading);
+      head.dataset.state = state;
+      section.append(head, list);
       nodes.push(section);
     }
     if (route.sprint === null) {
@@ -8810,7 +8814,7 @@ function renderProject(view) {
         const section = el("section", "project-section");
         const list = el("ul", "home-rows");
         list.append(...held);
-        section.append(el("h2", "project-head", heading), list);
+        section.append(el("h2", "home-head project-head", heading), list);
         nodes.push(section);
       }
     }
@@ -8850,6 +8854,13 @@ if (homeLayout) {
   window.addEventListener("popstate", () => {
     if (lastView !== null && lastView.home !== undefined && lastView.home !== null) renderProject(lastView);
   });
+}
+// A project's state words as Home's row draws them: its text, with a mark for one that may be stuck or cannot be confirmed (issue 2844: the all-projects list draws the same).
+function homeRowState(project) {
+  const state = el("span", "home-row-state");
+  if (project.state === "may_be_stuck" || project.state === "unable_to_confirm") state.append(homeMark(project.state === "unable_to_confirm"));
+  state.append(project.text);
+  return state;
 }
 function renderHome(view) {
   // `drawInbox` assigns lastView and reads whether this frame is new: a redraw of the same view (a click, a draft) is not.
@@ -8955,10 +8966,7 @@ function renderHome(view) {
     link.href = path;
     appLink(link, path);
     link.dataset.state = project.state;
-    const state = el("span", "home-row-state");
-    if (project.state === "may_be_stuck" || project.state === "unable_to_confirm") state.append(homeMark(project.state === "unable_to_confirm"));
-    state.append(project.text);
-    link.append(el("span", "home-row-name", project.name), " ", state);
+    link.append(el("span", "home-row-name", project.name), " ", homeRowState(project));
     const item = el("li");
     item.appendChild(link);
     return item;
