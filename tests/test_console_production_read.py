@@ -15,6 +15,8 @@ from unittest import mock
 from agent_tools.console import production_read, project_question
 from agent_tools.system import forge_api
 
+from .accounts_sandbox import setUpModule, tearDownModule  # noqa: F401 -- module fixtures (#1027)
+
 TIER = "fast"
 ROOT = "/p/root"
 NOW = "2026-12-14T09:15:00+00:00"
