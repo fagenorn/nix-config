@@ -4177,6 +4177,7 @@ class QuestionRecordsServiceTest(QuestionCase):
 
         def runner(argv, **kwargs):
             ran.append((tuple(argv), kwargs["cwd"]))
+            self.assertIs(kwargs["cancel"], svc._stop)  # the console's stop ends a read in progress
             doing.extend(held.progress.doing for held in svc._question_progress.values())
             return subprocess.CompletedProcess(argv, 0, "version 1.79.0\n", "")
 

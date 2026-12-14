@@ -7953,11 +7953,13 @@ class ConsoleService(ActionPermit):
             production: list[dict] | str = question_records.NOT_DECLARED
         else:
             self._report_question(question_id, project_question.Progress(doing=project_question.PRODUCTION_DOING))
-            production = production_read.read_production(
-                reach.routes, run=self._production_runner,
-                env=project_question.production_environment(os.environ, reach.unset),
-                clock=lambda: self._now().isoformat(timespec="seconds"))
-            self._report_question(question_id, project_question.Progress())
+            try:
+                production = production_read.read_production(
+                    reach.routes, run=self._production_runner,
+                    env=project_question.production_environment(os.environ, reach.unset),
+                    clock=lambda: self._now().isoformat(timespec="seconds"), cancel=self._stop)
+            finally:
+                self._report_question(question_id, project_question.Progress())
         try:
             releases: list[dict] | str = list(self._release_reader(root, reach.repo))
         except Exception as error:

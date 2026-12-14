@@ -220,12 +220,10 @@ a key once per project (ADR-console-089).
 
 from __future__ import annotations
 
-import contextlib
 import json
 import os
 import secrets
 import shlex
-import signal
 import subprocess
 import sys
 import tempfile
@@ -1302,21 +1300,15 @@ def production_environment(environ: Mapping[str, str], unset: Sequence[str] = ()
     return env
 
 
-def run_route(argv: Sequence[str], *, timeout: float, **kwargs) -> subprocess.CompletedProcess:
-    """`subprocess.run` for one production read, in its own process group: a read that gives no answer in `timeout` s is killed
-    with everything it started, and `subprocess.TimeoutExpired` is raised."""
-    with subprocess.Popen(
-            list(argv), stdout=subprocess.PIPE, stderr=subprocess.PIPE, start_new_session=True,
-            **{name: value for name, value in kwargs.items() if name not in ("capture_output", "text")},
-            text=kwargs.get("text", False)) as process:
-        try:
-            out, err = process.communicate(timeout=timeout)
-        except subprocess.TimeoutExpired:
-            with contextlib.suppress(ProcessLookupError, PermissionError):
-                os.killpg(process.pid, signal.SIGKILL)
-            process.communicate()
-            raise
-        return subprocess.CompletedProcess(process.args, process.returncode, out, err)
+def run_route(argv: Sequence[str], *, timeout: float, cancel: threading.Event | None = None,
+              capture_output: bool = False, text: bool = False, **kwargs) -> subprocess.CompletedProcess:
+    """`subprocess.run` for one production read, through `manager.run_in_own_group`: in its own process group, so a read that
+    gives no answer in `timeout` s is killed with everything it started (`subprocess.TimeoutExpired` is raised), and a set
+    `cancel` ends it at once. Text is decoded with `errors="replace"`, so output that is not UTF-8 never raises."""
+    streams = {"stdout": subprocess.PIPE, "stderr": subprocess.PIPE} if capture_output else {}
+    return manager.run_in_own_group(
+        list(argv), timeout=timeout, cancel=cancel, start_new_session=True, text=text,
+        errors="replace" if text else None, **streams, **kwargs)
 
 
 RELEASE_LIMIT = 10
@@ -1341,7 +1333,7 @@ def read_releases(root: str, repo: str | None) -> list[dict]:
         ["git", "for-each-ref", "--sort=-creatordate", f"--count={RELEASE_LIMIT}",
          "--format=%(refname:short)\t%(creatordate:iso-strict)", "refs/tags"],
         cwd=root, capture_output=True, text=True, timeout=RELEASE_READ_SECONDS, check=True,
-        stdin=subprocess.DEVNULL)
+        stdin=subprocess.DEVNULL, env=production_environment(os.environ))
     tags = [line.split("\t", 1) for line in done.stdout.splitlines() if "\t" in line]
     return [{"tag": tag, "name": tag, "published_at": date, "url": None} for tag, date in tags]
 
