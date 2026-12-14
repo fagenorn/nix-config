@@ -883,7 +883,7 @@ html:has(#viewer:not([hidden])) { overflow: hidden; }
 <section class="register" id="register" aria-label="Register project"></section>
 </aside>
 </div>
-<div class="home" id="home" hidden><div class="home-left" id="home-left"></div><div class="home-right"><div class="home-head-row"><h2 class="home-head">Projects</h2><a class="home-all" href="/projects" aria-label="All projects, with those that have no work">All &rsaquo;</a></div><ul class="home-rows" id="home-rows" aria-label="Projects"></ul></div></div>
+<div class="home" id="home" hidden><div class="home-left" id="home-left"></div><div class="home-right"><div class="home-head-row"><h2 class="home-head">Projects</h2><a class="home-all" id="home-all" href="/projects" aria-label="All projects, with those that have no work">All &rsaquo;</a></div><ul class="home-rows" id="home-rows" aria-label="Projects"></ul></div></div>
 <section class="project-view" id="project-view" aria-label="Project" hidden></section>
 <div class="viewer" id="viewer" role="dialog" aria-modal="true" aria-label="Picture" tabindex="-1" hidden></div>
 <template id="quiet-icon"><svg class="ic" viewBox="0 0 16 16" aria-hidden="true"><path d="M12.5 9.5A5 5 0 0 1 6.5 3.5a5 5 0 1 0 6 6z"/></svg></template>
@@ -8530,7 +8530,7 @@ function appLink(link, path) {
     routeTo(path);
   });
 }
-if (homeLayout) appLink(document.querySelector("#home .home-all"), "/projects");
+if (homeLayout) appLink(document.getElementById("home-all"), "/projects");
 function projectRow(sprint, card, projectId) {
   const row = el("div", "home-row project-row");
   row.dataset.sprintId = sprint.sprint_id;
@@ -8561,7 +8561,7 @@ function projectRow(sprint, card, projectId) {
 }
 // A sprint opened on its own: today's `drawSprint` for it alone, its fold open and the report before the controls. A finished sprint is its finished line, opened. No lane is drawn here (`laneFigures` is only set by the desk's list).
 const depthItems = new Map();
-const DEPTH_REPORT = ".sprint-report, .report-notes, .report-status, .next, .milestone";
+const DEPTH_REPORT = [".sprint-report", ".report-notes", ".report-status", ".next", ".milestone"];
 function sprintDepth(entry, sprint) {
   const list = el("ul", "project-depth");
   if (typeof sprint.ended_at === "string") {
@@ -8577,7 +8577,7 @@ function sprintDepth(entry, sprint) {
   fillSprint(item, entry, sprint);
   const fold = Array.from(item.children).find((node) => node.matches(".sprint-detail"));
   if (fresh) fold.open = true;
-  fold.firstElementChild.after(...Array.from(fold.children).filter((node) => node.matches(DEPTH_REPORT)));
+  fold.firstElementChild.after(...Array.from(fold.children).filter((node) => DEPTH_REPORT.some((selector) => node.matches(selector))));
   list.appendChild(item);
   return list;
 }
@@ -8600,8 +8600,9 @@ function renderProject(view) {
     const list = el("ul", "home-rows");
     for (const project of view.home.projects.all) {
       const link = el("a", "home-row");
-      link.setAttribute("href", "/project/" + encodeURIComponent(project.project_id));
-      appLink(link, link.getAttribute("href"));
+      const path = "/project/" + encodeURIComponent(project.project_id);
+      link.setAttribute("href", path);
+      appLink(link, path);
       link.dataset.state = project.state;
       const words = PROJECT_SECTIONS.find(([state]) => state === project.state);
       link.append(el("span", "home-row-name", project.name));
@@ -8761,8 +8762,9 @@ function renderHome(view) {
   // A project that may be stuck reads in plain words with a mark, and one that cannot be confirmed with an open mark, so neither reads as quiet as a healthy one or a planned pause.
   const row = (project) => {
     const link = el("a", "home-row");
-    link.href = "/project/" + encodeURIComponent(project.project_id);
-    appLink(link, link.getAttribute("href"));
+    const path = "/project/" + encodeURIComponent(project.project_id);
+    link.href = path;
+    appLink(link, path);
     link.dataset.state = project.state;
     const state = el("span", "home-row-state");
     if (project.state === "may_be_stuck" || project.state === "unable_to_confirm") state.append(homeMark(project.state === "unable_to_confirm"));
