@@ -47,7 +47,10 @@ class Case(unittest.TestCase):
         self.token_file = self.store.parent / "page-token"
 
     def start(self, **kwargs):
-        return support.service(self, self.store, self.registry, **kwargs)
+        svc = support.service(self, self.store, self.registry, **kwargs)
+        svc._note_settled(poll_round=True)  # Home's one `settled` publish (issue 2837) comes now, not at the poll thread's first round, mid-test
+        support.wait_drawn(svc)
+        return svc
 
     def token(self):
         return self.token_file.read_text().strip()
@@ -68,6 +71,17 @@ class Case(unittest.TestCase):
             svc, lambda: support.post_page(svc.address, LOOK, headers, **kwargs))
         self.assertEqual((got[0], got[2]), (status, text + b"\n"))
         return got
+
+
+class CaseServiceTest(Case):
+    def test_the_first_poll_round_of_a_started_case_service_publishes_nothing(self):
+        # Home's `settled` publishes once, at the first poll round (issue 2837); a test that reads `svc.version` around a slow
+        # action must not see that publish land inside it (a CI run saw 14 != 13), so `Case.start` takes it before it returns.
+        svc = self.start()
+        version = svc.version
+        svc._note_settled(poll_round=True)  # what the poll thread's first round does at its end
+        support.wait_drawn(svc)
+        self.assertEqual(svc.version, version)
 
 
 class WriteRouteTest(Case):
