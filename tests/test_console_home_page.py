@@ -16,7 +16,7 @@ from agent_tools.console.view import encode_view
 from .accounts_sandbox import setUpModule, tearDownModule  # noqa: F401 -- module fixtures
 from .console_browser import LAUNCH_ARGS, chromium_or_skip
 from .console_home_fixtures import (
-    FIXTURES, LONG_QUESTION, NOW, SHORT_QUESTION, STATUS, home_caught_up, home_page_text, home_stuck, purchase_question, repeated_look,
+    FIXTURES, LONG_QUESTION, LONG_STATUSES, NOW, SHORT_QUESTION, STATUS, home_caught_up, home_page_text, home_stuck, purchase_question, repeated_look,
     reviewed_workload, with_cards, with_desk_parts, work_page_text)
 from .test_console_controls import CONSOLE_URL, PAGE_STUBS, SETTLE
 from .test_console_page import question
@@ -918,3 +918,47 @@ class ProjectViewTest(HomeCase):
         self.assertEqual(work.evaluate(DESK_ONLY), [".sprint-detail"])
         work.click(".sprint-detail > summary")
         self.assertEqual(work.evaluate(DESK_ONLY), [".pip-legend", ".sprint-detail"])
+
+    def test_a_long_status_is_cut_at_a_word_or_at_100_with_no_space_in_the_row_and_whole_in_the_opened_depth(self):
+        view = FIXTURES["project-statuses"]()
+        page = self.opened_view(view, 1440, 900, "/project/p00")
+        spaced, unbroken, short = (LONG_STATUSES[sid * 16] for sid in "abc")
+        shown = page.evaluate("""() => Object.fromEntries(Array.from(document.querySelectorAll("#project-view .project-row")).map((row) =>
+          [row.querySelector(".project-row-title").textContent, row.querySelector(".project-row-status").textContent]))""")
+        cut = shown["Sprint a"]
+        self.assertTrue(cut.endswith("\u2026") and len(cut) <= 101)
+        self.assertTrue(spaced.startswith(cut[:-1]) and spaced[len(cut) - 1] == " ")  # a word boundary: the next character is a space
+        self.assertEqual(shown["Sprint b"], unbroken[:100] + "\u2026")
+        self.assertEqual(len(shown["Sprint b"]), 101)
+        self.assertEqual(shown["Sprint c"], short)
+
+        page.click(".project-row:has(.project-row-title:text-is('Sprint a'))")
+        self.assertEqual(page.evaluate("location.pathname + location.search"), "/project/p00?sprint=" + "a" * 16)
+        depth = """() => {
+          const shown = (node) => node.checkVisibility({checkOpacity: true, checkVisibilityCSS: true});
+          const fold = document.querySelector("#project-view .sprint-detail");
+          const kids = fold === null ? [] : Array.from(fold.children).map((node) => node.className);
+          const status = fold === null ? null : fold.querySelector(".report-status");
+          return {open: fold !== null && fold.open && shown(fold), kids, status: status === null ? null : status.textContent,
+                  sprints: document.querySelectorAll("#project-view li.sprint").length,
+                  sections: document.querySelectorAll("#project-view .project-section").length,
+                  lanes: document.querySelectorAll(".sp-lane, .lane, .lane-axis, .lane-legend, .timeline").length};
+        }"""
+        got = page.evaluate(depth)
+        self.assertEqual((got["open"], got["status"], got["sprints"], got["sections"], got["lanes"]), (True, spaced, 1, 0, 0))
+        self.assertLess(got["kids"].index("report-status"), got["kids"].index("sprint-acts"))  # the report before the controls
+        self.assertTrue(set(got["kids"][1:got["kids"].index("report-status") + 1]) <= {"sprint-report", "report-notes", "report-status"})
+
+        page.reload()
+        page.evaluate(SETTLE)
+        page.evaluate("(view) => window.__step({ frame: view })", json.loads(encode_view(view)))
+        page.evaluate(SETTLE)
+        self.assertEqual(page.evaluate("location.pathname + location.search"), "/project/p00?sprint=" + "a" * 16)
+        self.assertEqual(page.evaluate(depth), got)
+
+        page.click("#project-view .project-back")
+        self.assertEqual(page.evaluate("location.pathname + location.search"), "/project/p00")
+        back = page.evaluate(SECTIONS)
+        self.assertEqual([section["heading"] for section in back["sections"]], ["In progress"])
+        self.assertEqual(len(back["sections"][0]["rows"]), 3)
+        self.assertEqual(page.evaluate(depth)["sprints"], 0)

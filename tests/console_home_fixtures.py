@@ -255,6 +255,28 @@ def project_mixed() -> dict:
     return with_cards(view, [repeated_look()])
 
 
+# Three sprints' manager sentences at the edges of a row's cut at 100 characters: 160 with spaces, 160 whose first 100 hold no space, exactly 100.
+LONG_STATUSES = {
+    "a" * 16: ("The importer reads each invoice, checks the totals and files the odd ones for a person to look at next. " * 2)[:160],
+    "b" * 16: "u" * 100 + " and then " + "v" * 50,
+    "c" * 16: ("The report is short enough to be shown whole. " * 3)[:100]}
+assert [len(s) for s in LONG_STATUSES.values()] == [160, 160, 100] and " " not in LONG_STATUSES["b" * 16][:100]
+assert LONG_STATUSES["a" * 16][99:101] != "  " and not LONG_STATUSES["c" * 16].endswith(" ")
+
+
+def project_statuses() -> dict:
+    """nix-config holding three running sprints, each on track and each with one of the LONG_STATUSES as its sentence."""
+    made = []
+    for seq, (sid, status) in enumerate(LONG_STATUSES.items(), 1):
+        sprint, held = running_sprint("p00", "nix-config", sid, seq, 100 + seq, "going")
+        sprint = reported(sprint, MIXED_NOW - MIN, issues=((100 + seq, "building"),), status=status)
+        sprint = dataclasses.replace(sprint, brief=dataclasses.replace(sprint.brief, parts={**sprint.brief.parts, "title": f"Sprint {sid[0]}"}))
+        made.append((sid, sprint, held))
+    projects = [dataclasses.replace(state("p00", 1, work=len(made)), root="/srv/nix-config")]
+    return derive_view(projects, {}, sprints={sid: sprint for sid, sprint, _ in made}, now_ms=MIXED_NOW,
+                       sessions=[held for _, _, held in made], health={"p00": READ})
+
+
 def with_desk_parts(view: dict) -> dict:
     """`view` with the parts only today's page draws: a session digest, a reply total and a project notice (its fold opened by the test)."""
     notice = {"id": "n1", "kind_text": "Notice", "poster": "owner", "sprint_id": None, "owner": True, "text": "Keep out of the billing folder.",
@@ -266,5 +288,5 @@ def with_desk_parts(view: dict) -> dict:
 
 
 FIXTURES = {"home-caught-up": home_caught_up, "home-stuck": home_stuck, "home-reviewed": home_reviewed, "home-one": home_one,
-            "home-every-kind": home_every_kind, "project-mixed": project_mixed,
+            "home-every-kind": home_every_kind, "project-mixed": project_mixed, "project-statuses": project_statuses,
             "home-long-question": home_long_question, "home-short-question": home_short_question}
