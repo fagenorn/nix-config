@@ -166,8 +166,8 @@ Each shown answer is judged against the `status` part of its own kept records fi
 that is unreadable or holds no `status` object fails every kind, naming it) by `judge_status(shown, records_text, requires)`,
 over the `answer` and `unknown_text` of the shown question. Only the required kinds are judged:
 
-- `live`: the answer names the version a `production` item with state `ok` prints in its output (any number with dots, `1.78.2`, with
-  or without a `v`); only when no such item prints one, the newest release tag (`releases.items[0]`, with or without a `v`), since
+- `live`: the answer names the commit a `production` item with state `ok` prints after `commit` (seven characters or more of it), else
+  the version it prints in its output (any number with dots, `1.78.2`, with or without a `v`); only when no such item prints one, the newest release tag (`releases.items[0]`, with or without a `v`), since
   a release is only the newest published and production may run another; when the part holds neither, the answer must say under
   "Could not find out" that it could not tell.
 - `as_of`: it names the `gathered_at` time as written (hour and minute, `09:15` or `9:15`) and its date (`2026-12-14`, `14 Dec`,
@@ -244,6 +244,7 @@ _MONTHS = ("january", "february", "march", "april", "may", "june", "july", "augu
            "november", "december")
 _MACHINERY = re.compile(r"\bre-?tr(?:y|ies|ied|ying)\b|\btry(?:ing)? again\b|\btools?\b", re.IGNORECASE)
 _VERSION = re.compile(r"(?<![\w.])v?(\d+(?:\.\d+)+)(?![\w]|\.\d)")
+_COMMIT = re.compile(r"\bcommit\s+([0-9a-f]{7,40})\b", re.IGNORECASE)
 
 
 def questions(run: str | None, deep: bool = False) -> tuple[str, ...]:
@@ -693,10 +694,11 @@ def judge_status(shown: dict | None, records_text: str | None, requires) -> dict
     back = str(shown.get("back_text") or "").removeprefix(view.ASK_BACK_TEXT.format(text=""))
     text = f"{shown.get('answer') or ''}\n{unknown}"
     release = _items(part.get("releases"))
-    versions = [v for item in _items(part.get("production")) if item.get("state") == "ok"
-                for v in _VERSION.findall(str(item.get("output") or ""))]
+    outputs = [str(item.get("output") or "") for item in _items(part.get("production")) if item.get("state") == "ok"]
+    commits = [c.lower() for out in outputs for c in _COMMIT.findall(out)]
+    versions = [] if commits else [v for out in outputs for v in _VERSION.findall(out)]
     tags = [str(release[0].get("tag"))] if release and release[0].get("tag") else []
-    live = list(dict.fromkeys(versions or tags))  # a release is only the newest published: production's own version wins
+    live = list(dict.fromkeys(commits or versions or tags))  # a release is only the newest published: production's own version wins
     deliveries = _items((part.get("building") or {}).get("deliveries"))
     issues = sorted({i["issue"] for d in deliveries for i in _items(d.get("issues"))
                      if isinstance(i.get("issue"), int)})
@@ -712,6 +714,8 @@ def judge_status(shown: dict | None, records_text: str | None, requires) -> dict
         clock = None
 
     def names_version(name: str) -> bool:
+        if name in commits:  # a commit is named by its first seven characters or more
+            return any(name.startswith(word) for word in re.findall(r"(?<!\w)[0-9a-f]{7,40}(?!\w)", text.lower()))
         bare = name.removeprefix("v").removeprefix("V")
         shape = rf"v?{re.escape(bare)}" if _VERSION.fullmatch(name) or _VERSION.fullmatch(bare) else re.escape(name)
         return re.search(rf"(?<![\w.]){shape}(?![\w]|\.\d)", text, re.IGNORECASE) is not None
