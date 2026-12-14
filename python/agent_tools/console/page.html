@@ -8271,11 +8271,18 @@ if (homeLayout) {
       closeChatOverlay();
       return;
     }
-    openChatOverlay();
-    if (chatUi !== null) chatUi.field.focus();
+    // In a project's view the box opens about that project; asking posts nothing until Send.
+    const route = homeRoute();
+    if (route.kind === "project") openChatFor(route.id);
+    else {
+      openChatOverlay();
+      if (chatUi !== null) chatUi.field.focus();
+    }
   });
   document.getElementById("home-goal").addEventListener("click", () => {
+    const route = homeRoute();
     if (draft.open) closeGoal();
+    else if (route.kind === "project") openGoalFor(route.id);
     else openGoal();
   });
 }
