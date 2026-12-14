@@ -87,7 +87,8 @@ GUEST_CONTROLS: dict = {"pool-add": QUIET_ONLY, "guest-signin": PRIMARY_ONLY, "g
 # Home's project view (issue 2844) is drawn only on the owner's Home layout, which the desk scenarios never open.
 # `sprint-end-open` is the End the sprint fold of an opened sprint's detail: the desk row's `more-open` is its own summary
 # there, and a second one of that role would be two summaries one inventory entry names, so the detail's has its own role.
-HOME_CONTROLS: dict = {"project-back": QUIET_ONLY, "project-row-ask": QUIET_ONLY, "sprint-end-open": QUIET_ONLY}
+# `project-answer` is the Answer button of a waiting sprint's detail (issue 2878), which opens the card the row's own `project-row-ask` opens.
+HOME_CONTROLS: dict = {"project-back": QUIET_ONLY, "project-row-ask": QUIET_ONLY, "project-answer": QUIET_ONLY, "sprint-end-open": QUIET_ONLY}
 GUEST_CHECKBOXES = frozenset({"guest-tick"})  # a native tick has no kind: it is neither a button nor a typed field
 SPEND_CONTROLS: dict = {"span": QUIET_ONLY}
 BARE_BUTTONS = frozenset({"cap", "pic-thumb", "sprint-check", "draft-pick", "thread-open", "chat-thread"})
