@@ -34,8 +34,11 @@ the findings that fit, then `and <n> more; the conformance ci job log lists ever
 nothing is added, and when they cannot be read it ends `Size findings unavailable: <reason>`. When the contract declares
 `bindings.workflow.tests.record` (issue 2140), `Suite time: ...` follows (`suite_record.suite_line` of the declared timings file
 at the merge base with `refs/remotes/origin/<integration>`, read by `git show`, and in the worktree, the changed paths being
-those of `git diff` between them, made guard-safe; `Suite time unavailable: <reason>` when it cannot be read). The body ends in ` Accepted head: <head>`, the worktree's `HEAD`. Findings and the
-suite line inform and never gate: the verdict is that of the worktree and the tree alone (a `Review calibration` sentence, `calibration_body`, follows the fallback sentence).
+those of `git diff` between them, made guard-safe; `Suite time unavailable: <reason>` when it cannot be read). A flaky line follows the suite line
+(issue 2675): `Flaky: <id> passed only on its retry in <members>; ... Steady it.` for each result of the worktree's `verified-tree-last.json`
+that carries `flaky_members` (the members only when they are not the id itself), made guard-safe, and empty when none does or the file cannot be read.
+The body ends in ` Accepted head: <head>`, the worktree's `HEAD`. Findings, the
+suite line and the flaky line inform and never gate: the verdict is that of the worktree and the tree alone (a `Review calibration` sentence, `calibration_body`, follows the fallback sentence).
 
 `body --repo <o/n> --pr <n> --body <text> [--head <sha>]` refreshes the findings and the head of a pull request already
 open for a pushed head: with `--head`, `<text>` is first made to end in `Accepted head: <sha>` (an earlier such closing
@@ -484,6 +487,24 @@ def suite_text(repo_root: str, worktree: str) -> str:
         return guard_safe(f"Suite time unavailable: {' '.join((str(reason) or type(error).__name__).split())}")
 
 
+def flaky_text(path: str) -> str:
+    """The body sentence naming each result of the worktree's last verification that passed only on its retry,
+    with its members, and asking for it to be steadied; empty when none did or the file cannot be read."""
+    try:
+        with _own_repository():
+            last = verified_tree._read_last(Path(path))
+    except Exception:
+        return ""
+    named = [f"{entry['id']} passed only on its retry" + ("" if members == [entry["id"]] else f" in {', '.join(members)}")
+             for entry in (last or {}).get("results", [])
+             for members in [entry.get("flaky_members")]
+             if entry["status"] == "pass" and isinstance(members, list) and members
+             and all(isinstance(name, str) for name in members)]
+    if not named:
+        return ""
+    return guard_safe(f"Flaky: {'; '.join(named)}. Steady {'it' if len(named) == 1 else 'them'}.")
+
+
 def fallback_text(holder: str | None) -> str:
     """The body sentence naming an independent review that ran on Claude; empty with no holder, no run or no fallback."""
     if not holder:
@@ -538,7 +559,8 @@ def prepare(args: argparse.Namespace) -> dict:
                 fallback_text(getattr(args, "holder", None)),
                 calibration_body.sentence(getattr(args, "holder", None), FINDINGS_BYTES, guard_safe),
                 findings_text(args.repo_root, path),
-                suite_text(args.repo_root, path)))), head),
+                suite_text(args.repo_root, path),
+                flaky_text(path)))), head),
             "detail": detail}
 
 

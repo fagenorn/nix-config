@@ -708,6 +708,31 @@ class PrepareTest(SharedLandingWorld, unittest.TestCase):
         self.assertIs(answer["closes"], True)
         self.assertEqual(answer["body"], f"Refs #41. Delivered by the engine. Accepted head: {answer['head']}")
 
+    def test_prepare_names_a_test_that_passed_only_on_its_retry_in_the_body(self):
+        """Issue 2675: the flaky test is named in the pull request body so it gets steadied, and the body still ends
+        in the accepted head; with no flaky result the body has no such line."""
+        land = self.shared
+        with mock.patch.dict(os.environ, land.env):
+            last = verified_tree.last_path(self.shared_worktree)
+        original = last.read_text(encoding="utf-8")
+        self.addCleanup(last.write_text, original, encoding="utf-8")
+        script = "deploy/ci/throwaway-postgres-interrupt.test.sh"
+        document = json.loads(original)
+        _, plain = land.prepare()
+        self.assertNotIn("retry", plain["body"])
+        document["results"] = [{**entry, "flaky": "flaked", "flaky_members": [script]} if entry["id"] == "test"
+                               else entry for entry in document["results"]]
+        self.assertTrue(any("flaky_members" in entry for entry in document["results"]), document["results"])
+        last.write_text(json.dumps(document), encoding="utf-8")
+
+        code, flaky = land.prepare()
+
+        self.assertEqual((code, flaky["verdict"]), (0, "ready"), flaky)
+        self.assertIn(f"test passed only on its retry in {script}", flaky["body"])
+        self.assertTrue(flaky["body"].endswith(f" Accepted head: {flaky['head']}"), flaky["body"])
+        last.write_text("not json", encoding="utf-8")
+        self.assertNotIn("retry", land.prepare()[1]["body"])
+
     def test_prepare_with_a_holder_naming_no_run_keeps_the_body(self):
         land = self.shared
         self.assertEqual(self.shared_runs, [self.shared_worktree])  # built once, never per test
