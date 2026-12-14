@@ -16,14 +16,17 @@ starts a fix round. It is off unless the host names it, and only the direct proc
 procedure records the switch but its review stores no `calibrated` true, and the landing body and the trial report read that.
 `mechanical-fix` replaces the review of a mechanical fix (a failed check's fix on the verify route, a red required check's
 fix and a merge from main on the landing and look routes) with the skipped-test lint of `mechanical_fix`; a route reads it
-through `mechanical_fix.switched_on` and, with it off, walks the steps it always walked."""
+through `mechanical_fix.switched_on` and, with it off, walks the steps it always walked. `plan-review` (#2487) gates the design review of the outline route: with it
+on, an outline listing no question, no risk and no path under a lane path set is posted and built with no design review
+(`engine_graders`, `plan-review-gate`, read from `recorded` through the `trials` input of the `outline` procedure); a run that
+recorded the switch off, or none, reviews every outline as before."""
 
 from __future__ import annotations
 
 from typing import Mapping, Sequence
 
 ENV = "ENGINE_TRIAL_SWITCH"
-SWITCHES = ("one-builder", "review-calibration", "mechanical-fix")
+SWITCHES = ("one-builder", "review-calibration", "mechanical-fix", "plan-review")
 
 
 class TrialError(Exception):

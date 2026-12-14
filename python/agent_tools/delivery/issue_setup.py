@@ -130,8 +130,8 @@ The outline route (D6) keeps the outline in the run store of the root run, never
 `--issue <n>` (and nothing longer): no outline or setup text is put on a command line. A holder or issue that names no
 such root run is `error` `run_unknown`; a store lacking what the command reads is `error` `plan_missing`.
 
-`outline-read --holder <h> --issue <n>` prints `{verdict: "read", text, digest}`: the latest outline reply rendered
-(`outline_record.render`) and the digest of that text. It refuses no length: the design review reads any outline.
+`outline-read --holder <h> --issue <n>` prints `{verdict: "read", text, digest, questions, risks, files}`: the latest
+outline reply rendered (`outline_record.render`), its digest and the members the `plan-review-gate` reads. It refuses no length.
 
 `outline-note --repo <owner/name> --issue <n> --holder <h> --digest <d>` renders the latest outline again and refuses
 with `error` `plan_changed` when its digest is not `<d>`, and with `error` `plan_too_large` above `PLAN_LIMIT` (the
@@ -245,7 +245,7 @@ planner's untracked files never keep the worktree from being removed after the m
 `{verdict: "read", text, body, marked, lane_paths}`: `text` is `issue_text(issue, comments)`
 (the title, the body and every comment in order), `body` the issue body (`""` when null),
 `marked` whether the body carries a look marker (`look_marker`), and `lane_paths` the
-repository's lane path sets (`lane_paths`, null when none are declared). The engine's lane
+repository's lane path sets (`lane_paths`, null when none are declared, `{}` when the file is malformed). The engine's lane
 step grades these members by the lane rule.
 
 `lane --repo-root <path> --repo <owner/name> --issue <n>` prints `{verdict, reason}`, `verdict`
@@ -365,13 +365,7 @@ def merged_refs(pulls: Sequence[Mapping], number: int) -> list[dict]:
             for pull in pulls if pull.get("state") == "MERGED"]
 
 
-# A `:<line>` or `:<from>-<to>` reference after an extension, which the path grammar would refuse whole.
-LINE_REF = re.compile(r"(\.[A-Za-z][A-Za-z0-9]{0,9}):\d+(?:[-:]\d+)?(?![\w/])")
-
-
-def planning_paths(text: str) -> list[str]:
-    """The paths the issue text names by the lane rule's grammar, line references dropped, no existence test."""
-    return sorted(set(lane_rule.named_paths(LINE_REF.sub(r"\1", text))))
+planning_paths = lane_rule.planning_paths  # the paths a text names, line references dropped (`lane_rule` owns the grammar)
 
 
 def _refusal(refusal: issue_branch.BranchRefusal) -> Failure:
@@ -676,21 +670,24 @@ def read(args: argparse.Namespace) -> dict:
 
 
 def lane_paths(repo_root: str) -> dict[str, list[str]] | None:
-    """The repository's declared lane path sets, or None when the file is absent or malformed."""
+    """The repository's declared lane path sets; None when the file is absent, `{}` when it is there but unreadable or
+    malformed (the lane rule reads both as no lane paths; the `plan-review-gate` reads only the second as a review)."""
     try:
         data = json.loads(Path(repo_root, LANE_PATHS).read_text())
+    except FileNotFoundError:
+        return None
     except (OSError, ValueError):
-        return None
+        return {}
     if not isinstance(data, dict):
-        return None
+        return {}
     sets = data.get("sets")
     if (set(data) != {"version", "sets"} or type(data["version"]) is not int or data["version"] != 1
             or not isinstance(sets, dict) or not sets):
-        return None
+        return {}
     for name, entries in sets.items():
         if (re.fullmatch(r"[a-z0-9][a-z0-9-]*", name) is None or not isinstance(entries, list)
                 or not entries or not all(_entry(e) for e in entries)):
-            return None
+            return {}
     return sets
 
 
@@ -942,8 +939,8 @@ def _post_plan(repo: str, issue: int, holder: str, digest: str, text: str) -> di
 
 def outline_read(args: argparse.Namespace) -> dict:
     """The outline as the run's store holds it now, rendered, with its digest: the one text the review reads."""
-    text = outline_record.render(args.issue, outline_record.outline(outline_record.root_run(args.holder, args.issue)))
-    return {"verdict": "read", "text": text, "digest": plan_digest(text)}
+    read = outline_record.read_members(args.issue, outline_record.outline(outline_record.root_run(args.holder, args.issue)))
+    return {"verdict": "read", "digest": plan_digest(read["text"]), **read}
 
 
 def outline_note(args: argparse.Namespace) -> dict:

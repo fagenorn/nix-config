@@ -59,7 +59,7 @@ def part_finished() -> None:
 def designed(marked: bool) -> list[dict]:
     """The events of the outline route from its start to the posted note of an outline its design review passed."""
     return (reported("criteria", "clear", CRITERIA) + reported("start", "done", START)
-            + reported("issue", "read", {"marked": marked}) + reported("plan-preflight", "clear", PREFLIGHT)
+            + reported("issue", "read", {"marked": marked, "lane_paths": None}) + reported("plan-preflight", "clear", PREFLIGHT)
             + reported("outline", "planned", OUTLINE) + reported("outline-read", "read", FIRST_READ)
             + reported("design-review", "pass", DESIGN_PASS) + reported("outline-note", "posted")
             + reported("stack-sync-build", "free", {"verdict": "free"}))

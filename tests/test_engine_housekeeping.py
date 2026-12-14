@@ -1079,7 +1079,7 @@ class DeliverHousekeepingTest(unittest.TestCase):
                     "format": 1, "run": run.name, "project": "example/engine",
                     "issue": 1519, "end": end, "need": need, "ended": "2026-11-01T00:00:00Z",
                     "trials": {"one-builder": False, "review-calibration": False,
-                               "mechanical-fix": False}})
+                               "mechanical-fix": False, "plan-review": False}})
                 for entry in steps:
                     self.assertEqual(set(entry), {"step", "visit", "outcome", "wall_seconds",
                                                   "waits", "tokens", "spend_usd", "account", "role",
