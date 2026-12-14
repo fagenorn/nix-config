@@ -8268,16 +8268,13 @@ let homeQueueOpen = false; // a phone's "N more decisions" line is open
 const homeWords = new Set(); // the questions whose writing space the owner opened with Something else
 const homeDetailsOpen = new Set();
 let homeNames = new Map(); // a project's id to the name Home gives it (`home.projects.active`), so no card or title shows an id
-// A project's state on Home (ADR-console-144): the console's counts, whose "waiting for you" is the project's share of the one set of decisions the console publishes (`home.decisions.projects`), the very set "For you" counts, less the cards of it answered here and not yet gone from a frame, so an answer clears the wait and the total at once. The words are the console's (`home.STATE_WORDS`, `home.STATES`, `home.ATTENTION`).
+// A project's state on Home (ADR-console-144): the console's counts, one per running sprint in the state of its own reading, so a row adds up to its sprints and changes only with the next frame (an answer clears "For you" at once, never a row). The words are the console's (`home.STATE_WORDS`, `home.STATES`, `home.ATTENTION`).
 const HOME_STATES = ["on_track", "waiting_for_you", "waiting_for_someone_else", "paused", "may_be_stuck"];
 const HOME_ATTENTION = ["may_be_stuck", "waiting_for_you", "waiting_for_someone_else", "paused", "on_track"];
 const HOME_WORDS = { on_track: "on track", waiting_for_you: "waiting for you", waiting_for_someone_else: "waiting for someone else", paused: "paused", may_be_stuck: "may be stuck" };
-function homeProject(project, answered) {
+function homeProject(project) {
   if (project.state === "unable_to_confirm") return project;
   const counts = { ...project.counts };
-  const waiting = (counts.waiting_for_you || 0) - answered;
-  delete counts.waiting_for_you;
-  if (waiting > 0) counts.waiting_for_you = waiting;
   const found = HOME_STATES.filter((state) => counts[state] > 0);
   const state = HOME_ATTENTION.find((each) => counts[each] > 0) || "on_track";
   let text = "On track";
@@ -8524,10 +8521,7 @@ function renderHome(view) {
       renderHome(lastView);
     }));
   }
-  // The cards of the published set answered here and not yet gone from a frame leave each project's wait as they leave the total.
-  const answered = new Map();
-  for (const item of published) if (!items.includes(item) && !isSignin(item)) answered.set(item.project_id, (answered.get(item.project_id) || 0) + 1);
-  const active = home.projects.active.map((project) => homeProject(project, answered.get(project.project_id) || 0));
+  const active = home.projects.active.map((project) => homeProject(project));
   const total = active.length + home.projects.quiet;
   const decisions = items.length;
   const forYou = document.getElementById("home-for-you");

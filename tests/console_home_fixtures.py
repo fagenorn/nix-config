@@ -87,11 +87,11 @@ def reviewed_workload(checks: dict | None = None) -> dict:
 
 def with_cards(view: dict, cards: list) -> dict:
     """`view` holding `cards` as its open decisions, with the one set of decisions the console publishes for them and the projects'
-    states counted from it."""
+    states, which count sprints and read nothing of it."""
     from agent_tools.console import home  # imported here: a tree with no `home` module fails the test that draws Home, not the collection
     decisions = home.decision_order(cards, view["entries"])
     return {**view, "inbox": {**view["inbox"], "open": cards},
-            "home": {"projects": home.projects(view["entries"], (), None, decisions["projects"]), "decisions": decisions}}
+            "home": {"projects": home.projects(view["entries"], ()), "decisions": decisions}}
 
 
 def purchase_question() -> dict:

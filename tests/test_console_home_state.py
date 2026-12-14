@@ -93,18 +93,41 @@ class ProjectHealthTest(unittest.TestCase):
                 (got,) = shown["home"]["projects"]["active"]
                 self.assertEqual(got["state"], expected)
 
-    def test_a_run_stopped_with_its_manager_past_a_day_reads_may_be_stuck_and_a_younger_one_does_not(self):
-        run = bare_state(project="acme/app", issue=41, stage="landing", last_event=LAST_AT,
+    def test_a_run_stopped_with_its_manager_past_a_day_marks_the_sprint_that_builds_its_issue_and_a_younger_one_does_not(self):
+        run = bare_state(project="p00", issue=41, stage="landing", last_event=LAST_AT,
                          stop={"name": "claim-lost", "need": "owner-decision"})
-        projects = [ProjectState("acme/app", "/srv/app", 1, "2026-11-21T10:00:00Z", 0)]
         for label, age, expected, text in (
                 ("past a day", engine_runs.STOPPED_SINCE_MS + 1, "may_be_stuck", "1 may be stuck"),
                 ("under a day", engine_runs.STOPPED_SINCE_MS - 1, "on_track", "On track")):
             with self.subTest(label):
-                shown = derive_view(projects, now_ms=LAST_MS + age, engine_runs=[run],
-                                    health={"acme/app": READ})
+                # The sprint moved a minute ago and builds the run's issue 41: only the run's age decides whether it is marked.
+                building = reported(with_manager(started(A)), LAST_MS + age - MIN, issues=((41, "building"),))
+                shown = derive_view([state("p00", 1)], sprints={A: building}, now_ms=LAST_MS + age, engine_runs=[run],
+                                    sessions=[idle_session], health={"p00": READ})
                 (got,) = shown["home"]["projects"]["active"]
-                self.assertEqual((got["state"], got["text"]), (expected, text))
+                self.assertEqual((got["state"], got["text"], sum(got["counts"].values())), (expected, text, 1))
+        # A run whose issue no running sprint builds adds nothing, however old.
+        shown = derive_view([state("p00", 1)], now_ms=LAST_MS + engine_runs.STOPPED_SINCE_MS + 1, engine_runs=[run],
+                            health={"p00": READ})
+        (got,) = shown["home"]["projects"]["active"]
+        self.assertEqual((got["state"], got["counts"]), ("on_track", {}))
+
+    def test_a_project_of_six_sprints_with_many_runs_and_cards_counts_each_sprint_once_and_adds_up_to_six(self):
+        def sprint(sid, turn, text, issue):
+            return {**sprint_row(turn, text), "sprint_id": sid, "issues": [{"issue": issue}]}
+
+        sprints = [*[sprint(f"s{n}", "moving", "moving on its own", 10 + n) for n in range(4)],
+                   sprint("s4", "owner", "waits on you", 20), sprint("s5", "paused", "paused", 30)]
+        # Eight runs read `since`: two on the issues of one moving sprint, six on the issues of no running sprint.
+        runs = [{"issue": 10, "since": "2026-11-20T10:00:00Z"}, {"issue": 10, "since": "2026-11-20T11:00:00Z"},
+                *[{"issue": 90 + n, "since": "2026-11-20T10:00:00Z"} for n in range(6)]]
+        project = project_row(sprints, runs)
+        cards = [{"key": f"k{n}", "project_id": "acme/app", "sprint_id": "s4", "to": None, "issue": 20} for n in range(3)]
+        got = home.projects([project])["active"][0]
+        self.assertEqual(got["counts"], {"on_track": 3, "waiting_for_you": 1, "paused": 1, "may_be_stuck": 1})
+        self.assertEqual(sum(got["counts"].values()), len(sprints))
+        self.assertEqual(got["text"], "3 on track · 1 waiting for you · 1 paused · 1 may be stuck")
+        self.assertEqual(home.decision_order(cards, [project])["count"], 3)  # the cards count in For you, never in the row
 
     def test_every_reading_of_the_turns_table_has_a_home_state_and_every_turn_the_console_gives_reads_it(self):
         self.assertEqual(set(home.READING_STATE), set(turns.READINGS))

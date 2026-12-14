@@ -42,7 +42,7 @@ class HomeCaughtUpRuleTest(unittest.TestCase):
         (total,) = [n for n in drawn if has_class(n, "home-for-you")]
         self.assertEqual((total["hidden"], full(total).strip()), (False, "For you \u00b7 1"))
         (row,) = [full(n).strip() for n in drawn if has_class(n, "home-row") and "nix-config" in full(n)]
-        self.assertNotIn("waiting for you", row)
+        self.assertIn("1 waiting for you", row)  # the row counts sprints: the sprint is on the owner's turn, card or no card
         self.assertEqual([full(n).strip() for n in drawn if has_class(n, "home-next-wait")], [WAIT])
         # No card at all: nothing is counted and nothing is caught up, but the wait is still in the queue.
         bare = drawn_home(with_cards(reviewed_workload(), []))

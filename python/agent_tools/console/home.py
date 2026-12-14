@@ -17,17 +17,16 @@ added there without one fails `tests/test_console_home_state.py`. No manager sen
 `project_health(project, faults)` gives one active project's `{project_id, name, state, text, counts, sentence}`:
 
 - `unable_to_confirm` is for the whole project, with `counts` empty and `text` "Unable to confirm": never a distribution of what was read.
-- Otherwise `counts` holds the number of its running sprints in each state, plus one `may_be_stuck` for each of its runs that reads
-  `since` (a run is work of its own), in the fixed order of `STATES`. `text` is "On track" when every one is on track (or none
-  is running), else the distribution in that order, as "4 on track · 1 waiting for you · 1 paused".
-- `waiting_for_you` is counted from the one set of the owner's decisions (`decision_order`), not from the sprints' readings: given
-  that set's count for the project, its `waiting_for_you` is that count: the cards addressed to the owner, so a card with its
-  sprint counts once and a sprint whose turn reads the owner's with no card counts under no `waiting_for_you`, there being nothing
-  for the owner to answer. Without the count it is the sprints that read `owner`.
+- Otherwise `counts` holds the number of its running sprints in each state, in the fixed order of `STATES`: a row counts sprints
+  only (issue 2837), each once, in the state of its own reading, so its numbers add up to its running sprints. A sprint that reads
+  `owner` is one `waiting_for_you`, with a card or without. A run that reads `since` is no unit of its own: it marks as `may_be_stuck`
+  the running sprint whose issues include the run's issue, only when that sprint otherwise reads on track (a paused, waiting or owner
+  sprint keeps its own state, and a run no running sprint builds marks nothing). `text` is "On track" when every one is on track (or
+  none is running), else the distribution in that order, as "4 on track · 1 waiting for you · 1 paused".
 - `state` is the first of `ATTENTION` the project holds (the one that most needs a look), `on_track` with nothing running.
 - `sentence` is `STUCK_SENTENCE` naming the project for `may_be_stuck`, else None.
 
-`projects(entries, faults, accounts, waiting)` is the view's `home.projects`: `{"active": [project_health ...], "quiet": <n>}`, the quiet projects
+`projects(entries, faults, accounts)` is the view's `home.projects`: `{"active": [project_health ...], "quiet": <n>}`, the quiet projects
 counted for All. `derive_view` publishes it on the owner's view only.
 
 `decision_order(items, entries)` is the view's `home.decisions`, the one set of the owner's decisions behind "For you" and behind each
@@ -36,8 +35,9 @@ project's "waiting for you" (ADR-console-144): `{"order": [<key>, ...], "waiting
 ADR-console-118; a card addressed to a colleague is not counted) and each running sprint whose turn reads the owner's (`turn` owner,
 `turn_to` null) that no such card is for (the card's `sprint_id` is the sprint's, or one of its issues is the sprint's in the
 project): that is `waiting`, a wait with no question asked yet. Counts are of questions the owner can answer (issue 2837): `count` is
-the number of cards, and `projects` is each project's number of cards, which `projects` takes for its `waiting_for_you`; a wait is
-listed in `waiting` but counted in neither, and the page draws it as a plain queue line that keeps Home from caught up. `order` is the cards' keys by, in turn:
+the number of cards, and `projects` is each project's number of cards; a wait is listed in `waiting` but counted in neither, and the
+page draws it as a plain queue line that keeps Home from caught up. A project's row does not read `projects`: it counts sprints, so
+the two numbers differ by design (a card is a question, a row counts the sprints in each state). `order` is the cards' keys by, in turn:
 
 1. blocked work first: the item's sprint, or the sprint that builds the item's issue, reads the owner's turn (`turn` owner, `turn_to`
    null) in the project `entries`, or a
@@ -96,12 +96,8 @@ def _on_account(fault: Mapping, profile: str | None) -> bool:
     return profile is not None and (account == profile or account.startswith(f"{profile} ("))
 
 
-def project_health(project: Mapping, faults: Iterable[Mapping] = (), accounts: Mapping[str, str | None] | None = None,
-                   waiting: int | None = None) -> dict:
+def project_health(project: Mapping, faults: Iterable[Mapping] = (), accounts: Mapping[str, str | None] | None = None) -> dict:
     """The Home state of one project entry of the view, with the console `faults` (the `console_faults` argument).
-
-    `waiting` is the project's number of the owner's decisions (`decision_order`), the count of its `waiting_for_you`; None
-    counts the sprints that read the owner's turn.
 
     `accounts` is the account each sprint's manager runs under now (`manager.live_profile`, issue 2539): after a move the
     record's `manager_profile` still names the first one, so it is the account of a sprint `accounts` does not name."""
@@ -117,9 +113,13 @@ def project_health(project: Mapping, faults: Iterable[Mapping] = (), accounts: M
     if unable:
         return {**health, "state": UNABLE_TO_CONFIRM, "text": UNABLE_TEXT, "counts": {}, "sentence": None}
     found = [READING_STATE[reading_of(s)] for s in running]
-    if waiting is not None:
-        found = [state for state in found if state != WAITING_FOR_YOU] + [WAITING_FOR_YOU] * waiting
-    found += [MAY_BE_STUCK for run in project["engine_runs"] if run.get("since") is not None]
+    # A run stopped with its manager for over a day marks the on-track running sprint that builds its issue; it is no unit of its own.
+    for run in project["engine_runs"]:
+        if run.get("since") is None:
+            continue
+        for at, sprint in enumerate(running):
+            if found[at] == ON_TRACK and run.get("issue") in {i["issue"] for i in sprint.get("issues", ())}:
+                found[at] = MAY_BE_STUCK
     counts = {state: found.count(state) for state in STATES if state in found}
     state = next((s for s in ATTENTION if s in counts), ON_TRACK)
     text = ON_TRACK_TEXT if set(counts) <= {ON_TRACK} else " · ".join(f"{n} {STATE_WORDS[s]}" for s, n in counts.items())
@@ -127,14 +127,12 @@ def project_health(project: Mapping, faults: Iterable[Mapping] = (), accounts: M
     return {**health, "state": state, "text": text, "counts": counts, "sentence": sentence}
 
 
-def projects(entries: Iterable[Mapping], faults: Iterable[Mapping] = (), accounts: Mapping[str, str | None] | None = None,
-             waiting: Mapping[str, int] | None = None) -> dict:
+def projects(entries: Iterable[Mapping], faults: Iterable[Mapping] = (), accounts: Mapping[str, str | None] | None = None) -> dict:
     """`home.projects`: the health of each active project among the view's `entries` (a quiet group's projects too), and
-    how many are quiet. `waiting` is `decision_order`'s `projects`: each project's number of the owner's decisions."""
+    how many are quiet."""
     faults = list(faults)
     every = [p for entry in entries for p in entry.get("projects", (entry,))]
-    return {"active": [project_health(p, faults, accounts, None if waiting is None else waiting.get(p["project_id"], 0))
-                       for p in every if not p["quiet"]],
+    return {"active": [project_health(p, faults, accounts) for p in every if not p["quiet"]],
             "quiet": sum(1 for p in every if p["quiet"])}
 
 
