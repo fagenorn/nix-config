@@ -105,6 +105,30 @@ class EngineDeliveryContractTest(unittest.TestCase):
             with self.subTest(give=needle):
                 self.assertIn(needle, give)
 
+    def test_a_look_is_kept_across_a_main_sync_and_asked_again_in_seven_cases(self) -> None:
+        """Issue 2781, ADR-delivery-048: after a main sync the manager reads `look-approval status` at the new head and
+        asks the lead only when it says needed; a kept approval is named in the status or reply; seven cases ask again."""
+        look = _flat(self.text.partition("## A look before merge")[2].partition("\n## ")[0])
+        for needle in (
+            "After a main sync, read `look-approval status` at the new head first, and send the lead a card only when it says needed.",
+            "say `kept_from` and the comment id in the status or the reply, not on a card",
+        ):
+            with self.subTest(line=needle):
+                self.assertIn(needle, look)
+        again = look.partition("A look is asked again only when: ")[2].partition(". ")[0]
+        self.assertNotEqual(again, "")
+        for case in (
+            "the change itself touched a look file after the approval",
+            "a clash in a look file was resolved by hand",
+            "a look file was renamed",
+            "a later answer said changes",
+            "more than 10 commits passed",
+            "the answer was approve with one fix",
+            "the pictures show the page differently",
+        ):
+            with self.subTest(case=case):
+                self.assertIn(case, again)
+
     def test_a_look_stop_puts_its_pictures_on_the_card_and_is_read_from_the_engine_status(self) -> None:
         step = self.look_step()
         for needle in (
