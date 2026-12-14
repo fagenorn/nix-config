@@ -36,13 +36,13 @@ from tests.test_engine_stop import gone, reap
 TIER = "integration"  # every case runs `engine deliver` against the stand-in command
 
 
-def seed(project: EngineProject, procedures: Path, token: str) -> Path:
+def seed(project: EngineProject, procedures: Path, token: str, trials: dict | None = None) -> Path:
     root = project.world.home / ".agents/state/engine/runs"
     return engine_ledger.create_run(
         project="example/engine", issue=1512, procedure="deliver",
         procedures_dir=procedures, platform_revision="source", host="test",
         inputs={"issue": 1512}, now=datetime(2026, 11, 21, tzinfo=timezone.utc),
-        token=token, root=root)
+        token=token, root=root, trials=trials)
 
 
 def history(project: EngineProject) -> list[dict]:
@@ -115,6 +115,21 @@ class SupersededTest(unittest.TestCase):
         lines = [entry for entry in history(project) if entry["run"] == old.name]
         self.assertEqual(len(lines), 1)
         self.assertEqual((lines[0]["end"], lines[0]["need"]), ("superseded", "nothing"))
+
+    def test_a_run_whose_first_event_records_the_ended_one_builder_switch_is_continued_to_its_end(self):
+        project = EngineProject(self)
+        procedures = project.procedures([step("a", "standin-record", "done")])
+        legacy = {"one-builder": True, "review-calibration": False, "mechanical-fix": False, "plan-review": False}
+        old = seed(project, procedures, "aaaa", trials=legacy)
+        done = project.deliver(procedures)
+        self.assertEqual(done.returncode, 0, done.stdout + done.stderr)
+        line = json.loads(done.stdout)
+        self.assertEqual((line["run"], line["end"]), (old.name, "done"))
+        self.assertEqual(len(project.runs()), 1)
+        events = project.events(old)
+        self.assertEqual(events[0], {"event": "run_started", "at": events[0]["at"], "trials": legacy})
+        self.assertEqual(events[-1]["event"], "run_done")
+        self.assertEqual(history(project)[-1]["trials"], legacy)
 
     def test_a_superseded_run_is_never_continued_again_and_names_its_last_entered_step(self):
         project = EngineProject(self)

@@ -31,7 +31,7 @@ import unittest
 from pathlib import Path
 from unittest import mock
 
-from agent_tools.delivery import engine_core, engine_ledger, engine_session, issue_setup, outline_record
+from agent_tools.delivery import engine_core, engine_ledger, engine_session, engine_trials, issue_setup, outline_record
 from agent_tools.delivery.engine_commands import PLATFORM_MODULES, CommandTable
 from agent_tools.delivery.engine_core import RunCall, StartSession, Stop
 from agent_tools.delivery.engine_graders import GRADERS
@@ -68,7 +68,7 @@ STEPS = StepCoverage(PROCEDURES, ("outline", "outline-build"), only=JUDGED)
 
 OUTLINE_PROCEDURE = load(PROCEDURES, "outline")
 SLICE_PROCEDURE = load(PROCEDURES, "outline-slice")
-TRIALS = {"one-builder": False, "review-calibration": False, "plan-review": False}
+TRIALS = {**engine_trials.read({}), "plan-review": False}
 INPUTS = {"holder": "h", "issue": "41", "repo": "o/r", "repo_root": "/r", "answers": [], "trials": TRIALS}
 BODY = "title\n\nAdd greet().\n\n## Acceptance criteria\n\n- [ ] [code] greet() returns the greeting\n"
 START = {"items": [{"end": "done"}], "merged_refs": [], "branch": "b", "worktree_path": "/w"}

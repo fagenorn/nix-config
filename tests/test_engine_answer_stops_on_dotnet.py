@@ -135,7 +135,7 @@ class AnswerStopsTest(Scenario):
         # The stops declared not answerable: the state, close-out, restack and relay stops and the eight stops of the landing fix round
         # (issue 2573), each refused a plain answer because only `--grant lead|owner` starts or continues a round. A `claim-lost` stop
         # is not among them: it ends the run with need `nothing`, which `engine_rounds.refuse_answer` refuses as it does any stop that asks no one.
-        self.assertEqual(refused_at, 100)
+        self.assertEqual(refused_at, 99)
 
     def test_an_answer_at_a_retry_or_nothing_stop_is_still_refused(self):
         run = self.run_of("direct")

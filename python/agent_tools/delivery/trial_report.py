@@ -4,7 +4,7 @@
 (`engine_ledger.runs_root()` unless `runs` names one) and answers one entry per arm, in the order the arms are given. An arm is `NAME=on:SWITCH` (the issues whose last run recorded the switch on), `NAME=off:SWITCH` (the issues whose last run
 did not: the switch off, or a line written before the record existed) or `NAME=FROM..TO` (the issues whose last run ended on a
 UTC date from FROM to TO inclusive, whatever its switches), each date `YYYY-MM-DD`. A `SWITCH` is one of
-`engine_trials.SWITCHES`.
+`engine_trials.SWITCHES`, or one of `engine_trials.ENDED` to read the history of runs made while it ran.
 
 Placement (`PLACEMENT_RULE`, printed as the document's `placement_rule`). An issue is placed whole by its last run, the
 delivery's end: its latest history line (the root run's end, the instant the report takes as the merge for after-merge faults).
@@ -16,7 +16,7 @@ reached its review (`calibrated`: an outline-build review is given no switches),
 calibrated one; an issue with no stored independent result keeps the line's reading. A run's results are swept with its
 directory, so a history line also carries `calibrated` (`engine_housekeeping`) and stands for a run whose results are gone.
 
-Recorded arm. A history line may carry `trial_arm`, `{"switch": <an engine_trials.SWITCHES name>, "arm": "trial" or "control"}`
+Recorded arm. A history line may carry `trial_arm`, `{"switch": <an engine_trials.SWITCHES or ENDED name>, "arm": "trial" or "control"}`
 (the concurrent control of a trial records it; this report only reads it). An issue whose lines record it is placed by the
 record, whatever its `trials` or its last run say: in the arms of the recorded switch, `trial` is `on:SWITCH` and `control`
 is `off:SWITCH`, by the latest line that records it, and the issue is never re-placed, so it is not counted in `placed`.
@@ -37,9 +37,9 @@ Per arm (`as_json`):
 - `spend_usd`, `turns`: `{median, mean}` over the issues of each issue's total (a step with no spend or no turns counts 0;
   `null` members when the arm holds no issue; means are rounded to 2 decimals);
 - `cut_sessions`: the agent steps (a step with a role) whose outcome is `out-of-bounds`: a session cut at a cap;
-- `build_sessions`, `build_spend_usd`, `build_cuts`: the one-builder trial's own measure, each `{total, per_issue}` (`per_issue`
+- `build_sessions`, `build_spend_usd`, `build_cuts`: the build sessions' measure, each `{total, per_issue}` (`per_issue`
   the mean over the issues of the arm, rounded to 2 decimals, `null` when the arm holds no issue): the implementer build sessions
-  (a step with a role whose procedure and step are `BUILD_STEPS`, `outline-slice/build` or `outline-together/build-all`), their
+  (a step with a role whose procedure and step are `BUILD_STEPS`, `outline-slice/build` and the ended `outline-together/build-all`), their
   spend in USD, and those of them whose outcome is `out-of-bounds` (cut at a cap);
 - `fix_round_spend_usd`: the spend of the steps named `*-fix` and `*-fix-review`, and of the verify and landing fix rounds' own
   steps (`FIX_ROUND_STEPS`: `fix`, `fix-review`, `fix-review-again`, `retest`, `ci-review`, `merge-rereview`), over the issues of
@@ -93,7 +93,8 @@ FAULT_DAYS = 7
 PLACEMENT_RULE = ("An issue is placed whole in one arm by its last run, its latest history line: a switch arm reads the "
                   "switch in that line's trials, a window arm holds it when that line ended inside the window, and every "
                   "run of the issue then counts there.")
-BUILD_STEPS = (("outline-slice", "build"), ("outline-together", "build-all"))
+BUILD_STEPS = (("outline-slice", "build"), ("outline-together", "build-all"))  # the second is of ended runs, kept for their lines
+KNOWN_SWITCHES = (*engine_trials.SWITCHES, *engine_trials.ENDED)
 FIX_ROUND_STEPS = frozenset(("fix", "fix-review", "fix-review-again", "retest", "ci-review", "merge-rereview"))
 FAULT_KINDS = ("revert", "follow-up")
 TRIAL_ARMS = ("trial", "control")
@@ -136,8 +137,8 @@ def parse_arm(spec: str) -> Arm:
     if found is None:
         raise ReportError(f"--arm {spec!r} is not NAME=on:SWITCH, NAME=off:SWITCH or NAME=FROM..TO (dates YYYY-MM-DD)")
     if found["mode"] is not None:
-        if found["switch"] not in engine_trials.SWITCHES:
-            raise ReportError(f"--arm {spec!r} names no trial switch: {', '.join(engine_trials.SWITCHES)}")
+        if found["switch"] not in KNOWN_SWITCHES:
+            raise ReportError(f"--arm {spec!r} names no trial switch: {', '.join(KNOWN_SWITCHES)}")
         return Arm(found["name"], switch=found["switch"], on=found["mode"] == "on")
     try:
         first, last = date.fromisoformat(found["first"]), date.fromisoformat(found["last"])
@@ -153,10 +154,10 @@ def _check_trial_arm(found: Mapping) -> None:
     if "trial_arm" not in found:
         return
     record = found["trial_arm"]
-    if not (isinstance(record, dict) and set(record) == {"switch", "arm"} and record["switch"] in engine_trials.SWITCHES
+    if not (isinstance(record, dict) and set(record) == {"switch", "arm"} and record["switch"] in KNOWN_SWITCHES
             and record["arm"] in TRIAL_ARMS):
         raise ReportError(f"the history line of run {found['run']} has a malformed trial_arm: it must be "
-                          f"{{\"switch\": one of {', '.join(engine_trials.SWITCHES)}, \"arm\": \"trial\" or \"control\"}}")
+                          f"{{\"switch\": one of {', '.join(KNOWN_SWITCHES)}, \"arm\": \"trial\" or \"control\"}}")
 
 
 def read_history(path: Path) -> list[dict]:

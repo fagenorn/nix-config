@@ -347,7 +347,7 @@ def _slice_built(results: Mapping[str, object]) -> str:
 
 
 def slice_done(status: object, start_head: object, commit: object, holds: object) -> bool:
-    """Whether a slice's build entry is a done one: the one test of `slice-built` and of the one-builder record."""
+    """Whether a slice's build entry is a done one: the test of `slice-built`."""
     return status == "done" and not any(_blank(member) for member in (start_head, commit, holds))
 
 

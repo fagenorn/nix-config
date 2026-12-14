@@ -16,7 +16,7 @@ import tempfile
 import unittest
 from pathlib import Path
 
-from agent_tools.delivery import engine_core, issue_setup
+from agent_tools.delivery import engine_core, engine_trials, issue_setup
 from agent_tools.delivery.engine_core import RunCall, RunCommand, StartSession
 from tests import test_engine_outline_route_steps as route
 from tests.engine_outline_fixtures import OUTLINE, SLICE_ONE
@@ -30,7 +30,7 @@ TIER = "fast"  # the shipped procedures are replayed in this process; no reposit
 ROUTES = ("outline", "default")  # the procedures that read an outline, each holding the gate
 STEPS = StepCoverage(PROCEDURES, ROUTES, only=tuple(f"{name}.plan-review-gate" for name in ROUTES))
 DECLARED = json.dumps({"version": 1, "sets": {"secrets": ["secrets/"]}})  # the file `tests/engine_fixture.py` writes
-ON = {"one-builder": False, "review-calibration": False, "plan-review": True}
+ON = {**engine_trials.read({}), "plan-review": True}
 OFF = dict(ON, **{"plan-review": False})
 # what happens after a posted outline: the stack sync of the route, free, and then the build call
 POSTED = {"outline": "stack-sync-build", "default": "stack-sync-route"}
