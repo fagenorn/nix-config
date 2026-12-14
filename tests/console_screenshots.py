@@ -376,12 +376,19 @@ STYLE_WIDTHS = (*WIDTHS, *BETWEEN_WIDTHS)
 # five Home states are shot at `/` over the reviewed workload of `console_home_fixtures` (a service whose stream sends that fixture's view),
 # and `work-before` is today's page at `/work` over the same workload, the picture Home is judged beside.
 WORK_BEFORE_STATE = "work-before"
-HOME_STATES = ("home-caught-up", "home-one", "home-four", "home-stuck", "home-phone", WORK_BEFORE_STATE)
+# The project view's look card (issue 2844, AC8): a project with mixed work, a project that is on track, one sprint opened and the list of every
+# project, each at its own address over a stand-in workload with real-sounding project and sprint names (`console_home_fixtures`).
+PROJECT_STATES = ("project-mixed", "project-on-track", "project-sprint-open", "projects-all")
+PROJECT_ADDRESSES = {"project-mixed": "/project/p00", "project-on-track": "/project/p00", "project-sprint-open": f"/project/p00?sprint={'a' * 16}",
+                     "projects-all": "/projects"}
+HOME_STATES = ("home-caught-up", "home-one", "home-four", "home-stuck", "home-phone", WORK_BEFORE_STATE, *PROJECT_STATES)
 HOME_WIDTHS = (1440, PHONE_WIDTH)
 # The fixture each Home state draws (`console_home_fixtures.FIXTURES`) and the name of the clock its views were derived at.
 HOME_FIXTURES = {"home-caught-up": ("home-caught-up", "NOW"), "home-one": ("home-one", "NOW"), "home-four": ("home-reviewed", "NOW"),
                  "home-stuck": ("home-stuck", "STUCK_NOW"), "home-phone": ("home-reviewed", "NOW"),
-                 WORK_BEFORE_STATE: ("home-reviewed", "NOW")}
+                 WORK_BEFORE_STATE: ("home-reviewed", "NOW"), "project-mixed": ("project-mixed", "MIXED_NOW"),
+                 "project-on-track": ("project-on-track", "MIXED_NOW"), "project-sprint-open": ("project-mixed", "MIXED_NOW"),
+                 "projects-all": ("project-mixed", "MIXED_NOW")}
 HEIGHT = 900
 GOAL_NEAR_CHARS = 1900
 GOAL_OVER_CHARS = 2100
@@ -3327,9 +3334,11 @@ def state_widths(state: str, widths: Sequence[int] = WIDTHS) -> tuple[int, ...]:
 
 
 def state_path(state: str) -> str:
-    """The path of the console `state` is shot at: Spend's pages at `/spend`, the guest's page and Home's states at `/`, and every other state, with `work-before`, at today's page, `/work`."""
+    """The path of the console `state` is shot at: Spend's pages at `/spend`, the guest's page and Home's states at `/`, the project states at their own addresses (`PROJECT_ADDRESSES`), and every other state, with `work-before`, at today's page, `/work`."""
     if state in ("spend-page", SPEND_READING_PAGE_STATE):
         return "/spend"
+    if state in PROJECT_ADDRESSES:
+        return PROJECT_ADDRESSES[state]
     if state in ("guest-page", "guest-steer") or state in HOME_STATES and state != WORK_BEFORE_STATE:
         return "/"
     return support.WORK_PAGE_PATH
@@ -3388,7 +3397,8 @@ def _shoot_home(browser, state: str, width: int, out: Path) -> Shot:
     page = shot_clock.open_page(browser, width, HEIGHT, getattr(fixtures, clock) / 1000)
     try:
         page.goto(f"http://127.0.0.1:{door.server_address[1]}{path}")
-        page.wait_for_selector("#projects h2" if layout == "desk" else "#home-rows .home-row")
+        page.wait_for_selector("#projects h2" if layout == "desk" else "#project-view .home-row, #project-view .project-depth" if state in PROJECT_STATES
+                               else "#home-rows .home-row")
         drawn = page.evaluate("() => document.getElementById('console-layout').content")
         if drawn != layout:
             raise RuntimeError(f"the {state} shot at {path} draws the {drawn} layout, not {layout}")

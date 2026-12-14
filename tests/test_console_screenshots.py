@@ -1167,6 +1167,41 @@ class DeskAddressTest(unittest.TestCase):
         self.assertEqual(support.WORK_PAGE_PATH, support.work_page_path(service))
 
 
+class ProjectLookStatesTest(unittest.TestCase):
+    """The project view's look card (issue 2844, AC8): four states at 1440 and 390 px, each at its own address, beside today's page."""
+
+    def test_the_project_states_are_listed_at_both_widths_at_their_own_addresses_beside_work_before(self) -> None:
+        from . import console_home_fixtures as fixtures
+        mixed = "/project/p00"
+        addresses = {"project-mixed": mixed, "project-on-track": "/project/p00",
+                     "project-sprint-open": f"{mixed}?sprint={'a' * 16}", "projects-all": "/projects"}
+        self.assertEqual(shots.PROJECT_STATES, tuple(addresses))
+        listed = shots.shoot_list()
+        for state, path in addresses.items():
+            for width in (1440, 390):
+                with self.subTest(state=state, width=width):
+                    self.assertEqual(listed.count((state, width, path)), 1)
+        self.assertEqual(listed.count(("work-before", 1440, "/work")), 1)
+        self.assertEqual(listed.count(("work-before", 390, "/work")), 1)
+        self.assertEqual(shots.state_widths("projects-all"), (1440, 390))
+        # Each state is shot over a stand-in workload that has the project its address names, and the sprint it opens.
+        for state, path in addresses.items():
+            with self.subTest(fixture=state):
+                name, clock = shots.HOME_FIXTURES[state]
+                self.assertIn(name, fixtures.FIXTURES)
+                self.assertTrue(hasattr(fixtures, clock))
+                view = fixtures.FIXTURES[name]()
+                project = path.split("?")[0].removeprefix("/project/")
+                if path != "/projects":
+                    held = {p["project_id"]: p for p in view["home"]["projects"]["active"]}
+                    self.assertIn(project, held)
+                    if "?sprint=" in path:
+                        self.assertIn(path.split("=")[1], held[project]["sprints"])
+        self.assertEqual({state: shots.HOME_FIXTURES[state][0] for state in ("project-mixed", "project-sprint-open", "projects-all")},
+                         dict.fromkeys(("project-mixed", "project-sprint-open", "projects-all"), "project-mixed"))
+        self.assertEqual(shots.HOME_FIXTURES["project-on-track"][0], "project-on-track")
+
+
 class ScreenshotFixtureTest(unittest.TestCase):
     def test_the_set_is_eighty_states_at_two_widths(self) -> None:
         self.assertEqual(len(shots.STATES), 89)
@@ -1215,16 +1250,17 @@ class ScreenshotFixtureTest(unittest.TestCase):
 
     def test_the_home_set_is_five_states_and_todays_page_before_at_two_widths(self) -> None:
         # Home's pictures (issue 2801): kept apart from STATES, so the state count and the desk style checks over it are unchanged.
-        self.assertEqual(shots.HOME_STATES, ("home-caught-up", "home-one", "home-four", "home-stuck", "home-phone", "work-before"))
+        self.assertEqual(shots.HOME_STATES[:6], ("home-caught-up", "home-one", "home-four", "home-stuck", "home-phone", "work-before"))
+        self.assertEqual(shots.HOME_STATES[6:], shots.PROJECT_STATES)  # issue 2844's four, beside them
         self.assertFalse(set(shots.HOME_STATES) & set(shots.STATES))
         self.assertEqual(shots.HOME_WIDTHS, (1440, 390))
         listed = shots.shoot_list()
         for state in shots.HOME_STATES:
             for width in (1440, 390):
-                path = "/work" if state == "work-before" else "/"
+                path = "/work" if state == "work-before" else dict(shots.PROJECT_ADDRESSES).get(state, "/")
                 with self.subTest(state=state, width=width):
                     self.assertEqual(listed.count((state, width, path)), 1)
-        self.assertEqual(len([entry for entry in listed if entry[0] in shots.HOME_STATES]), 12)
+        self.assertEqual(len([entry for entry in listed if entry[0] in shots.HOME_STATES]), 20)
         # The desk states stay what they were: each at its own widths, at today's page, the guest's and Spend at theirs.
         self.assertIn(("live-several", 1440, "/work"), listed)
         self.assertIn(("guest-page", 480, "/"), listed)
