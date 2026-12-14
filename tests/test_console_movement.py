@@ -911,7 +911,7 @@ class SessionSignalReadingTest(unittest.TestCase):
                 self.base, t0, ["idle"], view.wait_signals(self.base, pm)), 16 * MIN)
             shown = self.shown(t0, pm)
             self.assertEqual((shown["state"], shown["state_text"]),
-                             ("quiet", "quiet for 16 min \u2014 may be stuck"))
+                             ("on_track", "quiet for 16 min"))
             self.assertEqual(shown["ball"], "nobody")
 
     def test_a_nudge_reply_leaves_the_earlier_output_moving_the_sprint(self):
@@ -950,7 +950,7 @@ class SessionSignalReadingTest(unittest.TestCase):
                 pm = read(at, 400, pm)
             shown = self.shown(t0 + 18 * MIN, pm)
             self.assertEqual((shown["state"], shown["state_text"]),
-                             ("quiet", "quiet for 16 min \u2014 may be stuck"))
+                             ("on_track", "quiet for 16 min"))
             self.assertEqual(shown["ball"], "nobody")
             self.assertEqual(shown["now_text"], "nothing is running")
 

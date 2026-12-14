@@ -166,7 +166,7 @@ class HelperEndedUnnoticedTest(unittest.TestCase):
     """The run `sprint-moving.jsonl` ends at R + 2 s (its last event); the wait is stated at R and ends at R + 25 min."""
     END = R + 2_000
     MOVING = ("moving on its own", "moving", "manager", "on_track")
-    STUCK = ("may be stuck", "nobody", "nobody", "quiet")
+    STUCK = ("may be stuck", "nobody", "nobody", "on_track")
 
     def shown(self, now, until_ms=R + 25 * MIN, sprint_state=BASE, polled=None, **extra):
         states, earlier = ([recorded_end_state()], []) if polled is None else polled
@@ -191,7 +191,7 @@ class HelperEndedUnnoticedTest(unittest.TestCase):
 
     def test_an_ended_run_reads_as_needing_its_manager_from_5_minutes_or_its_stated_time_unless_picked_up(self):
         moving = ("moving on its own", "moving", "manager", "on_track")
-        stuck = ("may be stuck", "nobody", "nobody", "quiet")
+        stuck = ("may be stuck", "nobody", "nobody", "on_track")
         with self.subTest("4 minutes after the end"):
             self.assertEqual(self.read(self.shown(self.END + 4 * MIN)), moving)
         with self.subTest("5 minutes after the end"):
@@ -283,7 +283,7 @@ class HelperEndedUnnoticedTest(unittest.TestCase):
         removed = Event(1, iso(end + 30 * MIN), sessions_module.GONE, "p00", {"session_id": "h1"})
         states, ends = sessions_module.session_and_gone_ends([removed], {"h1": held})
         self.assertEqual((states, ends), ({}, {"h1": end}))
-        for now, expected in ((end + 4 * MIN, self.MOVING), (end + 5 * MIN, self.STUCK), (end + 40 * MIN, self.STUCK)):
+        for now, expected in ((end + 4 * MIN, self.MOVING), (end + 5 * MIN, self.STUCK), (end + 40 * MIN, ("may be stuck", "nobody", "nobody", "quiet"))):  # an hour past R: the line reads may be stuck
             with self.subTest(minutes=(now - end) // MIN):
                 sprint = typed_wait(BASE, ("session", "h1"), R + 60 * MIN)
                 self.assertEqual(self.read(entry(line(sprint, now, sessions=[idle_session], gone_sessions=ends))), expected)
@@ -315,7 +315,7 @@ class HelperEndedPickupTest(unittest.TestCase):
     END = R + 20 * MIN
     UNTIL = R + 60 * MIN
     moving = ("moving on its own", "moving", "manager", "on_track")
-    stuck = ("may be stuck", "nobody", "nobody", "quiet")
+    stuck = ("may be stuck", "nobody", "nobody", "on_track")
 
     def shown(self, now, sprint_state=BASE, until=None, **extra):
         helper = dataclasses.replace(session("h1", "idle"), state_ms=self.END)
@@ -344,7 +344,8 @@ class HelperEndedPickupTest(unittest.TestCase):
         with self.subTest("a stored reply moves it for the quiet window, then it goes quiet"):
             replied = self.replied(self.END + MIN)
             self.assertEqual(self.read(self.shown(self.END + 6 * MIN, replied)), self.moving)
-            self.assertEqual(self.read(self.shown(self.END + MIN + 15 * MIN, replied)), self.stuck)
+            self.assertEqual(self.read(self.shown(self.END + MIN + 59 * MIN, replied)), ("moving on its own", "moving", "nobody", "on_track"))  # the turn holds an hour from the pickup, the ball goes to nobody after fifteen quiet minutes
+            self.assertEqual(self.read(self.shown(self.END + MIN + 60 * MIN, replied)), ("may be stuck", "nobody", "nobody", "quiet"))  # the turn and the line both read it from an hour after the pickup
 
     def test_a_run_started_after_the_end_is_read_from_its_recorded_start_though_its_result_is_stored(self):
         stored = [{"at": iso(self.END + MIN), "event": "step_entered", "stage": "building", "step": "build", "visit": 1},

@@ -101,8 +101,8 @@ and `home.projects.all` lists every project, the quiet ones too, as `{project_id
 cards addressed to the owner (a colleague's are not counted, ADR-console-118; no daily card of held checks is one, for the owner and a guest alike, issue 2845: it still asks its sprints, so they are no wait), blocked work first, then a stated deadline, then age, and
 `waiting`, each running sprint that reads the owner's turn with no card (a wait with no question asked yet, counted in neither number), and `asked`, each owner-reading sprint's first card of `order` (a held check is none, so it is never named, issue 2844); `count` is the number of cards and `projects`
 each project's number of them. `home.outcomes` is `outcomes.recent` (issue 2844, ADR-console-148): for every project, quiet ones too, at most five outcomes the console holds, newest first, each `{kind, text, at}` (`kind` `issue` for an issue its delivery runs landed, `activation` for the host's activation of a merged change at the project's root, `sprint` for a finished sprint; `at` the UTC instant, which the page draws as its day), read from `deliveries`, `issue_titles`, `activation_run` and the entries' finished sprints and from nothing else: no release is attributed (a release card names no project) and no purchase row exists (the console holds no purchase record). A guest's view has no `home`, so none. A project's row in `home.projects` counts sprints only (issue 2837): each running sprint once, in the state
-of its own line (`state` quiet is may be stuck, waiting is waiting for you or for the colleague `turn_to` names, any other state its turn), so a sprint on the owner's turn is one `waiting_for_you` with a card or without; a run stopped with its manager is no state of a sprint (ADR-console-144). No held check is a Home decision (ADR-console-146): `inbox.open` keeps every daily card whole, and a sprint entry reads its own `turn` on the
-desk and on Home alike. The row does not read `home.decisions`: "For you" counts questions, a row counts sprints, and the two differ by design.
+of its own line (`state` quiet is may be stuck, waiting is waiting for you or for the colleague `turn_to` names, any other state its turn), so a sprint on the owner's turn is one `waiting_for_you` with a card or without; a run stopped with its manager is no state of a sprint (ADR-console-144). No held check is a Home decision (ADR-console-146): `inbox.open` keeps every daily card whole, and a sprint entry keeps its own `state` and `turn` on the
+desk. On the owner's view only, a sprint those cards' owner members hold up carries `home_line` (`state`, `turn`, `turn_text`, `turn_to`: its line read again without them, set only when it differs, issue 2855), which `home.sprint_state` reads in their place. The row does not read `home.decisions`: "For you" counts questions, a row counts sprints, and the two differ by design.
 `home.settled` is `derive_view`'s `settled` (default True, so a caller that passes none is unchanged): the service passes `ConsoleService._home_settled`, False from a start until
 one `_poll_round` has returned and every served project's tracker and movement have been read since (the console's own first complete read, per-project marks held in memory and never logged; a failed read counts as read).
 While it is False no project is `may_be_stuck`: a sprint that reads may be stuck counts as on track.
@@ -870,7 +870,7 @@ The state is the first that holds: `stopped_at` is set, `stopped` ("stopped by y
 set, `stopping` ("stopping"); the sprint has a closing, `done`; the brief is not approved,
 `drafting` ("drafting the brief");
 the report's phase is `done` and no question is open and no look approval is still to be recorded, `done`; `waiting` is above 0, `waiting` ("waiting on you (<n>)");
-the movement reading is quiet, `quiet` ("quiet for <n> min \u2014 may be stuck"); the
+the movement reading is quiet for `STUCK_AFTER_MS` (sixty minutes, ADR-console-042), `quiet` ("quiet for <n> min \u2014 may be stuck"), and from `QUIET_AFTER_MS` up to it `on_track` ("quiet for <n> min"); the
 phase is `closing`, `closing`; no report, `starting`; else `on_track` ("on track").
 `status_at` is the report's own time, which the page words against its own clock.
 `ball`, `ball_text` and `now_text` (#1086) are null for an ended sprint (`ended_at` set); a running sprint has exactly one ball
@@ -883,7 +883,7 @@ be stuck"), except that a stated pause (`paused`, "paused") or a stated wait who
 `sprints.stated_hold`, #1380) holds it, after the owner's rules and before the movement reading, until the stated time has
 passed. `ball_text` is `sprints.ball_words(ball, manager_working, wait)` (#1799): `BALL_TEXT[ball]`, except that the manager's
 reads "manager working" only when a listed session of the sprint's managers is working, else the wait sentence
-(`sprint_wait`), else `BALL_MOVING_TEXT`. `now_text` (`sprint_now`) is the first that holds: a stop requested,
+(`sprint_wait`), else `BALL_MOVING_TEXT`; the nobody ball reads "nothing running" (`BALL_NOBODY_CALM_TEXT`) until the sprint has been quiet for `STUCK_AFTER_MS`, and the desk's turn reads moving until then. `now_text` (`sprint_now`) is the first that holds: a stop requested,
 `NOW_STOPPING_TEXT`; a manager that cannot hear the console (#1229: the sprint's manager session has `SessionMovement.held`, its
 transcript's last peer message being one the client held and did not deliver), `NOW_DEAF_TEXT`; an open permission card of the
 sprint, `NOW_PERMISSION_TEXT`; a manager that failed to start, `NOW_FAILED_START_TEXT` (`state` stays `drafting`); no brief while its first manager waits for an account with room (a recorded `manager.waiting`), `manager.account_out_text` of the wait (`its account has no allowance left until`, or `, reset time unknown`; `now_until` is its `until`, and the turn is paused until it); no brief or
@@ -1263,6 +1263,7 @@ from agent_tools.console.sprints import (
     PICKUP_STEP_TEXT,
     PICKUP_TURN_TEXT,
     QUIET,
+    QUIET_FOR_TEXT,
     QUIET_TEXT,
     QUOTA,
     REPLIED,
@@ -1278,6 +1279,7 @@ from agent_tools.console.sprints import (
     STOPPED_TEXT,
     STOPPING,
     STOPPING_TEXT,
+    STUCK_AFTER_MS,
     TELL_MINUTE_TEXT,
     TELL_STEP_TEXT,
     TELL_TURN_TEXT,
@@ -2115,10 +2117,11 @@ def run_sprint(run: DeliveryState, sprints: Iterable[SprintState],
 def sprint_state(state: SprintState, now_ms: int | None, waiting: int,
                  quota: Wait | None = None, listed: Collection[str] = (),
                  waits: WaitSignals = NO_WAITS) -> tuple[str, str]:
-    """The sprint's one shown state and its text; with `now_ms` None the sprint is never quiet.
+    """The sprint's one shown state and its text; with `now_ms` None the sprint is never quiet. A quiet reading (`sprint_quiet_for`)
+    is `QUIET` ("may be stuck") only from `STUCK_AFTER_MS` (issue 2855); from fifteen minutes up to it the line is `ON_TRACK` with `QUIET_FOR_TEXT`.
     A `quota` (its manager's profile is out, #929) replaces every state but waiting on the owner,
-    closing and the ones before them. `listed` is the `state` of each of the sprint's own listed
-    sessions and `waits` the sprint's wait signals, which `sprint_quiet_for` reads."""
+    closing and the ones before them. `listed` is the `state` of each of the sprint's own sessions (the listed ones and those
+    `sprint_sessions_of` associates, issue 2855) and `waits` the sprint's wait signals, which `sprint_quiet_for` reads."""
     brief, report = state.brief, state.report
     if state.stopped_at is not None:
         return STOPPED, STOPPED_TEXT
@@ -2138,7 +2141,11 @@ def sprint_state(state: SprintState, now_ms: int | None, waiting: int,
     quiet_for = sprint_quiet_for(state, now_ms, listed, waits)
     if quiet_for is not None:
         clock_due.counts(now_ms, now_ms - quiet_for, clock_due.MINUTE_MS)  # the text counts whole minutes (#2590)
-        return QUIET, QUIET_TEXT.format(minutes=quiet_for // 60_000)
+        minutes = quiet_for // 60_000
+        if quiet_for >= STUCK_AFTER_MS:  # stuck only from an hour of quiet (issue 2855); from fifteen minutes it is quiet, still on track
+            return QUIET, QUIET_TEXT.format(minutes=minutes)
+        clock_due.flips_at(now_ms, now_ms - quiet_for + STUCK_AFTER_MS)  # the line reads may be stuck from then (#2590)
+        return ON_TRACK, QUIET_FOR_TEXT.format(minutes=minutes)
     if report is not None and report.phase == CLOSING:
         return CLOSING, CLOSING_TEXT
     if report is None:
@@ -2239,7 +2246,7 @@ def sprint_ball(state: SprintState, now_ms: int | None, waiting: int,
     open item (`waiting`), a brief awaiting a decision, a stall, no progress, an open permission
     card of its manager (`prompted`, #1424; a session's own waiting state is never read here), or a
     manager that failed to start with no brief (`failed_start`, the owner's retry card). Else the manager while `sprint_quiet_for` reads the sprint moving, else
-    nobody; a `failed` manager with no listed session drops only the goal's stated time from the
+    nobody (`listed` also holds the sessions `sprint_sessions_of` associates, as the line's reading counts them); a `failed` manager with no listed session drops only the goal's stated time from the
     signals, so the ball reads nobody at once only when no approval, report or run has moved, and a
     run, report, approval or wait signal inside the window keeps it manager whatever its order
     against the failure. A stated pause or a stated wait whose time is ahead
@@ -2870,6 +2877,7 @@ def _sprint_entry(state: SprintState, now_ms: int | None, managers: bool, sessio
                   move: MoveNote | None = None, titles: Mapping[int, str] = EMPTY,
                   associated: Sequence[str] = (), permission_held: bool = False, repo: str | None = None,
                   lane: Mapping | None = None, held_away: Collection[tuple[str, str]] = (),
+                  home_away: Collection[tuple[str, str]] = (),
                   manager_known_working: bool = False, colleague: str | None = None, room: bool = False,
                   unmoved: bool = False, gone: bool = False, no_room: bool = False, signals: tuple[int | None, int | None] = NO_SIGNALS,
                   steps: Mapping[str, OpenStep] | None = None, registry: Sequence[SessionState] = (),
@@ -2913,7 +2921,8 @@ def _sprint_entry(state: SprintState, now_ms: int | None, managers: bool, sessio
     helper_gone = alive is False
     unnoticed, picked = helper_wait.unnoticed(state, registry, runs, sprint_issue_numbers(state), now_ms, (waits.output_ms, waits.check_ms), gone_sessions) if helper_gone else (None, None)
     waits = replace(waits, unnoticed_ms=unnoticed, picked_ms=picked)
-    name, text = sprint_state(state, now_ms, waiting, quota, listed=listed, waits=waits)
+    own_sessions = [*listed, *associated]  # the line's quiet reading counts a worker running a delivery of its issues, as `quiet` below (issue 2855)
+    name, text = sprint_state(state, now_ms, waiting, quota, listed=own_sessions, waits=waits)
     ended = ended_at(state)
     failed = failed_start(state, bool(sessions), managers)
     own = sorted((m for m in (() if movement is None else movement.sessions)
@@ -2929,8 +2938,8 @@ def _sprint_entry(state: SprintState, now_ms: int | None, managers: bool, sessio
                   and not any(e.get("owner") for e in capacity["profiles"] if e["profile"] == live))
     if self_moved and name == QUOTA:
         text = MOVING_TO_ROOM_TEXT
-    wait = sprint_wait(state, now_ms, listed, waits)
-    quiet = sprint_quiet_for(state, now_ms, [*listed, *associated], waits)
+    wait = sprint_wait(state, now_ms, own_sessions, waits)
+    quiet = sprint_quiet_for(state, now_ms, own_sessions, waits)
     closed = _closed_ms(state)
     if quiet is not None and closed is not None:
         quiet = min(quiet, max(0, now_ms - closed))
@@ -2963,9 +2972,14 @@ def _sprint_entry(state: SprintState, now_ms: int | None, managers: bool, sessio
                 if engine.moving_issues else None)
     reset = (quota.until if quota is not None else state.manager.until) if reset_wait and not self_moved else None
 
+    # The quiet minutes of a sprint quiet for under the hour (None otherwise): its ball is nobody, yet it reads moving. An ended
+    # helper's wait nobody picked up (#2753) is quiet from its own moment and reads stuck at once.
+    calm = (q if waits.unnoticed_ms is None and (q := sprint_quiet_for(state, now_ms, own_sessions, waits)) is not None
+            and q < STUCK_AFTER_MS else None)
+
     def read(waiting: int) -> tuple:
         """The ball, the reading and the turn of the sprint with `waiting` items waiting on it: (ball, now_text, until, turn)."""
-        ball = sprint_ball(state, now_ms, waiting, listed, waits, failed_start=failed, deaf=deaf,
+        ball = sprint_ball(state, now_ms, waiting, own_sessions, waits, failed_start=failed, deaf=deaf,
                            prompted=prompted, account_out=reset_wait, signals=signals, helper_gone=helper_gone)
         rule, now_text = ((RULE_QUOTA, with_refusal(state, building) if building and shows_moving(state) else move.text)
                           if move is not None else sprint_reading(
@@ -2982,10 +2996,26 @@ def _sprint_entry(state: SprintState, now_ms: int | None, managers: bool, sessio
         theirs = (colleague if rule == RULE_OWNER and not deaf
                   and waiting - len(open_questions(state)) - len(pending_looks(state)) == 0 else None)
         moved = self_moved and rule == RULE_QUOTA
+        # A quiet sprint reads moving until it has been quiet for an hour, a brief being drafted included, and the line's
+        # deadline for that is noted here too, as drafting returns before the state notes it.
+        stuck_ball = BALL_MANAGER if ball == BALL_NOBODY and calm is not None else ball
+        if stuck_ball != ball:
+            clock_due.flips_at(now_ms, now_ms - calm + STUCK_AFTER_MS)
         return ball, now_text, until, sprint_turn(None if ended is not None else RULE_LATER if limit else RULE_MOVED if moved else rule,
-                                                  ball, until, theirs, waiting)
+                                                  stuck_ball, until, theirs, waiting)
 
     ball, now_text, until, turn = read(waiting)
+    # The owner's Home reads the line again without the owner's held checks (`home_away`, issue 2855): they ask their sprints
+    # and are no wait of its own, so a sprint they alone hold up counts by what its line would read without them.
+    home_line = None
+    if home_away:
+        home_waiting = sprint_waiting(state, [r for r in mine if (r.item["project_id"], r.item["key"]) not in home_away])
+        if home_waiting != waiting:
+            home_name, _ = sprint_state(state, now_ms, home_waiting, quota, listed=own_sessions, waits=waits)
+            home_turn = read(home_waiting)[3]
+            reread = {"state": home_name, "turn": home_turn.turn, "turn_text": home_turn.text, "turn_to": home_turn.to}
+            if reread != {"state": name, "turn": turn.turn, "turn_text": turn.text, "turn_to": turn.to}:
+                home_line = reread
     blocked = (ball != BALL_NOBODY or permission_held or state.stop_at is not None or quota is not None or asked
                or engine.stopped or not sprint_open_issues(state)
                or (state.manager is not None and state.manager.state == WAITING))
@@ -3012,7 +3042,7 @@ def _sprint_entry(state: SprintState, now_ms: int | None, managers: bool, sessio
         "state": name,
         "state_text": text,
         "ball": ball,
-        "ball_text": None if ball is None else ball_words(ball, manager_working, wait),
+        "ball_text": None if ball is None else ball_words(ball, manager_working, wait, stuck=not (ball == BALL_NOBODY and calm is not None)),
         "held_since": None if held is None else _utc(held),
         "now_text": now_text,
         "now_until": (hold[1] if stated else until if now_text == ACCOUNT_OUT_TEXT
@@ -3021,6 +3051,7 @@ def _sprint_entry(state: SprintState, now_ms: int | None, managers: bool, sessio
         "stated_until": stated_until,
         "helper": helper,
         "turn": turn.turn, "turn_text": turn.text, "turn_until": turn.until, "turn_to": turn.to, "sign": turn.sign,
+        **({} if home_line is None else {"home_line": home_line}),
         "faults_text": None if ended is not None else faults_text(len(open_faults(state))),
         "lane": lane,
         "stated_at": state.stated_at,
@@ -3119,7 +3150,7 @@ def _project_entry(state: ProjectState, sessions: Sequence[SessionState],
                    repo: str | None = None, associated: Mapping[str, Sequence[str]] | None = None,
                    permission_held: Collection[str] = (), suite_time: SuiteTime | None = None,
                    lane_of: Mapping[str, Mapping] | None = None,
-                   held_away: Collection[tuple[str, str]] = (),
+                   held_away: Collection[tuple[str, str]] = (), home_away: Collection[tuple[str, str]] = (),
                    working_managers: Collection[str] = (), room: Collection[str] = (),
                    unmoved: Collection[str] = (), gone: Collection[str] = (), no_room: Collection[str] = (), colleague_of: Mapping[str, str] | None = None,
                    progress: Mapping[str, tuple[int | None, int | None]] | None = None,
@@ -3152,7 +3183,7 @@ def _project_entry(state: ProjectState, sessions: Sequence[SessionState],
                               move=(moves or {}).get(s.sprint_id), titles=titles,
                               associated=(associated or {}).get(s.sprint_id, ()),
                               permission_held=s.sprint_id in permission_held, repo=repo,
-                              lane=(lane_of or {}).get(s.sprint_id), held_away=held_away,
+                              lane=(lane_of or {}).get(s.sprint_id), held_away=held_away, home_away=home_away,
                               manager_known_working=s.sprint_id in working_managers,
                               colleague=(colleague_of or {}).get(s.sprint_id),
                               room=s.sprint_id in room, unmoved=s.sprint_id in unmoved, gone=s.sprint_id in gone, no_room=s.sprint_id in no_room,
@@ -3702,6 +3733,9 @@ def derive_view(
     placed = [r for r in open_items if id(r) not in carded]
     held_away = frozenset((m.record.item["project_id"], m.record.item["key"])
                           for card in check_cards for m in card.members if m.to is not None and owner_view)
+    # The owner's own members of those cards: their sprints read again for Home (`home_away`, issue 2855), on the owner's view only.
+    home_away = frozenset((m.record.item["project_id"], m.record.item["key"])
+                          for card in check_cards for m in card.members if m.to is None and owner_view)
     card_entries_open, card_entries_coming = [], []
     for card in check_cards:
         built = _held_card_entry(card, health, owner_view)
@@ -3925,7 +3959,7 @@ def derive_view(
                               repo=(issue_repos or {}).get(s.project_id),
                               associated=associated, permission_held=permission_held,
                               suite_time=(suite_time or {}).get(s.project_id),
-                              held_away=held_away, working_managers=working_managers, colleague_of=colleague_of,
+                              held_away=held_away, home_away=home_away, working_managers=working_managers, colleague_of=colleague_of,
                               progress=progress, steps=steps, registry=sessions, earlier=list(engine_earlier),
                               gone_sessions=gone_sessions)
                for s in active]

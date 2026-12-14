@@ -7349,7 +7349,7 @@ class PageSprintGlanceTest(unittest.TestCase):
     def test_every_reading_draws_one_icon_that_agrees_with_its_words(self) -> None:
         from agent_tools.console import guest
         from .test_console_sprint_engine import LIVE, engine_state
-        from .test_console_view import NAME, idle_session, moving, out, session
+        from .test_console_view import MIN, NAME, R, idle_session, moving, out, session
         from .test_console_view_turns import (
             BASE, LOGIN, NOW, OPEN_QUESTION, PAUSED, REFUSED, STATED, asked_at)
 
@@ -7366,7 +7366,7 @@ class PageSprintGlanceTest(unittest.TestCase):
             STATED.report, wait_reason="the daily verification workflow"))
         readings = (
             (BASE, {"movement": moving(locks=((4, NOW - MIN),))}),
-            (BASE, {}),
+            (BASE, {"now": R + 61 * MIN}),  # quiet for an hour and a minute: may be stuck (issue 2855)
             (BASE, {"capacity": out(), "room": [BASE.sprint_id]}),
             (BASE, {"records": OPEN_QUESTION}),
             (asked_at(BASE, NOW - 86_400_000), {}),
@@ -7378,8 +7378,8 @@ class PageSprintGlanceTest(unittest.TestCase):
         beside = ({"sessions": [idle_session]}, {"sessions": [working]},
                   {"sessions": [idle_session], "engine_runs": [run]},
                   {"sessions": [working], "engine_runs": [run]})
-        frames = [view_entry(view_line(sprint_state, NOW, **{**extra, **more}))
-                  for sprint_state, extra in readings for more in beside]
+        frames = [view_entry(view_line(sprint_state, given.pop("now", NOW), **given))
+                  for sprint_state, extra in readings for more in beside for given in [{**extra, **more}]]
         frames.append(next(s for e in guest.mark_steer(
             view_line(asked_at(BASE, NOW - 86_400_000), NOW, sessions=[idle_session]), LOGIN, frozenset())["entries"]
             for s in e["sprints"]))
