@@ -83,9 +83,10 @@ goes on to the fix review and the checks; any other worktree with no reply answe
 With the `mechanical-fix` trial switch on for the current verify run (`mechanical_fix.switched_on`) and no `id: review`
 problem in its latest `round` result (a fix of a failed check, not of a review finding), a `read` or `unread` answer is
 `mechanical` in its place, with the same members: the fix goes to the skipped-test lint (`mechanical-fix lint`) and the rerun, not
-to a fix review. `round-reviewed` then answers `passed` where it would answer `retest`, as the lint stands in for that
-retest's review of an untested fix. The switch is read from the run's `run_started` event on each call and with it off
-nothing here changes.
+to a fix review. An untested fix whose own `fix-lint` graded `held` is covered by that lint, as a `retested` done covers
+it, so `untested_start` no longer holds it pending and no retest follows; a fix with no such lint (a review finding's fix, a
+lint that rose, a fix the run stopped before the lint) stays pending and is retested as ever. The switch is read from the
+run's `run_started` event on each call and with it off nothing here changes.
 
 A lint rise fails the round as a review's finding does: `lint-narrowing` counts as a narrowing and `fix-lint` as a review, so
 a `lint-narrowing` that graded `findings`, with no later `fix-lint` or fix review graded, makes `round-reviewed` answer `fix`
@@ -241,10 +242,11 @@ def untested_start(runs: Sequence[Path]) -> str | None:
         fix: dict | None = None
         anchor: str | None = None
         unchecked = False
+        own = False  # the pending start is this fix's own
         for event in _events(run):
             step = event.get("step")
             if event["event"] == "step_entered" and step == FIX:
-                fix, anchor, unchecked = {}, head, True
+                fix, anchor, unchecked, own = {}, head, True, False
             elif event["event"] == "transition_taken" and step == RETESTED and event["outcome"] == "done":
                 pending = None
             elif event["event"] == "transition_taken" and step == RETESTED and event["outcome"] == "cut":
@@ -268,7 +270,10 @@ def untested_start(runs: Sequence[Path]) -> str | None:
                 unchecked = False
                 if (pending is None and not _tested(fix) and isinstance(start, str) and start
                         and (not commit or commit != start)):
-                    pending = start
+                    pending, own = start, True
+            elif (event["event"] == "outcome_graded" and step == LINT and own
+                  and land_tally.stored(run, LINT, event["visit"]).get("verdict") == "held"):
+                pending, own = None, False
         if unchecked and pending is None and fix is not None and not _tested(fix) and anchor:
             pending = anchor
     return pending
@@ -424,8 +429,7 @@ def answer(holder: str, worktree: str, root: Path | None = None, reviewed: bool 
         verdict = "verify"
     elif verdict == "passed":
         found = untested_start(runs)
-        trial = reviewed and mechanical_fix.switched_on(runs[-1])
-        verdict, start = ("passed", "") if found is None or found == read.get("head") or trial else ("retest", found)
+        verdict, start = ("passed", "") if found is None or found == read.get("head") else ("retest", found)
     elif verdict not in ("failed", "dirty") or any(
             isinstance(r, dict) and r.get("status") == "fail" and r.get("no_slot") for r in results):
         verdict = "verify"

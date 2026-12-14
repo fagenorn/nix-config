@@ -23,7 +23,7 @@ from .engine_procedure_copies import PROCEDURES
 from .engine_step_coverage import StepCoverage
 from agent_tools.delivery.engine_core import Done, Stop
 
-from .engine_verify_replay import (FIRST, PASSED_REVIEW, SECOND, START, VERIFY_ROUND, Verification, fix_reply,
+from .engine_verify_replay import (FIRST, FOUND, PASSED_REVIEW, SECOND, START, VERIFY_ROUND, Verification, fix_reply,
                                    prompt_of, replayed_case)
 from .land_ledger_support import AT
 from .never_rise_world import commit_all, git, mark_base, repo, write
@@ -137,6 +137,30 @@ class VerifyRoundTest(VerifyWalk):
                           ("rerun", "passed"), ("round", "passed")])
         self.assertEqual(self.sessions(*self.walked), [("fix", 1)])
         self.assertEqual(self.halts(), [VERIFY_ROUND])
+
+    def test_with_the_switch_on_a_fix_the_lint_never_judged_is_still_retested(self):
+        self.failed_fix()
+        self.rerun_passed()
+
+        retest = self.read_round()
+
+        self.assertEqual((retest["verdict"], retest["start_head"]), ("retest", START))
+
+    def test_with_the_switch_on_an_untested_fix_of_a_review_finding_is_still_retested(self):
+        self.failed_verification()
+        self.read_round()
+        self.fixed(FIRST, FOUND)
+        self.continued("round")
+        self.read_round()
+        check = self.fix_checked(FIRST, SECOND)
+        self.report("fix-review", "pass", PASSED_REVIEW)
+        self.report("narrowing", "rerun-failed-only")
+        self.rerun_passed(SECOND)
+
+        retest = self.read_round()
+
+        self.assertEqual((check["verdict"], retest["verdict"]), ("unread", "retest"))
+        self.assertEqual(retest["start_head"], START)
 
     def test_with_the_switch_on_a_fix_that_adds_a_skipped_test_fails_the_round_and_the_run_does_not_land(self):
         self.failed_fix()
