@@ -294,7 +294,8 @@ The record is one latest-pass file per worktree,
 `tree` is 40 or 64 lowercase hex characters and `verification` is a non-empty
 list of non-empty strings, the ids that ran and passed on that tree. It
 carries no run, attempt or launch identity. `verified-tree-run.json`, written by `run` only,
-sits beside it.
+sits beside it. `covers(root)` (a clean worktree whose current tree the record names) is the one rule
+`landing prepare` and `verify-rounds early` both read the record by (issue 2675).
 
 The persisted plan is parsed as strictly as the record: `tree` is a tree id
 and `run` is a non-empty list of non-empty strings.
@@ -521,6 +522,15 @@ def _read_ids_file(path: Path, kind: str, schema: str, ids_key: str) -> dict | N
 def read_record(path: Path) -> dict | None:
     """The validated record, or None only when the file does not exist."""
     return _read_ids_file(path, "record", SCHEMA, "verification")
+
+
+def covers(root: Path) -> bool:
+    """True when the worktree is clean (`git status --porcelain --untracked-files=no` prints nothing) and its
+    `verified-tree.json` record names its current tree: the one rule `landing prepare` and `verify-rounds early` share."""
+    if _git(["status", "--porcelain", "--untracked-files=no"], root):
+        return False
+    recorded = read_record(record_path(root))
+    return recorded is not None and recorded["tree"] == current_tree(root)
 
 
 def read_plan(path: Path) -> dict | None:

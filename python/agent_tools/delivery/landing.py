@@ -7,7 +7,7 @@ error is exit 2 with `error` `usage`.
 
 `prepare --repo-root <path> --issue <n> --repo <owner/name> [--holder <h>]` prints `{verdict, branch,
 worktree_path, integration_branch, head, title, body, closes, detail}`. The branch and the
-worktree are `issue-branch`'s. The verdict is `ready` exactly when the worktree is clean
+worktree are `issue-branch`'s. The verdict is `ready` exactly when `verified_tree.covers` holds, the predicate `verify-rounds early` also reads: the worktree is clean
 (`git status --porcelain --untracked-files=no` prints nothing: an untracked file is no edit of the
 task, and the verified tree leaves it out) and its current tree equals the tree in its
 `verified-tree.json` record, so `ready` is never said for a tree that was not verified or for
@@ -515,11 +515,11 @@ def prepare(args: argparse.Namespace) -> dict:
     try:
         with _own_repository():
             recorded = verified_tree.read_record(verified_tree.record_path(Path(path)))
-            tree = verified_tree.current_tree(Path(path))
+            covered = verified_tree.covers(Path(path))
     except verified_tree.VerifiedTreeError as error:
         raise Failure("verified_tree_failed", str(error)) from None
     merge = _refused_merge(args.holder, path)
-    ready = clean and recorded is not None and recorded["tree"] == tree
+    ready = covered
     synced = (not ready and clean and recorded is not None and args.holder is not None
               and not _tally(land_tally.unreviewed, args.holder)
               and _tally(land_tally.synced_head, args.holder) == head)

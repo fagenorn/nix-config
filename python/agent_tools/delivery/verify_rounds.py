@@ -96,7 +96,8 @@ procedures (`EARLY_RUNS`), the one of the latest run that has any, and answers o
 not `passed` or `failed`, a head or results that are not well formed, and a delivery whose ledger holds no such result (a
 run begun before the early checks existed) are `none`:
 - `current`: that result's head is the worktree's HEAD, the tree is clean and the last verification file holds that
-  head and the digest of that result's results. It copies the reading as its own (`head`, `clean`, `results`, `tree`)
+  head and the digest of that result's results; a passed result also needs the worktree's `verified-tree.json` record
+  to cover its tree (`verified_tree.covers`, the rule `landing prepare` reads; issue 2675), else it is `none`. It copies the reading as its own (`head`, `clean`, `results`, `tree`)
   and adds `reading`, the early checks' verdict, because its own verdict is `current`; `round` grades that reading.
 - `moved`: that result passed, HEAD descends from that head, differs from it and the tree is clean. It answers `head`
   (the early one), `commit` (HEAD) and `digest` (of the early results) for the narrowed run, which carries a pass only
@@ -573,7 +574,9 @@ def _unrelated_stopped(holder: str, root: Path | None) -> bool:
 
 
 def early(holder: str, worktree: str, root: Path | None = None) -> dict:
-    """`current`, `moved` or `none` for the delivery's early checks against the worktree's HEAD."""
+    """`current`, `moved` or `none` for the delivery's early checks against the worktree's HEAD.
+
+    A passed result is `current` only when `verified_tree.covers` also holds (issue 2675); a failed one is unchanged."""
     if _unrelated_stopped(holder, root):
         return {"verdict": NONE}  # a verify run that stopped `verify-unrelated` is retried on fresh checks (issue 2829)
     checks = _early_checks(holder, root)
@@ -589,7 +592,8 @@ def early(holder: str, worktree: str, root: Path | None = None) -> dict:
         if live == head:
             last = verified_tree._read_last(tree)
             if (verified_tree._clean(tree) and last is not None and last["head"] == head
-                    and verified_tree.results_digest(last["results"]) == digest):
+                    and verified_tree.results_digest(last["results"]) == digest
+                    and (checks["verdict"] == "failed" or verified_tree.covers(tree))):
                 return {"verdict": CURRENT, "reading": checks["verdict"], "head": head, "clean": True,
                         "results": results, "tree": checks.get("tree", "")}
             return {"verdict": NONE}
