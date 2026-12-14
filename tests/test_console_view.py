@@ -1866,12 +1866,15 @@ class SprintReportViewTest(unittest.TestCase):
         moved = observed(it, R + 50 * MIN, IssueStage(4, "final review"))
         shown = entry(line(moved, R + 100 * MIN))  # the minutes count from the latest movement, not the report
         self.assertEqual((shown["state"], shown["state_text"]), ("on_track", "quiet for 50 min"))
-        with self.subTest("a live session of its own"):  # a worker running a delivery of its issue, no movement signal
-            worker = session("w1", "working")
-            view = line(it, R + 61 * MIN, health=health, sessions=[idle_session, worker], deliveries=run("w1", "wf_w", R, IssueStage(4, "building")))
-            (project,) = view["home"]["projects"]["active"]
-            self.assertNotIn("may be stuck", entry(view)["state_text"])
-            self.assertEqual((entry(view)["state"], project["state"]), ("on_track", "on_track"))
+
+    def test_a_sprint_whose_delivery_worker_is_running_reads_on_track_past_sixty_quiet_minutes(self):
+        it = reported(started(A), R, issues=SEVEN)
+        worker = session("w1", "working")  # a worker running a delivery of its issue, no movement signal
+        view = line(it, R + 61 * MIN, health={"p00": ReadState(True, "2026-11-12T10:19:00.000000+00:00")},
+                    sessions=[idle_session, worker], deliveries=run("w1", "wf_w", R, IssueStage(4, "building")))
+        (project,) = view["home"]["projects"]["active"]
+        self.assertNotIn("may be stuck", entry(view)["state_text"])
+        self.assertEqual((entry(view)["state"], project["state"]), ("on_track", "on_track"))
 
     def test_between_reports_an_issue_follows_its_delivery_run(self):
         it = reported(started(A), R, issues=((12, "queued"), (13, "building"), (14, "landing")))

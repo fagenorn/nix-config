@@ -207,7 +207,7 @@ def live_reading() -> list:
     (issues 2837 and 2801) mark the three moving sprints that carry those issues, so the turn and the runs read nix-config
     '2 paused · 3 may be stuck'; the lines give '3 on track · 2 may be stuck', jarbird 1 may be stuck and nodocom
     1 waiting for you."""
-    quiet = ("quiet", "quiet for 61 min \u2014 may be stuck", "paused", "paused")
+    quiet = ("quiet", "quiet for 25 min \u2014 may be stuck", "paused", "paused")
     sprints = {"p00": [_published("n1", "on_track", "on track", "moving", "moving on its own", (2837, 2801)),
                        _published("n3", "on_track", "on track", "moving", "moving on its own", (2837,)),
                        _published("n4", "on_track", "on track", "moving", "moving on its own", (2801,)),

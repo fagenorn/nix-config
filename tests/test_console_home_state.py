@@ -208,7 +208,7 @@ class LiveReadingTest(unittest.TestCase):
         self.assertEqual((rows["jarbird"]["counts"], rows["nodocom"]["counts"]), ({"may_be_stuck": 1}, {"waiting_for_you": 1}))
 
 
-STATE_KEYS = {"state", "state_text", "turn", "turn_text", "turn_to", "ball", "home_line"}
+STATE_KEYS = {"state", "state_text", "turn", "turn_text", "turn_to", "home_turn"}
 HOME = Path(home.__file__)
 ALLOWED = {"sprint_state", "_reading_of"}  # the one function and its private helper
 READING_HELPERS = {"_reading_of", "READING_STATE"}  # used by `sprint_state` alone: any other use skips the line's precedence
