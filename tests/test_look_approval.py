@@ -1273,6 +1273,21 @@ class CarryVerbTest(unittest.TestCase):
                 self.assertEqual((kept["verdict"], kept["comment_id"]), expected)
                 self.assertEqual(self.posted(), [])
 
+    def test_keep_holds_an_approval_across_commits_that_touch_only_test_files(self):
+        kept_test = "tests/test_engine_verify_checks_continue.py"
+        cases = (("only a test file", (kept_test,), ("approved", 5)),
+                 ("a test file and a delivery module", (kept_test, "python/agent_tools/delivery/landing.py"),
+                  ("needed", None)),
+                 ("a picture tool", (kept_test, "tests/console_screenshots.py"), ("needed", None)))
+        for name, listed, expected in cases:
+            with self.subTest(name):
+                self.world = ForgeWorld(self)
+                self.seed([self.plain(5)], self.files((TESTF,), (TESTF,), tail=[(A, [FORK]), (HEAD, [A])],
+                                                      ah_files=listed))
+                kept = look_approval.keep_result(SLUG, ISSUE, PR, HEAD)
+                self.assertEqual((kept["verdict"], kept["comment_id"]), expected)
+                self.assertEqual(self.posted(), [])
+
     def test_keep_names_the_issues_look_states(self):
         marker = BODY.rstrip("\n")
         cases = (("two states", marker + "\n  look states: stopped-runs, desk-rows\n", [self.pics(5, head=HEAD)],

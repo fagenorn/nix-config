@@ -75,7 +75,10 @@ D4, `kept(candidate, head, carry)` judges from reads it is given (`Carry(base, r
 the reads it lacks in `Kept.need`: round one is the set file at B and the compares `B...A`,
 `A...H` and `B...H`; round two is one compare per commit the pull request added after A. A readable
 refusal (a 404 read passed as None, `A...H` not `ahead`, no covered set) is `Kept(False)`; a
-successful answer the rule cannot read raises `Unreadable`. There is no final-diff shortcut. The
+successful answer the rule cannot read raises `Unreadable`. There is no final-diff shortcut except one
+(issue 2882): an `approved` candidate is kept, before any other rule and with no read beyond round one, when
+`A...H` is `ahead` and lists only test files (`test_*.py`, none in `PICTURE_TOOL_FILES`); it also keeps one
+whose non-test edit a later commit reverted. A `fix` answer never is. The
 commits after A are walked first-parent from H to A and must be exactly the commits `B...H` has
 and `B...A` lacks, at most `CHAIN_LIMIT`, and no second parent may be a pull request commit. A
 one-parent commit is a look commit when its compare lists a look file. A merge is clean when, for
@@ -1139,8 +1142,17 @@ def look_files_unchanged(approved_head: str, head: str, carry: Carry, pictured: 
     return Kept(True)
 
 
+def _test_only(compare: Any) -> bool:
+    """Whether a compare read is `ahead` and lists only test files (`test_*.py`, no picture tool)."""
+    names = compare_files(compare) if isinstance(compare, dict) else None
+    return bool(names) and compare.get("status") == "ahead" and all(
+        n.endswith(".py") and n.rsplit("/", 1)[-1].startswith("test_") and n not in PICTURE_TOOL_FILES for n in names)
+
+
 def kept(candidate: Candidate, head: str, carry: Carry) -> Kept:
     """Whether the candidate's approval still holds at `head`, or the reads still needed to say."""
+    if candidate.answer == "approved" and _test_only(carry.reads.get(compare_path(candidate.head, head))):
+        return Kept(True)
     if candidate.answer == "approved" and candidate.pictures is not None:
         if candidate.line is None:
             return look_files_unchanged(candidate.head, head, carry, pictured=True)
