@@ -185,7 +185,7 @@ details.project-section > summary.project-head { cursor: pointer; }
 .project-depth { list-style: none; margin: 0; padding: 0; }
 .project-row { cursor: pointer; }
 .project-row-title { color: var(--text); overflow-wrap: anywhere; }
-.project-row-ask, .project-row-status { color: var(--sub1); font-size: .875rem; overflow-wrap: anywhere; }
+.project-row-ask, .project-row-status, .project-row-pause { color: var(--sub1); font-size: .875rem; overflow-wrap: anywhere; }
 .home-left #inbox { margin-top: 0; max-width: none; }
 .home-left #inbox[hidden] { display: none; }
 .home-left #inbox .home-focal {
@@ -8555,6 +8555,10 @@ function projectRow(sprint, card, projectId) {
     row.append(" ", ask);
   }
   if (typeof sprint.status === "string" && sprint.status !== "") row.append(" ", el("span", "project-row-status", cutStatus(sprint.status)));
+  // A row says nothing it was not told: the manager's status, and for a paused sprint the console's own pause line (the entry's turn words and its stated until).
+  if (sprint.turn === "paused" && typeof sprint.stated_until === "string" && typeof sprint.turn_text === "string") {
+    row.append(" ", phrase("span", "project-row-pause", sprint.turn_text + " ", timeEl("weekday", sprint.stated_until, "")));
+  }
   const item = el("li");
   item.appendChild(row);
   return item;

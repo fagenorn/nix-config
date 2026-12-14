@@ -921,6 +921,33 @@ class ProjectViewTest(HomeCase):
         work.click(".sprint-detail > summary")
         self.assertEqual(work.evaluate(DESK_ONLY), [".pip-legend", ".sprint-detail"])
 
+    def test_a_row_shows_only_the_managers_status_or_the_consoles_pause_line_and_no_invented_sentence(self):
+        view = FIXTURES["project-rows"]()
+        paused = next(s for s in view["entries"][0]["sprints"] if s["sprint_id"] == "f" * 16)
+        self.assertEqual((paused["turn_text"], paused["stated_until"] is not None), ("paused until", True))
+        page = self.opened_view(view, 1440, 900, "/project/p00")
+        rows = page.evaluate("""() => Object.fromEntries(Array.from(document.querySelectorAll("#project-view .project-row")).map((row) => [
+          row.querySelector(".project-row-title").textContent, {
+            text: row.textContent.trim().replace(/\\s+/g, " "),
+            parts: Array.from(row.children).map((node) => node.className),
+            stamps: Array.from(row.querySelectorAll("time")).map((node) => node.getAttribute("datetime"))}]))""")
+        self.assertEqual(sorted(rows), ["Import the invoices", "Move the billing page", "Resume after a crash", "Review the new login"])
+        # A status the manager wrote is the whole of its row after the title; one it did not write leaves the title alone.
+        self.assertEqual(rows["Import the invoices"]["text"], "Import the invoices " + STATUS["going"])
+        self.assertEqual(rows["Resume after a crash"]["text"], "Resume after a crash")
+        self.assertEqual(rows["Resume after a crash"]["parts"], ["project-row-title"])
+        # A sprint on the owner's turn with no card asks no question and states no turn.
+        self.assertEqual(rows["Review the new login"]["text"], "Review the new login The login pages are ready for you to read.")
+        self.assertEqual(rows["Review the new login"]["parts"], ["project-row-title", "project-row-status"])
+        # A paused sprint adds the console's pause line: the entry's turn words and its stated until.
+        pause = rows["Move the billing page"]
+        self.assertEqual(pause["parts"], ["project-row-title", "project-row-status", "project-row-pause"])
+        self.assertTrue(pause["text"].startswith("Move the billing page Waiting for the build to finish. paused until "), pause["text"])
+        self.assertEqual(pause["stamps"], [paused["stated_until"]])
+        words = page.evaluate("document.getElementById('project-view').textContent")
+        for invented in ("A question about the next step is waiting for you", "moving on its own", "waits on you", "waiting for you"):
+            self.assertNotIn(invented, words)
+
     def test_a_long_status_is_cut_at_a_word_or_at_100_with_no_space_in_the_row_and_whole_in_the_opened_depth(self):
         view = FIXTURES["project-statuses"]()
         page = self.opened_view(view, 1440, 900, "/project/p00")

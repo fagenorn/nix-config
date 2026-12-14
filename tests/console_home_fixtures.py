@@ -264,6 +264,29 @@ assert [len(s) for s in LONG_STATUSES.values()] == [160, 160, 100] and " " not i
 assert LONG_STATUSES["a" * 16][99:101] != "  " and not LONG_STATUSES["c" * 16].endswith(" ")
 
 
+ROWS_SPRINTS = (("a" * 16, 100, "going", "Import the invoices", STATUS["going"]), ("b" * 16, 101, "going", "Resume after a crash", ""),
+                ("c" * 16, 102, "wait", "Review the new login", "The login pages are ready for you to read."),
+                ("f" * 16, 105, "until", "Move the billing page", "Waiting for the build to finish."))
+
+
+def project_rows() -> dict:
+    """nix-config holding four running sprints, the rows' edge cases: one on track with the manager's status, one on track whose manager wrote no
+    status, one on the owner's turn with no card, and one paused with a stated until; no card is open."""
+    made, records = [], {("p00", "wait"): open_item("p00", "wait", 102)}
+    for seq, (sid, issue, mode, title, status) in enumerate(ROWS_SPRINTS, 1):
+        sprint, held = running_sprint("p00", "nix-config", sid, seq, issue, "going")
+        sprint = reported(sprint, MIXED_NOW - MIN, issues=((issue, "building"),), status=status)
+        if mode == "until":
+            sprint = dataclasses.replace(sprint, report=dataclasses.replace(sprint.report, wait_until=iso(MIXED_NOW + 30 * MIN),
+                                                                            wait_reason="the build"))
+        sprint = dataclasses.replace(sprint, brief=dataclasses.replace(sprint.brief, parts={**sprint.brief.parts, "title": title}))
+        made.append((sid, sprint, held))
+    projects = [dataclasses.replace(state("p00", 1, work=len(made)), root="/srv/nix-config")]
+    view = derive_view(projects, records, sprints={sid: sprint for sid, sprint, _ in made}, now_ms=MIXED_NOW,
+                       sessions=[held for _, _, held in made], health={"p00": READ})
+    return with_cards(view, [])
+
+
 def project_statuses() -> dict:
     """nix-config holding three running sprints, each on track and each with one of the LONG_STATUSES as its sentence."""
     made = []
@@ -306,6 +329,6 @@ def with_desk_parts(view: dict) -> dict:
 
 
 FIXTURES = {"home-caught-up": home_caught_up, "home-stuck": home_stuck, "home-reviewed": home_reviewed, "home-one": home_one,
-            "home-every-kind": home_every_kind, "project-mixed": project_mixed, "project-statuses": project_statuses,
+            "home-every-kind": home_every_kind, "project-mixed": project_mixed, "project-statuses": project_statuses, "project-rows": project_rows,
             "project-on-track": project_on_track,
             "home-long-question": home_long_question, "home-short-question": home_short_question}
