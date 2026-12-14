@@ -1413,11 +1413,13 @@ def pr_head(args: argparse.Namespace) -> dict:
 def pr_open(args: argparse.Namespace) -> dict:
     view = _forge(["pr", "view", str(args.pr), "--repo", args.repo, "--json", "state,headRefOid"])
     state = view.get("state") if isinstance(view, dict) else None
-    remote = view.get("headRefOid") if isinstance(view, dict) else None
-    if not isinstance(state, str) or not isinstance(remote, str):
-        raise Failure("payload_invalid", "the pull request has no state or head")
+    if not isinstance(state, str):
+        raise Failure("payload_invalid", "the pull request has no state")
     if state != "OPEN":
         return {"verdict": "closed", "state": state}
+    remote = view.get("headRefOid")
+    if not isinstance(remote, str):
+        raise Failure("payload_invalid", "the pull request has no head")
     return {"verdict": "pushed" if remote == args.head else "head-moved", "remote": remote}
 
 

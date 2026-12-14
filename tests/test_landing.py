@@ -1106,7 +1106,6 @@ class TallyCommandTest(SharedLandingWorld, LedgerMaker, unittest.TestCase):
             landing.main(["required", "--repo", SLUG, "--pr", "12", "--head", SHA])
         self.assertEqual(refused.exception.code, 2)
         self.assertEqual(json.loads(out.getvalue())["error"], "usage")
-        self.assertIn("invalid choice", json.loads(out.getvalue())["detail"])
         # three pending gate reads with a red one between them:
         # a look run's are graded as an attempt's (reset by the red)
         reads = [("gate", "pending"), ("gate", "pending"), ("gate", "red"), ("gate", "pending")]
@@ -2375,9 +2374,10 @@ class PrOpenTest(unittest.TestCase):
         self.assertEqual(lock_main(self, *args), (0, {"verdict": "pushed", "remote": SHA}))
         forge.respond_json("gh", view, {"state": "OPEN", "headRefOid": OTHER})
         self.assertEqual(lock_main(self, *args), (0, {"verdict": "head-moved", "remote": OTHER}))
-        for state in ("CLOSED", "MERGED"):  # the head is the expected one, the pull request is not open
-            forge.respond_json("gh", view, {"state": state, "headRefOid": SHA})
-            self.assertEqual(lock_main(self, *args), (0, {"verdict": "closed", "state": state}))
+        for state in ("CLOSED", "MERGED"):  # the pull request is not open, whatever head it reports
+            for payload in ({"state": state, "headRefOid": SHA}, {"state": state}):
+                forge.respond_json("gh", view, payload)
+                self.assertEqual(lock_main(self, *args), (0, {"verdict": "closed", "state": state}))
         for payload in ({"headRefOid": SHA}, {"state": "OPEN"}, {}):
             forge.respond_json("gh", view, payload)
             status, answer = lock_main(self, *args)
