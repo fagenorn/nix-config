@@ -2116,8 +2116,8 @@ def sprint_state(state: SprintState, now_ms: int | None, waiting: int,
     """The sprint's one shown state and its text; with `now_ms` None the sprint is never quiet. A quiet reading (`sprint_quiet_for`)
     is `QUIET` ("may be stuck") only from `STUCK_AFTER_MS` (issue 2855); from fifteen minutes up to it the line is `ON_TRACK` with `QUIET_FOR_TEXT`.
     A `quota` (its manager's profile is out, #929) replaces every state but waiting on the owner,
-    closing and the ones before them. `listed` is the `state` of each of the sprint's own listed
-    sessions and `waits` the sprint's wait signals, which `sprint_quiet_for` reads."""
+    closing and the ones before them. `listed` is the `state` of each of the sprint's own sessions (the listed ones and those
+    `sprint_sessions_of` associates, issue 2855) and `waits` the sprint's wait signals, which `sprint_quiet_for` reads."""
     brief, report = state.brief, state.report
     if state.stopped_at is not None:
         return STOPPED, STOPPED_TEXT
@@ -2917,7 +2917,8 @@ def _sprint_entry(state: SprintState, now_ms: int | None, managers: bool, sessio
     helper_gone = alive is False
     unnoticed, picked = helper_wait.unnoticed(state, registry, runs, sprint_issue_numbers(state), now_ms, (waits.output_ms, waits.check_ms), gone_sessions) if helper_gone else (None, None)
     waits = replace(waits, unnoticed_ms=unnoticed, picked_ms=picked)
-    name, text = sprint_state(state, now_ms, waiting, quota, listed=listed, waits=waits)
+    own_sessions = [*listed, *associated]  # the line's quiet reading counts a worker running a delivery of its issues, as `quiet` below (issue 2855)
+    name, text = sprint_state(state, now_ms, waiting, quota, listed=own_sessions, waits=waits)
     ended = ended_at(state)
     failed = failed_start(state, bool(sessions), managers)
     own = sorted((m for m in (() if movement is None else movement.sessions)
@@ -2996,7 +2997,7 @@ def _sprint_entry(state: SprintState, now_ms: int | None, managers: bool, sessio
     if home_away:
         home_waiting = sprint_waiting(state, [r for r in mine if (r.item["project_id"], r.item["key"]) not in home_away])
         if home_waiting != waiting:
-            home_name, _ = sprint_state(state, now_ms, home_waiting, quota, listed=listed, waits=waits)
+            home_name, _ = sprint_state(state, now_ms, home_waiting, quota, listed=own_sessions, waits=waits)
             home_ball, _, _, home_turn = read(home_waiting)
             reread = {"state": home_name, "turn": home_turn.turn, "turn_text": home_turn.text, "turn_to": home_turn.to, "ball": home_ball}
             if reread != {"state": name, "turn": turn.turn, "turn_text": turn.text, "turn_to": turn.to, "ball": ball}:
