@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import contextlib
+import fnmatch
 import io
 import json
 import os
@@ -14,6 +15,7 @@ import sys
 import tempfile
 import threading
 import time
+import tomllib
 import unittest
 from pathlib import Path
 from unittest import mock
@@ -154,6 +156,29 @@ class ActivationReadingTest(Trees):
         for key, value in files.items():
             relative = key.removeprefix("python/")
             self.assertEqual(value, blob_id((self.package_root / relative).read_bytes()), key)
+
+    def test_every_console_file_the_pending_rule_counts_is_installed_by_the_package_build(self):
+        # A model of setuptools for the forms python/pyproject.toml uses: packages.find `include`
+        # patterns and package-data patterns, both read by fnmatch, and no console subdirectory.
+        # A subdirectory pattern such as `**` is not modelled: this test would not see it.
+        setuptools = tomllib.loads((REPO_ROOT / "python/pyproject.toml").read_text())["tool"]["setuptools"]
+        includes = setuptools["packages"]["find"]["include"]
+        data = setuptools["package-data"]
+        tracked = git(REPO_ROOT, "ls-files", "--", CONSOLE).split()
+        installed = {}
+        for path in tracked:
+            relative = path.removeprefix("python/")
+            package, _, inside = relative.rpartition("/")
+            package = package.replace("/", ".")
+            if not any(fnmatch.fnmatchcase(package, include) for include in includes):
+                continue
+            if path.endswith(".py") or any(fnmatch.fnmatchcase(inside, pattern) for pattern in data.get(package, ())):
+                installed[path] = "placeholder"
+        origin = {path: "placeholder" for path in tracked}
+        self.assertEqual(
+            activation.changed_paths(installed, origin), (),
+            "tracked console files the package build would not install: "
+            + ", ".join(sorted(set(tracked) - set(installed))))
 
     def test_a_matching_tree_names_nothing(self):
         self.assertEqual(self.read(), Activation(str(self.checkout), (), self.origin_commit()))
