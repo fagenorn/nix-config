@@ -19,7 +19,10 @@ route of such a project and wrongly answer with the production line (D9). When t
 `devenv.nix` that is a regular file (an inference from the root, not a contract field), each kept
 route's argv is `devenv shell -- <declared argv>` unless it already starts with `devenv`, so the
 read runs in the project's environment; its `id` and `cwd` do not change, and the skip rules above
-run on the declared argv first (D7). `repo_slug(snapshot)` is `bindings.tracker.repo_slug` only for a
+run on the declared argv first (D7). A bare first word is resolved first against `production.changes.key_files`:
+each entry is a literal path or a glob joined to the root, and when exactly one match is an executable regular file whose
+basename is the word, the word becomes its absolute path (no match, or several, leaves the word as declared), so a declared
+read runs the project's own declared program in the project's environment. `repo_slug(snapshot)` is `bindings.tracker.repo_slug` only for a
 `github` tracker whose slug fullmatches `project_question_hook.REPO_SLUG`, else None, and never raises.
 `credential_unset(snapshot)` is `bindings.tracker.credential_env.unset_before_invocation` (the
 non-empty strings of it, else ()). `session_environment(ask, environ)` is `manager.client_environment`
@@ -220,6 +223,7 @@ a key once per project (ADR-console-089).
 
 from __future__ import annotations
 
+import glob
 import json
 import os
 import secrets
@@ -1006,6 +1010,22 @@ def _plain_argv(argv: object) -> bool:
     )
 
 
+def _key_file_program(root: str, key_files: object, word: str) -> str | None:
+    """The one executable regular file among the contract's `key_files` (literal paths or globs, joined to `root`) whose
+    basename is `word`; None when there is none or more than one."""
+    if not isinstance(key_files, list):
+        return None
+    found = set()
+    for entry in key_files:
+        if not isinstance(entry, str):
+            continue
+        for path in glob.glob(os.path.join(glob.escape(root), entry), recursive=True):
+            if (os.path.basename(path) == word and os.path.isfile(path)
+                    and os.access(path, os.X_OK)):
+                found.add(path)
+    return found.pop() if len(found) == 1 else None
+
+
 def read_only_routes(snapshot: Mapping) -> tuple[Route, ...]:
     production = snapshot["production"]
     if production["status"] != "declared":
@@ -1022,6 +1042,9 @@ def read_only_routes(snapshot: Mapping) -> tuple[Route, ...]:
         if not isinstance(cwd, str) or os.path.normpath(cwd) != root:
             continue
         argv = tuple(binding["argv"])
+        program = _key_file_program(root, production["changes"].get("key_files"), argv[0])
+        if program is not None:
+            argv = (program, *argv[1:])
         if in_devenv and argv[0] != "devenv":
             argv = ("devenv", "shell", "--", *argv)
         routes.append(Route(id, argv, cwd))

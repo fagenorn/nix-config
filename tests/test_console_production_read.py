@@ -80,6 +80,28 @@ class ProductionReadTest(unittest.TestCase):
         self.assertEqual((kwargs["cwd"], kwargs["env"], kwargs["stdin"], kwargs["timeout"]),
                          (ROOT, {"PATH": "/bin"}, subprocess.DEVNULL, production_read.READ_TIMEOUT_SECONDS))
 
+    def test_a_declared_read_whose_program_is_a_key_file_of_the_project_runs_from_the_project_and_answers(self):
+        with tempfile.TemporaryDirectory() as name:
+            root = os.path.realpath(name)
+            program = Path(root, "deploy", "ops", "prog")
+            program.parent.mkdir(parents=True)
+            program.write_text("#!/bin/sh\necho \"prog says $1\"\n")
+            program.chmod(0o755)
+            snapshot = {
+                "project": {"root": root},
+                "production": {"status": "declared", "changes": {"commands": [], "key_files": ["deploy/ops/*"], "mcp_tools": []},
+                               "read_only": {"commands": ["prod-status"], "mcp_tools": []}},
+                "bindings": {"commands": {"prod-status": {"argv": ["prog", "status"], "cwd": root, "env": []}}},
+            }
+            (route,) = project_question.read_only_routes(snapshot)
+            self.assertEqual(route.argv, (str(program), "status"))
+            results = production_read.read_production(
+                [route], run=project_question.run_route, env={"PATH": "/bin:/usr/bin"}, clock=lambda: NOW)
+            self.assertEqual(results, [{"id": "prod-status", "state": "ok", "output": "prog says status\n", "at": NOW}])
+            Path(root, "devenv.nix").write_text("{}\n")
+            (route,) = project_question.read_only_routes(snapshot)
+            self.assertEqual(route.argv, ("devenv", "shell", "--", str(program), "status"))
+
     def test_no_routes_give_no_results_and_run_nothing(self):
         results, runner = read([], {})
         self.assertEqual((results, runner.calls), ([], []))
