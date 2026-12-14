@@ -20,7 +20,7 @@ from agent_tools.delivery import engine_ledger, trial_report
 
 TIER = "fast"
 
-SWITCH = "one-builder"
+SWITCH = "plan-review"
 ON = {SWITCH: True}
 OFF = {SWITCH: False}
 
@@ -220,7 +220,7 @@ class ReportTest(unittest.TestCase):
                 build("outline-slice", "build", 50.0, role=None),    # no session: not a build session
                 build("direct", "build", 60.0),                      # another procedure's step of that name
                 build("outline-slice", "prove", 70.0)], ON),         # another step of the procedure
-            line("502-a", 502, "2026-12-09T11:00:00Z", [build("outline-together", "build-all", 6.0)], ON))
+            line("502-a", 502, "2026-12-09T11:00:00Z", [build("outline-slice", "build", 6.0)], ON))
 
         arm = self.arms(f"on=on:{SWITCH}", evidence=False)["on"]
 

@@ -17,7 +17,7 @@ TIER = "fast"
 REPO_ROOT = Path(__file__).resolve().parents[1]
 PROCEDURES = REPO_ROOT / "python/agent_tools/delivery/procedures"
 BUILDER_PROCEDURES = ("direct-implement", "outline-slice", "direct-fix-lite", "direct-fix-full",
-                      "direct-fix-escalated", "verify-fix", "outline-together")
+                      "direct-fix-escalated", "verify-fix")
 
 
 def read(name: str) -> str:
@@ -57,8 +57,7 @@ class ProcedureTestCommand(unittest.TestCase):
         self.assertTrue(re.search(r"^test-files \+files:$", justfile, re.M), "the justfile has no test-files recipe")
 
 
-OWN_TEST_BRIEFS = ("direct-implement", "outline-slice", "direct-fix-lite", "direct-fix-full", "direct-fix-escalated",
-                   "outline-together")
+OWN_TEST_BRIEFS = ("direct-implement", "outline-slice", "direct-fix-lite", "direct-fix-full", "direct-fix-escalated")
 FAILED_MEMBER_BRIEFS = {"verify-fix": "the problems", "land-ci-fix": "the failed jobs' logs"}
 
 
@@ -82,7 +81,7 @@ class BuilderRunsOnlyItsOwnTests(unittest.TestCase):
                 self.assertNotRegex(text, r"(?i)run only the test files you wrote", "the file-grain wording survives")
 
     def test_red_and_removal_runs_stay_exceptions_to_the_run_once_rule(self):
-        for name in ("direct-implement", "outline-slice", "outline-together"):
+        for name in ("direct-implement", "outline-slice"):
             text = read(name)
             with self.subTest(procedure=name):
                 self.assertRegex(text, r"(?i)apart from the red run and the removal runs above( \(builder only\))?, run only the test cases you wrote",
@@ -90,7 +89,7 @@ class BuilderRunsOnlyItsOwnTests(unittest.TestCase):
                 self.assertNotRegex(text, r"(?i)run the targeted tests", "a second 'run once' rule survives beside the own-test-files rule")
 
     def test_outline_slice_run_once_rule_excepts_the_proving_test_run_of_an_existing_change(self):
-        for name in ("outline-slice", "outline-together"):
+        for name in ("outline-slice",):
             text = read(name)
             with self.subTest(procedure=name):
                 self.assertRegex(text, r"(?i)when (the|a) slice's change already exists on the branch, run its proving test",

@@ -421,7 +421,7 @@ class LedgerContractTest(unittest.TestCase):
                              "to": {"host-declaration.json": "b" * 64, "platform-revision.json": "c" * 64}},
             "review_round": {"stop": "x", "findings": []},
             "issue_read": {"state": "open", "digest": "0123456789abcdef"},
-            "run_started": {"trials": {"one-builder": False}},
+            "run_started": {"trials": {"review-calibration": False}},
             "answer_unread": {"stop": "x"},
             "run_done": {},
         }

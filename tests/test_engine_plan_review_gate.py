@@ -30,7 +30,7 @@ TIER = "fast"  # the shipped procedures are replayed in this process; no reposit
 ROUTES = ("outline", "default")  # the procedures that read an outline, each holding the gate
 STEPS = StepCoverage(PROCEDURES, ROUTES, only=tuple(f"{name}.plan-review-gate" for name in ROUTES))
 DECLARED = json.dumps({"version": 1, "sets": {"secrets": ["secrets/"]}})  # the file `tests/engine_fixture.py` writes
-ON = {"one-builder": False, "review-calibration": False, "plan-review": True}
+ON = {"review-calibration": False, "plan-review": True}
 OFF = dict(ON, **{"plan-review": False})
 # what happens after a posted outline: the stack sync of the route, free, and then the build call
 POSTED = {"outline": "stack-sync-build", "default": "stack-sync-route"}

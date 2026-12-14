@@ -37,9 +37,9 @@ Per arm (`as_json`):
 - `spend_usd`, `turns`: `{median, mean}` over the issues of each issue's total (a step with no spend or no turns counts 0;
   `null` members when the arm holds no issue; means are rounded to 2 decimals);
 - `cut_sessions`: the agent steps (a step with a role) whose outcome is `out-of-bounds`: a session cut at a cap;
-- `build_sessions`, `build_spend_usd`, `build_cuts`: the one-builder trial's own measure, each `{total, per_issue}` (`per_issue`
+- `build_sessions`, `build_spend_usd`, `build_cuts`: the build sessions' measure, each `{total, per_issue}` (`per_issue`
   the mean over the issues of the arm, rounded to 2 decimals, `null` when the arm holds no issue): the implementer build sessions
-  (a step with a role whose procedure and step are `BUILD_STEPS`, `outline-slice/build` or `outline-together/build-all`), their
+  (a step with a role whose procedure and step are `BUILD_STEPS`, `outline-slice/build`), their
   spend in USD, and those of them whose outcome is `out-of-bounds` (cut at a cap);
 - `fix_round_spend_usd`: the spend of the steps named `*-fix` and `*-fix-review`, and of the verify and landing fix rounds' own
   steps (`FIX_ROUND_STEPS`: `fix`, `fix-review`, `fix-review-again`, `retest`, `ci-review`, `merge-rereview`), over the issues of
@@ -93,7 +93,7 @@ FAULT_DAYS = 7
 PLACEMENT_RULE = ("An issue is placed whole in one arm by its last run, its latest history line: a switch arm reads the "
                   "switch in that line's trials, a window arm holds it when that line ended inside the window, and every "
                   "run of the issue then counts there.")
-BUILD_STEPS = (("outline-slice", "build"), ("outline-together", "build-all"))
+BUILD_STEPS = (("outline-slice", "build"),)
 FIX_ROUND_STEPS = frozenset(("fix", "fix-review", "fix-review-again", "retest", "ci-review", "merge-rereview"))
 FAULT_KINDS = ("revert", "follow-up")
 TRIAL_ARMS = ("trial", "control")
