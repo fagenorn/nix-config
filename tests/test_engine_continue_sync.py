@@ -65,7 +65,7 @@ def procedure_of(name: str) -> dict:
 
 
 def inputs_of(holder: str) -> dict:
-    return {"holder": holder, "issue": "7", "repo": "o/r", "repo_root": "/r", "answers": []}
+    return {"holder": holder, "issue": "7", "repo": "o/r", "repo_root": "/r", "answers": [], "trials": {"plan-review": False}}
 
 
 def opened(name: str, worktree: str, marked: bool = False) -> list[tuple]:
