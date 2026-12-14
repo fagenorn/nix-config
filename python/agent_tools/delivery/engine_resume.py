@@ -17,7 +17,8 @@ entered visit is rewound.
 A call visit with `call` events naming child runs and no recorded stop after its entry gets no `run_continued`, no new visit and no new child run, also when earlier stale
 steps are `read` commands that answer as they did (`unchanged`): a parallel build's lanes step is one, so a cut inside the lanes' child runs leaves no lane built twice.
 Each named child that is not done or at a stop of its own procedure is continued as a run of its own (with its own procedure copy) and walked again under the same name; one
-that ended keeps its end. A walked-again child owes the first-visit checks of a rewound call as its first walk did. A call visit whose result file a killed engine published
+that ended keeps its end. A walked-again child owes the first-visit checks of a rewound call as its first walk did. A reload (`reload_stop`: the run's last stop is `engine-updated` and the continuing process's installed files differ from the `engine_reloading` ones) leaves the pending action in place
+whatever the stale results before it, with no `read` run again: only its own entered visit is rewound. A call visit whose result file a killed engine published
 before it appended `result_stored` records that file as its result and runs no child. A call's result also carries the members its `returns` names, read from its done child
 run's final replay state (`returned`), so a rewound child never yields a discarded visit's value."""
 
@@ -308,6 +309,15 @@ def reload_origin(run_dir: Path) -> dict | None:
     if last is None or last["event"] != "stop_reached" or last["stop"] != procedure_terms.ENGINE_UPDATED:
         return None
     return _reloading_from(run_dir, set())
+
+
+def reload_stop(run_dir: Path, installed: Mapping[str, str | None]) -> bool:
+    """Whether the run's last stop is `engine-updated` and its `engine_reloading` came from other installed files than
+    `installed` (the continuing process's): a continue of it is the engine's reload, not an owner's.
+
+    The next recorded stop or continue ends it (`reload_origin`)."""
+    origin = reload_origin(run_dir)
+    return origin is not None and origin != dict(installed)
 
 
 def _reloading_from(run_dir: Path, seen: set[str]) -> dict | None:

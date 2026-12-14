@@ -11,7 +11,9 @@ import json
 import os
 import shutil
 import signal
+import sys
 import tempfile
+import time
 import unittest
 from datetime import datetime, timezone
 from pathlib import Path
@@ -19,7 +21,7 @@ from unittest import mock
 
 from agent_tools.delivery import engine_ledger, engine_shell
 from tests.test_engine_deliver_on_dotnet import (
-    EngineProject, heads, mutating, run_continued, shape, step)
+    REPO_ROOT, EngineProject, heads, mutating, run_continued, shape, start_deliver, step)
 
 TIER = "integration"  # every case runs `engine deliver` against the stand-in command
 
@@ -539,3 +541,37 @@ class InPlaceContinueTest(unittest.TestCase):
         self.assertEqual([(e["step"], e["visit"]) for e in run_continued(project.events(root)[cut:])],
                          [("r", 1)])
         self.assertEqual(project.calls("a"), 2)
+
+
+    def test_a_reload_after_engine_updated_continues_at_its_step_though_an_earlier_live_result_is_stale(self):
+        project = EngineProject(self)
+        procedures = project.procedures([
+            step("a", "count-a", "b", holds="live"), step("b", "standin-block", "c"),
+            step("c", "count-c", "done")])
+        active = project.tmp / "active"  # the `engine` the reload execs: this tree's, never the host's
+        active.mkdir()
+        (active / "engine").write_text(
+            f"#!{sys.executable}\nimport os\nimport sys\nos.environ['PYTHONPATH'] = {str(REPO_ROOT / 'python')!r}\n"
+            "os.execv(sys.executable, [sys.executable, '-m', 'agent_tools.delivery.engine', *sys.argv[1:]])\n",
+            encoding="utf-8")
+        (active / "engine").chmod(0o755)
+        project.env["PATH"] = f"{active}{os.pathsep}{project.env['PATH']}"
+        process = start_deliver(self, project, procedures)
+        deadline = time.monotonic() + 30
+        while not (project.runs() and any(e["event"] == "process_started" and e["step"] == "b"
+                                          for e in project.events(project.runs()[0]))):
+            self.assertLess(time.monotonic(), deadline, "the run never started step b")
+            time.sleep(0.05)
+        project.declaration_path.write_text(project.declaration_path.read_text(encoding="utf-8") + "\n",
+                                            encoding="utf-8")
+        project.release.write_text("go", encoding="utf-8")
+        stdout, stderr = process.communicate(timeout=60)  # the stop is continued by the exec of the engine on PATH
+        self.assertEqual((process.returncode, json.loads(stdout)["end"]), (0, "done"), stdout + stderr)
+        (root,) = project.runs()
+        events = project.events(root)
+        updated = next(i for i, e in enumerate(events) if e["event"] == "stop_reached" and e["stop"] == "engine-updated")
+        after = events[updated + 1:]
+        self.assertEqual(events[updated]["step"], "b")
+        self.assertEqual([(e["step"], e["visit"]) for e in run_continued(after)], [("b", 1)])
+        self.assertEqual([e["event"] for e in after if e["event"] == "run_reloaded"], ["run_reloaded"])
+        self.assertEqual([project.calls(n) for n in ("a", "c")], [1, 1])

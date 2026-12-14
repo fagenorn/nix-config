@@ -149,7 +149,9 @@ last entered step, its copy untouched and every later continue trying again; a c
 (an installed file changed since the process started, `engine_reloading`; a command step that does not mutate and ended while one changed records no result) is continued by
 `engine deliver`, which execs the active `engine` on PATH (`engine._reload`); with none on PATH the stop stands, and a call walks its child runs on. The reloaded engine that
 continues a run whose last stop is `engine-updated` appends `run_reloaded {from, to}` after the continue (`from` the `engine_reloading` event's fingerprint, `to` this process's),
-which clears the folded stop.
+which clears the folded stop. That continue is the engine's reload (`engine_resume.reload_stop`: the last stop is `engine-updated` and its `engine_reloading` came from other installed
+files than the process's): it re-enters the pending action in place (`_continue_at`), with no rewind to the earliest stale `live` or `read` result (that rewind sent a reloaded look child back to
+`renew` and opened a second `reverify` child), no new visit and no new child for a call, which walks its named child runs on. The next recorded stop or continue ends it.
 
 A root run that ends at a stop of need `owner-decision` parks its claim (`engine_runs.park_claim`: `forge-claim park`, which
 marks it `stopped=<stop>`); a failed park is logged and never changes the stop.
@@ -559,7 +561,8 @@ def deliver(issue: int, procedures_dir: Path, *, entry: str = ENTRY,
             origin = engine_resume.reload_origin(run_dir)
             parked = _parked_stop(run_dir)
             try:
-                _continue(run_dir, table, inputs, answer, grant)
+                _continue(run_dir, table, inputs, answer, grant,
+                          reloaded=answer is None and grant is None and engine_resume.reload_stop(run_dir, installed))
             except (engine_session.EngineStop, engine_stop.Stopped):
                 raise
             except Exception as error:  # a recovery grading that raises ends the run at the stop, as a walk's error does
@@ -635,12 +638,13 @@ def _end_leftover(run_dir: Path) -> None:
 
 
 def _continue(run_dir: Path, table: CommandTable, inputs: dict, answer: str | None = None,
-              grant: str | None = None) -> None:
+              grant: str | None = None, reloaded: bool = False) -> None:
     """Record where the run's next walk re-enters; a stored but ungraded visit is graded first.
+    `reloaded` (an engine reload, `engine_resume.reload_stop`) leaves the pending action in place (`_continue_at`).
     An `answer` rides on the `run_continued` appended, and so does a `grant` (issue 2573), so each is recorded with it or
     not at all; no append is a `Fault`."""
     before = len(engine_ledger.replay(run_dir / "events.jsonl")) if answer is not None else 0
-    _continue_at(run_dir, table, inputs, answer, grant)
+    _continue_at(run_dir, table, inputs, answer, grant, reloaded)
     if answer is not None and not any(
             e["event"] == "run_continued" and e.get("answer") == answer and e.get("grant", {}).get("by") == grant
             for e in engine_ledger.replay(run_dir / "events.jsonl")[before:]):
@@ -648,7 +652,14 @@ def _continue(run_dir: Path, table: CommandTable, inputs: dict, answer: str | No
                     if grant is None else "the grant was not recorded, because the run did not continue at its stop")
 
 
-def _continue_at(run_dir: Path, table: CommandTable, inputs: dict, answer: str | None, grant: str | None = None) -> None:
+def _continue_at(run_dir: Path, table: CommandTable, inputs: dict, answer: str | None, grant: str | None = None,
+                 reloaded: bool = False) -> None:
+    """Record the `run_continued` that re-enters the run, or none when the interrupted visit goes on in place.
+
+    An engine `reloaded` run (its last stop is `engine-updated`: it is not an owner's continue) re-enters the pending
+    action in place, whatever the stale `live` and `read` results before it: only that action's own entered visit is
+    rewound, none when it was never entered, and a call walks its named child runs on with no new visit and no new child.
+    Any other continue rewinds to the earliest stale result unless the reads answer as they did."""
     _end_leftover(run_dir)
     procedure = _load(run_dir / "procedure" / f"{engine_ledger.read_run(run_dir)['procedure']}.json")
     if grant is not None:  # issue 2573: a granted continue enters the procedure's grant step with no visit and nothing resumed
@@ -706,11 +717,11 @@ def _continue_at(run_dir: Path, table: CommandTable, inputs: dict, answer: str |
         end_waits()
         return  # the interrupted visit resumes its own session: no rewind, no new visit
     if (isinstance(action, engine_core.RunCall) and engine_resume.named_children(ledger, action.step, action.visit)
-            and ((action.step, action.visit) == (point.step, point.visit) or same_read(point.stale))):
+            and (reloaded or (action.step, action.visit) == (point.step, point.visit) or same_read(point.stale))):
         return  # the interrupted call walks its child runs again in place: no rewind, no new child run
     if (not isinstance(action, engine_core.Stop) and point.stale
-            and (point.step, point.visit) != (action.step, action.visit) and same_read(point.stale)):
-        point = engine_resume.pending_reentry(action, ledger)  # an unchanged read leaves the pending action in place
+            and (point.step, point.visit) != (action.step, action.visit) and (reloaded or same_read(point.stale))):
+        point = engine_resume.pending_reentry(action, ledger)  # a reload or an unchanged read leaves the pending action in place
         if point is None:
             end_waits()
             return  # the pending action was never entered, so nothing is rewound
@@ -1207,7 +1218,8 @@ def _owed_at_entry(run_dir: Path, run: dict, action: engine_core.RunCall) -> boo
     return isinstance(pending, engine_core.RunCall) and pending.recheck
 
 
-def _reenter_child(run_dir: Path, table: CommandTable, run: dict, child_dir: Path, held: list[int]) -> None:
+def _reenter_child(run_dir: Path, table: CommandTable, run: dict, child_dir: Path, held: list[int],
+                   reloaded: bool = False) -> None:
     """Take the run lock of a child run that exists, migrate its procedure copy and record where it re-enters."""
     creation = _lock_creation(run["issue"])
     try:
@@ -1219,7 +1231,7 @@ def _reenter_child(run_dir: Path, table: CommandTable, run: dict, child_dir: Pat
         _end_family(child_dir)  # its interrupted session stops before the stop reaches the owner
         raise engine_session.EngineStop(procedure_terms.PROCEDURE_MOVED, procedure_terms.PROCEDURE_MOVED_NEED,
                                         _moved_detail(child_dir, migration))
-    _continue(child_dir, table, engine_ledger.read_run(child_dir)["inputs"])
+    _continue(child_dir, table, engine_ledger.read_run(child_dir)["inputs"], reloaded=reloaded)
 
 
 def _child(run_dir: Path, table: CommandTable, run: dict, step: dict,
@@ -1238,7 +1250,7 @@ def _child(run_dir: Path, table: CommandTable, run: dict, step: dict,
             end = engine_resume.ended(child_dir) if named is not None else None
             if end is not None:
                 return {"end": end, "item": item, "run": named}
-            _reenter_child(run_dir, table, run, child_dir, held)
+            _reenter_child(run_dir, table, run, child_dir, held, engine_resume.reload_stop(child_dir, scope.installed))
             if adopted is not None:  # named only now: a kill before this leaves the carry in force, none after it
                 _record(run_dir, "call", step=action.step, visit=action.visit, child=adopted, index=0, items=count)
         else:
