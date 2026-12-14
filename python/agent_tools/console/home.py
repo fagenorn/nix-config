@@ -20,7 +20,7 @@ A run reading `since` (ADR-console-129) is no state of a sprint: the run excepti
 has a state (`READING_STATE`), so a reading added there without one fails `tests/test_console_home_state.py`. No manager sentence (`status`,
 `now_text`, `work_text`) is read.
 
-`project_health(project, faults)` gives one active project's `{project_id, name, state, text, counts, sentence}`:
+`project_health(project, faults)` gives one active project's `{project_id, name, state, text, counts, sentence, sprints}`:
 
 - `unable_to_confirm` is for the whole project, with `counts` empty and `text` "Unable to confirm": never a distribution of what was read.
 - Otherwise `counts` holds the number of its running sprints in each state, in the fixed order of `STATES`: a row counts sprints
@@ -32,13 +32,19 @@ has a state (`READING_STATE`), so a reading added there without one fails `tests
   that reads `may_be_stuck` counts as on track, so no project is `may_be_stuck` and no stuck sentence is drawn.
 - `state` is the first of `ATTENTION` the project holds (the one that most needs a look), `on_track` with nothing running.
 - `sentence` is `STUCK_SENTENCE` naming the project for `may_be_stuck`, else None.
+- `sprints` is `{sprint_id: state}` (issue 2844): every sprint of the project once. A running sprint has the state of the `found` list `counts`
+  is tallied from (after the `settled` rule), so the two never differ; an ended sprint (no `turn`, in `sprints` or in `finished_sprints`) reads
+  `completed`; an `unable_to_confirm` project reads each running sprint `unable_to_confirm`. A sprint entry with no `sprint_id` is left out.
 
-`projects(entries, faults, accounts, settled)` is the view's `home.projects`: `{"active": [project_health ...], "quiet": <n>}`, the quiet projects
-counted for All. `derive_view` publishes it on the owner's view only.
+`projects(entries, faults, accounts, settled)` is the view's `home.projects`: `{"active": [project_health ...], "quiet": <n>, "all": [...]}`, the
+quiet projects counted for All. `all` is every project's `{project_id, name, state}` for the all-projects list: Home's active rows in their order,
+then the quiet projects by name, each `on_track`. `derive_view` publishes it on the owner's view only.
 
 `decision_order(items, entries)` is the view's `home.decisions`, the one set of the owner's decisions behind "For you" and behind each
 project's "waiting for you" (ADR-console-144): `{"order": [<key>, ...], "waiting": [{"project_id", "sprint_id"}, ...], "count": <n>,
-"projects": {<project id>: <n>}}`. It holds each of the `items` (`inbox.open`, every kind of card but a daily card of held checks) addressed to the owner (`to` null,
+"projects": {<project id>: <n>}, "asked": {<sprint id>: <key>}}`. `asked` holds, for each owner-reading sprint with a card among the cards that are Home decisions
+(a daily card of held checks is none, ADR-console-146, so it is never named), the first card of `order` that is for it (issue 2844: the project view shows that card's question
+and opens it); a wait is in `waiting` and not in `asked`. It holds each of the `items` (`inbox.open`, every kind of card but a daily card of held checks) addressed to the owner (`to` null,
 ADR-console-118; a card addressed to a colleague is not counted) and each running sprint whose `sprint_state` is `waiting_for_you` (its own line, issue 2845: `turn` owner,
 `turn_to` null) that no such card is for (the card's `sprint_id` is the sprint's, or one of its issues is the sprint's in the
 project): that is `waiting`, a wait with no question asked yet. Counts are of questions the owner can answer (issue 2837): `count` is
@@ -74,6 +80,8 @@ STATE_WORDS = {ON_TRACK: "on track", WAITING_FOR_YOU: "waiting for you", WAITING
 ATTENTION = (MAY_BE_STUCK, WAITING_FOR_YOU, WAITING_FOR_SOMEONE_ELSE, PAUSED, ON_TRACK)
 ON_TRACK_TEXT = "On track"
 UNABLE_TEXT = "Unable to confirm"
+COMPLETED = "completed"
+ALL_KEYS = ("project_id", "name", "state")  # a project's own members that `home.projects.all` lists (the project's state, not a sprint's)
 STUCK_SENTENCE = "{name} may be stuck. Work has stopped progressing."
 
 READING_STATE = {
@@ -122,6 +130,10 @@ def _on_account(fault: Mapping, profile: str | None) -> bool:
     return profile is not None and (account == profile or account.startswith(f"{profile} ("))
 
 
+def _name(project: Mapping) -> str:
+    return PurePosixPath(project["root"]).name or project["project_id"]
+
+
 def project_health(project: Mapping, faults: Iterable[Mapping] = (), accounts: Mapping[str, str | None] | None = None,
                    settled: bool = True) -> dict:
     """The Home state of one project entry of the view, with the console `faults` (the `console_faults` argument).
@@ -132,7 +144,7 @@ def project_health(project: Mapping, faults: Iterable[Mapping] = (), accounts: M
     `accounts` is the account each sprint's manager runs under now (`manager.live_profile`, issue 2539): after a move the
     record's `manager_profile` still names the first one, so it is the account of a sprint `accounts` does not name."""
     accounts = accounts or {}
-    name = PurePosixPath(project["root"]).name or project["project_id"]
+    name = _name(project)
     running = [s for s in project["sprints"] if sprint_state(s) is not None]
     read = project.get("tracker_read")
     unreadable = [f for f in faults if f["kind"] == "listing_unreadable"]
@@ -140,8 +152,11 @@ def project_health(project: Mapping, faults: Iterable[Mapping] = (), accounts: M
               or any(_on_account(f, accounts[s["sprint_id"]] if s.get("sprint_id") in accounts else s.get("manager_profile"))
                     for f in unreadable for s in running))
     health = {"project_id": project["project_id"], "name": name}
+    ended = {s["sprint_id"]: COMPLETED for s in [*project["sprints"], *((project.get("finished_sprints") or {}).get("sprints") or ())]
+             if sprint_state(s) is None and s.get("sprint_id") is not None}
     if unable:
-        return {**health, "state": UNABLE_TO_CONFIRM, "text": UNABLE_TEXT, "counts": {}, "sentence": None}
+        return {**health, "state": UNABLE_TO_CONFIRM, "text": UNABLE_TEXT, "counts": {}, "sentence": None,
+                "sprints": {**{s["sprint_id"]: UNABLE_TO_CONFIRM for s in running if s.get("sprint_id") is not None}, **ended}}
     found = [sprint_state(s) for s in running]
     if not settled:
         found = [ON_TRACK if state == MAY_BE_STUCK else state for state in found]
@@ -149,7 +164,8 @@ def project_health(project: Mapping, faults: Iterable[Mapping] = (), accounts: M
     state = next((s for s in ATTENTION if s in counts), ON_TRACK)
     text = ON_TRACK_TEXT if set(counts) <= {ON_TRACK} else " · ".join(f"{n} {STATE_WORDS[s]}" for s, n in counts.items())
     sentence = STUCK_SENTENCE.format(name=name) if state == MAY_BE_STUCK else None
-    return {**health, "state": state, "text": text, "counts": counts, "sentence": sentence}
+    sprints_ = {s["sprint_id"]: found[at] for at, s in enumerate(running) if s.get("sprint_id") is not None}
+    return {**health, "state": state, "text": text, "counts": counts, "sentence": sentence, "sprints": {**sprints_, **ended}}
 
 
 def projects(entries: Iterable[Mapping], faults: Iterable[Mapping] = (), accounts: Mapping[str, str | None] | None = None,
@@ -158,8 +174,11 @@ def projects(entries: Iterable[Mapping], faults: Iterable[Mapping] = (), account
     how many are quiet."""
     faults = list(faults)
     every = [p for entry in entries for p in entry.get("projects", (entry,))]
-    return {"active": [project_health(p, faults, accounts, settled) for p in every if not p["quiet"]],
-            "quiet": sum(1 for p in every if p["quiet"])}
+    active = [project_health(p, faults, accounts, settled) for p in every if not p["quiet"]]
+    quiet = sorted((p for p in every if p["quiet"]), key=_name)
+    return {"active": active, "quiet": len(quiet),
+            "all": [{key: health[key] for key in ALL_KEYS} for health in active]
+                   + [{"project_id": p["project_id"], "name": _name(p), "state": ON_TRACK} for p in quiet]}
 
 
 def _instant(text: str | None) -> datetime | None:
@@ -213,6 +232,12 @@ def decision_order(items: Iterable[Mapping], entries: Iterable[Mapping]) -> dict
     owned = [item for item in items if item.get("to") is None]
     mine = sorted((item for item in owned if item.get("reason") != held_checks.REASON), key=rank)
 
+    def first(project: str, sprint: Mapping) -> str | None:
+        """The key of the first card of `mine` (so the first of `order`) that is for the sprint, None for a sprint no such card is for."""
+        issues = _sprint_issues(sprint)
+        return next((item["key"] for item in mine if item.get("sprint_id") == sprint["sprint_id"]
+                     or (item.get("project_id") == project and issues.intersection(_issues(item)))), None)
+
     def asked(project: str, sprint: Mapping) -> bool:
         # A daily card of held checks is no decision on Home, but it asks its sprints a question: they are no wait.
         issues = _sprint_issues(sprint)
@@ -221,5 +246,6 @@ def decision_order(items: Iterable[Mapping], entries: Iterable[Mapping]) -> dict
 
     waiting = [{"project_id": project, "sprint_id": s["sprint_id"]} for project, s in owners if not asked(project, s)]
     counts = [item.get("project_id") for item in mine]
-    return {"order": [item["key"] for item in mine], "waiting": waiting, "count": len(counts),
+    firsts = {s["sprint_id"]: key for project, s in owners if (key := first(project, s)) is not None}
+    return {"order": [item["key"] for item in mine], "waiting": waiting, "count": len(counts), "asked": firsts,
             "projects": {project: counts.count(project) for project in dict.fromkeys(counts) if project is not None}}

@@ -7,7 +7,7 @@ import dataclasses
 import unittest
 from pathlib import Path
 
-from agent_tools.console import engine_runs, home, turns
+from agent_tools.console import engine_runs, home, sprints, turns
 from agent_tools.console.view import ProjectState, ReadState, derive_view
 
 from .accounts_sandbox import setUpModule, tearDownModule  # noqa: F401 -- module fixtures
@@ -241,6 +241,46 @@ class SingleSourceTest(unittest.TestCase):
         self.assertEqual([(f, name) for f, _, name in reading_uses(bypass)], [("count", "READING_STATE"), ("count", "_reading_of")])
         planted = "def other(s):\n    return s.get('turn_to'), s['state']\n"
         self.assertEqual([(f, key) for f, _, key in state_key_reads(planted)], [("other", "turn_to"), ("other", "state")])
+
+
+class ProjectSectionsTest(unittest.TestCase):
+    def test_six_sprints_in_four_states_are_each_read_once_and_add_up_to_the_rows_counts(self):
+        def sprint(sid, turn, text, **members):
+            return {**sprint_row(turn, text), "sprint_id": sid, **members}
+
+        running = [sprint("moving-1", "moving", "moving on its own"), sprint("moving-2", "moving", "moving on its own"),
+                   sprint("owner", "owner", "waits on you"), sprint("colleague", "owner", "waits on " + LOGIN, turn_to=LOGIN),
+                   sprint("paused", "paused", "paused"), sprint("stuck", "moving", "moving on its own", state=sprints.QUIET)]
+        ended = sprint("ended", None, None)
+        finished = sprint("finished", None, None)
+        project = {**project_row([*running, ended]), "finished_sprints": {"sprints": [finished]}}
+        quiet = {**project_row([]), "project_id": "acme/quiet", "root": "/srv/quiet", "quiet": True, "tracker_read": None}
+
+        got = home.project_health(project)
+        self.assertEqual(sorted(got["sprints"]), sorted(s["sprint_id"] for s in [*running, ended, finished]))
+        self.assertEqual((got["sprints"]["ended"], got["sprints"]["finished"]), ("completed", "completed"))
+        self.assertEqual(got["sprints"]["stuck"], "may_be_stuck")
+        self.assertEqual(got["sprints"]["colleague"], "waiting_for_someone_else")
+        tally = {}
+        for one in running:
+            state = got["sprints"][one["sprint_id"]]
+            tally[state] = tally.get(state, 0) + 1
+        self.assertEqual(tally, got["counts"])
+        self.assertEqual(tally, {"on_track": 2, "waiting_for_you": 1, "waiting_for_someone_else": 1, "paused": 1, "may_be_stuck": 1})
+
+        unsettled = home.project_health(project, settled=False)  # the settled rule: the stuck sprint is counted on track, so it reads on track
+        self.assertEqual(unsettled["sprints"]["stuck"], "on_track")
+        self.assertEqual(unsettled["counts"]["on_track"], 3)
+
+        every = home.projects([quiet, project])
+        self.assertEqual(every["all"], [{"project_id": "acme/app", "name": "app", "state": "may_be_stuck"},
+                                        {"project_id": "acme/quiet", "name": "quiet", "state": "on_track"}])
+        self.assertEqual(every["active"][0]["sprints"], got["sprints"])
+
+    def test_an_unable_project_reads_each_running_sprint_unable_and_an_ended_one_completed(self):
+        running, ended = ({"sprint_id": "run", **sprint_row("moving", "moving on its own")}, {"sprint_id": "end", **sprint_row(None, None)})
+        got = home.project_health(project_row([running, ended], read={"ok": False, "read_at": None, "began_at": None}))
+        self.assertEqual(got["sprints"], {"run": "unable_to_confirm", "end": "completed"})
 
 
 class HomeProjectsTest(unittest.TestCase):
