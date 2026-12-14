@@ -1094,3 +1094,18 @@ class ProjectViewTest(HomeCase):
         page.click("#project-view .home-row[href='/project/p03']")
         self.assertEqual(page.evaluate(path), "/project/p03")
         self.assertEqual(page.evaluate(SECTIONS)["name"], ["arcwave"])
+
+    def test_ask_and_new_goal_open_with_the_viewed_project_selected_and_opening_ask_posts_nothing(self):
+        view = FIXTURES["project-mixed"]()
+        self.assertEqual(view["recent_projects"][0], "p01")  # the goal box would choose p01 unasked; the chat box would choose All projects
+        page = self.opened_view(view, 1440, 900, "/project/p00")
+        sent = []
+        page.on("request", lambda request: sent.append((request.method, request.url)))
+        page.click("#home-ask")
+        self.assertTrue(page.evaluate("() => document.getElementById('chat').hasAttribute('data-open')"))
+        self.assertEqual(page.evaluate("() => document.querySelector('#chat .chat-project').value"), "p00")
+        page.click("#home-goal")
+        self.assertEqual(page.evaluate("""() => Array.from(document.querySelectorAll("#goal .goal-project[aria-pressed='true']")).map((b) => b.textContent)"""),
+                         ["p00"])
+        page.evaluate(SETTLE)
+        self.assertEqual([each for each in sent if each[0] == "POST"], [], sent)
