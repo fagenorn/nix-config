@@ -190,6 +190,7 @@ PLATFORM_LISTS: Mapping[str, frozenset[str]] = {
     "issue-setup": frozenset(),
     "landing": frozenset(),
     "look-approval": frozenset({"acs", "covers"}),
+    "mechanical-fix": frozenset({"findings"}),
     "resolve-project": frozenset(),
     "verified-tree": frozenset({"results"}),
     "verify-rounds": frozenset({"changed_paths", "guards", "outside_diff", "problems", "results"}),

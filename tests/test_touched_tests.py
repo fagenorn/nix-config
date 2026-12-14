@@ -2012,6 +2012,8 @@ class DotnetMainTest(unittest.TestCase):
 class RecipeTest(unittest.TestCase):
     # spelled in two parts: a text that names a member whole is selected by a change to that member
     SHARED_STEP_MEMBER = "tests/test_engine_" + "step_problems.py"
+    # the one test file that walks both the verify round and the landing route: the table names it under both steps
+    VERIFY_AND_LAND_MEMBER = "tests/test_engine_" + "mechanical_fix.py"
 
     def setUp(self):
         self.justfile = (REPO_ROOT / "justfile").read_text(encoding="utf-8")
@@ -2170,7 +2172,9 @@ class RecipeTest(unittest.TestCase):
         land = self.step_members("land")
         self.assertGreater(len(land), 3)
         self.assertEqual(land - selected, set())
-        self.assertEqual(by_step & self.step_members("verify", "outline") - {self.SHARED_STEP_MEMBER}, set())
+        self.assertEqual(by_step & self.step_members("verify", "outline")
+                         - {self.SHARED_STEP_MEMBER, self.VERIFY_AND_LAND_MEMBER}, set())
+        self.assertIn(self.VERIFY_AND_LAND_MEMBER, self.step_members("verify"))
         self.assertEqual((by_step & self.step_members("look")) - land, set())
         self.assertLess(selected & self.engine_tests(), self.engine_tests())
 
