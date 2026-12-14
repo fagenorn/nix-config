@@ -8,6 +8,7 @@ structured reply, no bound), then continues the run, and reads the worktree's gi
 from __future__ import annotations
 
 import json
+import shutil
 import subprocess
 import sys
 import time
@@ -28,6 +29,7 @@ FIXTURES = AdoptedFixtures()
 STEPS = StepCoverage(PROCEDURES, ())
 ERRORED = {"reply": IMPLEMENTED["reply"], "result": "error"}
 EDITED = "# Fixture\n\nEdited by the errored session.\n"
+DENIED = {"reply": IMPLEMENTED["reply"], "result": "denied-bare"}
 PAUSED = "# Fixture\n\nEdited by the paused session.\n"
 
 
@@ -89,6 +91,20 @@ class RoundEndingsTest(OutlineScenario):
         self.assertEqual(launches[1]["head"], head)
         self.assertEqual(launches[1]["status"], "")
         self.assertEqual(self.git(run, tree, "log", "--format=%s").count("unfinished:"), 1)
+
+    def test_a_returned_stop_is_not_recorded_when_the_save_before_it_fails_and_the_edits_stay(self):
+        failing = shutil.which("false")
+        self.assertIsNotNone(failing)
+        loose = {"files": {"README.md": EDITED}, "config": {"commit.gpgsign": "true", "gpg.program": failing}}
+        run = self.stubbed(replies={"implement#1": {**DENIED, "loose": loose}, "implement#2": DENIED})
+
+        done = run.deliver()
+
+        self.assertEqual(done.returncode, 1, done.stdout + done.stderr)
+        tree = self.launched(run, "implement")[0]["cwd"]
+        self.assertEqual(Path(tree, "README.md").read_text("utf-8"), EDITED)
+        stops = [event["stop"] for each in run.run_dirs() for event in run.events(each) if event["event"] == "stop_reached"]
+        self.assertEqual(set(stops), {"engine-fault"})
 
     def test_a_paused_round_has_its_edits_saved_and_the_continued_round_starts_clean_on_them(self):
         run = self.outlined({"build#1": {"reply": IMPLEMENTED["reply"], "sleep": 120}, "build#2": ERRORED}, reads=True)

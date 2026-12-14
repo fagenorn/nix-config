@@ -13,11 +13,13 @@ worktree and the paths left. The commit uses the host's git configuration, signi
 
 from __future__ import annotations
 
+import contextlib
 import os
 import subprocess
-from collections.abc import Callable, Mapping
+from collections.abc import Callable, Iterator, Mapping
+from pathlib import Path
 
-from agent_tools.delivery import engine_session
+from agent_tools.delivery import engine_ledger, engine_session, engine_stop
 
 GIT_SECONDS = 120
 
@@ -76,18 +78,38 @@ def ending(stop: str | None, bound: str | None, no_reply: bool, replied: bool) -
     return stop or bound or ("no-reply" if no_reply else None if replied else "error-exit")
 
 
-def record(step: Mapping, worktree: Callable[[], str] | None, cut: tuple[str, int, str, str],
+def began(run_dir: Path, step: str, visit: int) -> bool:
+    """Whether the ledger holds a `process_started` of the visit: a session ran in it, an earlier attempt included."""
+    events = engine_ledger.replay(Path(run_dir) / "events.jsonl")
+    return any(e["event"] == "process_started" and (e["step"], e["visit"]) == (step, visit) for e in events)
+
+
+def record(step: Mapping, worktree: Callable[[], str] | None, cut: tuple[str, int, str | None, Path],
            fault: type[Exception]) -> dict[str, str]:
     """The `{"saved": <sha>}` member of a cut step's stored result, `{}` when nothing was saved.
 
-    A step is saved only when it `mutates` and names a worktree: `worktree` is then the callable that confirms and
-    returns the worktree's path (called here and no sooner), else None. `cut` is the step's (name, visit, ending,
-    run id), the ending a word `ending` returns. A failed save raises `fault(message)`."""
-    if worktree is None or step.get("mutates") is not True:
+    A step is saved only when it `mutates` and names a worktree (`worktree` is then the callable that confirms and
+    returns the worktree's path, called here and no sooner, else None), its `ending` is a word (None for a done round)
+    and a session began in the visit (`began`): edits no session of the visit could have made are never committed.
+    `cut` is the step's (name, visit, ending, run directory). A failed save raises `fault(message)`."""
+    name, visit, ending, run_dir = cut
+    if worktree is None or step.get("mutates") is not True or ending is None or not began(run_dir, name, visit):
         return {}
-    name, visit, ending, run = cut
     try:
-        sha = save(worktree(), step=name, visit=visit, ending=ending, run=run)
+        sha = save(worktree(), step=name, visit=visit, ending=ending, run=run_dir.name)
     except SaveFailed as error:
         raise fault(str(error)) from error
     return {"saved": sha} if sha else {}
+
+
+@contextlib.contextmanager
+def on_stop(step: Mapping, worktree: Callable[[], str] | None, visit_of: tuple[str, int, Path],
+            fault: type[Exception]) -> Iterator[None]:
+    """Run the block; when a pause or stop (`engine_stop.Stopped`) ends it, `record` the visit's edits under
+    `stopped-by-request` first (its process group has ended, so nothing writes during the save), then raise it again."""
+    try:
+        yield
+    except engine_stop.Stopped:
+        name, visit, run_dir = visit_of
+        record(step, worktree, (name, visit, engine_stop.STOPPED_BY_REQUEST, run_dir), fault)
+        raise

@@ -42,7 +42,7 @@ from before `session_starting` to the end of its last launch, waiting with `wait
 reply's finding whose `rule` names no id of the platform or project standards layer is stored with `rule` blank when the
 step's schema admits the blank, and the outcome is unchanged. A reading with no usable reply (none, or one that breaks
 the schema, the step's `nonblank` rule, its `refuse` rule or its `grounded` rule, so a blank, a refused or an ungrounded answer is never an outcome) is a miss when `engine_session.is_miss` accepts its stdout: the same session is then resumed once
-(`session_resuming`, `--resume <session>`, `REASK_PROMPT`) and a second miss grades `no-reply` with `{}` stored, its
+(`session_resuming`, `--resume <session>`, `REASK_PROMPT`) and a second miss grades `no-reply` with `{}` stored (`{"saved": <sha>}` when the save committed edits), its
 measurements the sums of both launches (in a continued visit a miss is `no-reply` at once, see "Continuing"). Any other
 reading with no usable reply is a `Fault`. A session denied a tool call (any tool, the resume launches included) is not
 graded: its reply may rest on a check it never ran. It is asked once more on the same session (`--resume`,
@@ -73,7 +73,7 @@ retried once in the visit, after `API_RETRY_SECONDS`, the same way (`--resume`, 
 on `engine_session.ending()`, raising `SystemExit(128 + SIGTERM)` and not `Stopped`, so a member in it never records a stop request); a usage limit never
 consumes that retry and an API error never opens a wait, and a retried API error leaves an open `usage-limit` wait open,
 so every `quota-wait` stop has one open. A second API error in the visit is the outcome `no-reply`: the stored result is
-`{}` and the step's `on` must map it, else the run is a `Fault`.
+`{}` (`{"saved": <sha>}` when the save committed edits) and the step's `on` must map it, else the run is a `Fault`.
 
 A visit a killed engine left interrupted is continued in the same visit, after the stale-result rule and
 `engine_core.reentry` have run first: its `step_entered` and `session_starting` stand, no `run_continued` is appended
@@ -1417,8 +1417,6 @@ def _visit_session(run_dir: Path, table: CommandTable, step: dict, action: engin
     With `resumed` the visit is already entered and its session recorded: neither is recorded
     again, and the session is launched under `resumed.attempt`."""
     name, visit = action.step, action.visit
-    launched = reading = stopped = None
-    no_reply = False
     root, names_real = table.root, _grounded(table, scope.stop)
     role = engine_session.read_role(engine_session.roles_dir(os.environ), step["role"])
     w, args = step.get("worktree"), dict(action.args)
@@ -1445,37 +1443,32 @@ def _visit_session(run_dir: Path, table: CommandTable, step: dict, action: engin
         session = str(uuid.uuid4())
         system = engine_ledger.store_session_file(run_dir, f"{name}.{visit}.system.md", role.body.encode("utf-8"))
         engine_ledger.store_session_file(run_dir, f"{name}.{visit}.prompt.md", prompt.encode("utf-8"))
-    elif resumed.stop is not None:  # the killed engine's `tool-denied` stop, recorded now: nothing is launched
-        stopped = _stop(run_dir, name, procedure_terms.TOOL_DENIED, procedure_terms.TOOL_DENIED_NEED,
-                        resumed.stop, scope.stop)
+    elif resumed.stop is not None:  # the killed engine's `tool-denied` stop, recorded now (its edits saved first): nothing is launched
+        cut_save.record(step, w and session_dir, (name, visit, procedure_terms.TOOL_DENIED, run_dir), Fault)
+        return _stop(run_dir, name, procedure_terms.TOOL_DENIED, procedure_terms.TOOL_DENIED_NEED,
+                     resumed.stop, scope.stop)
     else:
         session, system, prompt, answered = resumed.session, resumed.system, resumed.text, False
         if not (run_dir / "sessions" / f"{name}.{visit}.continue-{resumed.attempt}.prompt.md").exists():
             engine_ledger.store_session_file(run_dir, f"{name}.{visit}.continue-{resumed.attempt}.prompt.md",
                                              resumed.text.encode("utf-8"))
 
-    if stopped is None:
-        try:
-            with engine_slots.hold(scope.slot_root, scope.slots,
-                                   on_wait=lambda: _record(run_dir, "wait_started", wait=engine_slots.WAIT, until=None),
-                                   on_waited=lambda: _record(run_dir, "wait_ended", wait=engine_slots.WAIT)):
-                if resumed is None:
-                    _record(run_dir, "session_starting", step=name, visit=visit, session=session, role=role.name,
-                            account=os.environ.get("CLAUDE_ACCOUNT") or "console")
-                launched, reading, stopped, no_reply = _launch_until_answered(
-                    run_dir, session_dir, (name, visit, session), prompt, (role, schema, system, step.get("nonblank"), step["outcome_from"], step.get("refuse"), args,
-                                                     step.get("grounded"), names_real), scope.stop,
-                    defer=member, resumed=resumed, answered=answered, worktree=w is not None, hold=lambda stop: build_slot.heavy(
-                        build_slot.session_holds(scope.repo), key=scope.root.name, kind=build_slot.session_kind(scope.repo), repository=scope.repo, stop=stop, ending=engine_session.ending, stopped=engine_stop.Stopped, record=lambda event, **fields: _record(scope.root, event, **fields)))
-        except engine_stop.Stopped:  # a pause or stop: its process group has ended, so nothing writes during the save
-            cut_save.record(step, w and session_dir, (name, visit, engine_stop.STOPPED_BY_REQUEST, run_dir.name), Fault)
-            raise
-    bound = None if launched is None else engine_session.WALL_TIME if launched.timed_out else engine_session.CAP_SUBTYPES.get(reading.subtype)
-    saved = {}
-    if word := cut_save.ending(stopped and stopped[1]["end"], bound, no_reply, launched is not None and reading.reply is not None):
-        saved = cut_save.record(step, w and session_dir, (name, visit, word, run_dir.name), Fault)  # the ending's loose edits, before any result or stop
-    if stopped is not None:
-        return stopped
+    with cut_save.on_stop(step, w and session_dir, (name, visit, run_dir), Fault):  # a pause or stop ends the session's group first
+        with engine_slots.hold(scope.slot_root, scope.slots,
+                               on_wait=lambda: _record(run_dir, "wait_started", wait=engine_slots.WAIT, until=None),
+                               on_waited=lambda: _record(run_dir, "wait_ended", wait=engine_slots.WAIT)):
+            if resumed is None:
+                _record(run_dir, "session_starting", step=name, visit=visit, session=session, role=role.name,
+                        account=os.environ.get("CLAUDE_ACCOUNT") or "console")
+            launched, reading, stopped, no_reply = _launch_until_answered(
+                run_dir, session_dir, (name, visit, session), prompt, (role, schema, system, step.get("nonblank"), step["outcome_from"], step.get("refuse"), args,
+                                                 step.get("grounded"), names_real), scope.stop,
+                resumed=resumed, answered=answered, worktree=w is not None, hold=lambda stop: build_slot.heavy(
+                    build_slot.session_holds(scope.repo), key=scope.root.name, kind=build_slot.session_kind(scope.repo), repository=scope.repo, stop=stop, ending=engine_session.ending, stopped=engine_stop.Stopped, record=lambda event, **fields: _record(scope.root, event, **fields)))
+    bound = engine_session.WALL_TIME if launched.timed_out else engine_session.CAP_SUBTYPES.get(reading.subtype)
+    saved = cut_save.record(step, w and session_dir, (name, visit, cut_save.ending(stopped and stopped[1]["end"], bound, no_reply, reading.reply is not None), run_dir), Fault)  # the ending's loose edits, before any result or stop
+    if stopped is not None:  # published only now: a failed save is the run's fault, not its stop
+        return stopped if member else _stop(run_dir, name, stopped[1]["end"], stopped[1]["need"], stopped[1]["detail"], scope.stop)
     wall = launched.wall_seconds if launched.timed_out or reading.wall_seconds is None else reading.wall_seconds
 
     def store(result: dict, outcome: str | None) -> None:
@@ -1513,13 +1506,13 @@ def _visit_session(run_dir: Path, table: CommandTable, step: dict, action: engin
 def _launch_until_answered(
         run_dir: Path, session_dir: Callable[[], str], visit_of: tuple[str, int, str], prompt: str,
         launch_of: tuple[engine_session.Role, Mapping, Path, Mapping | None, str], stop: Callable[[], bool],
-        defer: bool = False, resumed: engine_resume.Resumed | None = None, answered: bool = False,
+        resumed: engine_resume.Resumed | None = None, answered: bool = False,
         worktree: bool = False, *, hold: Callable[[Callable[[], bool]], ContextManager],  # worktree: each process_started records the cwd; hold: the build slot around each launch, or none
 ) -> tuple[engine_session.Launched, engine_session.Reading, tuple[int, dict] | None, bool]:
     """Launch the session, again with `--resume` after a usage limit, a first API error (once, after
     `API_RETRY_SECONDS`), a first miss (`REASK_PROMPT`) or a first denial (`denial_prompt`), once each; return the
     first launch that is none of these, its record stored and the wait ended (earlier launches summed in), the
-    `quota-wait` stop (wait open; unrecorded with `defer`) and whether the outcome is `no-reply`. With `resumed` a
+    `quota-wait` stop (wait open; unrecorded: the caller records it) and whether the outcome is `no-reply`. With `resumed` a
     miss on the first launch is `no-reply`, a denial on it is asked again only if the visit has not (`asked_calls`)."""
     name, visit, session = visit_of
     role, schema, system, *rule = launch_of
@@ -1552,10 +1545,8 @@ def _launch_until_answered(
     def stop_at(launched: engine_session.Launched, reading: engine_session.Reading, end: str,
                 need: str, detail: str) -> tuple:
         record(launched, reading)
-        if defer:
-            line = {"detail": detail, "end": end, "need": need, "run": run_dir.name}
-            return launched, reading, (EXIT_STOP, line), False
-        return launched, reading, _stop(run_dir, name, end, need, detail, stop), False
+        line = {"detail": detail, "end": end, "need": need, "run": run_dir.name}
+        return launched, reading, (EXIT_STOP, line), False
 
     while True:
         started: list[int] = []
