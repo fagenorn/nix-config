@@ -22,18 +22,16 @@ import unittest
 from pathlib import Path
 from unittest import mock
 
-from agent_tools.delivery import comment_lint
+from agent_tools.delivery import comment_lint, local_suite, member_reads
 from agent_tools.delivery import touched_tests as touched_tests_module
-from agent_tools.delivery.local_suite import load_online_only, local_members
+from agent_tools.delivery.member_reads import listing_readers
 from agent_tools.delivery.never_rise import Snapshot
-from agent_tools.delivery.suite_runner import REPORT_ENV, TIMINGS_FILE, load_timings, suite_members
+from agent_tools.delivery.suite_runner import REPORT_ENV, suite_members
 from agent_tools.delivery.touched_tests import (
     BASE_ENV, MEMBERS_ENV, SELECTION_ENV, build_trigger, default_capture, default_execute, main,
-    budgeted_selection, budgeted_split, online_only_budget, parse_assignments, select, selection, unmatched_globs)
+    parse_assignments, select, selection, unmatched_globs)
 from agent_tools.delivery.dotnet_format_lint import Refusal, child_env
 from agent_tools.delivery.dotnet_solution import SOLUTION_ROOT
-from agent_tools.delivery import member_reads
-from agent_tools.delivery.member_reads import changed_names, listing_readers
 from agent_tools.delivery.recipe_changes import parse_recipes, recipe_change, row_change
 from agent_tools.delivery.touched_tests import (
     DotnetSelection, dotnet_relevant, dotnet_selection, exact_changed_paths, tree_files)
@@ -165,7 +163,7 @@ class SelectionTableTest(unittest.TestCase):
                     selection(changed, self.MEMBERS, reader(self.TEXTS),
                               source_roots=["python"], pairs=self.PAIRS, covers=self.COVERS,
                               build_globs=["*.nix"]),
-                    {"changed": changed, "full": full, "full_because": because, "near": [],
+                    {"changed": changed, "full": full, "full_because": because,
                      "selected": selected})
 
 
@@ -819,37 +817,6 @@ class FixtureRepoCase(unittest.TestCase):
         return code, out.getvalue(), err.getvalue()
 
 
-class OnlineOnlyBudgetTest(unittest.TestCase):
-    def test_selected_online_only_files_fill_the_budget_fastest_first_after_the_edited_ones(self):
-        edited = "tests/test_edited.py"
-        members = [edited, "tests/test_b30.py", "tests/test_a30.py", "tests/test_c40.py",
-                   "tests/test_plain.py", "tests/test_unlisted.py"]
-        timings = {edited: 550.0, "tests/test_b30.py": 30.0, "tests/test_a30.py": 30.0,
-                   "tests/test_c40.py": 40.0, "tests/test_plain.py": 0.0}
-        selected = [*members, "tests/test_pair_target.py"]
-        run, left_out = online_only_budget(
-            selected, members, ["tests/test_[abce]*.py"], [edited], timings, budget=600)
-        self.assertEqual(run, [edited, "tests/test_a30.py", "tests/test_plain.py",
-                               "tests/test_unlisted.py", "tests/test_pair_target.py"])
-        self.assertEqual(left_out, [("tests/test_b30.py", 30.0), ("tests/test_c40.py", 40.0)])
-
-
-    def test_near_readers_come_after_edited_members_within_the_budget_and_not_in_a_full_selection(self):
-        edited, near, far, other = ("tests/test_edited.py", "tests/test_near.py", "tests/test_far.py",
-                                    "tests/test_other.py")
-        members = [edited, near, far, other]
-        timings = {edited: 300.0, near: 200.0, far: 250.0, other: 10.0}
-        online = ["tests/test_*.py"]
-        chosen = {"selected": members, "full": False, "near": [near, far]}
-        run, left_out = budgeted_split(chosen, members, online, {edited}, timings)
-        self.assertEqual(run, [edited, near, other])
-        self.assertEqual(left_out, [(far, 250.0)])
-        full = selection(["hosts/m.nix"], members, reader({}), build_globs=["*.nix"])
-        self.assertEqual(full["near"], [])
-        run, _ = budgeted_split(full, members, online, {edited}, timings)
-        self.assertEqual(run, [edited])
-
-
 class ListingReadersCostTest(unittest.TestCase):
     def test_a_helper_and_a_member_text_are_parsed_once_however_many_members_and_paths_ask(self):
         helper = "PROCEDURES = 'python/pkg/procedures'  # parsed-once marker\n"
@@ -881,166 +848,92 @@ class ListingReadersExactPathTest(unittest.TestCase):
         texts = {member: "PROCEDURES = 'python/pkg/procedures'\nPROCEDURES.glob('*.json')\n"}
         quoted, exact = '"python/pkg/procedures/caf\\303\\251.json"', "python/pkg/procedures/caf\u00e9.json"
         chosen = selection([quoted], [member], reader(texts), exact=[exact])
-        self.assertEqual((chosen["selected"], chosen["near"]), ([member], [member]))
+        self.assertEqual(chosen["selected"], [member])
         self.assertEqual(select([quoted], [member], reader(texts), exact=[exact]), [member])
 
 
-class RepositoryReadersTest(unittest.TestCase):
-    DELIVERED = f"{DELIVERY}/procedures/deliver.json"
-    # spelled in two parts: a text that names a member whole is selected by a change to that member
-    LISTING_READERS = ("tests/test_procedure_" + "answer_readers.py", "tests/test_engine_" + "answer_stops_on_dotnet.py")
+class OnlineSuiteTest(FixtureRepoCase):
+    def setUp(self):
+        super().setUp()
+        self.on_host(local_suite.Host("darwin", "Darwin", False))  # the cases a Linux run skips are the local host's to run
 
-    def test_a_change_to_the_shipped_deliver_procedure_runs_the_procedure_listing_tests(self):
-        recipe = RecipeTest("test_the_recipe_runs_the_dotnet_tests_a_change_touches")
-        recipe.setUp()
-        chosen, members = recipe.chosen_by_the_recipe([self.DELIVERED])
-        online, timings = recipe.recipe_online_only(), load_timings(TIMINGS_FILE)
-        for member in self.LISTING_READERS:
-            self.assertIn(member, chosen["near"])
-        run, _ = budgeted_split(chosen, members, online, set(), timings)
-        for member in self.LISTING_READERS:
-            self.assertIn(member, run)
-        kept = [m for m in run if m in members and any(fnmatch.fnmatchcase(m, g) for g in online)]
-        self.assertLessEqual(sum(timings.get(m, 0.0) for m in kept), 600)
-        before, left_out = budgeted_split({**chosen, "near": []}, members, online, set(), timings)
-        self.assertNotIn(self.LISTING_READERS[1], before)
-        self.assertIn(self.LISTING_READERS[1], [name for name, _ in left_out])
+    def on_host(self, host):
+        patcher = mock.patch.object(local_suite, "local_host", return_value=host)
+        patcher.start()
+        self.addCleanup(patcher.stop)
 
-    def test_a_change_to_the_deliver_arguments_runs_the_deliver_contract_test(self):
-        engine_path, reader = f"{DELIVERY}/engine.py", "tests/test_engine_" + "deliver_on_dotnet.py"
-        head = (REPO_ROOT / engine_path).read_text(encoding="utf-8")
-        argument = '    deliver_parser.add_argument("--answer", type=Path)\n'
-        self.assertEqual(head.count(argument), 1)
-        names = changed_names(head.replace(argument, ""), head)
-        self.assertEqual(names, {"build_parser"})
-        recipe = RecipeTest("test_the_recipe_runs_the_dotnet_tests_a_change_touches")
-        recipe.setUp()
-        chosen, members = recipe.chosen_by_the_recipe([engine_path], {engine_path: names})
-        online, timings = recipe.recipe_online_only(), load_timings(TIMINGS_FILE)
-        self.assertIn(reader, chosen["near"])
-        run, _ = budgeted_split(chosen, members, online, set(), timings)
-        self.assertIn(reader, run)
-        kept = [m for m in run if m in members and any(fnmatch.fnmatchcase(m, g) for g in online)]
-        self.assertLessEqual(sum(timings.get(m, 0.0) for m in kept), 600)
-        without, _ = recipe.chosen_by_the_recipe([engine_path])
-        before, left_out = budgeted_split(without, members, online, set(), timings)
-        self.assertNotIn(reader, before)
-        self.assertIn(reader, [name for name, _ in left_out])
+    SKIPPING = ("import sys\nimport unittest\n\n\nclass T(unittest.TestCase):\n"
+                "    @unittest.skipUnless(sys.platform == 'darwin', 'darwin only')\n    def test_it(self):\n        pass\n\n"
+                "    def test_portable(self):\n        pass\n")
 
-
-class OnlineOnlyTest(FixtureRepoCase):
-    def test_an_online_only_member_a_full_run_selects_is_left_out_unless_edited_but_not_of_the_suite(self):
-        members = ["tests/test_alpha.py", "tests/test_beta.py"]
-        read = reader({})
-        for changed, build, expected in ((["tests/test_beta.py"], [], ["tests/test_beta.py"]),
-                                         (["hosts/m.nix"], ["*.nix"], ["tests/test_alpha.py"]),
-                                         (["hosts/m.nix", "tests/test_beta.py"], ["*.nix"],
-                                          ["tests/test_alpha.py", "tests/test_beta.py"])):
-            with self.subTest(changed=changed):
-                chosen = selection(changed, members, read, build_globs=build)
-                self.assertEqual(budgeted_selection(chosen, members, ["tests/test_b*.py"], set(changed) & set(members), {}),
-                                 expected)
-                self.assertEqual(chosen["selected"], members if build else ["tests/test_beta.py"])
-
-    def test_an_online_only_glob_leaves_a_pair_target_outside_the_suite_selected(self):
-        members = ["tests/test_alpha.py"]
-        chosen = selection(["guard.py"], members, reader({}), pairs={"guard.py": ["tests/test_guard.py"]})
-        self.assertEqual(budgeted_selection(chosen, members, ["tests/test_*.py"], set(), {}),
-                         ["tests/test_guard.py"])
-        full = selection(["hosts/m.nix"], members, reader({}), build_globs=["*.nix"],
-                         pairs={"hosts/m.nix": ["tests/test_guard.py"]})
-        self.assertEqual(budgeted_selection(full, members, ["tests/test_*.py"], set(), {}),
-                         ["tests/test_guard.py"])
-
-    def test_main_runs_an_online_only_member_that_imports_a_changed_module_and_no_unselected_one(self):
-        listed = ["--online-only", "tests/test_alpha.py", "--online-only", "tests/test_beta.py"]
-        code, _, _ = self.run_main("--base", "HEAD~1", "--source-root", "python", *listed)
-        self.assertEqual((code, [argv for argv, _ in self.calls]), (0, [[*RUNNER, "tests/test_alpha.py"]]))
-        self.calls.clear()
-        code, _, _ = self.run_main("--base", "HEAD~1", "--source-root", "python", "--build-command", "just build",
-                                   "--build-when", "*.nix", *listed)
-        self.assertEqual((code, [argv for argv, _ in self.calls]), (0, [["just", "build"]]))
-        members = ["tests/test_alpha.py", "tests/test_beta.py"]
-        self.assertEqual(local_members(members, ["tests/test_alpha.py", "tests/test_beta.py"]), [])
-
-    def test_main_names_each_online_only_file_the_budget_leaves_out_in_its_output_and_results(self):
+    def online_suite_world(self):
+        """A plain member, a member with a darwin-only test beside a portable one, a guard whose pair target is no member, all touched; two members the change does not touch."""
         self.write("justfile", "agent-workflow-tests *args:\n  runner {{args}} \\\n    tests/test_alpha.py \\\n"
-                               "    tests/test_beta.py \\\n    tests/test_gamma.py \\\n    tests/test_delta.py\n")
-        self.write("tests/test_gamma.py", "from pkg import alpha\n")
-        self.write("tests/test_delta.py", "from pkg import alpha\n")
-        self.commit("more members")
+                               "    tests/test_beta.py \\\n    tests/test_gamma.py \\\n    tests/test_delta.py \\\n"
+                               "    tests/test_epsilon.py\n")
+        self.write("tests/test_gamma.py", "from pkg import alpha\n" + self.SKIPPING)
+        self.write("tests/test_epsilon.py", self.SKIPPING)
+        self.write("tests/test_delta.py", "import unittest\n")
+        self.write("tests/test_beta.py", "from pkg import alpha\n")
+        self.write("python/guard.py", "VALUE = 1\n")
+        self.commit("members and a guard")
         self.write("python/pkg/alpha.py", "VALUE = 3\n")
-        self.write("tests/test_beta.py", "import json\n# edited\n")
-        self.commit("edit a module and an online-only member")
-        self.write("timings.json", json.dumps({"tests/test_beta.py": 580, "tests/test_gamma.py": 15,
-                                               "tests/test_alpha.py": 30, "tests/test_delta.py": 40}))
-        code, _, err = self.run_main(
-            "--base", "HEAD~1", "--source-root", "python", "--timings", "timings.json", "--results", "out/results.json",
-            "--online-only", "tests/test_*.py", execute=self.stub({"runner": 3}))
-        self.assertEqual((code, [argv for argv, _ in self.calls]),
-                         (3, [[*RUNNER, "--results", mock.ANY, "tests/test_beta.py", "tests/test_gamma.py"]]))
-        self.assertIn("test-touched: left out 2 online-only over the 600 s budget: "
-                      "tests/test_alpha.py (30 s, runs online only), tests/test_delta.py (40 s, runs online only)", err)
-        written = json.loads((self.root / "out/results.json").read_text(encoding="utf-8"))
-        self.assertEqual(written["left_out"], [
-            {"name": "tests/test_alpha.py", "seconds": 30, "reason": "runs online only"},
-            {"name": "tests/test_delta.py", "seconds": 40, "reason": "runs online only"}])
-        self.assertEqual(written["tests"], [])
+        self.write("python/guard.py", "VALUE = 2\n")
+        self.commit("edit a module and a guard")
+        return ("--base", "HEAD~1", "--source-root", "python", "--pair", "python/guard.py=tests/test_guard.py",
+                "--online-suite", "--results", "out/results.json")
 
-    def test_main_runs_the_online_only_member_that_reads_a_changed_function_before_a_faster_importer(self):
-        self.write("justfile", "agent-workflow-tests *args:\n  runner {{args}} \\\n    tests/test_alpha.py \\\n"
-                               "    tests/test_beta.py \\\n    tests/test_gamma.py \\\n    tests/test_delta.py\n")
-        self.write("python/pkg/alpha.py", "def edited():\n    return 1\n\n\ndef other():\n    return 1\n")
-        self.write("tests/test_gamma.py", "from pkg import alpha\nalpha.edited()\n")
-        self.write("tests/test_delta.py", "from pkg import alpha\nalpha.other()\n")
-        self.commit("two functions and two readers")
-        self.write("python/pkg/alpha.py", "def edited():\n    return 2\n\n\ndef other():\n    return 1\n")
-        self.commit("edit one function")
-        self.write("timings.json", json.dumps({"tests/test_gamma.py": 400, "tests/test_delta.py": 300}))
-        code, _, _ = self.run_main(
-            "--base", "HEAD~1", "--source-root", "python", "--timings", "timings.json", "--results", "out/results.json",
-            "--online-only", "tests/test_*.py")
-        self.assertEqual((code, [argv for argv, _ in self.calls]),
-                         (0, [[*RUNNER, "--results", mock.ANY, "tests/test_alpha.py", "tests/test_gamma.py"]]))
-        written = json.loads((self.root / "out/results.json").read_text(encoding="utf-8"))
-        self.assertEqual(written["left_out"], [
-            {"name": "tests/test_delta.py", "seconds": 300, "reason": "runs online only"}])
-
-    def test_a_retry_carrying_an_online_only_member_reruns_it(self):
+    def test_online_suite_runs_the_skipped_case_of_a_member_and_a_pair_target_and_leaves_out_a_plain_member(self):
+        flags = self.online_suite_world()
         out = self.root / "selection.json"
-        retry = ["tests/test_alpha.py", "tests/test_beta.py"]
-        with mock.patch.dict(os.environ, {SELECTION_ENV: str(out), MEMBERS_ENV: json.dumps(retry)}):
-            code, _, _ = self.run_main("--base", "HEAD~1", "--source-root", "python",
-                                       "--online-only", "tests/test_beta.py")
-        self.assertEqual(code, 0)
-        self.assertEqual([argv for argv, _ in self.calls], [[*RUNNER, "tests/test_alpha.py", "tests/test_beta.py"]])
-        self.assertEqual(json.loads(out.read_text())["selected"], ["tests/test_alpha.py", "tests/test_beta.py"])
+        with mock.patch.dict(os.environ, {SELECTION_ENV: str(out)}):
+            code, _, err = self.run_main(*flags)
+        self.assertEqual((code, [argv for argv, _ in self.calls]),
+                         (0, [[*RUNNER, "--results", mock.ANY, "tests/test_gamma.py::T.test_it", "tests/test_guard.py"]]))
+        self.assertIn("test-touched: left out 2 that run online: tests/test_alpha.py, tests/test_beta.py", err)
+        self.assertEqual(json.loads(out.read_text())["selected"], ["tests/test_gamma.py::T.test_it", "tests/test_guard.py"])
+        written = json.loads((self.root / "out/results.json").read_text(encoding="utf-8"))
+        self.assertEqual([(row["name"], row["reason"]) for row in written["left_out"]],
+                         [("tests/test_alpha.py", "runs online"), ("tests/test_beta.py", "runs online")])
 
-    def test_main_budgets_the_selection_once_after_every_merge(self):
-        out = self.root / "selection.json"
-        retry = ["tests/test_alpha.py", "tests/test_beta.py"]
-        budgeted = []
-        real = touched_tests_module.online_only_budget
+    def test_online_suite_leaves_out_a_member_whose_only_skipped_case_the_linux_host_skips_too(self):
+        """A Linux host skips what the online runners skip: running only that exits 5, so the member is left out whole."""
+        flags = self.online_suite_world()
+        self.on_host(local_suite.ONLINE)
+        code, _, err = self.run_main(*flags)
+        self.assertEqual((code, [argv for argv, _ in self.calls]),
+                         (0, [[*RUNNER, "--results", mock.ANY, "tests/test_guard.py"]]))
+        self.assertIn("test-touched: left out 3 that run online: tests/test_alpha.py, tests/test_beta.py, tests/test_gamma.py", err)
 
-        def counting(selected, *rest, **named):
-            budgeted.append(list(selected))
-            return real(selected, *rest, **named)
+    def test_online_suite_leaves_out_a_plain_member_a_retry_carries_and_a_full_selection_runs_only_the_guards(self):
+        flags = self.online_suite_world()
+        carried = ["tests/test_delta.py", "tests/test_epsilon.py::T.test_it"]  # neither is selected by the change
+        with mock.patch.dict(os.environ, {MEMBERS_ENV: json.dumps(carried)}):
+            code, _, err = self.run_main(*flags)
+        self.assertEqual((code, [argv for argv, _ in self.calls]),
+                         (0, [[*RUNNER, "--results", mock.ANY, "tests/test_gamma.py::T.test_it",
+                               "tests/test_epsilon.py::T.test_it", "tests/test_guard.py"]]))
+        self.assertIn("left out 3 that run online: tests/test_alpha.py, tests/test_beta.py, tests/test_delta.py", err)
+        written = json.loads((self.root / "out/results.json").read_text(encoding="utf-8"))
+        self.assertIn(("tests/test_delta.py", "runs online"), [(row["name"], row["reason"]) for row in written["left_out"]])
+        self.calls.clear()
+        self.write("hosts/m.nix", "{ b = 1; }\n")
+        self.commit("a build input")
+        code, _, err = self.run_main(*flags, "--build-command", "just build", "--build-when", "*.nix",
+                                     "--pair", "hosts/m.nix=tests/test_guard.py")
+        self.assertEqual((code, [argv for argv, _ in self.calls]),
+                         (0, [["just", "build"], [*RUNNER, "--results", mock.ANY, "tests/test_gamma.py::T.test_it",
+                                                  "tests/test_epsilon.py::T.test_it", "tests/test_guard.py"]]))
+        self.assertIn("left out 3 that run online: tests/test_alpha.py, tests/test_beta.py, tests/test_delta.py", err)
 
-        with mock.patch.dict(os.environ, {SELECTION_ENV: str(out), MEMBERS_ENV: json.dumps(retry)}), \
-                mock.patch.object(touched_tests_module, "online_only_budget", counting):
-            self.run_main("--base", "HEAD~1", "--source-root", "python", "--online-only", "tests/test_beta.py")
-        self.assertEqual([["tests/test_alpha.py", "tests/test_beta.py"]], budgeted)
-
-    def test_an_unreadable_timings_file_is_a_usage_error(self):
-        self.write("list.json", "[]")
-        self.write("broken.json", "{")
-        for name in ("absent.json", "list.json", "broken.json"):
-            with self.subTest(file=name), contextlib.redirect_stderr(io.StringIO()) as err, \
-                    self.assertRaises(SystemExit) as raised:
-                main(["--base", "HEAD~1", "--root", str(self.root), "--timings", name])
-            self.assertEqual(raised.exception.code, 2)
-            self.assertIn("--timings", err.getvalue())
-            self.assertIn(name, err.getvalue())
+    def test_online_suite_with_no_local_guard_selected_runs_nothing_after_the_build(self):
+        self.write("hosts/m.nix", "{ b = 1; }\n")
+        self.commit("a build input")
+        code, out, err = self.run_main("--base", "HEAD~1", "--online-suite", "--build-command", "just build",
+                                       "--build-when", "*.nix")
+        self.assertEqual((code, [argv for argv, _ in self.calls]), (0, [["just", "build"]]))
+        self.assertIn("no suite member is touched", out)
+        self.assertIn("left out 2 that run online: tests/test_alpha.py, tests/test_beta.py", err)
 
 
 class TouchedTestsTest(FixtureRepoCase):
@@ -1058,52 +951,13 @@ class TouchedTestsTest(FixtureRepoCase):
         self.assertIn("hosts/m.nix", err)
         self.assertEqual(code, 0)
 
-    def test_main_runs_no_member_an_online_only_file_lists(self):
-        self.write("online.json", json.dumps(["tests/test_alpha.py"]))
-        out = self.root / "selection.json"
-        with mock.patch.dict(os.environ, {SELECTION_ENV: str(out)}):
-            code, _, _ = self.run_main("--base", "HEAD~1", "--source-root", "python",
-                                       "--build-command", "just build", "--build-when", "*.nix",
-                                       "--online-only-file", "online.json")
-        self.assertEqual(code, 0)
-        self.assertEqual([argv for argv, _ in self.calls],
-                         [["just", "build"], [*RUNNER, "tests/test_beta.py"]])
-        self.assertEqual(json.loads(out.read_text())["selected"], ["tests/test_beta.py"])
-
-    def test_a_missing_or_malformed_online_only_file_is_a_usage_error(self):
-        self.write("list.json", "{")
-        self.write("object.json", "{}")
-        for name in ("absent.json", "list.json", "object.json"):
-            with self.subTest(file=name), contextlib.redirect_stderr(io.StringIO()) as err, \
-                    self.assertRaises(SystemExit) as raised:
-                main(["--base", "HEAD~1", "--root", str(self.root), "--online-only-file", name])
-            self.assertEqual(raised.exception.code, 2)
-            self.assertIn("--online-only-file", err.getvalue())
-            self.assertIn(name, err.getvalue())
-
-    def test_a_changed_source_that_declares_a_latin_1_encoding_is_read_and_its_changed_name_marks_the_reader_near(self):
-        self.write("justfile", "agent-workflow-tests *args:\n  runner {{args}} \\\n"
-                               "    tests/test_alpha.py \\\n    tests/test_gamma.py\n")
-        self.write("tests/test_gamma.py", "from pkg import alpha\nalpha.edited()\n")
-        source = "# -*- coding: latin-1 -*-\ndef edited():\n    return '\u00e9%d'\n"
-        (self.root / "python/pkg/alpha.py").write_bytes((source % 1).encode("latin-1"))
-        self.commit("a latin-1 source")
-        (self.root / "python/pkg/alpha.py").write_bytes((source % 2).encode("latin-1"))
-        self.commit("edit it")
-        out = self.root / "selection.json"
-        with mock.patch.dict(os.environ, {SELECTION_ENV: str(out)}):
-            code, _, _ = self.run_main("--base", "HEAD~1", "--source-root", "python")
-        written = json.loads(out.read_text(encoding="utf-8"))
-        self.assertEqual((code, written["selected"], written["near"]),
-                         (0, ["tests/test_alpha.py", "tests/test_gamma.py"], ["tests/test_gamma.py"]))
-
-    def test_main_writes_the_selection_to_the_file_the_variable_names(self):
+    def test_the_selection_file_lists_what_runs_and_carries_no_near_list(self):
         out = self.root / "selection.json"
         with mock.patch.dict(os.environ, {SELECTION_ENV: str(out)}):
             self.run_main("--base", "HEAD~1", "--source-root", "python")
         self.assertEqual(json.loads(out.read_text()),
                          {"base": "HEAD~1", "changed": ["hosts/m.nix", "python/pkg/alpha.py"],
-                          "full": False, "full_because": [], "near": [], "selected": ["tests/test_alpha.py"],
+                          "full": False, "full_because": [], "selected": ["tests/test_alpha.py"],
                           "rules": {"build_when": [], "covers": {}, "dotnet_inputs": {},
                                     "dotnet_tests": False, "pairs": {}, "source_roots": ["python"],
                                     "suite_file": "justfile"}, "unmatched": []})
@@ -2019,30 +1873,25 @@ class RecipeTest(unittest.TestCase):
         end = self.justfile.find("\n\n", start + 1)
         self.recipe = self.justfile[start:end]
 
-    def test_the_recipe_runs_the_dotnet_tests_a_change_touches(self):
-        self.assertIn("--dotnet-tests", shlex.split(self.recipe.splitlines()[-1]))
-
-    def test_the_testing_standard_names_the_online_only_list_file_the_recipe_passes(self):
+    def test_the_recipe_leaves_the_suite_and_the_dotnet_projects_to_the_online_checks(self):
         words = shlex.split(self.recipe.splitlines()[-1])
-        files = [words[i + 1] for i, word in enumerate(words) if word == "--online-only-file"]
-        self.assertTrue(files, "the recipe passes no --online-only-file")
-        self.assertTrue([g for f in files for g in load_online_only(REPO_ROOT / f)], "the recipe's online-only list is empty")
+        self.assertIn("--online-suite", words)
+        for flag in ("--dotnet-tests", "--dotnet-input"):
+            self.assertNotIn(flag, words)
+        self.assertEqual([w for i, w in enumerate(words) if words[i - 1] == "--member-env" and "on_dotnet" in w], [])
+
+    def test_the_testing_standard_names_the_online_suite_flag_the_recipe_passes(self):
+        words = shlex.split(self.recipe.splitlines()[-1])
+        for flag in ("--online-only", "--online-only-file", "--timings"):
+            self.assertNotIn(flag, words)
+        self.assertIn("--online-suite", words)
         standard = (REPO_ROOT / "docs" / "standards" / "testing.md").read_text(encoding="utf-8")
         sections = [part for part in standard.split("\n### ") if part.lstrip("# ").startswith("P15.")]
         self.assertEqual(len(sections), 1, "the testing standard has no single P15 section")
         section = sections[0]
-        self.assertIn("--online-only-file", section)
+        self.assertIn("--online-suite", section)
         self.assertIn("Agent Workflow Tests", section)
-        for file in files:
-            self.assertIn(file, section)
-
-    def test_the_recipe_selects_the_claims_tests_for_their_fixture(self):
-        fixture = "tests/fixtures/forge-issue-dependencies.json"
-        project = "dotnet/Claims.Tests/Claims.Tests.csproj"
-        words = shlex.split(self.recipe.splitlines()[-1])
-        self.assertEqual(words[words.index("--dotnet-input") + 1], f"{fixture}={project}")
-        self.assertTrue((REPO_ROOT / fixture).is_file())
-        self.assertTrue((REPO_ROOT / project).is_file())
+        self.assertNotIn("online_only.json", section)
 
     def test_the_recipe_pairs_the_lifecycle_guard_with_its_adversarial_table(self):
         guard = "home/common/claude-code/lifecycle_guard.py"
@@ -2064,14 +1913,6 @@ class RecipeTest(unittest.TestCase):
         self.assertIn("--build-when '*.nix'", self.recipe)
         self.assertIn("--build-when flake.lock", self.recipe)
         self.assertIn("build target_host=hostname", self.justfile)
-
-    def test_the_recipe_gives_a_fresh_dotnet_build_to_the_on_dotnet_members(self):
-        words = shlex.split(self.recipe.splitlines()[-1])
-        self.assertEqual(words[words.index("--member-env") + 1],
-                         "tests/test_*_on_dotnet.py=AGENT_TOOLS_DOTNET={{dotnet_build}}")
-        self.assertNotIn("--env-after-build", words)
-        self.assertRegex(self.justfile, r"\ndotnet_build := .* ' agent-tools-dotnet-build'\n")
-        self.assertNotIn("{{dotnet_env}}", self.recipe)
 
     def test_the_recipe_runs_the_guard_test_with_the_variables_a_fresh_build_gives(self):
         guard_test = "tests/test_claude_permission_guard.py"
@@ -2120,8 +1961,8 @@ class RecipeTest(unittest.TestCase):
     def recipe_table_path(self) -> Path:
         return REPO_ROOT / DELIVERY / "step_covers.json"
 
-    def chosen_by_the_recipe(self, changed: list[str], changed_names: dict | None = None) -> tuple[dict, list[str]]:
-        """The `selection` result the recipe's rules give `changed` (with the names each changed path edits), and the suite's members."""
+    def chosen_by_the_recipe(self, changed: list[str]) -> tuple[dict, list[str]]:
+        """The `selection` result the recipe's rules give `changed`, and the suite's members."""
         pairs, covers = {}, {}
         for flag, table in (("--pair", pairs), ("--cover", covers)):
             for value in self.recipe_values(flag):
@@ -2134,28 +1975,17 @@ class RecipeTest(unittest.TestCase):
             changed, members,
             lambda path: (REPO_ROOT / path).read_text(encoding="utf-8"),
             source_roots=self.recipe_values("--source-root"), pairs=pairs, covers=covers,
-            cover_table=cover_table, build_globs=self.recipe_values("--build-when"),
-            changed_names=changed_names or {})
+            cover_table=cover_table, build_globs=self.recipe_values("--build-when"))
         return chosen, members
 
-    def selected_by_the_recipe(self, changed: list[str], online_only: bool = False) -> list[str]:
-        """The members the recipe's rules pick for `changed`; `online_only` keeps the ones the local run leaves out."""
-        chosen, members = self.chosen_by_the_recipe(changed)
-        if online_only:
-            return chosen["selected"]
-        return budgeted_selection(chosen, members, self.recipe_online_only(), set(changed) & set(members),
-                                  load_timings(TIMINGS_FILE))
-
-    def recipe_online_only(self) -> list[str]:
-        return [*self.recipe_values("--online-only"),
-                *(g for f in self.recipe_values("--online-only-file")
-                  for g in load_online_only(REPO_ROOT / f))]
+    def selected_by_the_recipe(self, changed: list[str]) -> list[str]:
+        """The members the recipe's rules pick for `changed`, before `--online-suite` leaves out the ones the online checks run."""
+        return self.chosen_by_the_recipe(changed)[0]["selected"]
 
     def engine_tests(self) -> set[str]:
-        """The engine test members the recipe runs: the ones its online-only list does not leave out."""
+        """The engine test members of the suite the recipe's rules select from."""
         members = suite_members(self.justfile, REPO_ROOT)
-        return {m for m in local_members(members, self.recipe_online_only())
-                if fnmatch.fnmatchcase(m, "tests/test_engine_*.py")}
+        return {m for m in members if fnmatch.fnmatchcase(m, "tests/test_engine_*.py")}
 
     def step_members(self, *steps: str) -> set[str]:
         table = json.loads(self.recipe_table_path().read_text(encoding="utf-8"))
@@ -2164,9 +1994,11 @@ class RecipeTest(unittest.TestCase):
 
     def test_a_land_procedure_selects_the_land_tests_and_not_the_verify_look_or_outline_ones(self):
         changed = [f"{DELIVERY}/procedures/land-attempt.json"]
-        selected = set(self.selected_by_the_recipe(changed))
-        # a member that lists the procedures directory reads the changed file whatever its step: it is near, not routed
-        by_step = selected - set(self.chosen_by_the_recipe(changed)[0]["near"])
+        chosen, members = self.chosen_by_the_recipe(changed)
+        selected = set(chosen["selected"])
+        # a member that lists the procedures directory reads the changed file whatever its step: it is listed, not routed
+        listed = set(listing_readers(changed, members, lambda path: (REPO_ROOT / path).read_text(encoding="utf-8")))
+        by_step = selected - listed
         land = self.step_members("land")
         self.assertGreater(len(land), 3)
         self.assertEqual(land - selected, set())
@@ -2199,7 +2031,7 @@ class RecipeTest(unittest.TestCase):
                 self.assertEqual(engine_tests - set(self.selected_by_the_recipe([changed])), set())
 
     def test_a_setup_procedure_selects_the_stubbed_run_that_walks_the_setup_transitions(self):
-        selected = self.selected_by_the_recipe([f"{DELIVERY}/procedures/setup.json"], online_only=True)
+        selected = self.selected_by_the_recipe([f"{DELIVERY}/procedures/setup.json"])
         self.assertIn("tests/test_engine_" + "stubbed_run_on_dotnet.py", selected)
 
     def test_a_change_to_any_shipped_reply_schema_selects_the_test_that_checks_every_schema_for_problems(self):
@@ -2209,7 +2041,7 @@ class RecipeTest(unittest.TestCase):
         for schema in schemas:
             with self.subTest(schema=schema.name):
                 self.assertIn(self.SHARED_STEP_MEMBER,
-                              self.selected_by_the_recipe([schema.relative_to(REPO_ROOT).as_posix()], online_only=True))
+                              self.selected_by_the_recipe([schema.relative_to(REPO_ROOT).as_posix()]))
 
     def test_every_engine_module_is_named_by_a_step_or_the_catch_all_of_the_table(self):
         table = json.loads(self.recipe_table_path().read_text(encoding="utf-8"))
@@ -2225,7 +2057,7 @@ class RecipeTest(unittest.TestCase):
 
     def test_a_change_to_the_step_table_selects_the_tests_of_the_selector(self):
         self.assertIn("tests/test_touched_tests.py",
-                      self.selected_by_the_recipe([f"{DELIVERY}/step_covers.json"], online_only=True))
+                      self.selected_by_the_recipe([f"{DELIVERY}/step_covers.json"]))
 
     def test_the_step_rules_live_in_a_table_next_to_the_suite_patterns_not_in_the_recipe(self):
         covered = [v for v in self.recipe_values("--cover")
@@ -2266,17 +2098,6 @@ class RecipeTest(unittest.TestCase):
     def test_a_change_to_the_shared_scenario_selects_the_test_of_the_run_helper_guard(self):
         self.assertIn("tests/test_stubbed_run_guard.py",
                       self.selected_by_the_recipe(["tests/engine_stubbed_scenario.py"]))
-
-    def test_a_change_under_the_dotnet_solution_runs_the_online_only_tools_path_test_within_the_budget_and_a_build_input_leaves_it_out(self):
-        member = "tests/test_dotnet_tools_path.py"
-        changed = [f"{SOLUTION_ROOT}/AgentTools.slnx"]
-        members = suite_members(self.justfile, REPO_ROOT)
-        def read(path):
-            return (REPO_ROOT / path).read_text(encoding="utf-8")
-        self.assertIn(member, members)
-        self.assertIn(member, selection(changed, members, read, source_roots=["python"])["selected"])
-        self.assertIn(member, self.selected_by_the_recipe(changed))
-        self.assertNotIn(member, self.selected_by_the_recipe(["flake.lock"]))
 
     def test_a_change_to_the_solution_copy_helper_selects_the_fast_copy_tests(self):
         helper = "tests/dotnet_solution_copy.py"

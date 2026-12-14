@@ -21,7 +21,7 @@ import unittest
 from pathlib import Path
 from unittest import mock
 
-from agent_tools.delivery.local_suite import local_members, online_only_entries
+from agent_tools.delivery.local_suite import local_run_members
 from agent_tools.delivery.suite_patterns import directory_listing, expand
 from agent_tools.delivery.suite_runner import SUITE_RECIPE, suite_members
 from tests import test_dotnet_tools_path
@@ -547,27 +547,30 @@ def required_shard_jobs_running(member, path=WORKFLOW):
 JUSTFILE_TEXT = (REPO_ROOT / "justfile").read_text(encoding="utf-8")
 
 
-def online_only_members(recipe_text, root):
-    """The suite members the `test-touched` recipe in `recipe_text` leaves out of the local run, the entries' globs expanded."""
-    members = suite_members(JUSTFILE_TEXT, REPO_ROOT)
-    kept = local_members(members, online_only_entries(recipe_text, root))
-    return [member for member in members if member not in kept]
+def left_out_members(members, recipe_text, root):
+    """The suite `members` the `test-touched` recipe in `recipe_text` leaves out of the local run: every member outside what it can run (the members that hold a platform skip and the `--pair` targets)."""
+    local = set(local_run_members(members, recipe_text, root))
+    return [member for member in members if member not in local]
 
 
 class DotnetToolsPathTestRunsOnlineTest(unittest.TestCase):
-    def test_a_glob_or_a_second_option_of_the_recipe_is_judged_by_the_files_it_leaves_out(self):
-        """Checks the test module's own reader on a planted recipe: a glob entry names every file it matches, and an `--online-only` argument beside the list file adds its file. It reads no code under change, so it passes before and after; it keeps that measuring logic honest."""
-        recipe = ("test-touched:\n  python3 -m x --online-only-file lists.json --online-only tests/test_local_suite.py\n")
+    def test_a_member_is_judged_by_whether_the_local_run_can_run_it(self):
+        """Checks the test module's own reader on a planted tree: a member with a platform skip stays in the local run and every other member, an `_on_dotnet` one included, is left out. It reads no code under change, so it passes before and after; it keeps that measuring logic honest."""
+        recipe = "test-touched:\n  python3 -m x --pair a.py=tests/test_skip.py\n"
+        members = ["tests/test_skip.py", "tests/test_plain.py", "tests/test_x_on_dotnet.py"]
         with tempfile.TemporaryDirectory() as scratch:
-            Path(scratch, "lists.json").write_text('["tests/test_engine_land_*.py"]', encoding="utf-8")
-            left_out = online_only_members(recipe, Path(scratch))
-        lands = sorted(path.relative_to(REPO_ROOT).as_posix() for path in REPO_ROOT.glob("tests/test_engine_land_*.py"))
-        self.assertGreater(len(lands), 1)
-        self.assertEqual(sorted([*lands, "tests/test_local_suite.py"]), sorted(left_out))
+            Path(scratch, "tests").mkdir()
+            Path(scratch, "tests/test_skip.py").write_text(
+                "import sys\nimport unittest\n\n\n@unittest.skipUnless(sys.platform == 'darwin', 'r')\nclass T:\n    pass\n",
+                encoding="utf-8")
+            for name in members[1:]:
+                Path(scratch, name).write_text("import unittest\n", encoding="utf-8")
+            left_out = left_out_members(members, recipe, Path(scratch))
+        self.assertEqual(["tests/test_plain.py", "tests/test_x_on_dotnet.py"], left_out)
 
     def test_a_required_job_runs_every_online_only_member_on_every_pull_request(self):
-        """Expands the `test-touched` recipe's own online-only exclusions (every `--online-only` and `--online-only-file` entry, globs included) against the suite's members and checks that exactly one required shard job selects each file they leave out of the local run: the .NET shard job's `just agent-workflow-tests-on-dotnet` call for an `_on_dotnet` member, the plain shard job's `just agent-workflow-tests` call for any other. Both shard jobs are sound and each is needed by its required context, so a member that leaves the local run still runs in a required CI check."""
-        left_out = online_only_members(JUSTFILE_TEXT, REPO_ROOT)
+        """Reads the suite members the `test-touched` recipe leaves out of the local run (every member but those holding a platform skip, which it runs) and checks that exactly one required shard job selects each of them: the .NET shard job's `just agent-workflow-tests-on-dotnet` call for an `_on_dotnet` member, the plain shard job's `just agent-workflow-tests` call for any other. Both shard jobs are sound and each is needed by its required context, so a member that leaves the local run still runs in a required CI check."""
+        left_out = left_out_members(suite_members(JUSTFILE_TEXT, REPO_ROOT), JUSTFILE_TEXT, REPO_ROOT)
         self.assertTrue(left_out, "the recipe leaves no member out of the local run")
         self.assertTrue([member for member in left_out if member.endswith("_on_dotnet.py")])
         self.assertTrue([member for member in left_out if not member.endswith("_on_dotnet.py")])
