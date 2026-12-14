@@ -27,6 +27,7 @@ from typing import Mapping, Sequence
 
 ENV = "ENGINE_TRIAL_SWITCH"
 SWITCHES = ("review-calibration", "mechanical-fix", "plan-review")
+ENDED = ("one-builder",)  # switches a host can no longer set, still named by the history lines of runs made while they ran
 
 
 class TrialError(Exception):
