@@ -9119,6 +9119,8 @@ const offline = document.getElementById("offline");
 // time of the last view frame (null before any), with the weekday when that was on another day.
 let lastViewAt = null;
 function showOffline() {
+  // After a restart the console has read nothing yet (issue 2837): while the last frame says Home is not settled, "Not up to date" is held back; the header's signal is unchanged.
+  if (lastView !== null && lastView.home && lastView.home.settled === false) return;
   if (lastViewAt === null) {
     offline.textContent = "Not connected yet. Trying again.";
   } else {

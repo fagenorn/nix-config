@@ -50,3 +50,24 @@ class HomeCaughtUpRuleTest(unittest.TestCase):
         self.assertTrue(total["hidden"])
         self.assertNotIn(CAUGHT_UP, [full(n).strip() for n in bare if has_class(n, "home-line")])
         self.assertIn(WAIT, [full(n).strip() for n in bare if has_class(n, "home-next-wait")])
+
+
+class HomeSettledBannerTest(unittest.TestCase):
+    """After a restart the console has read nothing yet: the page holds back 'Not up to date' while its last frame says so (issue 2837)."""
+
+    @staticmethod
+    def banner_after(settled: bool) -> tuple:
+        """The `#offline` line's hidden flag and words after a frame whose `home.settled` is `settled` and a stream break."""
+        framed = json.loads(encode_view(with_cards(reviewed_workload(), [])))
+        framed["home"]["settled"] = settled
+        (snap,) = render_home([HOME_START, {"frame": framed}, {"stream_break": True}, {"snapshot": True}])
+        return snap["offline"]["hidden"], snap["offline"]["text"], snap["conn"]["text"]
+
+    def test_a_stream_break_after_an_unsettled_frame_shows_no_banner_and_after_a_settled_frame_does(self):
+        hidden, _, conn = self.banner_after(False)
+        self.assertTrue(hidden)
+        self.assertEqual(conn, "Reconnecting…")  # the header's signal is unchanged
+        hidden, text, conn = self.banner_after(True)
+        self.assertFalse(hidden)
+        self.assertTrue(text.startswith("Not up to date since "), text)
+        self.assertEqual(conn, "Reconnecting…")
