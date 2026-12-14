@@ -366,6 +366,83 @@ class ProjectRecordsTest(unittest.TestCase):
         self.assertEqual(question_records.section_lines("not json"), {})
 
 
+class StatusPartTest(unittest.TestCase):
+    """The `status` part: what a session reads whole and first for a status question (#2784, ADR-console-151)."""
+
+    def big_record(self, guest: bool) -> tuple[dict, str]:
+        runs = [(f"wf_{n}", [stage(100 + n, "landing"), stage(500 + n, "building", 2, 3)]) for n in range(300)]
+        rows = [seen(n + 1, P, "s-1", run, issues) for n, (run, issues) in enumerate(runs)]
+        inbox = dict(held(P, f"k-{n}", 100 + n, "verify-wait", wait={"reason": "usage-limit", "until": f"2026-12-{n % 28 + 1:02d}T09:00:00+00:00"})
+                     for n in range(60))
+        stuck = sprint(P_SPRINT, P, 1, stop_at=at(2), stop_reason="no profile work-account could stop it")
+        cards = [{"reason": "ready", "headline": f"Card {n} " + "x" * 400, "waiting_since": at(3), "waits_on": "you"}
+                 for n in range(40)]
+        status = question_records.status_part(
+            "2026-12-14T09:15:00+00:00",
+            releases=[{"tag": f"v1.{n}.0", "name": "n" * 400, "published_at": f"2026-12-{n % 28 + 1:02d}", "url": "u"} for n in range(80)],
+            production=[{"id": "live-version", "state": "ok", "output": "version 1.79.0\n" + "line\n" * 20000, "at": at(5)},
+                        {"id": "queue", "state": "failed", "reason": "devenv is not installed here", "at": at(6)}],
+            deliveries=question_records.project_records(P, root=P_ROOT, events=rows, spend=None, spend_state="read",
+                live_runs=frozenset(("s-1", run) for run, _ in runs), sprint_states={}, inbox={}, written_at=at(30))["deliveries"],
+            sprints=[question_records._sprint_entry(stuck)], cards=cards,
+            held_checks=question_records.project_records(P, root=P_ROOT, events=[], spend=None, spend_state="read",
+                live_runs=frozenset(), sprint_states={}, inbox=inbox, written_at=at(30))["held_checks"],
+            guest=guest)
+        document = records(events=rows, inbox=inbox, status=status, guest=guest)
+        return document, question_records.encode(document)
+
+    def test_the_records_open_with_a_status_part_a_session_reads_whole(self):
+        document, text = self.big_record(guest=False)
+        self.assertTrue(text.startswith('{\n "status": {\n'))
+        index = question_records.section_lines(text)
+        self.assertEqual(index["status"][0], 2)
+        self.assertEqual(list(index)[0], "status")
+        self.assertLessEqual(index["status"][1], question_records.STATUS_MAX_LINES)
+        lines = text.split("\n")
+        part = "\n".join(lines[1:1 + index["status"][1]])
+        self.assertLessEqual(len(part.encode("utf-8")), question_records.STATUS_MAX_BYTES)
+        self.assertEqual(json.loads(part.removeprefix(' "status": ').removesuffix(",")), document["status"])
+        self.assertLess(question_records.STATUS_MAX_LINES, 1000)
+        self.assertLess(question_records.STATUS_MAX_BYTES, 65536)
+        status = document["status"]
+        self.assertEqual(set(status), {"gathered_at", "releases", "production", "building", "waiting"})
+        self.assertEqual(status["gathered_at"], "2026-12-14T09:15:00+00:00")
+        self.assertEqual(status["releases"]["items"][0]["tag"], "v1.0.0")
+        self.assertGreater(status["releases"]["omitted"], 0)
+        first, failed = status["production"]["items"]
+        self.assertTrue(first["output"].startswith("version 1.79.0\nline\n"))
+        self.assertLess(len(first["output"]), 5000)
+        self.assertEqual((failed["id"], failed["state"], failed["reason"]),
+                         ("queue", "failed", "devenv is not installed here"))
+        self.assertEqual(status["building"]["deliveries"]["items"][0]["issues"]["items"][0],
+                         {"issue": 100 + 299, "stage": "landing"})
+        self.assertGreater(status["building"]["deliveries"]["omitted"], 0)
+        self.assertEqual(status["building"]["sprints"]["items"][0]["stop_reason"], "no profile work-account could stop it")
+        self.assertGreater(status["waiting"]["held_checks"]["omitted"], 0)
+        self.assertEqual(status["waiting"]["held_checks"]["items"][0]["wait_until"], "2026-12-01T09:00:00+00:00")
+        self.assertGreater(status["waiting"]["cards"]["omitted"], 0)
+        for name in ("spend", "sprints", "deliveries", "activations", "held_checks"):
+            self.assertIn(name, index)
+        self.assertEqual(question_records.SECTIONS[0], "status")
+        self.assertEqual(question_records.DEEP_SECTIONS[0], "status")
+
+        guest_document, guest_text = self.big_record(guest=True)
+        self.assertNotIn("dollars", guest_text)
+        self.assertEqual(guest_document["status"]["building"]["sprints"]["items"][0]["stop_reason"],
+                         question_records.GUEST_STOP_REASON)
+        self.assertNotIn("no profile work-account", guest_text)
+        self.assertEqual(guest_document["status"]["production"], document["status"]["production"])
+
+    def test_no_production_declared_and_an_unreadable_release_read_are_said_as_they_are(self):
+        status = question_records.status_part(
+            at(1), releases="GitHub answered 502", production="not_declared", deliveries=[], sprints=[],
+            cards=[], held_checks=[])
+        self.assertEqual(status["releases"], {"state": "unreadable", "reason": "GitHub answered 502"})
+        self.assertEqual(status["production"], "not_declared")
+        self.assertEqual(status["building"], {"deliveries": {"items": [], "omitted": 0}, "sprints": {"items": [], "omitted": 0}})
+        self.assertEqual(status["waiting"], {"cards": {"items": [], "omitted": 0}, "held_checks": {"items": [], "omitted": 0}})
+
+
 class ConsoleRecordsTest(unittest.TestCase):
     CARDS = {P: [{"reason": "verify-ask", "headline": "Check #7", "waiting_since": at(3), "waits_on": "owner"}],
              O: []}
@@ -516,7 +593,7 @@ class TranscriptsPartTest(unittest.TestCase):
         r = records()
         self.assertIsNone(r["transcripts"])
         self.assertEqual(set(r), {"project_id", "written_at", "transcripts", "spend_state", "spend_state_note",
-                                  *question_records.SECTIONS})
+                                  *question_records.SECTIONS} - {"status"})
 
     def test_the_transcripts_part_has_its_own_lines(self):
         r = records(transcripts=[RUN_A, RUN_B])
@@ -528,7 +605,7 @@ class TranscriptsPartTest(unittest.TestCase):
         self.assertTrue(part.startswith(' "transcripts": '))
         self.assertEqual(json.loads(part.removeprefix(' "transcripts": ').removesuffix(",")),
                          r["transcripts"])
-        self.assertEqual(set(index), {*question_records.SECTIONS, "transcripts"})
+        self.assertEqual(set(index), {*question_records.SECTIONS, "transcripts"} - {"status"})
 
     def test_run_issues_are_the_projects_own_delivery_rows(self):
         rows = [seen(1, P, "s-1", "wf_a", [stage(7)]), seen(2, O, "s-0", "wf_a", [stage(9)])]

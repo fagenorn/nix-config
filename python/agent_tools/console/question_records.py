@@ -12,7 +12,8 @@ written_at)` returns the dict below, every key always present, and `encode` writ
 `figure(tokens)`: `{"tokens", "dollars", "approximate"}`, and every "tokens, dollars, approximate"
 below is a figure merged into its entry.
 
-    {"project_id", "written_at",
+    {"status": <the status part, written first>,
+     "project_id", "written_at",
      "spend_state": "reading" | "read" | "unreadable", "spend_state_note": SPEND_STATE_NOTE,
      "spend": null | {"note": SPEND_NOTE, "first_day", "last_day",
          "days":    [{"day", tokens...}],          # every day of the view, oldest first
@@ -34,6 +35,19 @@ below is a figure merged into its entry.
          "phases":  [{"phase", "agents", "messages", "tool_calls", "seconds", tokens...}],
          "issues":  [{"issue", "runs", "shared_runs", "seconds", tokens...,
                       "phases": {<phase>: {"seconds", tokens...}}}]}}
+
+Status part (#2784, ADR-console-151). `project_records(..., status=part)` holds the part `status_part` builds
+when the caller passes one, and `encode` writes it as the first top-level member, ahead of the sorted rest, so a
+session reads it whole and first. It is `{"gathered_at", "releases", "production", "building", "waiting"}`:
+`releases` is `{"items": [{tag, name, published_at, url}], "omitted"}` or `{"state": "unreadable", "reason"}`;
+`production` is `"not_declared"` or `{"items": [<the console's own read of each declared route: id, state `ok`
+with its output or `failed` with its reason, at>], "omitted"}`; `building` holds the `deliveries` that are live
+(run id, times, issues with their stages) and the `sprints` not ended (with their latest report); `waiting` holds
+the asker's open `cards` and the `held_checks` not answered, each with its date (`wait_until` for a check that waits
+on a time). Each of those lists is `{"items", "omitted"}`, cut to `STATUS_COUNTS` and every string to a byte cap
+with `CUT_MARK` at its end, so the encoded part stays under `STATUS_MAX_BYTES` and `STATUS_MAX_LINES`, well below
+what one Read returns whole. `status_part` is pure: it reads no clock, file or environment, and a `guest`'s part
+passes the same scrub as the rest of a guest's file (a sprint's `stop_reason` is `GUEST_STOP_REASON`, no `dollars`).
 
 `transcripts` is the optional deep part (#1274): `project_records(..., transcripts=runs)` takes the
 `RunDigest`s `transcript_digest.project_runs` read for the project and `transcripts_part` aggregates
@@ -102,7 +116,7 @@ Held checks. An inbox item whose `reason` starts with `HELD_PREFIX` or equals `i
 a tracker `decision` item is not one. `waiting_since` and `answered_at` are the `InboxRecord`'s own
 attributes. Ordered by `(waiting_since, key)`.
 
-Sections (ADR-console-089). `SECTIONS` names the five top-level members a session reads alone, in the
+Sections (ADR-console-089). `SECTIONS` names the six top-level members a session reads alone, `status` first, in the
 order the prompt lists them; `DEEP_SECTIONS` adds `transcripts`, which only a deeper question's prompt
 lists. `section_lines(text, names=SECTIONS)` gives, for each of `names` that `encode` wrote as a
 top-level member of `text`, `(offset, limit)` for Read: `offset` is the 1-based number of the line that
@@ -240,10 +254,17 @@ def figure(tokens: spend_module.Tokens) -> dict:
 
 
 def encode(records: Mapping) -> str:
-    return json.dumps(records, indent=1, sort_keys=True, ensure_ascii=False) + "\n"
+    """The records as JSON text: `status`, when present, as the first top-level member, the rest sorted."""
+    rest = {name: value for name, value in records.items() if name != STATUS}
+    text = json.dumps(rest, indent=1, sort_keys=True, ensure_ascii=False) + "\n"
+    if STATUS not in records:
+        return text
+    member = json.dumps({STATUS: records[STATUS]}, indent=1, ensure_ascii=False)[1:-2]  # " "status": ..." without braces
+    return "{" + member + (",\n" + text[2:] if rest else "\n}\n")
 
 
-SECTIONS = ("spend", "sprints", "deliveries", "activations", "held_checks")
+STATUS = "status"
+SECTIONS = (STATUS, "spend", "sprints", "deliveries", "activations", "held_checks")
 DEEP_SECTIONS = (*SECTIONS, "transcripts")
 _MEMBER = re.compile(r' "([^"]+)": ')
 
@@ -507,6 +528,104 @@ def _is_held(item: Mapping) -> bool:
         reason.startswith(HELD_PREFIX) or reason == inbox_module.REVIEW_REASON)
 
 
+STATUS_MAX_BYTES = 40960
+STATUS_MAX_LINES = 400
+STATUS_COUNTS = {"releases": 8, "production": 6, "deliveries": 4, "delivery_issues": 4, "sprints": 2,
+                 "sprint_issues": 4, "cards": 8, "held_checks": 8}
+STATUS_TEXT_BYTES = 160
+STATUS_OUTPUT_BYTES = 1200
+CUT_MARK = " …[cut]"
+NOT_DECLARED = "not_declared"
+_RELEASE_FIELDS = ("tag", "name", "published_at", "url")
+_CARD_FIELDS = ("reason", "headline", "waiting_since", "waits_on")
+
+
+def _clip(value, limit: int = STATUS_TEXT_BYTES):
+    """`value` as is when it is not text or fits `limit` UTF-8 bytes, else cut at a character with `CUT_MARK` after it."""
+    if not isinstance(value, str) or len(value.encode("utf-8")) <= limit:
+        return value
+    room = limit - len(CUT_MARK.encode("utf-8"))
+    return value.encode("utf-8")[:room].decode("utf-8", errors="ignore") + CUT_MARK
+
+
+def _listed(items: Sequence, limit: int, shape) -> dict:
+    """`{"items": the first `limit` of `items` through `shape`, "omitted": how many were left out}`."""
+    return {"items": [shape(item) for item in items[:limit]], "omitted": max(len(items) - limit, 0)}
+
+
+def _stages(issues: Sequence[Mapping], limit: int) -> dict:
+    return _listed(issues, limit, lambda i: {"issue": i.get("issue"), "stage": _clip(i.get("stage"))})
+
+
+def _status_delivery(entry: Mapping) -> dict:
+    return {"run_id": _clip(entry.get("run_id")), "first_seen_at": entry.get("first_seen_at"),
+            "moved_at": entry.get("moved_at"),
+            "issues": _stages(entry.get("issues") or (), STATUS_COUNTS["delivery_issues"])}
+
+
+def _status_sprint(entry: Mapping, guest: bool) -> dict:
+    report = entry.get("report")
+    stop = entry.get("stop_reason")
+    return {
+        "sprint_id": entry.get("sprint_id"), "title": _clip(entry.get("title")), "goal": _clip(entry.get("goal")),
+        "stated_at": entry.get("stated_at"),
+        "stop_reason": _clip(GUEST_STOP_REASON if guest and stop is not None else stop),
+        "report": None if not isinstance(report, Mapping) else {
+            "at": report.get("at"), "status": _clip(report.get("status")), "phase": report.get("phase"),
+            "next_step": _clip(report.get("next_step")),
+            "issues": _stages([{"issue": i.get("issue"), "stage": i.get("status")} for i in report.get("issues") or ()],
+                              STATUS_COUNTS["sprint_issues"])}}
+
+
+def _status_held(entry: Mapping) -> dict:
+    wait = entry.get("wait")
+    return {"issue": entry.get("issue"), "reason": _clip(entry.get("reason")), "question": _clip(entry.get("question")),
+            "waiting_since": entry.get("waiting_since"),
+            "wait_until": wait.get("until") if isinstance(wait, Mapping) else None}
+
+
+def _status_production(item: Mapping) -> dict:
+    shown = {"id": _clip(item.get("id")), "state": item.get("state")}
+    if "output" in item:
+        shown["output"] = _clip(item["output"], STATUS_OUTPUT_BYTES)
+    if "reason" in item:
+        shown["reason"] = _clip(item["reason"])
+    return {**shown, "at": item.get("at")}
+
+
+def status_part(
+    gathered_at: str, *, releases: Sequence[Mapping] | str, production: Sequence[Mapping] | str,
+    deliveries: Sequence[Mapping], sprints: Sequence[Mapping], cards: Sequence[Mapping],
+    held_checks: Sequence[Mapping], guest: bool = False,
+) -> dict:
+    """The `status` part (see the module docstring): what the console gathered for a status or what-is-live question.
+
+    `releases` is the list the console read or, when it could not read them, the reason as text; `production` is the
+    results of the console's own read of each declared route, or `NOT_DECLARED` when the project declares none.
+    `deliveries`, `sprints` and `held_checks` are the entries of the project's records (the live deliveries, the
+    sprints not ended and the held checks not answered are kept) and `cards` the asker's open cards (`CARD_FIELDS`).
+    Pure; every list is cut to `STATUS_COUNTS` and noted in `omitted`.
+    """
+    live = [entry for entry in deliveries if entry.get("live") is True]
+    running = [entry for entry in sprints if entry.get("ended_at") is None]
+    waiting = [entry for entry in held_checks if entry.get("answered") is not True]
+    part = {
+        "gathered_at": gathered_at,
+        "releases": ({"state": "unreadable", "reason": _clip(releases)} if isinstance(releases, str) else _listed(
+            releases, STATUS_COUNTS["releases"],
+            lambda r: {name: _clip(r.get(name)) for name in _RELEASE_FIELDS})),
+        "production": NOT_DECLARED if isinstance(production, str) else _listed(
+            production, STATUS_COUNTS["production"], _status_production),
+        "building": {
+            "deliveries": _listed(live, STATUS_COUNTS["deliveries"], _status_delivery),
+            "sprints": _listed(running, STATUS_COUNTS["sprints"], lambda entry: _status_sprint(entry, guest))},
+        "waiting": {
+            "cards": _listed(cards, STATUS_COUNTS["cards"],
+                             lambda card: {name: _clip(card.get(name)) for name in _CARD_FIELDS}),
+            "held_checks": _listed(waiting, STATUS_COUNTS["held_checks"], _status_held)}}
+    return _without_dollars(part) if guest else part
+
+
 def _owned_sections(
     project_id: str, root: str, rows: Sequence[Event], live_runs: Collection[tuple[str, str]],
     sprint_states: Mapping[str, sprints.SprintState], inbox: Mapping[tuple[str, str], "InboxRecord"], guest: bool,
@@ -535,9 +654,11 @@ def project_records(
     project_id: str, *, root: str, events: Iterable[Event], spend: Mapping | None, spend_state: str,
     live_runs: Collection[tuple[str, str]], sprint_states: Mapping[str, sprints.SprintState],
     inbox: Mapping[tuple[str, str], "InboxRecord"], written_at: str,
-    transcripts: Sequence[RunDigest] | None = None, guest: bool = False,
+    transcripts: Sequence[RunDigest] | None = None, guest: bool = False, status: Mapping | None = None,
 ) -> dict:
     """The records of `project_id` (see the module docstring); `root` is its checkout root.
+
+    `status`, the part `status_part` built, is the document's `status` member when given and absent otherwise.
 
     A `guest`'s records hold no spend, which stays the owner's (ADR-console-086, ADR-console-136); `spend` is None
     whatever the view holds, and the `transcripts` part of a deep question holds no `dollars`. They hold no account or
@@ -546,6 +667,7 @@ def project_records(
     rows = sorted(events, key=lambda event: event.seq)
     owned = _owned_sections(project_id, root, rows, live_runs, sprint_states, inbox, guest)
     return {
+        **({} if status is None else {STATUS: status}),
         "project_id": project_id, "written_at": written_at,
         "spend": None if guest or spend is None else _spend(
             project_id, spend, {run: list(issues) for run, issues in run_issues(rows, project_id).items()},
