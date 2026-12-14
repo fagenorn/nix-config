@@ -1,40 +1,23 @@
-"""Which suite members read what a change edits, not only import its module or match a broad cover glob (issue 2624).
+"""Which suite members read what a change edits by listing a directory (issues 2624 and 2830).
 
 `listing_readers(changed, members, read)` is the members that list a changed file's directory with a pattern that
-matches the file, and `name_readers(names, members, read)` the members that load a changed module-level name.
-`agent_tools.delivery.touched_tests` returns them as the selection's `near` list and gives them priority inside the
-online-only budget.
+matches the file; `agent_tools.delivery.touched_tests.select` selects them, as it selects the members that import a
+changed module.
 
-Listing readers: a member reads a changed file by listing when it, or a `tests/` helper module it imports (`from
+A member reads a changed file by listing when it, or a `tests/` helper module it imports (`from
 tests.helper import NAME`, `from tests import helper`, `import tests.helper as helper`), binds a name to a value holding
 a string that is the file's directory (`PROCEDURES = Path(__file__).parents[1] / "python/pkg/procedures"`), and the member
 lists that name: `NAME.glob(pattern)` or `NAME.rglob(pattern)` with a string pattern `fnmatch` matches to the file's
 name (a pattern holding `/` never matches), `NAME.iterdir()` or `os.listdir(NAME)` (these name no pattern, so they match
 every file of the directory). A name read through the helper module (`helper.NAME`) counts the same. A directory built
 from parts, an f-string or `Path(__file__).with_name(...)`, or a pattern that is not a string literal, is not found.
-
-Name readers: `changed_names(base_text, head_text)` is the module-level names whose binding statement (a `def`, `class`,
-assignment or import alias, compared as its syntax tree) differs between the two texts, added and removed names included;
-a text that does not parse gives no names. A member reads a changed name of module `M` when it loads `<alias>.<name>`
-through `import M`, `import M as alias`, `from P import m` (M being `P.m`) or imports the name with `from M import name`.
-A change that binds no name (a docstring, a bare call) gives none. Every name reader is already an importer of `M`, so
-the rule only marks `near`.
-
-Near readers: a selection's `near` holds the selected members that are listing readers of a changed path, and (given the
-changed names of a path) the members that read a name of it; it is empty for a full selection. The online-only budget (`touched_tests.online_only_budget`) keeps the members the change edits first,
-then the near ones fastest first while the total stays within the budget, then the other selected ones fastest first. A
-near reader that does not fit is left out and reported like any other. The selection file gains the `near` list; each run
-rewrites the file whole and `compare` does not replay it.
 """
 
 import ast
 import fnmatch
 import functools
 import posixpath
-from collections.abc import Callable, Collection, Iterable, Mapping, Sequence
-
-from agent_tools.delivery.added_names import bound_units
-from agent_tools.delivery.local_suite import dotted
+from collections.abc import Callable, Iterable, Sequence
 
 HELPER_ROOT = "tests"
 _ANY_FILE = "*"
@@ -147,49 +130,3 @@ def lists_changed_file(path: str, text: str, read: Callable[[str], str]) -> bool
 def listing_readers(changed: Sequence[str], members: Sequence[str], read: Callable[[str], str]) -> list[str]:
     """The members, in order, that list a changed file's directory with a pattern matching that file."""
     return [m for m in members if any(lists_changed_file(p, read(m), read) for p in changed)]
-
-
-def _bindings(text: str) -> dict[str, tuple[str, ...]] | None:
-    """Each module-level name to the texts of the statements binding it; None when the text does not parse."""
-    tree = _parse(text)
-    if tree is None:
-        return None
-    found: dict[str, list[str]] = {}
-    for node in tree.body:
-        for name, unit in bound_units(node):
-            found.setdefault(name, []).append(unit)
-    return {name: tuple(units) for name, units in found.items()}
-
-
-def changed_names(base_text: str, head_text: str) -> set[str]:
-    """The module-level names whose binding statement differs between the two texts, added and removed ones included."""
-    before, after = _bindings(base_text), _bindings(head_text)
-    if before is None or after is None:
-        return set()
-    return {name for name in before.keys() | after.keys() if before.get(name) != after.get(name)}
-
-
-def reads_name(text: str, module: str, names: Collection[str]) -> bool:
-    """Whether the member `text` loads one of `names` of `module`: `<alias>.<name>` through an import of it, or `from module import name`."""
-    tree = _parse(text)
-    if tree is None or not names:
-        return False
-    prefixes: set[str] = set()
-    parent, _, leaf = module.rpartition(".")
-    for node in ast.walk(tree):
-        if isinstance(node, ast.Import):
-            for alias in node.names:
-                if alias.name == module:
-                    prefixes.add(alias.asname or module)
-        elif isinstance(node, ast.ImportFrom) and node.level == 0 and node.module:
-            if node.module == module and any(alias.name in names for alias in node.names):
-                return True
-            if parent and node.module == parent:
-                prefixes.update(alias.asname or alias.name for alias in node.names if alias.name == leaf)
-    return any(isinstance(node, ast.Attribute) and isinstance(node.ctx, ast.Load) and node.attr in names
-               and dotted(node.value) in prefixes for node in ast.walk(tree))
-
-
-def name_readers(changed: Mapping[str, Collection[str]], members: Sequence[str], read: Callable[[str], str]) -> list[str]:
-    """The members, in order, that read a changed name; `changed` maps a dotted module name to its changed names."""
-    return [m for m in members if any(reads_name(read(m), module, names) for module, names in changed.items())]

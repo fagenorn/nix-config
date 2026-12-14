@@ -5,7 +5,7 @@ A member named `tests/test_*_on_dotnet.py` runs against the executable that
 starts the suite runner (the suite, `test-files`) sets the variable from the `./result` that
 `just build` saved unless the environment already has it, leaves it unset when there is no saved
 build, and stops when the lookup fails; the on-dotnet recipe runs those members. `test-touched`
-reads no `./result`: it gives the on-dotnet members it selects a fresh build's executable
+reads no `./result` and runs no on-dotnet member: the online checks run them and it leaves them out
 (`TouchedRecipeTest`). The recipes run for real through `just`, with `nix`, `nix-store` and the
 runner stubbed.
 """
@@ -265,17 +265,18 @@ class LocalRunner(unittest.TestCase):
 
 
 class TouchedRecipeTest(unittest.TestCase):
-    """`test-touched` in a fixture repository whose `nix` is a stub that records each build of the .NET package."""
+    """`test-touched` in a fixture repository whose `nix` is a stub that records each build of the .NET package (it starts none)."""
 
     DELIVERY = JUSTFILE.parent / "python" / "agent_tools" / "delivery"
     SOURCE = (
         "import os\n"
+        "import sys\n"
         "import unittest\n\n\n"
         "class T(unittest.TestCase):\n"
         "    def test_it(self):\n"
         "        value = os.environ.get('AGENT_TOOLS_DOTNET', '<unset>')\n"
         "        open({seen!r}, 'w').write(value)\n"
-        "{check}"
+        "{skip}{check}"
     )
 
     def run_under_whole_run_holder(self, work, recipe, run_env, build_slots):
@@ -338,10 +339,11 @@ class TouchedRecipeTest(unittest.TestCase):
             time.sleep(0.05)
         self.assertTrue(condition(), message)
 
-    def run_touched(self, *, edit=("tests/test_plain.py", "tests/test_fixture_on_dotnet.py"), build_fails=False, env=None,
+    def run_touched(self, *, edit=("tests/test_plain.py", "tests/test_fixture_on_dotnet.py"), plain_skips=False, env=None,
                     build_slots=None):
         """Return (completed process, what each member saw by stem, number of .NET builds, work directory). With
-        `build_slots`, the recipe runs as the child of a holder that hands nothing down, every slot of that many held."""
+        `plain_skips`, the plain member skips on Linux (after it records what it saw), so it is a local guard that runs here.
+        With `build_slots`, the recipe runs as the child of a holder that hands nothing down, every slot of that many held."""
         with tempfile.TemporaryDirectory() as tmp:
             work = Path(tmp).resolve()
             (work / "seen").mkdir()
@@ -349,19 +351,19 @@ class TouchedRecipeTest(unittest.TestCase):
             (work / "fakebin").mkdir()
             (work / "justfile").write_text(
                 "agent-workflow-tests *args:\n  runner {{args}} \\\n    'tests/test_*.py'\n", encoding="utf-8")
-            for name in ("step_covers.json", "new_test_judges.json", "online_only.json"):
+            for name in ("step_covers.json", "new_test_judges.json"):
                 target = work / "python" / "agent_tools" / "delivery" / name
                 target.parent.mkdir(parents=True, exist_ok=True)
                 shutil.copy(self.DELIVERY / name, target)
             (work / "tests").mkdir()
             for stem, check in (("test_plain", ""),
                                 ("test_fixture_on_dotnet", "        self.assertNotEqual(value, '<unset>')\n")):
+                skip = "        if sys.platform == 'linux':\n            self.skipTest('the online runners are Linux')\n" if plain_skips and stem == "test_plain" else ""
                 (work / "tests" / f"{stem}.py").write_text(
-                    self.SOURCE.format(seen=str(work / "seen" / f"{stem}.txt"), check=check), encoding="utf-8")
-            failure = 'echo "error: cannot build agent-tools-dotnet" >&2; exit 1; ' if build_fails else ""
+                    self.SOURCE.format(seen=str(work / "seen" / f"{stem}.txt"), check=check, skip=skip), encoding="utf-8")
             stub(work / "fakebin" / "nix",
                  f'case "$*" in *agent-platform.tools*) echo {work}/tools;; '
-                 f'*agent-tools-dotnet*) echo x >> {work}/dotnet-builds.txt; {failure}echo {work}/dotnet-store;; '
+                 f'*agent-tools-dotnet*) echo x >> {work}/dotnet-builds.txt; echo {work}/dotnet-store;; '
                  '*) exit 2;; esac\n')
             git_env = {"GIT_CONFIG_GLOBAL": os.devnull, "GIT_CONFIG_SYSTEM": os.devnull,
                        "GIT_AUTHOR_NAME": "t", "GIT_AUTHOR_EMAIL": "t@example.invalid",
@@ -391,51 +393,33 @@ class TouchedRecipeTest(unittest.TestCase):
             else:
                 done = self.run_under_whole_run_holder(work, recipe, run_env, build_slots)
                 self.locked = done.stdout.rsplit("locked=", 1)[1].split()[0]
+            results = work / ".test-proof" / "results.json"
+            self.results = json.loads(results.read_text(encoding="utf-8")) if results.exists() else None
             seen = {p.stem: p.read_text(encoding="utf-8") for p in (work / "seen").glob("*.txt")}
             builds = work / "dotnet-builds.txt"
             count = len(builds.read_text().splitlines()) if builds.exists() else 0
             return done, seen, count, work
 
-    def test_an_on_dotnet_member_gets_the_built_tool_and_no_other_member_does(self):
-        done, seen, builds, work = self.run_touched()
+    def test_a_touched_plain_member_and_a_touched_on_dotnet_member_are_left_out_as_run_online_and_no_dotnet_build_starts(self):
+        done, seen, builds, _ = self.run_touched()
         self.assertEqual(done.returncode, 0, done.stdout + done.stderr)
-        self.assertEqual(seen["test_fixture_on_dotnet"], f"{work}/dotnet-store/bin/agent-tools")
-        self.assertEqual(seen["test_plain"], UNSET)
-        self.assertEqual(builds, 1)
-
-    def test_a_failed_dotnet_build_skips_the_on_dotnet_members_and_passes(self):
-        done, seen, _, _ = self.run_touched(build_fails=True)
-        self.assertEqual(done.returncode, 0, done.stdout + done.stderr)
-        self.assertRegex(
-            done.stderr,
-            r"test-touched: skipped 1: AGENT_TOOLS_DOTNET is unavailable \(.*agent-tools-dotnet-build exited [1-9][0-9]*\): "
-            r"tests/test_fixture_on_dotnet\.py")
-        self.assertNotIn("test_fixture_on_dotnet", seen)
-        self.assertEqual(seen["test_plain"], UNSET)
-
-    def test_a_tool_the_environment_has_is_kept_and_nothing_is_built(self):
-        done, seen, builds, _ = self.run_touched(build_fails=True, env={"AGENT_TOOLS_DOTNET": "/given/agent-tools"})
-        self.assertEqual(done.returncode, 0, done.stdout + done.stderr)
-        self.assertEqual(seen["test_fixture_on_dotnet"], "/given/agent-tools")
+        self.assertEqual(seen, {})
         self.assertEqual(builds, 0)
+        self.assertRegex(done.stderr, r"test-touched: left out 2 that run online: tests/test_\w+\.py, tests/test_\w+\.py")
+        self.assertEqual(sorted((row["name"], row["reason"]) for row in self.results["left_out"]),
+                         [("tests/test_fixture_on_dotnet.py", "runs online"), ("tests/test_plain.py", "runs online")])
 
     def test_a_wrapped_test_touched_under_a_whole_run_holder_that_passes_no_slot_starts_at_once_with_every_slot_held(self):
         # Two slots, one held by an unrelated holder and one by the holder the recipe runs under, which passes it neither
         # the descriptor nor AGENT_BUILD_SLOT: a recipe that took a slot of its own would wait for ever (#2511, 9 Dec).
-        done, seen, builds, _ = self.run_touched(build_slots=2)
+        done, seen, builds, _ = self.run_touched(plain_skips=True, build_slots=2)
         self.assertEqual(done.returncode, 0, done.stdout + done.stderr)
         self.assertNotIn(build_slot_run.WAITING_LINE.format(count=2), done.stderr)
-        self.assertEqual(seen["test_plain"], UNSET)  # its members ran
-        self.assertRegex(seen["test_fixture_on_dotnet"], r"/dotnet-store/bin/agent-tools$")
-        self.assertEqual(builds, 1)
-        self.assertEqual(self.locked, "2")  # both holders still held their slots when it ended
-
-    def test_a_change_touching_no_on_dotnet_member_builds_nothing(self):
-        done, seen, builds, _ = self.run_touched(edit=("tests/test_plain.py",))
-        self.assertEqual(done.returncode, 0, done.stdout + done.stderr)
-        self.assertEqual(seen["test_plain"], UNSET)
+        # Its local guard ran and the on-dotnet member was left out; a Linux host skips what the online runners skip, so
+        # the plain member has no case to run there and is left out too (a run of only skipped cases exits 5).
+        self.assertEqual(seen, {} if sys.platform == "linux" else {"test_plain": UNSET})
         self.assertEqual(builds, 0)
-        self.assertNotIn("test_fixture_on_dotnet", seen)
+        self.assertEqual(self.locked, "2")  # both holders still held their slots when it ended
 
 
 DOTNET_CHECK = DOTNET_SHARD_JOB

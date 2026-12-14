@@ -139,6 +139,8 @@ stream `Content-Length`):
 
     GET /           200 text/html; charset=utf-8, Home (`HOME_PAGE`: the page with its layout meta set to `home`), with `Content-Security-Policy: CSP`
     GET /work       200 text/html; charset=utf-8, today's page (`PAGE`, its layout meta `desk`, ADR-console-145), with `Content-Security-Policy: CSP`
+    GET /projects   200 text/html; charset=utf-8, Home's file again (`HOME_PAGE`), the all-projects list's address (ADR-console-147), with `Content-Security-Policy: CSP`
+    GET /project/<id> 200 text/html; charset=utf-8, Home's file again, one project's view; `<id>` is the project id URL-encoded and is never decoded here, with `Content-Security-Policy: CSP`
     GET /spend      200 text/html; charset=utf-8, the Spend page, with `Content-Security-Policy: CSP`
     GET /api/state  200 application/json, the encoded view (see `view.py`)
     GET /api/stream 200 text/event-stream; charset=utf-8, the update stream (below)
@@ -246,8 +248,9 @@ that admitted it, never a wider one, while a read not yet admitted when the name
 `GET /api/whoami` is answered to any request before admission, except `403` `guest.NAME_UNREAD_TEXT` while
 sharing is on and no name is read: it reports the `Host` and the `X-Forwarded-Host` it saw, how many of each and of the login headers arrived, whether `X-Forwarded-For` did, and whether the login named
 by `X-Console-Probe` arrived as a login header, and never repeats a login. After admission an
-owner-only route (`OWNER_ONLY`: every page write, manager write, hook and reading route, `/spend`, `/work`,
-`/api/sprint-status`, `/api/profile`, `/api/excluded`) is `403` `guest.OWNER_ONLY_TEXT` for any method,
+owner-only route (`OWNER_ONLY`: every page write, manager write, hook and reading route, `/spend`, `/work`, `/projects`,
+`/api/sprint-status`, `/api/profile`, `/api/excluded`) or any route under `PROJECT_PREFIX` (`/project/`, a project view's address, ADR-console-147)
+is `403` `guest.OWNER_ONLY_TEXT` for any method,
 its body never read; the guest reads (`GUEST_READS` and `GET /api/picture/<id>`) answer the guest's
 scoped view (`guest.scoped`, `guest.scrub`; it carries the pool and each running sprint's account label,
 `guest.pool_view`, `guest.sprint_labels`, each reading `yours` for an account the colleague added
@@ -1420,7 +1423,9 @@ subprocess. The view is rebuilt only by `refresh()`, which reads the fleet
 registry, appends the difference to the event log and publishes the new view;
 the page itself is read once, at import and given its token at construction. Home and today's page are that one file served at two
 addresses (ADR-console-145): `GET /` is `HOME_PAGE` and `GET /work` (`WORK_PAGE_PATH`, an owner read: `OWNER_READS`, so `403` for a guest and `405` for any
-other method) is `PAGE` unchanged, each with the install's token in its slot; both meet the loopback `Host` check. A navigation carries no
+other method) is `PAGE` unchanged, each with the install's token in its slot; both meet the loopback `Host` check. A project's view is the same `HOME_PAGE` at
+`GET /projects` (`PROJECTS_PATH`) and at any route under `PROJECT_PREFIX` (`/project/<id>`, the id URL-encoded and matched as the raw route, ADR-console-147): both are owner reads (`OWNER_READS`), so
+`403` for a guest and `405` for any other method, and each meets the loopback `Host` check. A navigation carries no
 header, so neither address asks for the token: the page is what hands it out. The guest door keeps `GUEST_PAGE`, the desk layout.
 `GET /spend` serves the Spend page (`spend.html`) from memory with the page's CSP and no token;
 it writes nothing and reads its data from `/api/stream` (#1135, ADR-console-052).
@@ -2599,10 +2604,12 @@ POST_LIMITS = {HOOK_PATH: MAX_HOOK_BYTES, READINGS_PATH: MAX_READING_BYTES,
                RELEASE_ANSWER_PATH: MAX_RELEASE_ANSWER_BYTES}
 PAGE_PATH = "/"
 WORK_PAGE_PATH = "/work"
+PROJECTS_PATH = "/projects"
+PROJECT_PREFIX = "/project/"
 STATE_PATH = "/api/state"
 STREAM_PATH = "/api/stream"
 WHOAMI_PATH = "/api/whoami"
-OWNER_READS: frozenset[str] = frozenset({WORK_PAGE_PATH, SPEND_PAGE_PATH, STATUS_PATH, PROFILE_PATH, EXCLUDED_PATH})
+OWNER_READS: frozenset[str] = frozenset({WORK_PAGE_PATH, PROJECTS_PATH, PROJECT_PREFIX, SPEND_PAGE_PATH, STATUS_PATH, PROFILE_PATH, EXCLUDED_PATH})
 GUEST_READS: frozenset[str] = frozenset({PAGE_PATH, STATE_PATH, STREAM_PATH, WHOAMI_PATH})
 GUEST_WRITES: frozenset[str] = frozenset({GOAL_PATH, APPROVE_PATH, REPLY_PATH, ROUND_ANSWER_PATH,
                                           MESSAGE_PATH, LOOK_RETRY_PATH, ANSWER_PATH, CHECK_PATH,
@@ -4603,6 +4610,9 @@ class ConsoleHandler(http.server.BaseHTTPRequestHandler):
         elif route == WORK_PAGE_PATH:
             self._send(200, "text/html; charset=utf-8", self.server.console.page_bytes,
                        ("Content-Security-Policy", CSP))
+        elif route == PROJECTS_PATH or route.startswith(PROJECT_PREFIX):  # the raw route: an id's %2F is no segment (ADR-console-147)
+            self._send(200, "text/html; charset=utf-8", self.server.console.home_page_bytes,
+                       ("Content-Security-Policy", CSP))
         elif route == SPEND_PAGE_PATH:
             self._send(200, "text/html; charset=utf-8", SPEND_PAGE,
                        ("Content-Security-Policy", CSP))
@@ -4769,7 +4779,7 @@ class GuestHandler(ConsoleHandler):
             if self.command != "POST":
                 return self._send(405, "text/plain", b"method not allowed\n", ("Allow", "POST"))
             return self._guest_write(route, policy, login, snapshot.epoch)
-        if route in OWNER_ONLY:
+        if route in OWNER_ONLY or route.startswith(PROJECT_PREFIX):  # a project view is Home's file, which the guest door never serves (ADR-console-147)
             return self._refuse(403, guest.OWNER_ONLY_TEXT)
         if self.command != "GET":
             if route in GUEST_READS or route.startswith(PICTURE_PREFIX):

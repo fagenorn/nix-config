@@ -2,7 +2,7 @@
 
 Usage: `python -m agent_tools.delivery.touched_tests --base REF [--root DIR]
 [--source-root DIR]... [--pair SOURCE=TEST]... [--cover SOURCE_GLOB=MEMBER_GLOB]...
-[--cover-table PATH] [--new-test-judges PATH] [--suite-file PATH] [--recipes PATH]... [--rows PATH]... [--build-when GLOB]... [--online-only GLOB]... [--online-only-file PATH]... [--build-command CMD] [--env-from MEMBER=CMD]... [--results PATH]
+[--cover-table PATH] [--new-test-judges PATH] [--suite-file PATH] [--recipes PATH]... [--rows PATH]... [--build-when GLOB]... [--online-suite] [--build-command CMD] [--env-from MEMBER=CMD]... [--results PATH]
 [--env-after-build NAME=CMD]... [--member-env GLOB=NAME=CMD]... [--dotnet-tests [--dotnet-input SOURCE_GLOB=TEST_PROJECT]...]`
 
 A project's `test-touched` recipe runs this module (it has no command-table row, after
@@ -26,6 +26,8 @@ Apart from the pairs, only members are selected, so a nightly or unregistered te
   when its parsed source holds `import M`, `from M import ...` or `from P import name` where
   `P.name` is `M`. Submodules of `M`, a textual prefix, and a mention in a comment or a
   string do not count. A member that does not parse is skipped.
+- listing: a member that lists a changed file's directory with a pattern matching the file
+  (`agent_tools.delivery.member_reads`).
 - path: a member whose text holds the changed path, or a member in the same directory whose
   text holds the changed path's file name.
 - cover: a member matching one of a `--cover` value's member globs, when a changed path
@@ -61,18 +63,19 @@ the pair tests of changed pair sources that are not members. With no match no bu
 the selection is the rules above. `--build-when` without `--build-command` is a usage error
 (exit 2), as is a `--pair` or `--cover` value with no `=` or an empty side.
 
-Online-only members: `--online-only GLOB` (`fnmatch`, repeatable) and the entries of each `--online-only-file PATH`
-(repeatable; a JSON list of globs read by `local_suite.load_online_only`, `PATH` resolved against the root, a
-usage error (exit 2) naming the option and path for a file that is missing or not one; the recipe passes `python/agent_tools/delivery/online_only.json`) name suite
-members that run only within a time budget (the rest runs in the full suite, `just test`, and CI's `Agent Workflow Tests`). A
-selected online-only member runs when the change edits it (a changed path that is a suite member, or a member a retry
-carries in `VERIFIED_TREE_MEMBERS`), its seconds counting first against `ONLINE_ONLY_BUDGET_SECONDS`; the other selected
-online-only members come next, the ones in the selection's `near` list first (members listing a changed file's directory with a
-pattern matching it, or reading a name the change edits, as `agent_tools.delivery.member_reads` reads them), each group taken fastest first (ties by path) while the total stays within the budget, from the
-timings in `--timings PATH` (default `suite_runner.TIMINGS_FILE`, read by `suite_runner.load_timings`; `PATH` resolved against the
-root, a usage error, exit 2, when it is missing or not a JSON object); a member with no row counts 0 s. A full selection (a build
-input or the whole tier) keeps leaving every online-only member out but the ones the change edits. The budget is applied once, after every
-merge, a retry's too, and the selection file's `selected` lists what runs. `rules` does not carry the globs.
+Online suite: `--online-suite` is what the project's recipe passes, because the required online checks run the suite
+(`Agent Workflow Tests` and `Agent Workflow Tests .NET`) and the .NET projects (`.NET Solution`). Once every merge is done
+(a retry's `VERIFIED_TREE_MEMBERS` included, a carried `<member>::<case>` standing for its member) the run keeps two kinds of target; there is no online-only list and no time
+budget. The first is the part of a selected suite member that the online runners (Linux) skip, which the single-platform online
+CI cannot run: `local_suite.local_cases` works each `skipIf`/`skipUnless` condition on `sys.platform` or `platform.system()` out
+as Linux and names the class or test that skips as `<member>::<Class>` or `<member>::<Class>.<test>`, or the whole member for a
+skip outside a class (a case-sensitive-volume skip counts as a skip on Linux); a skip whose condition lets Linux run the case, such as `darwin or linux`, keeps nothing, and a case this host skips too (every case on a Linux host) keeps nothing, because a run of only skipped cases exits 5. The second is a pair target that is not a suite member (the guard
+table, with its `--env-from` variables). Every other selected member is left out whole (the other cases of one that runs are not named): one stderr line,
+`test-touched: left out <n> that run online: <paths>`, names them, and the results file's `left_out` carries each with the
+reason `runs online`. The selection file's `selected` lists what runs. A full selection with a `full_because` still builds
+first and then runs only those targets, never the whole suite; with none selected the run prints the `no suite member is
+touched` line and returns 0 after any build. The recipe passes no `--dotnet-tests`, `--dotnet-input` or on-dotnet
+`--member-env`: the online checks run the .NET tests and the on-dotnet members.
 
 Table scope: `--recipes PATH` and `--rows PATH` select by the recipes and rows a diff changes, as `agent_tools.delivery.recipe_changes` reads them.
 
@@ -95,8 +98,7 @@ Results file (issue 2140): `--results PATH` writes the common results form, `{"t
 selection writes its own `--results` form to a temporary file and the runs' tests are merged, in run order, into
 one form, as the `SUITE_RUNNER_REPORT` merge does; a run that wrote none adds no rows. A selection that runs
 no suite member writes `{"tests": []}`. The form also carries `left_out: [{"name", "seconds", "reason"}]` beside
-`tests`: the online-only members the budget leaves out (reason `runs online only`), also when nothing runs, rewritten
-whole by each run; they never change the exit status. A results file that cannot be written is named on stderr and never changes
+`tests`: the members `--online-suite` leaves out (reason `runs online`), also when nothing runs, rewritten whole by each run; they never change the exit status. A results file that cannot be written is named on stderr and never changes
 the exit status of the selection.
 
 Variable after the build: `--env-after-build NAME=CMD` gives every run NAME, set to what CMD prints
@@ -172,9 +174,8 @@ is the first non-zero of all runs. Nothing is "touched" only when no suite membe
 target is selected.
 
 Output: when nothing is selected, on stdout `test-touched: no suite member is touched by
-<base>...HEAD`, and the result is 0 (or the build's 0). Otherwise, on stderr, when the budget leaves online-only
-members out, one `test-touched: left out <n> online-only over the 600 s budget:` line lists each as
-`<path> (<seconds> s, runs online only)`, then
+<base>...HEAD`, and the result is 0 (or the build's 0). Otherwise, on stderr, when `--online-suite` leaves members out,
+one `test-touched: left out <n> that run online:` line lists them, then
 `test-touched: running <n>: <paths>`, and the result is the exit code of
 `agent_tools.delivery.suite_runner` run on the selection from the root, `<base>` being the override when set. A failing
 `git diff`, such as an unknown base, prints git's stderr and returns 2.
@@ -192,15 +193,15 @@ import subprocess
 import sys
 import tempfile
 import tokenize
-from collections.abc import Callable, Collection, Iterable, Mapping, Sequence
+from collections.abc import Callable, Iterable, Mapping, Sequence
 from pathlib import Path
 from typing import NamedTuple
 
 from agent_tools.delivery.dotnet_format_lint import (
     Refusal, child_env, listed_projects, solution, sources, tools_directory)
 from agent_tools.delivery.dotnet_solution import SOLUTION_ROOT
-from agent_tools.delivery.local_suite import load_online_only
-from agent_tools.delivery.member_reads import changed_names, listing_readers, name_readers
+from agent_tools.delivery.local_suite import Host, local_cases
+from agent_tools.delivery.member_reads import listing_readers
 from agent_tools.delivery.new_test_judges import added_files, judges, nightly_files
 from agent_tools.delivery.new_test_judges import parse as parse_judges
 from agent_tools.delivery.recipe_changes import TableChange, recipe_change, row_change, table_members
@@ -213,7 +214,7 @@ SELECTION_ENV = "VERIFIED_TREE_SELECTION"
 BASE_ENV = "VERIFIED_TREE_BASE"
 MEMBERS_ENV = "VERIFIED_TREE_MEMBERS"
 OVERRIDE_ENVS = (SELECTION_ENV, BASE_ENV, MEMBERS_ENV)
-ONLINE_ONLY_BUDGET_SECONDS = 600
+ONLINE_REASON = "runs online"
 SHARED_BUILD_FILES = ("Directory.Build.props", "Directory.Packages.props",
                       "packages.lock.json", "deps.json", "BannedSymbols.txt",
                       ".editorconfig")
@@ -352,19 +353,6 @@ def module_name(path: str, source_roots: Sequence[str]) -> str | None:
     return None
 
 
-def module_names(path: str, source_roots: Sequence[str]) -> list[str]:
-    """The module a `.py` path is imported as: through its source root, else from the repository root."""
-    named = module_name(path, source_roots)
-    if named:
-        return [named]
-    if not path.endswith(".py"):
-        return []
-    parts = path[:-len(".py")].split("/")
-    if parts[-1] == "__init__":
-        parts = parts[:-1]
-    return [".".join(parts)] if parts else []
-
-
 def imports_module(text: str, module: str) -> bool:
     try:
         tree = ast.parse(text)
@@ -475,8 +463,7 @@ def selection(changed: Sequence[str], members: Sequence[str], read: Callable[[st
               exact: Sequence[str] = (),
               build_globs: Sequence[str] = (),
               judges: Sequence[str] = (),
-              tables: Sequence[TableChange] = (),
-              changed_names: Mapping[str, Collection[str]] = {}) -> dict:
+              tables: Sequence[TableChange] = ()) -> dict:
     scoped = [t for t in tables if t.narrow]
     scoped_paths = {t.path for t in scoped}
     rest = [p for p in changed if p not in scoped_paths]
@@ -495,13 +482,8 @@ def selection(changed: Sequence[str], members: Sequence[str], read: Callable[[st
         extra = set().union(*(table_members(t, members, read) for t in scoped))
         selected = [m for m in members if m in extra or m in found]
         selected += [m for m in found if m not in members]
-    named = {module: names for path, names in changed_names.items() if path in rest
-             for module in module_names(path, source_roots)}
-    near = [] if full_because or whole_because else [
-        m for m in dict.fromkeys([*listing_readers(exact_rest, members, read), *name_readers(named, members, read)])
-        if m in selected]
     result = {"changed": list(changed), "full": bool(full_because or whole_because),
-              "full_because": full_because, "near": near, "selected": selected}
+              "full_because": full_because, "selected": selected}
     matched = [m for t in scoped for m in t.matches] if not whole_because else []
     if matched:
         result["matched"] = matched
@@ -510,59 +492,26 @@ def selection(changed: Sequence[str], members: Sequence[str], read: Callable[[st
     return result
 
 
-def online_only_budget(selected: Sequence[str], members: Sequence[str], online_only: Sequence[str],
-                       edited: Collection[str], timings: Mapping[str, float],
-                       budget: float = ONLINE_ONLY_BUDGET_SECONDS,
-                       near: Collection[str] = ()) -> tuple[list[str], list[tuple[str, float]]]:
-    """Split `selected` into the members that run, in selection order, and the left-out online-only members.
+def online_suite_split(selected: Sequence[str], members: Sequence[str], root: Path,
+                      host: Host | None = None) -> tuple[list[str], list[tuple[str, str]]]:
+    """Split `selected` into what runs locally, in selection order, and the members the online checks run.
 
-    A path outside the suite `members` (a `--pair` target) and a member no `online_only` glob (`fnmatch`) names always
-    run. A selected online-only member in `edited` runs too, and its seconds count first against `budget`; the ones in
-    `near` (`member_reads`) come next and then the other selected online-only members, each group taken fastest first
-    (ties by path) while the total stays within `budget`.
-    The rest are left out, each as `(path, seconds)`, in selection order. A member with no row in `timings` counts
-    0 s, as `local_suite.recorded_total` does.
+    A target outside the suite `members` (a `--pair` target) runs. A suite member runs only the cases the online runners
+    skip and `host` (this host unless told) does not (`local_suite.local_cases`: `member::Class` or `member::Class.method`,
+    or the member whole when the skip is not in one class), because the online checks run every other case and a run of
+    only skipped cases exits 5. A member with none is left out as `(path, reason)` with the reason `ONLINE_REASON`, in
+    selection order; only a member left out whole is named, never the cases of one that runs.
     """
     suite = set(members)
-    online = [m for m in dict.fromkeys(selected)
-              if m in suite and any(fnmatch.fnmatchcase(m, g) for g in online_only)]
-    edited_set = set(edited)
-    total = sum(timings.get(m, 0.0) for m in online if m in edited_set)
-    kept = {m for m in online if m in edited_set}
-    near_set = set(near)
-    for group in ([m for m in online if m not in edited_set and m in near_set],
-                  [m for m in online if m not in edited_set and m not in near_set]):
-        for m in sorted(group, key=lambda m: (timings.get(m, 0.0), m)):
-            if total + timings.get(m, 0.0) > budget:
-                break
-            total += timings.get(m, 0.0)
-            kept.add(m)
-    online_set = set(online)
-    run = [m for m in selected if m not in online_set or m in kept]
-    left_out = [(m, timings.get(m, 0.0)) for m in online if m not in kept]
+    run: list[str] = []
+    left_out: list[tuple[str, str]] = []
+    for member in dict.fromkeys(selected):
+        cases = local_cases(root, member, host) if member in suite else [member]
+        if cases:
+            run.extend(cases)
+        else:
+            left_out.append((member, ONLINE_REASON))
     return run, left_out
-
-
-def budgeted_split(chosen: Mapping[str, object], members: Sequence[str], online_only: Sequence[str],
-                   edited: Collection[str], timings: Mapping[str, float]) -> tuple[list[str], list[tuple[str, float]]]:
-    """The members of the `selection` result `chosen` that run and the online-only ones the budget leaves out.
-
-    `online_only_budget` over its `selected`. A full selection keeps leaving every online-only member out but the
-    `edited` ones, which the budget alone decides; the ones it drops that way are not named as left out.
-    """
-    selected = list(chosen["selected"])  # type: ignore[arg-type]
-    if chosen["full"]:
-        suite, edited_set = set(members), set(edited)
-        selected = [m for m in selected if m in edited_set or m not in suite
-                    or not any(fnmatch.fnmatchcase(m, g) for g in online_only)]
-    return online_only_budget(selected, members, online_only, edited, timings,
-                              near=chosen.get("near", ()))  # type: ignore[arg-type]
-
-
-def budgeted_selection(chosen: Mapping[str, object], members: Sequence[str], online_only: Sequence[str],
-                       edited: Collection[str], timings: Mapping[str, float]) -> list[str]:
-    """The members of `chosen` that run: the first of `budgeted_split`."""
-    return budgeted_split(chosen, members, online_only, edited, timings)[0]
 
 
 def dotnet_target_list(root: Path, exact: Sequence[str],
@@ -699,15 +648,15 @@ def _say(stream, line: str) -> None:
     print(line, file=stream, flush=True)
 
 
-def _write_results(path: Path, parts: Sequence[Path], left_out: Sequence[tuple[str, float]] = ()) -> None:
-    """Write the common results form of the runs' `parts` at `path`, with the `left_out` online-only members as
+def _write_results(path: Path, parts: Sequence[Path], left_out: Sequence[tuple[str, float, str]] = ()) -> None:
+    """Write the common results form of the runs' `parts` at `path`, with the `left_out` members as
     `left_out: [{name, seconds, reason}]` beside `tests`; the file is written whole each run. A failure is said on stderr and never changes the
     checks' exit status, the missing timings being the only loss."""
     try:
         tests = [row for part in parts if part.is_file()
                  for row in json.loads(part.read_text(encoding="utf-8"))["tests"]]
         write_report(path, {"tests": tests, "left_out": [
-            {"name": name, "seconds": seconds, "reason": "runs online only"} for name, seconds in left_out]})
+            {"name": name, "seconds": seconds, "reason": reason} for name, seconds, reason in left_out]})
     except (OSError, ValueError, KeyError, TypeError) as error:
         _say(sys.stderr, f"test-touched: cannot write the results {path}: {error}")
 
@@ -728,9 +677,7 @@ def main(argv: Sequence[str] | None = None, *,
     parser.add_argument("--recipes", action="append", default=[])
     parser.add_argument("--rows", action="append", default=[])
     parser.add_argument("--build-when", action="append", default=[])
-    parser.add_argument("--online-only", action="append", default=[])
-    parser.add_argument("--online-only-file", action="append", default=[])
-    parser.add_argument("--timings", default=None)
+    parser.add_argument("--online-suite", action="store_true")
     parser.add_argument("--build-command", default=None)
     parser.add_argument("--env-from", action="append", default=[])
     parser.add_argument("--env-after-build", action="append", default=[])
@@ -768,19 +715,7 @@ def main(argv: Sequence[str] | None = None, *,
     run = execute or default_execute
     capture_output = capture or default_capture
     root = Path(args.root) if args.root else Path.cwd()
-    online_only = list(args.online_only)
-    for file in args.online_only_file:
-        try:
-            online_only += load_online_only(root / file)
-        except (OSError, UnicodeDecodeError, ValueError) as error:
-            parser.error(f"--online-only-file {file!r}: {error}")
-    timings_path = root / (args.timings or TIMINGS_FILE)
-    try:
-        if not isinstance(json.loads(timings_path.read_text(encoding="utf-8")), dict):
-            raise ValueError("not a JSON object")
-    except (OSError, UnicodeDecodeError, ValueError) as error:
-        parser.error(f"--timings {str(timings_path)!r}: {error}")
-    timings = load_timings(timings_path)
+    timings = load_timings(root / TIMINGS_FILE)  # the seconds a left-out member shows in the results
     base = os.environ.get(BASE_ENV) or args.base
     added: list[str] | None = None
     if os.environ.get(MEMBERS_ENV):
@@ -812,11 +747,9 @@ def main(argv: Sequence[str] | None = None, *,
               for path in args.recipes if path in changed]
     tables += [row_change(path, committed(root, fork, path), committed(root, "HEAD", path))
                for path in args.rows if path in changed]
-    names = {path: changed_names(committed(root, fork, path) or "", committed(root, "HEAD", path) or "")
-             for path in changed if path.endswith(".py") and module_name(path, args.source_root)}
     chosen = selection(changed, members, read, source_roots=args.source_root, pairs=pairs,
                        covers=covers, cover_table=cover_table, exact=exact, build_globs=args.build_when,
-                       tables=tables, changed_names=names,
+                       tables=tables,
                        judges=judges(new_files, members, listed_judges or [], nightly_files(read(args.suite_file))))
     exact_members = (set(exact) & set(members)) - set(chosen["selected"])
     if exact_members:  # git quotes a non-ASCII name in the lines above; a member compares by its exact name
@@ -827,12 +760,15 @@ def main(argv: Sequence[str] | None = None, *,
         _say(sys.stderr, "test-touched: no file matches the cover-table glob(s): "
                          + " ".join(chosen["unmatched"]))
     if added is not None:
+        carried = [m.partition("::")[0] if m.partition("::")[0] in members else m for m in added]  # a case stands for its member
         targets = {t for tests in pairs.values() for t in tests}  # a pair's target may lie outside the suite
-        wanted = {m for m in added if m in members or m in targets} | set(chosen["selected"])
+        wanted = {m for m in carried if m in members or m in targets} | set(chosen["selected"])
         chosen["selected"] = [m for m in members if m in wanted] + [
-            t for t in dict.fromkeys([*chosen["selected"], *added]) if t not in members and t in wanted]
-    edited = (set(exact) & set(members)) | set(added or [])  # a retry's carried members are its failures
-    chosen["selected"], left_out = budgeted_split(chosen, members, online_only, edited, timings)  # once, after every merge
+            t for t in dict.fromkeys([*chosen["selected"], *carried]) if t not in members and t in wanted]
+    left_out: list[tuple[str, float, str]] = []
+    if args.online_suite:  # once, after every merge: the online checks run the rest
+        chosen["selected"], online = online_suite_split(chosen["selected"], members, root)
+        left_out = [(name, timings.get(name, 0.0), reason) for name, reason in online]
     dotnet_targets: list[str] = []
     if args.dotnet_tests:
         try:
@@ -866,8 +802,8 @@ def main(argv: Sequence[str] | None = None, *,
     for line in report_scope(chosen):
         _say(sys.stderr, line)
     if left_out:
-        _say(sys.stderr, f"test-touched: left out {len(left_out)} online-only over the {ONLINE_ONLY_BUDGET_SECONDS} s "
-                         "budget: " + ", ".join(f"{name} ({seconds:g} s, runs online only)" for name, seconds in left_out))
+        _say(sys.stderr, f"test-touched: left out {len(left_out)} that run online: "
+                         + ", ".join(name for name, _, _ in left_out))
     built = bool(chosen["full_because"])
     if built:
         _say(sys.stderr, f"test-touched: building with {args.build_command}: "

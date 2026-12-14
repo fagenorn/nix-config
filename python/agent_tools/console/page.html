@@ -134,17 +134,18 @@ body.layout-home .top {
 body.layout-home .top-in { padding-block: 6px; }
 body.layout-home .home-bar > button, body.layout-home .home-menu > button { color: #cad3f5; }
 body.layout-home .home-bar > button, body.layout-home .home-menu > button,
-#home-left .home-focal .btn-quiet.home-else, #home-left .home-queue-line {
+:is(#home-left, .project-card) .home-focal .btn-quiet.home-else, #home-left .home-queue-line {
   min-height: 44px; background: rgb(225 232 255 / 6%); border-color: transparent; border-radius: 12px;
 }
 body.layout-home .home-bar > button:hover:not(:disabled):not([aria-disabled="true"]),
 body.layout-home .home-menu > button:hover:not(:disabled):not([aria-disabled="true"]),
-#home-left .home-focal .btn-quiet.home-else:hover:not(:disabled):not([aria-disabled="true"]),
+:is(#home-left, .project-card) .home-focal .btn-quiet.home-else:hover:not(:disabled):not([aria-disabled="true"]),
 #home-left .home-queue-line:hover:not(:disabled):not([aria-disabled="true"]) { background: rgb(225 232 255 / 10%); border-color: transparent; }
-.home { max-width: 1360px; margin: 0 auto; padding: 56px 48px 72px; display: grid; grid-template-columns: minmax(0, 1fr) 360px; grid-template-areas: "notes notes" "lines ." "main side"; column-gap: 88px; align-items: start; }
+.home { max-width: 1360px; margin: 0 auto; padding: 56px 48px 72px; display: grid; grid-template-columns: minmax(0, 1fr) 360px; grid-template-areas: "lines ." "main side"; column-gap: 88px; align-items: start; }
 .home[hidden] { display: none; }
-.home[data-caught-up] { grid-template-areas: "notes notes" "lines side" "main side"; }
-.home-notes { grid-area: notes; min-width: 0; }
+.home[data-caught-up] { grid-template-areas: "lines side" "main side"; }
+.home-notes { max-width: 1360px; margin: 0 auto; padding: 0 48px; min-width: 0; }
+.home-notes:has(> :not([hidden])) { padding-top: 24px; }
 .home-register { grid-column: 1 / -1; }
 .home-lines { grid-area: lines; min-width: 0; }
 .home-lines:not(:empty) { margin-bottom: 24px; }
@@ -170,9 +171,40 @@ body.layout-home .home-menu > button:hover:not(:disabled):not([aria-disabled="tr
 .home-row[data-state="may_be_stuck"] .home-row-state { color: #f3e5bd; font-weight: 600; }
 .home-row .home-mark { align-self: center; width: 8px; height: 8px; box-shadow: none; }
 .home-row .home-mark.home-mark-open { border-width: 1.5px; }
+/* a project's view (issue 2844, ADR-console-147): Home's quiet rows and hairlines in sections, no glass */
+.project-view { max-width: 760px; margin: 0 auto; padding: 56px 48px 72px; }
+.project-view[hidden] { display: none; }
+.project-bar { display: flex; flex-direction: column; align-items: flex-start; gap: 12px; margin-bottom: 32px; }
+.project-back { color: var(--sub1); font-size: .875rem; line-height: 1.4; text-decoration: none; }
+.project-back:hover { color: #e9edff; }
+.project-name { font: 650 2.25rem/2.5625rem var(--display); letter-spacing: -.02em; text-wrap: balance; overflow-wrap: anywhere; color: #e9edff; }
+.project-section { margin-top: 28px; }
+.project-head { font: 600 .875rem/1.25rem var(--display); letter-spacing: .02em; color: var(--sub1); margin-bottom: 4px; }
+h2.home-head[data-state="may_be_stuck"] { color: #f3e5bd; }
+.project-sentence { color: #f3e5bd; font-size: 1rem; line-height: 1.5rem; overflow-wrap: anywhere; margin: 0; }
+details.project-section > summary.project-head { cursor: pointer; }
+/* a row that opens something is one link as wide as its list: its words in the first column, the chevron alone in the second */
+.project-link { display: grid; grid-template-columns: minmax(0, 1fr) auto; column-gap: 16px; row-gap: 0; align-items: baseline; }
+.project-link > :not(.project-chevron) { grid-column: 1; min-width: 0; }
+.project-link > :not(.project-chevron) ~ :not(.project-chevron) { margin-top: 4px; }
+.project-chevron { color: var(--sub1); font-size: 1.25rem; line-height: 1; }
+.project-link > .project-chevron { grid-column: 2; grid-row: 1 / span 3; align-self: center; }
+.project-detail { display: flex; flex-direction: column; align-items: stretch; gap: 16px; margin: 0; padding: 0; min-width: 0; }
+.project-detail .report-status { color: var(--text); font-size: 1rem; overflow-wrap: anywhere; }
+.project-detail .next, .project-detail .milestone { color: var(--sub1); overflow-wrap: anywhere; }
+.project-detail .sprint-more { margin-top: 12px; }
+.project-detail details.sprint-detail { font-size: .875rem; }
+.project-outcome { flex-direction: column; align-items: flex-start; gap: 4px; }
+.project-line-text { color: var(--text); overflow-wrap: anywhere; }
+.project-line-where, .project-line-day { color: var(--sub1); font-size: .875rem; overflow-wrap: anywhere; }
+.project-row-title { color: var(--text); overflow-wrap: anywhere; }
+.project-card { margin-top: 12px; width: 100%; min-width: 0; }
+.project-card .home-focal { margin: 0; max-width: none; }
+.project-row-ask { text-align: left; margin: 0 0 12px; }
+.project-row-ask, .project-row-status, .project-row-pause { color: var(--sub1); font-size: .875rem; overflow-wrap: anywhere; }
 .home-left #inbox { margin-top: 0; max-width: none; }
 .home-left #inbox[hidden] { display: none; }
-.home-left #inbox .home-focal {
+:is(.home-left #inbox, .project-card) .home-focal {
   margin: 0; padding: 28px; border-radius: 22px;
   background: linear-gradient(135deg, rgb(255 255 255 / 8%) 0%, rgb(255 255 255 / 3%) 38%, rgb(255 255 255 / 1%) 75%), rgb(30 32 48 / 54%);
   -webkit-backdrop-filter: blur(26px) saturate(125%); backdrop-filter: blur(26px) saturate(125%);
@@ -184,47 +216,47 @@ body.layout-home .home-menu > button:hover:not(:disabled):not([aria-disabled="tr
     0 18px 48px -16px rgb(8 10 24 / 42%);
 }
 @supports not ((backdrop-filter: blur(1px)) or (-webkit-backdrop-filter: blur(1px))) {
-  .home-left #inbox .home-focal { background: #30344b; }
+  :is(.home-left #inbox, .project-card) .home-focal { background: #30344b; }
   body.layout-home .top { background: #1e2030; }
 }
 @media (prefers-reduced-transparency: reduce) {
-  .home-left #inbox .home-focal { background: #30344b; }
+  :is(.home-left #inbox, .project-card) .home-focal { background: #30344b; }
   body.layout-home .top { background: #1e2030; }
-  .home-left #inbox .home-focal, body.layout-home .top { -webkit-backdrop-filter: none; backdrop-filter: none; }
+  :is(.home-left #inbox, .project-card) .home-focal, body.layout-home .top { -webkit-backdrop-filter: none; backdrop-filter: none; }
 }
-#home-left .home-focal .head { flex-wrap: nowrap; align-items: baseline; gap: 0 8px; font: 400 .8125rem/1.1875rem var(--ui); color: var(--sub1); }
-#home-left .home-focal .head .proj { color: var(--sub1); }
-#home-left .home-focal .head .kind.needs { color: var(--sub1); }
-#home-left .home-focal .head .wait { margin-top: 0; margin-left: 0; font: inherit; color: var(--sub1); }
-#home-left .home-focal .head .home-dot { color: var(--sub1); }
-#home-left .home-focal .q { margin-top: 12px; font: 600 1.625rem/2.125rem var(--display); letter-spacing: -.012em; color: #e9edff; }
-#home-left .home-focal .context, #home-left .home-focal .check-part { margin-top: 12px; font-size: 1rem; line-height: 1.5625rem; color: var(--text); }
-#home-left .home-focal .abox .opts { margin-top: 16px; gap: 8px; }
-#home-left .home-focal .opts .opt.btn-option {
+:is(#home-left, .project-card) .home-focal .head { flex-wrap: nowrap; align-items: baseline; gap: 0 8px; font: 400 .8125rem/1.1875rem var(--ui); color: var(--sub1); }
+:is(#home-left, .project-card) .home-focal .head .proj { color: var(--sub1); }
+:is(#home-left, .project-card) .home-focal .head .kind.needs { color: var(--sub1); }
+:is(#home-left, .project-card) .home-focal .head .wait { margin-top: 0; margin-left: 0; font: inherit; color: var(--sub1); }
+:is(#home-left, .project-card) .home-focal .head .home-dot { color: var(--sub1); }
+:is(#home-left, .project-card) .home-focal .q { margin-top: 12px; font: 600 1.625rem/2.125rem var(--display); letter-spacing: -.012em; color: #e9edff; }
+:is(#home-left, .project-card) .home-focal .context, :is(#home-left, .project-card) .home-focal .check-part { margin-top: 12px; font-size: 1rem; line-height: 1.5625rem; color: var(--text); }
+:is(#home-left, .project-card) .home-focal .abox .opts { margin-top: 16px; gap: 8px; }
+:is(#home-left, .project-card) .home-focal .opts .opt.btn-option {
   min-height: 48px; padding-inline: 14px; border-radius: 12px; color: #e9edff;
   background: rgb(24 25 38 / 24%); border-color: rgb(226 232 255 / 13%);
 }
-#home-left .home-focal .opts .opt.btn-option[aria-pressed="true"] {
+:is(#home-left, .project-card) .home-focal .opts .opt.btn-option[aria-pressed="true"] {
   background: #3f4464; border-color: #b7bdf8; box-shadow: inset 0 1px 0 rgb(255 255 255 / 6%);
 }
-#home-left .home-focal .btn-option kbd { background: rgb(226 232 255 / 9%); border-color: transparent; color: #e9edff; }
-#home-left .home-focal .btn-option[aria-pressed="true"] kbd { background: #c6ccff; color: var(--crust); }
-#home-left .home-focal .opt .ot { font: 500 1rem/1.4375rem var(--ui); }
-#home-left .home-focal .abox .opts li .rec { border: 0; padding: 0; font: 500 .8125rem/1.1875rem var(--ui); color: var(--sub1); }
-#home-left .home-focal .abox { display: flex; flex-wrap: wrap; align-items: center; column-gap: 12px; margin-top: 0; }
-#home-left .home-focal .abox > * { flex: 0 0 100%; min-width: 0; }
-#home-left .home-focal > .act { margin-top: 16px; }
-#home-left .home-focal .abox > .act, #home-left .home-focal .abox > .home-else { flex: 0 0 auto; margin-top: 16px; }
-#home-left .home-focal .abox > .act { order: 1; }
-#home-left .home-focal .abox > .home-else { order: 2; }
-#home-left .home-focal .btn-primary { min-height: 44px; padding-inline: 20px; border-radius: 12px; font-size: .9375rem; font-weight: 600; }
-#home-left .home-focal .btn-primary:not(:disabled):not([aria-disabled="true"]) {
+:is(#home-left, .project-card) .home-focal .btn-option kbd { background: rgb(226 232 255 / 9%); border-color: transparent; color: #e9edff; }
+:is(#home-left, .project-card) .home-focal .btn-option[aria-pressed="true"] kbd { background: #c6ccff; color: var(--crust); }
+:is(#home-left, .project-card) .home-focal .opt .ot { font: 500 1rem/1.4375rem var(--ui); }
+:is(#home-left, .project-card) .home-focal .abox .opts li .rec { border: 0; padding: 0; font: 500 .8125rem/1.1875rem var(--ui); color: var(--sub1); }
+:is(#home-left, .project-card) .home-focal .abox { display: flex; flex-wrap: wrap; align-items: center; column-gap: 12px; margin-top: 0; }
+:is(#home-left, .project-card) .home-focal .abox > * { flex: 0 0 100%; min-width: 0; }
+:is(#home-left, .project-card) .home-focal > .act { margin-top: 16px; }
+:is(#home-left, .project-card) .home-focal .abox > .act, :is(#home-left, .project-card) .home-focal .abox > .home-else { flex: 0 0 auto; margin-top: 16px; }
+:is(#home-left, .project-card) .home-focal .abox > .act { order: 1; }
+:is(#home-left, .project-card) .home-focal .abox > .home-else { order: 2; }
+:is(#home-left, .project-card) .home-focal .btn-primary { min-height: 44px; padding-inline: 20px; border-radius: 12px; font-size: .9375rem; font-weight: 600; }
+:is(#home-left, .project-card) .home-focal .btn-primary:not(:disabled):not([aria-disabled="true"]) {
   background: #f5a97f linear-gradient(180deg, #f8b58f, #f5a97f); color: #181926;
   border: 1px solid rgb(255 213 187 / 50%);
   box-shadow: inset 0 1px 0 rgb(255 255 255 / 32%), 0 3px 8px rgb(12 13 24 / 20%);
 }
-#home-left .home-focal textarea[hidden] { display: none; }
-#home-left .home-focal .words-text { margin-top: 16px; border-radius: 12px; }
+:is(#home-left, .project-card) .home-focal textarea[hidden] { display: none; }
+:is(#home-left, .project-card) .home-focal .words-text { margin-top: 16px; border-radius: 12px; }
 .home-details { margin-top: 12px; color: var(--sub1); font-size: .9375rem; }
 .home-details > summary { display: inline-flex; min-height: 24px; padding: 0; border: 0; background: none; color: var(--sub1); font-weight: 500; cursor: pointer; }
 .home-details > summary:hover { color: #e9edff; }
@@ -762,7 +794,8 @@ html:has(#viewer:not([hidden])) { overflow: hidden; }
   /* The lead card bleeds 8px past the inbox's edges; the inbox's own padding holds that bleed, so it is inside the inbox and does not scroll it sideways. */
   #inbox { margin-inline: -8px; padding-inline: 8px; max-width: calc(44rem + 16px); }
   .desk-grid { grid-template-columns: minmax(0, 1fr); padding: 32px 16px 56px; }
-  .home, .home[data-caught-up] { grid-template-columns: minmax(0, 1fr); grid-template-areas: "notes" "lines" "main" "side"; padding: 32px 16px 48px; }
+  .home, .home[data-caught-up] { grid-template-columns: minmax(0, 1fr); grid-template-areas: "lines" "main" "side"; padding: 32px 16px 48px; }
+  .home-notes { padding-inline: 16px; }
   .home-left { margin-bottom: 24px; }
   .home-line { font-size: 1.75rem; line-height: 2.0625rem; }
   .home-line + .home-line { font-size: 1rem; }
@@ -825,11 +858,20 @@ html:has(#viewer:not([hidden])) { overflow: hidden; }
   html:has(body.layout-home .chat[data-open]) { overflow: visible; }
   body.layout-home .goal-box { position: static; width: 100%; max-height: none; margin-top: 8px; overflow: visible; }
   .home { padding: 16px 16px 32px; }
-  .home-left #inbox .home-focal { padding: 18px; border-radius: 18px; }
-  #home-left .home-focal .q { font-size: 1.375rem; line-height: 1.8125rem; text-wrap: balance; }
+  .home-notes { padding-inline: 16px; }
+  :is(.home-left #inbox, .project-card) .home-focal { padding: 18px; border-radius: 18px; }
+  :is(#home-left, .project-card) .home-focal .q { font-size: 1.375rem; line-height: 1.8125rem; text-wrap: balance; }
   .home-queue-line { display: flex; width: 100%; justify-content: flex-start; }
   .home-next:not([data-open]) .home-next-body { display: none; }
   .home-view-all { min-height: 44px; }
+  /* A project's view on a phone (issue 2844): one column in the desk's order with Home's 16 px gutter, long titles and sentences wrapping inside it, the sprint's depth and the list the same width, and nothing fixed or floating. */
+  .project-view { padding: 16px 16px 32px; }
+  .project-bar { margin-bottom: 20px; }
+  .project-name { font-size: 1.75rem; line-height: 2rem; }
+  .project-section { margin-top: 20px; }
+  .project-view :is(.project-row, .project-detail, .home-row) { min-width: 0; max-width: 100%; }
+  .project-back, .project-view .home-row { min-height: 44px; box-sizing: border-box; }
+  .project-view .project-detail { overflow-wrap: anywhere; }
 }
 @media (prefers-reduced-motion: reduce) {
   *, *::before, *::after { animation-duration: .001ms !important; animation-delay: 0s !important; transition-duration: .001ms !important; }
@@ -857,7 +899,8 @@ html:has(#viewer:not([hidden])) { overflow: hidden; }
 <section class="register" id="register" aria-label="Register project"></section>
 </aside>
 </div>
-<div class="home" id="home" hidden><div class="home-left" id="home-left"></div><div class="home-right"><div class="home-head-row"><h2 class="home-head">Projects</h2><a class="home-all" href="/work" aria-label="All projects, with those that have no work">All &rsaquo;</a></div><ul class="home-rows" id="home-rows" aria-label="Projects"></ul></div></div>
+<div class="home" id="home" hidden><div class="home-left" id="home-left"></div><div class="home-right"><div class="home-head-row"><h2 class="home-head">Projects</h2><a class="home-all" id="home-all" href="/projects" aria-label="All projects, with those that have no work">All &rsaquo;</a></div><ul class="home-rows" id="home-rows" aria-label="Projects"></ul></div></div>
+<section class="project-view" id="project-view" aria-label="Project" hidden></section>
 <div class="viewer" id="viewer" role="dialog" aria-modal="true" aria-label="Picture" tabindex="-1" hidden></div>
 <template id="quiet-icon"><svg class="ic" viewBox="0 0 16 16" aria-hidden="true"><path d="M12.5 9.5A5 5 0 0 1 6.5 3.5a5 5 0 1 0 6 6z"/></svg></template>
 <template id="decision-icon"><svg class="ic" viewBox="0 0 16 16" aria-hidden="true"><path d="M8 13.5V9.5M8 9.5c0-3-3.6-2.6-3.6-6M8 9.5c0-3 3.6-2.6 3.6-6"/></svg></template>
@@ -1101,28 +1144,36 @@ function reportGroups(groups) {
   }
   return report;
 }
-function sprintDetail(sprint, lead = [], thread = []) {
+// A sprint opened on its own (`depth`, issue 2844) draws the manager's notes outside this fold, before it (`sprintNotes`), so the fold is "Details" and holds the report groups, the goal, the issues and the runs.
+function sprintNotes(sprint) {
+  const task = typeof sprint.milestone === "string" ? el("p", "milestone", "Task list: " + sprint.milestone) : null;
+  const notes = [typeof sprint.status === "string" ? el("p", "report-status", sprint.status) : null, typeof sprint.next === "string" ? el("p", "next", "Next: " + sprint.next) : null];
+  return { task, notes, pics: pictureGallery("report/" + sprint.sprint_id + "@" + sprint.status_at, sprint.pictures) };
+}
+function sprintDetail(sprint, lead = [], thread = [], depth = false) {
   const fold = el("details", "sprint-detail");
   fold.dataset.key = "sprint:" + sprint.sprint_id;
   const reported = typeof sprint.status === "string";
   // A sprint whose closing report arrived while it is still stopping has no ended_at yet: its fold keeps the report.
   const closed = sprint.closing !== null && typeof sprint.closing === "object";
-  fold.appendChild(el("summary", "", reported || closed ? "Show the report" : "Show the goal"));
+  fold.appendChild(el("summary", "", depth ? "Details" : reported || closed ? "Show the report" : "Show the goal"));
   for (const node of lead) fold.appendChild(node);
   const grouped = Array.isArray(sprint.report_groups) ? reportGroups(sprint.report_groups) : null;
-  // The manager's note lines (status, Next, Task list) sit together under their own label; the report's pictures follow Next, or the whole block.
-  const task = typeof sprint.milestone === "string" ? el("p", "milestone", "Task list: " + sprint.milestone) : null;
-  const notes = [reported ? el("p", "report-status", sprint.status) : null, typeof sprint.next === "string" ? el("p", "next", "Next: " + sprint.next) : null];
-  const labelled = grouped !== null && sprint.report_groups.length > 0 && (task !== null || notes.some((n) => n !== null));
-  const pics = pictureGallery("report/" + sprint.sprint_id + "@" + sprint.status_at, sprint.pictures);
-  const label = labelled ? el("p", "report-notes", "The manager's notes") : null;
-  for (const node of [grouped, label, ...notes, ...(labelled ? [task, pics] : [pics, task])]) if (node !== null) fold.appendChild(node);
+  if (depth) {
+    if (grouped !== null) fold.appendChild(grouped);
+  } else {
+    // The manager's note lines (status, Next, Task list) sit together under their own label; the report's pictures follow Next, or the whole block.
+    const { task, notes, pics } = sprintNotes(sprint);
+    const labelled = grouped !== null && sprint.report_groups.length > 0 && (task !== null || notes.some((n) => n !== null));
+    const label = labelled ? el("p", "report-notes", "The manager's notes") : null;
+    for (const node of [grouped, label, ...notes, ...(labelled ? [task, pics] : [pics, task])]) if (node !== null) fold.appendChild(node);
+  }
   fold.appendChild(el("p", "sprint-goal-full", sprint.goal));
   const goalPictures = pictureGallery("goal/" + sprint.sprint_id, sprint.goal_pictures);
   if (goalPictures !== null) fold.appendChild(goalPictures);
   const mode = permissionNote(sprint);
   if (mode !== null) fold.appendChild(mode);
-  if (reported && grouped === null) {
+  if ((reported || depth) && grouped === null) {
     const list = el("ul", "sprint-issues");
     for (const issue of sprint.issues || []) {
       const row = el("li");
@@ -1320,10 +1371,11 @@ function messageLife(parent, sprint, earlierWasOpen) {
 function hasNewReply(sprint) {
   return (sprint.messages || []).some((message) => message.new === true);
 }
+// A sprint's row on the desk (`li.sprint`) and its opened depth in a project's view are redrawn from the latest view.
 function refillRows(id) {
   const latest = latestSprints.get(id);
   if (latest === undefined) return;
-  for (const row of document.querySelectorAll("li.sprint")) {
+  for (const row of document.querySelectorAll("li.sprint, #project-view .project-detail")) {
     if (row.dataset.sprintId === id) fillSprint(row, latest.entry, latest.sprint);
   }
 }
@@ -1396,7 +1448,7 @@ function tellBox(item, entry, sprint) {
 function fillSprint(item, entry, sprint) {
   sprintRedraw += 1;
   try {
-    holdPictures(() => drawSprint(item, entry, sprint));
+    holdPictures(() => (item.depth === true ? drawSprintDepth : drawSprint)(item, entry, sprint));
   } finally {
     sprintRedraw -= 1;
   }
@@ -1833,11 +1885,7 @@ async function tell(item, entry, sprint) {
     state.phase = "failed";
     state.reason = reason;
   }
-  const latest = latestSprints.get(id);
-  if (latest === undefined) return;
-  for (const row of document.querySelectorAll("li.sprint")) {
-    if (row.dataset.sprintId === id) fillSprint(row, latest.entry, latest.sprint);
-  }
+  refillRows(id);
 }
 async function withdraw(item, entry, sprint) {
   const id = sprint.sprint_id;
@@ -1866,10 +1914,7 @@ async function withdraw(item, entry, sprint) {
     state.phase = "failed";
     state.reason = reason;
   }
-  const latest = latestSprints.get(id);
-  for (const row of document.querySelectorAll("li.sprint")) {
-    if (row.dataset.sprintId === id) fillSprint(row, latest.entry, latest.sprint);
-  }
+  refillRows(id);
 }
 async function retry(item, entry, sprint) {
   if (guestDoor) return;
@@ -1899,17 +1944,10 @@ async function retry(item, entry, sprint) {
     state.phase = "failed";
     state.reason = reason;
   }
-  const latest = latestSprints.get(id);
-  for (const row of document.querySelectorAll("li.sprint")) {
-    if (row.dataset.sprintId === id) fillSprint(row, latest.entry, latest.sprint);
-  }
+  refillRows(id);
 }
 function redrawSprint(id) {
-  const latest = latestSprints.get(id);
-  if (latest === undefined) return;
-  for (const row of document.querySelectorAll("li.sprint")) {
-    if (row.dataset.sprintId === id) fillSprint(row, latest.entry, latest.sprint);
-  }
+  refillRows(id);
 }
 // A sprint's declared live faults as the first lines of a sprint-checks list: one sentence (`Users hit: ...`) with its closed evidence fold, and for the owner a Withdraw. redraw runs when a withdraw starts and when it ends.
 function liveFaultLines(list, sprint, projectId, redraw) {
@@ -6471,13 +6509,14 @@ function pageSignins(view, named) {
   return made;
 }
 // `guest` is null on the owner's door; on the guest's it is { fresh }, the guest's own cards only: renderGuest alone assigns lastView, to the whole frame.
-// `only` is the key of the one item Home seats (issue 2801; "" seats none): every item still holds its state, but nothing else is drawn but the words of a question that left before they were sent, and the key hint, the answered lines and the Coming up lines are left out. An item is matched by its key, as the sign-ins `pageSignins` makes anew on each call have no identity to match.
+// `only` is the key of the one item Home seats (issue 2801; "" seats none), or { project, key } for the one card a project's view seats (issue 2844): every item still holds its state, but nothing else is drawn but the words of a question that left before they were sent, and the key hint, the answered lines and the Coming up lines are left out. An item is matched by its key, as the sign-ins `pageSignins` makes anew on each call have no identity to match.
 // `whole` is the real frame when `view` is a copy of it (Home's narrowed cards): lastView and the newness of the frame are the real frame's.
-function drawInbox(view, guest = null, only = null, whole = view) {
+// `place` is the element the cards are seated in: the inbox, or the one open card of a project's view (issue 2844).
+function drawInbox(view, guest = null, only = null, whole = view, place = document.getElementById("inbox")) {
   const fresh = guest === null ? whole !== lastView : guest.fresh;
-  const seated = (items) => only === null ? items : items.filter((item) => item.key === only);
+  const seated = (items) => only === null ? items : items.filter((item) => typeof only === "string" ? item.key === only : item.project_id === only.project && item.key === only.key);
   if (guest === null) lastView = whole;
-  const section = document.getElementById("inbox");
+  const section = place;
   const active = document.activeElement;
   const held = active && active.dataset && active.dataset.draft !== undefined
     ? { key: active.dataset.draft, start: active.selectionStart, end: active.selectionEnd }
@@ -6490,7 +6529,7 @@ function drawInbox(view, guest = null, only = null, whole = view) {
   permissionButtons = new Map();
   fields = new Map();
   const wasOpen = new Set();
-  for (const fold of document.querySelectorAll("#inbox details[open]")) wasOpen.add(fold.dataset.key);
+  for (const fold of section.querySelectorAll("details[open]")) wasOpen.add(fold.dataset.key);
   const open = view.inbox.open;
   const allBriefs = open.filter(isBrief);
   const briefs = allBriefs.filter((item) => !toColleague(item));
@@ -6682,7 +6721,7 @@ function drawInbox(view, guest = null, only = null, whole = view) {
     for (const item of answered) done.appendChild(answeredLine(item));
     section.appendChild(done);
   }
-  for (const fold of document.querySelectorAll("#inbox details")) {
+  for (const fold of section.querySelectorAll("details")) {
     if (wasOpen.has(fold.dataset.key)) fold.open = true;
   }
   // The one key hint sits on the current card (else on the first waiting one); a brief card outlives a render, so the last hint is removed first.
@@ -8030,6 +8069,12 @@ function openGoal() {
   renderGoal();
   goalText.focus();
 }
+// New goal as its button opens it and as the `g` key does: about the project whose view is open, else as the box chooses.
+function openGoalHere() {
+  const route = homeLayout ? homeRoute() : null;
+  if (route !== null && route.kind === "project") openGoalFor(route.id);
+  else openGoal();
+}
 function openGoalFor(projectId) {
   closeTopPanels();
   draft.filter = "";
@@ -8155,6 +8200,19 @@ if (guestDoor) {
 }
 // Home (issue 2801, ADR-console-145): this file with its layout meta set to home, on the owner's door only. The goal box, the offline line and the register leave the desk's grid, which is not drawn.
 const homeLayout = !guestDoor && document.getElementById("console-layout").content === "home";
+// The router (issue 2844): the layout reads where it was opened. `/projects` is the list of every project; `/project/<id>` (the id URL-encoded) is one project's view, and `?sprint=<sid>` opens that sprint's depth; every other address is Home.
+const PROJECT_ROUTE = /^\/project\/([^/]+)\/?$/;
+function homeRoute() {
+  if (/^\/projects\/?$/.test(location.pathname)) return { kind: "projects" };
+  const found = PROJECT_ROUTE.exec(location.pathname);
+  if (found === null) return { kind: "home" };
+  const sprint = new URLSearchParams(location.search).get("sprint");
+  try {
+    return { kind: "project", id: decodeURIComponent(found[1]), sprint };
+  } catch (_) {
+    return { kind: "project", id: found[1], sprint };
+  }
+}
 const homeMenu = document.getElementById("home-menu-list");
 function closeHomeMenu() {
   homeMenu.hidden = true;
@@ -8202,9 +8260,10 @@ if (homeLayout) {
   place.appendChild(document.getElementById("register"));
   const notes = el("div", "home-notes");
   notes.append(document.getElementById("goal"), document.getElementById("offline"));
-  home.prepend(notes);
+  // The goal box and the offline line stay outside #home, which a project's view hides, so New goal there is drawn.
+  home.before(notes);
   home.appendChild(place);
-  home.hidden = false;
+  home.hidden = homeRoute().kind !== "home";
   document.getElementById("goal").hidden = true;
   // The header's three controls take the listed roles of the desk's control system, so their kind, size and focus ring are the shared ones; Home draws them only here.
   const ask = el("button", "ask-open btn-quiet", "Ask");
@@ -8226,7 +8285,7 @@ if (homeLayout) {
     homeMenuItem("Sharing", () => openTop("sharing")),
     homeMenuItem("Registration", showHomeRegister),
     homeMenuItem("Host information", () => openTop("alerts")),
-    homeMenuItem("Today's page", "/work"));
+    homeMenuItem("Everything", "/work"));
   document.getElementById("home-menu-open").addEventListener("click", () => {
     homeMenu.hidden = !homeMenu.hidden;
     document.getElementById("home-menu-open").setAttribute("aria-expanded", homeMenu.hidden ? "false" : "true");
@@ -8242,12 +8301,17 @@ if (homeLayout) {
       closeChatOverlay();
       return;
     }
-    openChatOverlay();
-    if (chatUi !== null) chatUi.field.focus();
+    // In a project's view the box opens about that project; asking posts nothing until Send.
+    const route = homeRoute();
+    if (route.kind === "project") openChatFor(route.id);
+    else {
+      openChatOverlay();
+      if (chatUi !== null) chatUi.field.focus();
+    }
   });
   document.getElementById("home-goal").addEventListener("click", () => {
     if (draft.open) closeGoal();
-    else openGoal();
+    else openGoalHere();
   });
 }
 // Home's decisions (issue 2801): the published order plus the sign-ins the page makes, the featured one drawn whole by the desk's own card constructors, and the others as titles.
@@ -8445,6 +8509,385 @@ function dressHomeCard(card, item) {
     area.parentNode.insertBefore(more, area);
   }
 }
+// A project's view lists its sprints in sections, in the order the manager decided; a section is drawn only when it holds a sprint. Ended sprints are one folded line.
+const PROJECT_SECTIONS = [["waiting_for_you", "Needs an answer"], ["may_be_stuck", "May be stuck"], ["on_track", "In progress"],
+  ["waiting_for_someone_else", "Waiting for someone else"], ["paused", "Paused"], ["unable_to_confirm", "Unable to confirm"]];
+// A sprint's row carries the manager's sentence cut here: a text of at most PROJECT_STATUS characters is whole; a longer one is cut at its last word boundary within them, or at exactly PROJECT_STATUS characters when they hold no space, and ends with an ellipsis.
+const PROJECT_STATUS = 100;
+function cutStatus(text) {
+  if (text.length <= PROJECT_STATUS) return text;
+  const room = text.slice(0, PROJECT_STATUS);
+  const space = room.search(/\s\S*$/);
+  const cut = /\s/.test(text.charAt(PROJECT_STATUS)) || space <= 0 ? room : room.slice(0, space);
+  return cut.trimEnd() + "\u2026";
+}
+// Moving inside a project's view keeps the history: the project's sections, or one sprint's depth at `?sprint=<sid>`.
+// Home is only hidden while a project's view is drawn and never redrawn by moving, so the featured decision and an unfinished answer are there when it is shown again.
+// An entry this page pushed carries `{app: true}` in its state; the back action goes through the history only from such an entry, so it never leaves the page, or does nothing in a new tab, from the first entry of a document it did not push.
+function routeTo(path) {
+  history.pushState({ app: true, prev: location.pathname + location.search }, "", path);
+  window.scrollTo(0, 0);
+  renderProject(lastView);
+}
+// The level above, for an entry the page did not push: it replaces that entry, so the history gains none and the next Back is the browser's own.
+function replaceTo(path) {
+  history.replaceState(null, "", path);
+  window.scrollTo(0, 0);
+  renderProject(lastView);
+}
+function projectPath(id, sprint = null) {
+  return "/project/" + encodeURIComponent(id) + (sprint === null ? "" : "?sprint=" + encodeURIComponent(sprint));
+}
+function openProject(id, sprint) {
+  routeTo(projectPath(id, sprint));
+}
+// A link of the layout opens its address in place (or does what `open` says); a modified click or a middle click keeps the browser's own.
+function appLink(link, path, open = () => routeTo(path)) {
+  link.addEventListener("click", (event) => {
+    if (event.defaultPrevented || event.button !== 0 || event.metaKey || event.ctrlKey || event.shiftKey || event.altKey) return;
+    event.preventDefault();
+    open();
+  });
+}
+// A row that opens something is one link as wide as its list, its text ending in a chevron (issue 2844): `path` is where it opens, so a middle click or a copied address works.
+function rowLink(cls, path, open) {
+  const link = el("a", cls);
+  link.setAttribute("href", path);
+  appLink(link, path, open);
+  return link;
+}
+function chevron() {
+  const mark = el("span", "project-chevron", "\u203a");
+  mark.setAttribute("aria-hidden", "true");
+  return mark;
+}
+// The back action names the level it returns to. From a page this one pushed whose previous address is that level it goes back through the history; otherwise it replaces this entry with the level, so the history gains none.
+function backAction(path, label) {
+  const back = el("button", "project-back btn-quiet btn-bare", "\u2039 " + label);
+  back.type = "button";
+  back.addEventListener("click", () => {
+    if (history.state !== null && history.state.app === true && history.state.prev === path) history.back();
+    else replaceTo(path);
+  });
+  return back;
+}
+// The All link is Home's: the desk and the guest page, which never show Home, draw no link to an owner address.
+if (homeLayout) appLink(document.getElementById("home-all"), "/projects");
+else document.getElementById("home-all").remove();
+// The card open in a project's view (issue 2844): the key of one card of `home.decisions.order`, drawn by `drawInbox` under its sprint's row with the answer controls Home gives it. One is open at a time; selecting its question again, or another's, closes it.
+let projectOpen = null;
+// Home's own #inbox is not redrawn while a card is open in a project's view (the two draw by the same constructors, and a card built twice would be taken from the one place by the other), so it is stale until the owner is back on Home, which then draws it again.
+let homeStale = false;
+function projectRow(sprint, card, projectId) {
+  const item = el("li");
+  item.dataset.sprintId = sprint.sprint_id;
+  const row = rowLink("home-row project-row project-link", projectPath(projectId, sprint.sprint_id));
+  row.appendChild(el("span", "project-row-title", sprint.title));
+  // A row says nothing it was not told: the manager's status, and for a paused sprint the console's own pause line (the entry's turn words and its stated until).
+  if (typeof sprint.status === "string" && sprint.status !== "") row.append(" ", el("span", "project-row-status", cutStatus(sprint.status)));
+  if (sprint.turn === "paused" && typeof sprint.stated_until === "string" && typeof sprint.turn_text === "string") {
+    row.append(" ", phrase("span", "project-row-pause", sprint.turn_text + " ", timeEl("weekday", sprint.stated_until, "")));
+  }
+  row.append(" ", chevron());
+  item.appendChild(row);
+  if (card !== undefined) {
+    // The card's own question opens that card here, in place; its answer is Home's own request. It is a button beside the row's link, not inside it.
+    const ask = actionButton("project-row-ask btn-quiet", homeTitle(card), () => {
+      projectOpen = projectOpen === itemId(card) ? null : itemId(card);
+      renderProject(lastView);
+    });
+    ask.setAttribute("aria-expanded", projectOpen === itemId(card) ? "true" : "false");
+    item.appendChild(ask);
+  }
+  return item;
+}
+// A sprint opened on its own (issue 2844): its title is the page's heading (`renderProject`), then the manager's whole status, notes and next step, Tell the manager, a closed Details fold with the report, issues, runs and history, and End the sprint apart, last. It reuses today's parts and none of the desk row's: no `li.sprint` wrapper, head, lane, legend or progress figure. A finished sprint has the same shape without Tell and End.
+const depthItems = new Map();
+function drawSprintDepth(host, entry, sprint) {
+  const id = sprint.sprint_id;
+  const state = withdrawals.get(id);
+  latestSprints.set(id, { entry, sprint });
+  host.dataset.sprintId = id;
+  const was = (selector) => { const node = host.querySelector(selector); return node !== null && node.open === true; };
+  const [wasOpen, moreWasOpen, threadWasOpen, earlierWasOpen] = ["details.sprint-detail", "details.sprint-more", "details.sprint-thread", "details.sprint-earlier"].map(was);
+  const ended = typeof sprint.ended_at === "string";
+  const nodes = [];
+  // The manager's whole status, notes and next step, outside the fold.
+  const { task, notes, pics } = sprintNotes(sprint);
+  const status = el("div", "project-notes");
+  for (const node of [...notes, task, pics]) if (node !== null) status.appendChild(node);
+  if (typeof sprint.reach_text === "string") status.appendChild(el("span", "unreachable", sprint.reach_text));
+  if (status.children.length > 0) nodes.push(status);
+  const stopping = [];
+  let stopButton = null;
+  if (!ended) {
+    const controls = el("div", "sprint-acts");
+    controls.appendChild(tellBox(host, entry, sprint));
+    const retrying = retries.get(id);
+    const [verb, label] = sprint.retry === true ? ["retry", "Retry"] : sprint.move === true ? ["move", "Move to another account"] : [null, null];
+    if (verb !== null) {
+      const again = actionButton(verb + " btn-quiet", label, () => retry(host, entry, sprint));
+      if (retrying !== undefined && retrying.phase === "sending") again.setAttribute("disabled", "");
+      markBusy(again, retrying !== undefined && retrying.phase === "sending");
+      controls.appendChild(again);
+      if (retrying !== undefined && retrying.phase === "failed") controls.appendChild(el("span", "fail", "Could not " + verb + ": " + retrying.reason));
+    }
+    nodes.push(controls);
+    stopButton = sprint.stoppable === true ? stopControls(stopping, host, entry, sprint) : null;
+    if (typeof sprint.stop_text === "string") stopping.push(el("span", "stop-fail", sprint.stop_text));
+  }
+  // The checks, waits and declared faults the sprint holds are what the owner may act on: they stay before the fold.
+  const checks = sprint.checks || [];
+  const waits = Array.isArray(sprint.waits) ? sprint.waits : [];
+  const faults = Array.isArray(sprint.live_faults) ? sprint.live_faults : [];
+  if (faults.length > 0 || checks.length > 0 || waits.length > 0) {
+    const list = el("ul", "sprint-checks");
+    liveFaultLines(list, sprint, entry.project_id, () => redrawSprint(id));
+    // A held check's card is no decision of Home's and no card is seated in a sprint's detail: its line is read, not a button that opens nothing.
+    for (const check of checks) list.appendChild(el("li", "wait", ownerWords(check.text)));
+    for (const wait of waits) list.appendChild(waitLine(wait, "li"));
+    nodes.push(list);
+  }
+  // The technical history: when the goal was set and the report made, who started it, its spend and the manager's own state.
+  const history = [];
+  const words = el("p", "sp-status");
+  if (typeof sprint.state_until === "string") words.appendChild(timeEl("weekday", sprint.state_until, "until"));
+  if (typeof sprint.status_at === "string") words.appendChild(phrase("span", "status-age", "reported ", timeEl("ago", sprint.status_at, "")));
+  const age = el("span", "age");
+  age.appendChild(el("span", "", "goal set "));
+  age.appendChild(timeEl("ago", sprint.stated_at, ""));
+  words.appendChild(age);
+  if (typeof sprint.started_by === "string") words.appendChild(el("span", "started-by", "started by " + sprint.started_by));
+  history.push(words);
+  const spendBox = spendLine("sprint", id);
+  if (spendBox !== null) history.push(spendBox);
+  if (sprint.manager_text !== null && sprint.manager_text !== undefined) history.push(el("span", "manager", sprint.manager_text));
+  if (typeof sprint.manager_until === "string") history.push(timeEl("weekday", sprint.manager_until, "until"));
+  const exchange = el("div", "sprint-life");
+  messageLife(exchange, sprint, earlierWasOpen);
+  const thread = [];
+  if (exchange.children.length > 0) {
+    const messages = el("details", "sprint-thread");
+    messages.dataset.key = "thread:" + id;
+    if (threadWasOpen) messages.open = true;
+    const summary = el("summary", "", "Messages");
+    if (hasNewReply(sprint)) summary.appendChild(el("span", "message-new", "new reply"));
+    messages.appendChild(summary);
+    for (const node of Array.from(exchange.children)) messages.appendChild(node);
+    thread.push(messages);
+  }
+  const fold = sprintDetail(sprint, history, thread, true);
+  if (wasOpen) fold.open = true;
+  nodes.push(fold);
+  if (!ended) {
+    const more = el("details", "sprint-more");
+    more.dataset.key = "more:" + id;
+    const stopAsked = stops.get(id);
+    if (moreWasOpen || (stopAsked !== undefined && (stopAsked.phase === "confirming" || stopAsked.phase === "sending"))) more.open = true;
+    more.appendChild(el("summary", "sprint-end-open btn-quiet", "End the sprint"));
+    if (stopButton !== null) more.appendChild(stopButton);
+    for (const node of stopping) more.appendChild(node);
+    const button = actionButton("withdraw btn-danger", "Drop the sprint", () => withdraw(host, entry, sprint));
+    if (state !== undefined && state.phase === "sending") button.setAttribute("disabled", "");
+    markBusy(button, state !== undefined && state.phase === "sending");
+    more.appendChild(button);
+    if (state !== undefined && state.phase === "failed") more.appendChild(el("span", "fail", "Could not drop: " + state.reason));
+    nodes.push(more);
+  }
+  host.replaceChildren(...nodes);
+}
+function sprintDepth(entry, sprint) {
+  const fresh = !depthItems.has(sprint.sprint_id);
+  const host = fresh ? el("div", "project-detail") : depthItems.get(sprint.sprint_id);
+  if (fresh) host.depth = true;
+  depthItems.set(sprint.sprint_id, host);
+  fillSprint(host, entry, sprint);
+  return host;
+}
+// Below the active sections a project's view draws what the console holds of its past (issue 2844): Recent outcomes (`home.outcomes`, at most five, each with its day) and Conversations, the project's question threads and its sprints' messages to the manager, newest first, at most five, no unread count. A section with nothing is not drawn. A thread opens where it opens on Today's page, in the Ask box; a message opens in its sprint's detail.
+const PROJECT_LINES = 5;
+function outcomeLines(view, projectId) {
+  const held = view.home.outcomes !== undefined && view.home.outcomes !== null ? view.home.outcomes[projectId] : undefined;
+  return (Array.isArray(held) ? held : []).slice(0, PROJECT_LINES).map((outcome) => {
+    const row = el("div", "home-row project-outcome");
+    row.append(el("span", "project-line-text", outcome.text), " ", timeEl("day", outcome.at, "project-line-day"));
+    const item = el("li");
+    item.appendChild(row);
+    return item;
+  });
+}
+function conversationLines(entry, sprints) {
+  const found = askThreads(entry).map((thread) => ({
+    at: Date.parse(thread.questions[thread.questions.length - 1].asked_at), stamp: thread.questions[thread.questions.length - 1].asked_at,
+    text: thread.questions[0].question, path: projectPath(entry.project_id), open: () => { openChatFor(entry.project_id); openChatThread(entry.project_id, thread); } }));
+  for (const sprint of sprints) {
+    for (const message of sprint.messages || []) {
+      if (typeof message.text !== "string" || message.text === "") continue;
+      found.push({ at: Date.parse(message.at), stamp: message.at, text: message.text, where: sprint.title, path: projectPath(entry.project_id, sprint.sprint_id), open: () => openProject(entry.project_id, sprint.sprint_id) });
+    }
+  }
+  const time = (line) => (Number.isNaN(line.at) ? 0 : line.at);
+  return found.map((line, order) => ({ ...line, order })).sort((a, b) => time(b) - time(a) || a.order - b.order).slice(0, PROJECT_LINES).map((line) => {
+    const row = rowLink("home-row project-conversation project-link", line.path, line.open);
+    row.append(el("span", "project-line-text", cutStatus(line.text)));
+    if (line.where !== undefined) row.append(" ", el("span", "project-line-where", line.where));
+    row.append(" ", timeEl("day", line.stamp, "project-line-day"), " ", chevron());
+    const item = el("li");
+    item.appendChild(row);
+    return item;
+  });
+}
+function renderProject(view) {
+  const route = homeRoute();
+  const place = document.getElementById("project-view");
+  document.getElementById("home").hidden = route.kind !== "home";
+  place.hidden = route.kind === "home";
+  if (route.kind === "home") {
+    projectOpen = null;
+    if (homeStale) {
+      homeStale = false;
+      renderHome(view);
+    }
+    return;
+  }
+  const typing = place.contains(document.activeElement) && document.activeElement.dataset.draft !== undefined
+    ? { key: document.activeElement.dataset.draft, start: document.activeElement.selectionStart, end: document.activeElement.selectionEnd }
+    : null;
+  const fresh = view !== lastView;
+  // The words being written in a sprint's Tell box are kept, with the cursor, across the redraw as the desk keeps them.
+  const active = document.activeElement;
+  const heldTell = active !== null && active.tagName === "TEXTAREA" && place.contains(active) && active.dataset.tell !== undefined
+    ? { id: active.dataset.tell, start: active.selectionStart, end: active.selectionEnd }
+    : null;
+  const slots = [];
+  if (route.kind === "projects") {
+    const bar = el("div", "project-bar");
+    bar.append(backAction("/", "Home"), el("h1", "project-name", "All projects"));
+    const list = el("ul", "home-rows");
+    for (const listed of view.home.projects.all) {
+      // A project with work reads as Home's own row reads it (`homeProject`), "No active work" and the rest as the console words them.
+      const live = view.home.projects.active.find((each) => each.project_id === listed.project_id);
+      const project = live !== undefined && live.text === listed.text ? { ...listed, ...homeProject(live) } : listed;
+      const link = rowLink("home-row", projectPath(project.project_id));
+      link.dataset.state = project.state;
+      link.append(el("span", "home-row-name", project.name), " ", homeRowState(project), " ", chevron());
+      const item = el("li");
+      item.appendChild(link);
+      list.appendChild(item);
+    }
+    place.replaceChildren(bar, list);
+    // No card is open here, and this frame is the page's own.
+    if (projectOpen !== null) lastView = view;
+    projectOpen = null;
+    return;
+  }
+  const found = view.home.projects.active.find((project) => project.project_id === route.id);
+  const listed = view.home.projects.all.find((project) => project.project_id === route.id);
+  const bar = el("div", "project-bar");
+  const heading = el("h1", "project-name", found !== undefined ? found.name : listed !== undefined ? listed.name : route.id);
+  const named = heading.textContent;
+  bar.append(route.sprint !== null ? backAction(projectPath(route.id), named) : backAction("/projects", "Projects"), heading);
+  const nodes = [bar];
+  // A project that may be stuck says so above its sections, in Home's own sentence (`home.project_health`'s `sentence`, set only for a project that may be stuck).
+  if (found !== undefined && typeof found.sentence === "string") nodes.push(el("p", "project-sentence", found.sentence));
+  const entry = view.entries.flatMap((each) => each.type === "quiet_group" ? each.projects : [each]).find((project) => project.project_id === route.id);
+  if (entry !== undefined) {
+    const sprints = [...(entry.sprints || []), ...((entry.finished_sprints || {}).sprints || [])];
+    // A quiet project is none of Home's active ones and holds only the sprints that ended: they read completed.
+    const states = found !== undefined ? found.sprints : Object.fromEntries(sprints.map((sprint) => [sprint.sprint_id, "completed"]));
+    const asked = view.home.decisions.asked || {};
+    // The question of a row is the card Home draws: one of `home.decisions.order`, which names no held check (ADR-console-146).
+    // A card the owner has answered leaves its row at once, as it leaves Home's focal place.
+    // A card is found by its project and key: two projects of one repository can hold the same key.
+    const published = new Set(view.home.decisions.order);
+    const cards = new Map(view.inbox.open.filter((item) => item.project_id === route.id && published.has(item.key) && !homeAnswered(item, fresh)).map((item) => [item.key, item]));
+    const rows = (state) => sprints.filter((sprint) => states[sprint.sprint_id] === state).map((sprint) => {
+      const card = state === "waiting_for_you" && Object.hasOwn(asked, sprint.sprint_id) ? cards.get(asked[sprint.sprint_id]) : undefined;
+      const item = projectRow(sprint, card, route.id);
+      if (card !== undefined && itemId(card) === projectOpen) {
+        const slot = el("div", "project-card");
+        item.appendChild(slot);
+        slots.push([card, slot]);
+      }
+      return item;
+    });
+    if (route.sprint !== null) {
+      const shown = sprints.find((sprint) => sprint.sprint_id === route.sprint);
+      // The sprint's title is the page's heading.
+      if (shown !== undefined) heading.textContent = shown.title;
+      nodes.push(shown === undefined ? el("p", "empty", "This sprint is not in the project.") : sprintDepth(entry, shown));
+    } else depthItems.clear();
+    for (const [state, heading] of route.sprint !== null ? [] : PROJECT_SECTIONS) {
+      const held = rows(state);
+      if (held.length === 0) continue;
+      const section = el("section", "project-section");
+      section.dataset.state = state;
+      const list = el("ul", "home-rows");
+      list.append(...held);
+      const head = el("h2", "home-head project-head", heading);
+      head.dataset.state = state;
+      section.append(head, list);
+      nodes.push(section);
+    }
+    if (route.sprint === null) {
+      for (const [heading, held] of [["Recent outcomes", outcomeLines(view, route.id)], ["Conversations", conversationLines(entry, sprints)]]) {
+        if (held.length === 0) continue;
+        const section = el("section", "project-section");
+        const list = el("ul", "home-rows");
+        list.append(...held);
+        section.append(el("h2", "home-head project-head", heading), list);
+        nodes.push(section);
+      }
+    }
+    const ended = route.sprint !== null ? [] : rows("completed");
+    if (ended.length > 0) {
+      const fold = el("details", "project-section");
+      fold.dataset.key = "project-completed";
+      fold.dataset.state = "completed";
+      const list = el("ul", "home-rows");
+      list.append(...ended);
+      const summary = el("summary", "project-head", ended.length + " completed");
+      fold.append(summary, list);
+      nodes.push(fold);
+    }
+  }
+  place.replaceChildren(...nodes);
+  const tellAgain = heldTell === null ? undefined : tellField(heldTell.id);
+  if (tellAgain !== undefined) {
+    tellAgain.focus();
+    tellAgain.setSelectionRange(heldTell.start, heldTell.end);
+  }
+  if (slots.length === 0) {
+    // The card is gone from the view, or the route is no longer the project's sections: nothing is open, and this frame is the page's own.
+    if (projectOpen !== null) lastView = view;
+    projectOpen = null;
+    return;
+  }
+  // The one open card is drawn by Home's own constructors into its slot, then dressed as Home dresses its focal card.
+  const [card, slot] = slots[0];
+  homeStale = true;
+  holdPictures(() => drawInbox(view, null, { project: card.project_id, key: card.key }, view, slot));
+  const focal = Array.from(slot.children).find((node) => !node.classList.contains("kept-words"));
+  for (const node of Array.from(slot.children)) if (node !== focal) node.remove();
+  if (focal !== undefined) dressHomeCard(focal, card);
+  const again = typing === null ? undefined : fields.get(typing.key);
+  if (again !== undefined) {
+    again.focus();
+    again.setSelectionRange(typing.start, typing.end);
+  }
+}
+if (homeLayout) {
+  window.addEventListener("popstate", () => {
+    if (lastView !== null && lastView.home !== undefined && lastView.home !== null) renderProject(lastView);
+  });
+}
+// A project's state words as Home's row draws them: its text, with a mark for one that may be stuck or cannot be confirmed (issue 2844: the all-projects list draws the same).
+function homeRowState(project) {
+  const state = el("span", "home-row-state");
+  if (project.state === "may_be_stuck" || project.state === "unable_to_confirm") state.append(homeMark(project.state === "unable_to_confirm"));
+  state.append(project.text);
+  return state;
+}
 function renderHome(view) {
   // `drawInbox` assigns lastView and reads whether this frame is new: a redraw of the same view (a click, a draft) is not.
   const fresh = view !== lastView;
@@ -8470,13 +8913,15 @@ function renderHome(view) {
   const featured = items.find((item) => item.key === homeSelected) || items[0];
   homeSelected = featured === undefined ? null : featured.key;
   homeFeatured = featured === undefined ? null : featured;
-  // Every item keeps its state; the card of the featured one alone is seated.
-  holdPictures(() => drawInbox(view, null, featured === undefined ? "" : featured.key, view));
+  // Every item keeps its state; the card of the featured one alone is seated, but not while a card is open in a project's view (`homeStale`).
+  const away = projectOpen !== null && homeRoute().kind !== "home";
+  if (away) homeStale = true;
+  else holdPictures(() => drawInbox(view, null, featured === undefined ? "" : featured.key, view));
   // Words a question left unsent stay on Home, whole, until the owner dismisses them: they are not a card of the order, and Home is not caught up while they are there.
   const kept = Array.from(inbox.children).some((node) => node.classList.contains("kept-words"));
   inbox.hidden = featured === undefined && !kept;
   const focal = Array.from(inbox.children).find((node) => !node.classList.contains("kept-words"));
-  if (featured !== undefined && focal !== undefined) dressHomeCard(focal, featured);
+  if (!away && featured !== undefined && focal !== undefined) dressHomeCard(focal, featured);
   const queue = [...items.filter((item) => item !== featured), ...waits.map((wait) => ({ wait }))];
   next.replaceChildren();
   next.hidden = queue.length === 0;
@@ -8543,17 +8988,17 @@ function renderHome(view) {
   // A project that may be stuck reads in plain words with a mark, and one that cannot be confirmed with an open mark, so neither reads as quiet as a healthy one or a planned pause.
   const row = (project) => {
     const link = el("a", "home-row");
-    link.href = "/work";
+    const path = "/project/" + encodeURIComponent(project.project_id);
+    link.href = path;
+    appLink(link, path);
     link.dataset.state = project.state;
-    const state = el("span", "home-row-state");
-    if (project.state === "may_be_stuck" || project.state === "unable_to_confirm") state.append(homeMark(project.state === "unable_to_confirm"));
-    state.append(project.text);
-    link.append(el("span", "home-row-name", project.name), " ", state);
+    link.append(el("span", "home-row-name", project.name), " ", homeRowState(project));
     const item = el("li");
     item.appendChild(link);
     return item;
   };
   rows.replaceChildren(...active.map(row));
+  renderProject(view);
 }
 function ownerSays(text) {
   return guestDoor ? text.replace(/^You$/, "The owner").replace(/^for you$/, "for the owner") : text;
@@ -9065,10 +9510,12 @@ document.addEventListener("keydown", (event) => {
     return;
   }
   if (event.key === "g") {
-    openGoal();
+    openGoalHere();
     event.preventDefault();
     return;
   }
+  // The answer keys belong to the card in Home's focal place: a project's view or the all-projects list draws none, so Enter there (on a sprint row, say) never approves the hidden card.
+  if (homeLayout && homeRoute().kind !== "home") return;
   // The reading panel's heading takes focus when a thread opens: its keys are not the inbox's answer keys, so Enter there never approves an unrelated brief.
   if (inReadingPanel(event.target)) return;
   // On Home the answer keys act on the one card in the focal place, never on another card of the view.
