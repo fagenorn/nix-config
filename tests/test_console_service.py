@@ -145,7 +145,7 @@ class Case(unittest.TestCase):
 class StateTest(Case):
     def test_the_state_endpoint_returns_the_registered_projects(self):
         items = support.entries(3)
-        svc = self.start(items, clock=lambda: 1_800_000_000.0)
+        svc = self.start(items, clock=lambda: 1_800_000_000.0, session_poll_seconds=3600)  # no poll round has returned: Home is not settled (issue 2837)
         status, headers, body = support.request(svc.address, "GET", "/api/state")
         self.assertEqual(status, 200)
         self.assertEqual(headers["Content-Type"], "application/json")
@@ -156,7 +156,7 @@ class StateTest(Case):
         self.assertEqual(
             body, encode_view(derive_view(
                 project_states(svc.log.events()).values(),
-                managers=False, host=signin_run.default_host(), spend_state="reading",
+                managers=False, host=signin_run.default_host(), spend_state="reading", settled=False,
                 digest=digest.digest([], None, datetime.fromtimestamp(1_800_000_000.0, timezone.utc)))))
         rows = support.log_rows(self.store)
         self.assertEqual([row[2] for row in rows], ["project.registered"] * 3)

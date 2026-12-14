@@ -16,7 +16,7 @@ from agent_tools.console.view import encode_view
 from .accounts_sandbox import setUpModule, tearDownModule  # noqa: F401 -- module fixtures
 from .console_browser import LAUNCH_ARGS, chromium_or_skip
 from .console_home_fixtures import (
-    FIXTURES, NOW, held_checks, home_caught_up, home_page_text, home_stuck, purchase_question, repeated_look,
+    FIXTURES, LONG_QUESTION, NOW, SHORT_QUESTION, held_checks, home_caught_up, home_page_text, home_stuck, purchase_question, repeated_look,
     reviewed_workload, with_cards)
 from .test_console_controls import CONSOLE_URL, PAGE_STUBS, SETTLE
 from .test_console_page import question
@@ -149,11 +149,11 @@ class HomeCaughtUpTest(HomeCase):
 
 
 def title_of(item: dict) -> str:
-    """The title Home gives a decision: a daily card is its first check's own question, with "and N more" when it holds more, and the
-    commit a sentence names is left out."""
+    """The text the queue draws for a decision: a daily card is its first check's own question, then "N more checks" in an element of
+    its own when it holds more, and the commit a sentence names is left out."""
     if item["reason"] == "held_checks":
         first, more = item["checks"][0]["headline"], len(item["checks"]) - 1
-        found = first if more == 0 else f"{first} and {more} more"
+        found = first if more == 0 else f"{first} {more} more check" + ("" if more == 1 else "s")
     else:
         found = item.get("headline") or item["title"]
     return re.sub(r"\s+at\s+[0-9a-f]{7,40}\b", "", found)  # a brief has a title only
@@ -230,7 +230,7 @@ def later_frame(view: dict, order: list, answered: str | None = None) -> dict:
                     sprint.update(turn="moving", turn_text="moving on its own")
     decisions = {**home.decision_order(cards, entries), "order": order}
     return json.loads(encode_view({**view, "entries": entries, "inbox": {**view["inbox"], "open": cards},
-                                   "home": {"projects": home.projects(entries, (), None, decisions["projects"]), "decisions": decisions}}))
+                                   "home": {"projects": home.projects(entries, ()), "decisions": decisions}}))
 
 
 class HomeDraftTest(HomeCase):
@@ -282,8 +282,8 @@ class HomeExceptionTest(HomeCase):
         for width, height in WIDTHS:
             with self.subTest(width=width):
                 drawn = self.draw("home-stuck", width, height)
-                # Caught up with no card: the stuck project's one sentence stands where the reassuring second line stood.
-                self.assertEqual(drawn["lines"], ["You're caught up.", STUCK])
+                # No card, but a project that may be stuck: Home does not read caught up, and the project's one sentence stands alone.
+                self.assertEqual(drawn["lines"], [STUCK])
                 self.assertNotIn("on track", " ".join(drawn["lines"]))
                 # A paused project reads Paused alone, an unconfirmed one Unable to confirm, and neither is a stuck sentence.
                 self.assertCountEqual([row["text"] for row in drawn["rows"]], [
@@ -567,47 +567,50 @@ PLAIN_WAITS = """() => Array.from(document.querySelectorAll("#home-next .home-ne
 
 
 class HomeOneSetTest(HomeCase):
-    def test_the_for_you_total_and_each_projects_waiting_are_counted_from_the_same_decisions(self):
+    def test_the_for_you_total_counts_questions_and_each_projects_row_counts_sprints_so_the_two_differ_by_design(self):
         for width, height in WIDTHS:
             with self.subTest(width=width):
                 drawn = self.opened("home-reviewed", width, height).evaluate(HEADINGS)
                 self.assertEqual([h["text"] for h in drawn["forYou"]], ["For you · 4"])
                 waiting = sum(int(m.group(1)) for row in drawn["rows"] for m in [re.search(r"(\d+) waiting for you", row)] if m)
-                self.assertEqual(waiting, 4, drawn["rows"])  # nodo 1, jarbird 1 and nix-config 2: the four decisions, no sprint counted twice
+                self.assertEqual(waiting, 2, drawn["rows"])  # the four questions are asked of two sprints on the owner's turn: nodo's and nix-config's
                 self.assertIn("nodo 1 waiting for you", drawn["rows"])
 
-    def test_a_wait_with_no_card_is_one_of_the_decisions_in_the_total_and_in_its_project_and_is_never_featured(self):
-        # nix-config's sprint reads the owner's turn and no card is for it: one card, one wait, each counted once on both sides.
+    def test_a_wait_with_no_card_is_a_queue_line_counted_in_neither_number_and_is_never_featured(self):
+        # nix-config's sprint reads the owner's turn and no card is for it: "For you" counts the one card, never the wait, and nix-config's row counts its sprint.
         page = self.opened("home-one", 1440, 900)
         drawn = page.evaluate(HEADINGS)
-        self.assertEqual([h["text"] for h in drawn["forYou"]], ["For you · 2"])
+        self.assertEqual([h["text"] for h in drawn["forYou"]], ["For you · 1"])
         self.assertEqual([row for row in drawn["rows"] if "waiting for you" in row],
                          ["nodo 1 waiting for you", "nix-config 4 on track · 1 waiting for you · 1 paused"])
         self.assertEqual(page.evaluate(TITLES), ["nix-config is waiting for you. No question has been asked yet."])
         self.assertEqual(page.evaluate(FOCAL), [FIXTURES["home-one"]()["home"]["decisions"]["order"][0]])  # the card, never the wait
         self.assertEqual(page.evaluate(PLAIN_WAITS), [{"buttons": 0, "text": "nix-config is waiting for you. No question has been asked yet."}])
 
-    def test_with_nothing_to_answer_but_waits_with_no_card_home_is_not_caught_up_and_features_nothing(self):
+    def test_with_nothing_to_answer_but_waits_with_no_card_home_counts_nothing_is_not_caught_up_and_features_nothing(self):
         view = with_cards(reviewed_workload(), [])
         page = self.opened_view(view, 1440, 900)
         drawn = page.evaluate(HEADINGS)
-        self.assertEqual([h["text"] for h in drawn["forYou"]], ["For you · 2"])
+        self.assertEqual(drawn["forYou"], [])  # no total is shown: nothing is a question to answer
         self.assertEqual(page.evaluate(FOCAL), [])
         self.assertEqual(page.evaluate(DRAWN)["lines"], [])  # neither "You're caught up." nor the second line
         self.assertEqual(sorted(page.evaluate(TITLES)), ["nix-config is waiting for you. No question has been asked yet.",
                                                          "nodo is waiting for you. No question has been asked yet."])
-        self.assertEqual(sum(int(m.group(1)) for row in drawn["rows"] for m in [re.search(r"(\d+) waiting for you", row)] if m), 2)
+        self.assertEqual([row for row in drawn["rows"] if "waiting for you" in row],
+                         ["nodo 1 waiting for you", "nix-config 4 on track · 1 waiting for you · 1 paused"])  # rows count sprints, not questions
 
-    def test_an_answered_card_leaves_the_total_and_its_projects_wait_at_once_and_a_wait_with_no_card_stays(self):
+    def test_an_answered_card_leaves_the_total_at_once_and_its_projects_row_changes_only_with_the_next_frame(self):
         view = FIXTURES["home-one"]()
         page = self.opened_view(view, 1440, 900)
-        page.click("#home-left .home-focal .send")  # the recommended choice is the pick
+        page.click("#home-left .home-focal .opt")  # the renewal opens unchosen: the owner picks "Renew for $48"
+        page.click("#home-left .home-focal .send")
         page.clock.install(time=NOW / 1000)
         page.clock.run_for(6000)  # the undo window, then the answer is sent; the console's next frame has not come
         drawn = page.evaluate(HEADINGS)
-        self.assertEqual([h["text"] for h in drawn["forYou"]], ["For you · 1"])  # the wait of nix-config stays
-        self.assertEqual([row for row in drawn["rows"] if "waiting for you" in row], ["nix-config 4 on track · 1 waiting for you · 1 paused"])
-        self.assertIn("nodo On track", drawn["rows"])
+        self.assertEqual([h["text"] for h in drawn["forYou"]], [])  # the card was the one question; the wait of nix-config stays a queue line, uncounted
+        self.assertEqual([row for row in drawn["rows"] if "waiting for you" in row],
+                         ["nodo 1 waiting for you", "nix-config 4 on track · 1 waiting for you · 1 paused"])  # no frame has come: rows are as drawn
+        self.assertNotIn("nodo On track", drawn["rows"])
 
     def test_a_frame_that_no_longer_holds_a_decision_clears_that_projects_wait_and_the_total(self):
         view = FIXTURES["home-reviewed"]()
@@ -634,16 +637,33 @@ SEVERAL = """() => {
           below: forms.length === 1 && card.querySelector(".q").getBoundingClientRect().bottom <= forms[0].getBoundingClientRect().top};
 }"""
 FIRST_CHECK, SECOND_CHECK = "Is the invoice list easy to read?", "Does the empty invoice list say what to do next?"
+# The queue button of the card whose question is `title`: its own text node, the count's elements and their style against the queue's quiet heading.
+QUEUE_COUNT = """(title) => {
+  const button = Array.from(document.querySelectorAll("#home-next .home-next-title")).find((node) => node.firstChild.textContent === title);
+  if (button === undefined) return {counts: [], question: null, after: false, color: null, size: null, quiet: null};
+  const more = Array.from(button.querySelectorAll(".home-next-more"));
+  const style = (node) => ({color: getComputedStyle(node).color, size: getComputedStyle(node).fontSize});
+  const head = style(document.querySelector("#home-next .home-next-head"));
+  return {counts: more.map((node) => node.textContent), question: button.firstChild.textContent,
+          after: more.length === 1 && !!(button.firstChild.compareDocumentPosition(more[0]) & Node.DOCUMENT_POSITION_FOLLOWING),
+          color: more.length ? style(more[0]).color : null, size: more.length ? style(more[0]).size : null, quiet: head};
+}"""
 
 
 class HomeSeveralChecksTest(HomeCase):
     """The real daily card holds several checks of one project (the reviewed workload's nix-config card holds two)."""
 
-    def test_the_queue_names_a_card_of_several_checks_by_its_first_question_and_how_many_more(self):
+    def test_the_queue_shows_a_several_check_cards_count_in_an_element_of_its_own_after_its_question(self):
         page = self.opened("home-reviewed", 1440, 900)
-        self.assertIn(f"{FIRST_CHECK} and 1 more", page.evaluate(TITLES))
+        drawn = page.evaluate(QUEUE_COUNT, FIRST_CHECK)
+        self.assertEqual(drawn["counts"], ["1 more check"])
+        self.assertEqual(drawn["question"], FIRST_CHECK)  # the question's own text node, without the count
+        self.assertTrue(drawn["after"])
+        self.assertEqual((drawn["color"], drawn["size"]), (drawn["quiet"]["color"], drawn["quiet"]["size"]))
+        self.assertEqual(drawn["size"], "14px")  # .875rem, the queue's quiet text
         self.assertIn("Is the export button easy to find?", page.evaluate(TITLES))  # a card of one check is its question alone
         self.assertFalse([title for title in page.evaluate(TITLES) if "checks need" in title])
+        self.assertFalse([title for title in page.evaluate(TITLES) if " and 1 more" in title])
 
     def test_a_featured_card_of_several_checks_leads_with_the_first_question_and_lists_the_others_beneath_in_one_expanded_form(self):
         view = with_cards(reviewed_workload(), held_checks())
@@ -713,6 +733,67 @@ CARD = """() => {
     headingBottom: Math.round(document.getElementById("home-for-you").getBoundingClientRect().bottom),
   };
 }"""
+
+
+# The featured card's options and which of them is picked, and the requests the page has sent since `RECORD` ran.
+OPTIONS = """() => ({
+  options: Array.from(document.querySelectorAll("#home-left .home-focal .opt")).map((node) => ({
+    text: node.querySelector(".ot").textContent.trim(), picked: node.classList.contains("picked") || node.getAttribute("aria-pressed") === "true",
+    recommended: node.querySelector(".rec") !== null})),
+  focal: Array.from(document.querySelectorAll("#home-left .home-focal")).map((node) => node.dataset.key),
+  asked: window.__asked})"""
+RECORD = """() => { window.__asked = []; const real = window.fetch; window.fetch = (url, ...rest) => { window.__asked.push(String(url)); return real(url, ...rest); }; }"""
+
+
+class HomeRenewalTest(HomeCase):
+    """The stand-in renewal is consequential: it opens with nothing chosen, and only the owner's own pick approves it (issue 2837)."""
+
+    def test_the_untouched_renewal_is_approved_neither_by_send_answer_nor_by_enter(self):
+        view = FIXTURES["home-one"]()
+        page = self.opened_view(view, 1440, 900)
+        page.evaluate(RECORD)
+        key = view["home"]["decisions"]["order"][0]
+        opened = page.evaluate(OPTIONS)
+        self.assertEqual(opened["focal"], [key])
+        self.assertEqual([(o["text"], o["picked"], o["recommended"]) for o in opened["options"]],
+                         [("Renew for $48", False, True), ("Not this month", False, False)])  # the badge stays, the pick does not
+        page.click("#home-left .home-focal .send", force=True)
+        page.keyboard.press("Enter")
+        page.clock.install(time=NOW / 1000)
+        page.clock.run_for(6000)  # past the undo window, when an answer would be sent
+        after = page.evaluate(OPTIONS)
+        self.assertEqual([url for url in after["asked"] if "answer" in url], [])  # a renewal question posts to /api/round-answer, any answer endpoint would show
+        self.assertEqual(after["focal"], [key])  # the card stays featured
+
+
+# The featured card's question line and the paragraph right after it, and every paragraph of the card that says the whole question.
+HEADING = """() => {
+  const card = document.querySelector("#home-left .home-focal");
+  const q = card.querySelector(".q");
+  const next = q.nextElementSibling;
+  return {q: q.textContent.trim(), next: next === null ? null : {tag: next.tagName, classes: Array.from(next.classList), text: next.textContent.trim()},
+          contexts: Array.from(card.querySelectorAll(".context")).map((node) => node.textContent.trim()),
+          folded: Array.from(card.querySelectorAll(".home-details .context, .home-details .q")).length};
+}"""
+
+
+class HomeLongQuestionTest(HomeCase):
+    """A long question is a short heading over its whole text (issue 2837); a short one is drawn as it was."""
+
+    def test_a_200_character_question_is_a_heading_of_at_most_90_with_its_whole_text_in_the_body_and_a_60_character_one_is_unchanged(self):
+        self.assertEqual((len(LONG_QUESTION), len(SHORT_QUESTION)), (200, 60))
+        for width, height in WIDTHS:
+            with self.subTest(width=width):
+                long = self.opened("home-long-question", width, height).evaluate(HEADING)
+                self.assertLessEqual(len(long["q"]), 90)
+                self.assertTrue(long["q"].endswith("\u2026"), long["q"])  # a first sentence over 90 characters is cut at a word
+                self.assertTrue(LONG_QUESTION.startswith(long["q"][:-1].rstrip()))
+                self.assertEqual((long["next"]["tag"], long["next"]["classes"], long["next"]["text"]), ("P", ["context"], LONG_QUESTION))
+                self.assertEqual((long["contexts"], long["folded"]), ([LONG_QUESTION], 0))  # shown, not folded into Details
+                short = self.opened("home-short-question", width, height).evaluate(HEADING)
+                self.assertEqual(short["q"], SHORT_QUESTION)
+                self.assertEqual(short["contexts"], [])  # no paragraph is added
+                self.assertTrue(short["next"] is None or short["next"]["text"] != SHORT_QUESTION)
 
 
 class HomeCardTest(HomeCase):

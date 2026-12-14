@@ -1794,5 +1794,77 @@ class OnePlanServedTest(Case):
         self.assertEqual(recorded, tuple(sets.get(name, f"read:{name}") for name in names))
 
 
+class HomeSettledServiceTest(Case):
+    """Home's `settled` flag is the console's own first complete read after a start (issue 2837, ADR-console-144)."""
+
+    SLUGS = {"/srv/p00": "owner/p00", "/srv/p01": "owner/p01"}
+
+    def opened(self, store=None, on_read=None, no_tracker=False):
+        """A service built and not started (no thread reads the tracker or rounds the polls, so the test orders them itself),
+        over two registered active projects and a tracker that succeeds for the first and raises for the second."""
+        support.write_registry(self.registry, support.entries(2))
+        calls = []
+
+        def tracker(project_id, slug, *, cancelled):
+            calls.append(project_id)
+            if on_read is not None:
+                on_read(project_id)
+            if project_id == "owner/p01":
+                raise RuntimeError("the forge is down")
+            return []
+
+        runs = pathlib.Path(tempfile.mkdtemp(prefix="console-engine-runs-"))
+        self.addCleanup(shutil.rmtree, runs, True)
+        svc = service.ConsoleService(store or self.store, self.registry, port=0, tracker=None if no_tracker else tracker,
+                                     activity=lambda root: time.time(), slug_of=self.SLUGS.get, session_dirs=lambda: [], repo_of=lambda cwd: cwd,
+                                     branch_pattern_of=lambda repo: "issue-<num>-<slug>", peer_reader=support.OWNER_PEER,
+                                     ping_log=lambda: None, memory_reader=lambda: 0,
+                                     engine_runs_root=runs, **support.SYNC_REBUILD)
+        self.addCleanup(svc.close)
+        support.settle_writes(svc)
+        return svc, calls
+
+    def settled(self, svc):
+        support.wait_drawn(svc)
+        return json.loads(svc.view_bytes)["home"]["settled"]  # the bytes `/api/state` serves; an unstarted service has no server thread
+
+    def test_a_console_with_no_tracker_settles_after_a_poll_round_alone_and_keeps_its_sprints_settle_times(self):
+        svc, calls = self.opened(no_tracker=True)  # no tracker thread is started, so no tracker pass would ever note it
+        self.assertIs(self.settled(svc), False)
+        svc._poll_round()
+        self.assertIs(self.settled(svc), True)
+        self.assertEqual(calls, [])
+        self.assertIsInstance(svc._settled, dict)  # the sprints' settle times, not Home's flag (`_home_settled`)
+
+    def test_home_settles_only_after_a_poll_round_and_a_whole_tracker_pass_since_start_and_a_restart_unsettles_it(self):
+        svc, calls = self.opened()
+        self.assertIs(self.settled(svc), False)
+        svc._poll_round()
+        self.assertIs(self.settled(svc), False)  # a round alone is not the first complete read
+        svc.poll_tracker()
+        self.assertEqual(calls, ["owner/p00", "owner/p01"])  # one read succeeded and one failed: both were read
+        self.assertIs(self.settled(svc), True)
+        svc._poll_round()
+        self.assertIs(self.settled(svc), True)  # it never goes back before a restart
+        self.assertFalse([row for row in support.log_rows(self.store) if "settle" in json.dumps(row).lower()])
+        svc.close()
+        reopened, _ = self.opened()  # a new service over the same log
+        self.assertIs(self.settled(reopened), False)
+        # The same order reversed (tracker pass first) holds the same way.
+        svc, _ = self.opened(store=self.store.with_name("reversed.sqlite3"))
+        svc.poll_tracker()
+        self.assertIs(self.settled(svc), False)  # a tracker pass alone is not it either
+        svc._poll_round()
+        self.assertIs(self.settled(svc), True)
+        # A tracker pass cut short by the stop leaves it False.
+        stopped = []
+        cut, _ = self.opened(store=self.store.with_name("cut.sqlite3"),
+                             on_read=lambda project_id: stopped[0]._stop.set() if project_id == "owner/p00" else None)
+        stopped.append(cut)
+        cut._poll_round()
+        cut.poll_tracker()  # the stop arrives while the first project is read: the pass returns early
+        self.assertIs(self.settled(cut), False)
+
+
 if __name__ == "__main__":
     unittest.main()
