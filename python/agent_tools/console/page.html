@@ -232,6 +232,7 @@ body.layout-home .home-menu > button:hover:not(:disabled):not([aria-disabled="tr
 .home-next[hidden] { display: none; }
 .home-next-head { font: 600 .875rem/1.25rem var(--display); letter-spacing: .02em; color: var(--sub1); }
 .home-next-list { list-style: none; margin-top: 4px; }
+.home-next-more { margin-left: .25rem; color: var(--sub1); font-size: .875rem; }
 .home-next-title { display: block; width: 100%; min-height: 44px; padding: 10px 0; border: 0; border-top: 1px solid var(--hair); border-radius: 0; background: none; text-align: left; font: inherit; color: var(--text); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; cursor: pointer; }
 .home-next-title:hover { color: #e9edff; }
 .home-next-wait, .home-next-wait:hover { color: var(--text); white-space: normal; cursor: default; }
@@ -6472,10 +6473,11 @@ function pageSignins(view, named) {
 }
 // `guest` is null on the owner's door; on the guest's it is { fresh }, the guest's own cards only: renderGuest alone assigns lastView, to the whole frame.
 // `only` is the key of the one item Home seats (issue 2801; "" seats none): every item still holds its state, but nothing else is drawn but the words of a question that left before they were sent, and the key hint, the answered lines and the Coming up lines are left out. An item is matched by its key, as the sign-ins `pageSignins` makes anew on each call have no identity to match.
-function drawInbox(view, guest = null, only = null) {
-  const fresh = guest === null ? view !== lastView : guest.fresh;
+// `whole` is the real frame when `view` is a copy of it (Home's narrowed cards): lastView and the newness of the frame are the real frame's.
+function drawInbox(view, guest = null, only = null, whole = view) {
+  const fresh = guest === null ? whole !== lastView : guest.fresh;
   const seated = (items) => only === null ? items : items.filter((item) => item.key === only);
-  if (guest === null) lastView = view;
+  if (guest === null) lastView = whole;
   const section = document.getElementById("inbox");
   const active = document.activeElement;
   const held = active && active.dataset && active.dataset.draft !== undefined
@@ -8267,16 +8269,13 @@ let homeQueueOpen = false; // a phone's "N more decisions" line is open
 const homeWords = new Set(); // the questions whose writing space the owner opened with Something else
 const homeDetailsOpen = new Set();
 let homeNames = new Map(); // a project's id to the name Home gives it (`home.projects.active`), so no card or title shows an id
-// A project's state on Home (ADR-console-144): the console's counts, whose "waiting for you" is the project's share of the one set of decisions the console publishes (`home.decisions.projects`), the very set "For you" counts, less the cards of it answered here and not yet gone from a frame, so an answer clears the wait and the total at once. The words are the console's (`home.STATE_WORDS`, `home.STATES`, `home.ATTENTION`).
+// A project's state on Home (ADR-console-144): the console's counts, one per running sprint in the state of its own reading, so a row adds up to its sprints and changes only with the next frame (an answer clears "For you" at once, never a row). The words are the console's (`home.STATE_WORDS`, `home.STATES`, `home.ATTENTION`).
 const HOME_STATES = ["on_track", "waiting_for_you", "waiting_for_someone_else", "paused", "may_be_stuck"];
 const HOME_ATTENTION = ["may_be_stuck", "waiting_for_you", "waiting_for_someone_else", "paused", "on_track"];
 const HOME_WORDS = { on_track: "on track", waiting_for_you: "waiting for you", waiting_for_someone_else: "waiting for someone else", paused: "paused", may_be_stuck: "may be stuck" };
-function homeProject(project, answered) {
+function homeProject(project) {
   if (project.state === "unable_to_confirm") return project;
   const counts = { ...project.counts };
-  const waiting = (counts.waiting_for_you || 0) - answered;
-  delete counts.waiting_for_you;
-  if (waiting > 0) counts.waiting_for_you = waiting;
   const found = HOME_STATES.filter((state) => counts[state] > 0);
   const state = HOME_ATTENTION.find((each) => counts[each] > 0) || "on_track";
   let text = "On track";
@@ -8287,14 +8286,28 @@ function homeProject(project, answered) {
   }
   return { ...project, state, text, counts };
 }
-// A decision's title in Up next: its own words, never a count of checks and never an id. A daily card of several checks of one project is its first check's own question and how many more it holds.
+// A decision's title in Up next: its own words, never a count of checks and never an id. A daily card of several checks of one project is its first check's own question; how many more it holds is homeMore's, set apart in the queue.
 function homeTitle(item) {
-  if (item.reason === "held_checks" && item.checks.length > 0) {
-    const first = plainText(item.checks[0].headline);
-    return item.checks.length === 1 ? first : first + " and " + (item.checks.length - 1) + " more";
-  }
+  if (item.reason === "held_checks" && item.checks.length > 0) return homeHeading(plainText(item.checks[0].headline)).heading;
   const name = homeNames.get(item.project_id);
-  return plainText(item.reason === "held_checks" && name !== undefined ? item.headline + " in " + name : item.headline || item.title);
+  return homeHeading(plainText(item.reason === "held_checks" && name !== undefined ? item.headline + " in " + name : item.headline || item.title)).heading;
+}
+// A long question's short heading (issue 2837): a text of at most HOME_HEADING characters is its own heading with no body; a longer one is headed by its first sentence (up to a ., ? or ! followed by a space or the end) when that fits, else by its first characters cut at a word with an ellipsis, and the whole text is the body.
+const HOME_HEADING = 90;
+function homeHeading(text) {
+  if (text.length <= HOME_HEADING) return { heading: text, body: null };
+  const sentence = text.match(/^[\s\S]*?[.?!](?=\s|$)/);
+  if (sentence !== null && sentence[0].length <= HOME_HEADING) return { heading: sentence[0], body: text };
+  const room = text.slice(0, HOME_HEADING - 1); // one character stays for the ellipsis, so the heading is never over HOME_HEADING
+  const space = room.search(/\s\S*$/);
+  const cut = /\s/.test(text.charAt(HOME_HEADING - 1)) || space <= 0 ? room : room.slice(0, space);
+  return { heading: cut.trimEnd() + "\u2026", body: text };
+}
+// The count of the other checks of a daily card of several, "1 more check" / "N more checks"; null for any other card.
+function homeMore(item) {
+  if (item.reason !== "held_checks" || item.checks.length < 2) return null;
+  const more = item.checks.length - 1;
+  return more + " more check" + (more === 1 ? "" : "s");
 }
 function homeMark(open) {
   const mark = el("span", open ? "home-mark home-mark-open" : "home-mark");
@@ -8303,6 +8316,20 @@ function homeMark(open) {
 }
 // A permission prompt keeps its reason, its command and the console's reading of the command (`.words`, `pre.cmd`, `.cmd-summary`) beside Allow once: the owner authorizes what they read there (ADR-console-105).
 const HOME_KEPT = ".head, .q, .context, .pics, .abox, .act, .keys, .guest-wait, .held-members, .words, pre.cmd, .cmd-summary";
+// Home draws a daily card of some checks that are commands as its answerable checks alone, with their Accept all (`home.decisions.shown`, ADR-console-146): the copy of the frame that holds the narrowed cards, made once for each frame. The frame itself is never changed, so today's page and the answer state see the whole card.
+let homeNarrowed = { view: null, copy: null };
+function homeFrame(view) {
+  const shown = view.home.decisions.shown || {};
+  if (Object.keys(shown).length === 0) return view;
+  if (homeNarrowed.view === view) return homeNarrowed.copy;
+  const open = view.inbox.open.map((item) => {
+    const narrow = shown[item.key];
+    if (narrow === undefined || item.reason !== "held_checks") return item;
+    return { ...item, checks: item.checks.filter((check) => narrow.checks.includes(check.key)), accept_all: narrow.accept_all };
+  });
+  homeNarrowed = { view, copy: { ...view, inbox: { ...view.inbox, open } } };
+  return homeNarrowed.copy;
+}
 function homeDecisions(view, order) {
   const byKey = new Map(view.inbox.open.map((item) => [item.key, item]));
   const items = order.map((key) => byKey.get(key)).filter((item) => item !== undefined);
@@ -8411,6 +8438,15 @@ function dressHomeCard(card, item) {
     for (const word of card.querySelectorAll(".held-member .row-head .kind")) word.remove();
     if (item.checks.length === 1) for (const line of card.querySelectorAll(".held-member > .row-head")) line.remove();
   }
+  // A question over HOME_HEADING characters is a short heading, and its whole text is the first paragraph after it, an existing `p.context` that HOME_KEPT keeps out of Details.
+  const lead = Array.from(card.children).find((node) => node.matches(".q"));
+  if (lead !== undefined) {
+    const { heading, body } = homeHeading(lead.textContent.trim());
+    if (body !== null) {
+      lead.textContent = heading;
+      lead.after(el("p", "context", body));
+    }
+  }
   const id = itemId(item);
   const rest = Array.from(card.children).filter((node) => !node.matches(HOME_KEPT) && node.querySelector("button, input, textarea, a, summary") === null);
   if (rest.length > 0) {
@@ -8462,16 +8498,17 @@ function renderHome(view) {
   }
   if (fresh) homeTaken.clear();
   homeNames = new Map(home.projects.active.map((project) => [project.project_id, project.name]));
-  const published = homeDecisions(view, home.decisions.order);
+  const drawn = homeFrame(view);
+  const published = homeDecisions(drawn, home.decisions.order);
   const items = published.filter((item) => !homeAnswered(item, fresh));
-  // A sprint whose turn reads the owner's with no card is in the set too, a plain line of the queue: it is never featured (there is nothing to answer) and it keeps Home from reading caught up.
+  // A sprint whose turn reads the owner's with no card is a plain line of the queue, counted in no number: it is never featured (there is nothing to answer) and it keeps Home from reading caught up.
   const waits = home.decisions.waiting;
   // The published order cannot reorder the card being read: the focal key is kept across frames. An answered or gone card clears it, and the first of the order takes the place.
   const featured = items.find((item) => item.key === homeSelected) || items[0];
   homeSelected = featured === undefined ? null : featured.key;
   homeFeatured = featured === undefined ? null : featured;
   // Every item keeps its state; the card of the featured one alone is seated.
-  holdPictures(() => drawInbox(view, null, featured === undefined ? "" : featured.key));
+  holdPictures(() => drawInbox(drawn, null, featured === undefined ? "" : featured.key, view));
   // Words a question left unsent stay on Home, whole, until the owner dismisses them: they are not a card of the order, and Home is not caught up while they are there.
   const kept = Array.from(inbox.children).some((node) => node.classList.contains("kept-words"));
   inbox.hidden = featured === undefined && !kept;
@@ -8482,7 +8519,9 @@ function renderHome(view) {
   next.hidden = queue.length === 0;
   if (queue.length > 0) {
     // On a phone the queue is one line, "N more decisions", that opens the titles in place; a wider page draws the titles at once and no line.
-    const line = actionButton("more-open btn-quiet home-queue-line", queue.length === 1 ? "1 more decision" : queue.length + " more decisions", () => {
+    const cards = queue.filter((item) => item.wait === undefined).length; // a wait with no card is no decision (issue 2837)
+    const label = cards > 0 ? cards + (cards === 1 ? " more decision" : " more decisions") : queue.length + " waiting for you";
+    const line = actionButton("more-open btn-quiet home-queue-line", label, () => {
       homeQueueOpen = !homeQueueOpen;
       renderHome(lastView);
       document.querySelector("#home-next .home-queue-line").focus();
@@ -8500,10 +8539,16 @@ function renderHome(view) {
       if (item.wait !== undefined) {
         row.appendChild(el("p", "home-next-title home-next-wait", (homeNames.get(item.wait.project_id) || "A project") + " is waiting for you. No question has been asked yet."));
       } else {
-        row.appendChild(actionButton("draft-pick btn-quiet btn-bare home-next-title", homeTitle(item), () => {
+        const button = actionButton("draft-pick btn-quiet btn-bare home-next-title", homeTitle(item), () => {
           homeSelected = item.key;
           renderHome(lastView);
-        }));
+        });
+        const more = homeMore(item);
+        if (more !== null) {
+          button.appendChild(document.createTextNode(" "));
+          button.appendChild(el("span", "home-next-more", more));
+        }
+        row.appendChild(button);
       }
       list.appendChild(row);
     }
@@ -8514,19 +8559,16 @@ function renderHome(view) {
       renderHome(lastView);
     }));
   }
-  // The cards of the published set answered here and not yet gone from a frame leave each project's wait as they leave the total.
-  const answered = new Map();
-  for (const item of published) if (!items.includes(item) && !isSignin(item)) answered.set(item.project_id, (answered.get(item.project_id) || 0) + 1);
-  const active = home.projects.active.map((project) => homeProject(project, answered.get(project.project_id) || 0));
+  const active = home.projects.active.map((project) => homeProject(project));
   const total = active.length + home.projects.quiet;
-  const decisions = items.length + waits.length;
+  const decisions = items.length;
   const forYou = document.getElementById("home-for-you");
   forYou.textContent = "For you \u00b7 " + decisions;
   forYou.hidden = decisions === 0;
   // A project that may be stuck is named in the console's one sentence: it takes the reassuring second line's place when caught up, and is the line above the card otherwise. Paused and unable to confirm have no sentence; their rows say so.
   const stuck = active.filter((project) => project.state === "may_be_stuck" && project.sentence);
-  // A wait on a colleague or on the lead is not the reader's decision (issue 2801): the one set of decisions, a card or a wait with no card, is what keeps Home from reading caught up.
-  const caughtUp = decisions === 0 && !kept;
+  // A wait on a colleague or on the lead is not the reader's decision (issue 2801). A wait with no card is counted in no number (issue 2837) but keeps Home from reading caught up, and so does a project that may be stuck, whose sentence is then the only line.
+  const caughtUp = decisions === 0 && waits.length === 0 && !kept && stuck.length === 0;
   const sentences = [];
   if (caughtUp) {
     sentences.push(el("p", "home-line", "You're caught up."));
@@ -9115,6 +9157,8 @@ const offline = document.getElementById("offline");
 // time of the last view frame (null before any), with the weekday when that was on another day.
 let lastViewAt = null;
 function showOffline() {
+  // After a restart the console has read nothing yet (issue 2837): while the last frame says Home is not settled, "Not up to date" is held back; the header's signal is unchanged.
+  if (homeLayout && lastView !== null && lastView.home && lastView.home.settled === false) return;
   if (lastViewAt === null) {
     offline.textContent = "Not connected yet. Trying again.";
   } else {
