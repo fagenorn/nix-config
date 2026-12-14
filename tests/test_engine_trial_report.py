@@ -347,6 +347,28 @@ class ReportTest(unittest.TestCase):
         self.assertEqual((found["on"]["issues"], found["off"]["issues"]), (1, 1))
         self.assertEqual(found["on"]["spend_usd"], {"median": 2.0, "mean": 2.0})
 
+    def test_an_ended_review_calibration_arm_places_an_issue_whose_review_was_never_calibrated_in_the_off_arm(self):
+        recorded_on = {"review-calibration": True, "mechanical-fix": False, SWITCH: False}
+        steps = [step("implement", "implementer", 2.0, 4)]
+        kept, unlabelled, swept = "301-20261201T000000Z-aaaa", "302-20261201T010000Z-bbbb", "303-20261201T020000Z-cccc"
+        results = self.runs / unlabelled / "results"   # an outline-build review stored a result with no `calibrated`
+        results.mkdir(parents=True)
+        (results / "lite-independent.1.json").write_text('{"findings": [], "held": []}', encoding="utf-8")
+        kept_results = self.runs / kept / "results"
+        kept_results.mkdir(parents=True)
+        (kept_results / "lite-independent.1.json").write_text('{"findings": [], "held": [], "calibrated": true}', encoding="utf-8")
+        self.write_history(
+            line(kept, 301, "2026-12-03T10:00:00Z", steps, recorded_on),
+            line(unlabelled, 302, "2026-12-03T10:00:00Z", steps, recorded_on),
+            {**line(swept, 303, "2026-12-03T10:00:00Z", steps, recorded_on), "calibrated": False})  # its run directory is swept
+
+        code, out, err = self.main("--history", str(self.history), "--arm", "on=on:review-calibration",
+                                   "--arm", "off=off:review-calibration")
+        found = {each["arm"]: each for each in json.loads(out)["arms"]}
+
+        self.assertEqual((code, err), (0, ""))
+        self.assertEqual((found["on"]["issues"], found["off"]["issues"]), (1, 2))
+
     def test_a_malformed_trial_arm_refuses_the_report_only_when_the_line_is_one_the_report_reads(self):
         bad = line("6-a", 6, "2026-12-03T10:00:00Z", [step("implement", "implementer", 1.0, 1)], ON)
         bad["trial_arm"] = "trial"
