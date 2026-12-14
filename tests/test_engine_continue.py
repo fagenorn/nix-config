@@ -557,8 +557,8 @@ class InPlaceContinueTest(unittest.TestCase):
         project.env["PATH"] = os.pathsep.join(path)
         process = start_deliver(self, project, procedures)
         deadline = time.monotonic() + 30
-        while not (project.runs() and any(e["event"] == "process_started" and e["step"] == "b"
-                                          for e in project.events(project.runs()[0]))):
+        while not any(e["event"] == "process_started" and e["step"] == "b"
+                      for run in project.runs() for e in project.events(run)):
             self.assertLess(time.monotonic(), deadline, "the run never started step b")
             time.sleep(0.05)
         project.declaration_path.write_text(project.declaration_path.read_text(encoding="utf-8") + "\n",
@@ -584,6 +584,32 @@ class InPlaceContinueTest(unittest.TestCase):
         self.assertEqual(events[updated]["step"], "b")
         self.assertEqual([(e["step"], e["visit"]) for e in run_continued(after)], [("b", 1)])
         self.assertEqual([e["event"] for e in after if e["event"] == "run_reloaded"], ["run_reloaded"])
+        self.assertEqual([project.calls(n) for n in ("a", "c")], [1, 1])
+
+    def test_a_reload_after_engine_updated_in_a_grandchild_goes_on_in_place_through_the_named_child_and_grandchild(self):
+        project = EngineProject(self)
+        down = {"child-stop": {"need": "retry", "reenter": "call"}}
+
+        def calling(name: str, procedure: str) -> dict:
+            return {"id": name, "stage": "landing", "kind": "call", "holds": "run", "procedure": procedure,
+                    "on": {"done": "done", "child-stop": "child-stop"}}
+
+        procedures = project.procedures(
+            [calling("outer", "mid")],
+            children={"mid": {"steps": [calling("call", "grand")], "inputs": ["issue"], "stops": down},
+                      "grand": {"steps": [step("a", "count-a", "b", holds="live", failed="child-stop", refused="child-stop"),
+                                          step("b", "standin-block", "c", failed="child-stop", refused="child-stop"),
+                                          step("c", "count-c", "done", failed="child-stop", refused="child-stop")],
+                                "inputs": ["issue"], "stops": {"child-stop": {"need": "retry", "reenter": "a"}}}},
+            stops={"child-stop": {"need": "retry", "reenter": "outer"}})
+
+        (stdout, stderr), code = self.engine_updated_at_b(project, procedures, active=True)
+
+        self.assertEqual((code, json.loads(stdout)["end"]), (0, "done"), stdout + stderr)
+        documents = {run.name: json.loads((run / "run.json").read_text(encoding="utf-8")) for run in project.runs()}
+        self.assertEqual(sorted(d["procedure"] for d in documents.values()), ["deliver", "grand", "mid"])  # no second child run
+        named = sorted(e["child"] for run in project.runs() for e in project.events(run) if e["event"] == "call")
+        self.assertEqual(named, sorted(name for name, d in documents.items() if "parent" in d))  # each is named once
         self.assertEqual([project.calls(n) for n in ("a", "c")], [1, 1])
 
     def test_an_owners_continue_of_an_engine_updated_stop_that_stood_rewinds_to_the_stale_live_result(self):
