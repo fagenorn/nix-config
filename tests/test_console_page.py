@@ -12736,7 +12736,7 @@ class PageLiveFaultTest(unittest.TestCase):
         self.assertEqual(full(text), FAULT_ENTRY["hit_text"])
         buttons = [n for n in nodes(line) if n["tag"] == "button"]
         self.assertEqual([(has_class(b, "live-fault-withdraw"), full(b)) for b in buttons],
-                         [(True, "Withdraw")])
+                         [(True, "Withdraw notice")])
 
     def test_a_live_fault_reads_users_hit_with_its_evidence_folded_and_withdraw_apart(self) -> None:
         key = "evidence:" + "a" * 16 + "#41"

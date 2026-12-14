@@ -1953,7 +1953,7 @@ async function retry(item, entry, sprint) {
 function redrawSprint(id) {
   refillRows(id);
 }
-// A sprint's declared live faults as the first lines of a sprint-checks list: one sentence (`Users hit: ...`) with its closed evidence fold, and for the owner a Withdraw. redraw runs when a withdraw starts and when it ends.
+// A sprint's declared live faults as the first lines of a sprint-checks list: one sentence (`Users hit: ...`) with its closed evidence fold, and for the owner a "Withdraw notice" (issue 2865). redraw runs when a withdraw starts and when it ends.
 function liveFaultLines(list, sprint, projectId, redraw) {
   const faults = Array.isArray(sprint.live_faults) ? sprint.live_faults : [];
   for (const fault of faults) {
@@ -1972,7 +1972,7 @@ function liveFaultLines(list, sprint, projectId, redraw) {
     line.appendChild(evidence);
     if (!guestDoor) {
       const sending = state !== undefined && state.phase === "sending";
-      const withdraw = actionButton("live-fault-withdraw btn-quiet", "Withdraw", () => withdrawLiveFault(sprint, projectId, fault, redraw));
+      const withdraw = actionButton("live-fault-withdraw btn-quiet", "Withdraw notice", () => withdrawLiveFault(sprint, projectId, fault, redraw));
       withdraw.disabled = sending;
       markBusy(withdraw, sending);
       line.appendChild(withdraw);
@@ -8611,7 +8611,7 @@ function projectRow(sprint, card, projectId, state) {
   }
   return item;
 }
-// A sprint opened on its own (issue 2844): its title is the page's heading (`renderProject`), then the manager's whole status, notes and next step, Tell the manager, a closed Details fold with the report, issues, runs and history, and End the sprint apart, last. It reuses today's parts and none of the desk row's: no `li.sprint` wrapper, head, lane, legend or progress figure. A finished sprint has the same shape without Tell and End.
+// A sprint opened on its own (issue 2844): its title is the page's heading (`renderProject`), then the manager's whole status, notes and next step, Tell the manager, a closed Details fold with the live faults, held checks, waits, the report, issues, runs and history, and End the sprint apart, last. It reuses today's parts and none of the desk row's: no `li.sprint` wrapper, head, lane, legend or progress figure. A finished sprint has the same shape without Tell and End.
 const depthItems = new Map();
 function drawSprintDepth(host, entry, sprint) {
   const id = sprint.sprint_id;
@@ -8631,11 +8631,10 @@ function drawSprintDepth(host, entry, sprint) {
     if (context !== null) ask.appendChild(el("p", "project-question-context", context));
     nodes.push(ask);
   }
-  // The manager's whole status, notes and next step, outside the fold.
+  // The manager's whole update, Next and the pictures, outside the fold; a task list that is the sprint's own title is left out (issue 2865).
   const { task, notes, pics } = sprintNotes(sprint);
   const status = el("div", "project-notes");
-  for (const node of [...notes, task, pics]) if (node !== null) status.appendChild(node);
-  if (typeof sprint.reach_text === "string") status.appendChild(el("span", "unreachable", sprint.reach_text));
+  for (const node of [...notes, sprint.milestone === sprint.title ? null : task, pics]) if (node !== null) status.appendChild(node);
   if (status.children.length > 0) nodes.push(status);
   const stopping = [];
   let stopButton = null;
@@ -8655,7 +8654,8 @@ function drawSprintDepth(host, entry, sprint) {
     stopButton = sprint.stoppable === true ? stopControls(stopping, host, entry, sprint) : null;
     if (typeof sprint.stop_text === "string") stopping.push(el("span", "stop-fail", sprint.stop_text));
   }
-  // The checks, waits and declared faults the sprint holds are what the owner may act on: they stay before the fold.
+  // The checks, waits, declared faults and the unreachable line are technical records: they open the Details fold, ahead of its history (issue 2865).
+  const records = [];
   const checks = sprint.checks || [];
   const waits = Array.isArray(sprint.waits) ? sprint.waits : [];
   const faults = Array.isArray(sprint.live_faults) ? sprint.live_faults : [];
@@ -8665,8 +8665,9 @@ function drawSprintDepth(host, entry, sprint) {
     // A held check's card is no decision of Home's and no card is seated in a sprint's detail: its line is read, not a button that opens nothing.
     for (const check of checks) list.appendChild(el("li", "wait", ownerWords(check.text)));
     for (const wait of waits) list.appendChild(waitLine(wait, "li"));
-    nodes.push(list);
+    records.push(list);
   }
+  if (typeof sprint.reach_text === "string") records.push(el("span", "unreachable", sprint.reach_text));
   // The technical history: when the goal was set and the report made, who started it, its spend and the manager's own state.
   const history = [];
   const words = el("p", "sp-status");
@@ -8695,7 +8696,7 @@ function drawSprintDepth(host, entry, sprint) {
     for (const node of Array.from(exchange.children)) messages.appendChild(node);
     thread.push(messages);
   }
-  const fold = sprintDetail(sprint, history, thread, true);
+  const fold = sprintDetail(sprint, [...records, ...history], thread, true);
   if (wasOpen) fold.open = true;
   nodes.push(fold);
   if (!ended) {

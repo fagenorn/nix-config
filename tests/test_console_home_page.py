@@ -1070,6 +1070,39 @@ class ProjectViewTest(HomeCase):
         self.assertEqual(page.evaluate("document.querySelectorAll('#project-view button.tell-open, #project-view details.sprint-more').length"), 0)
         self.assertEqual((got["wrapper"], got["lane"]), (0, 0))
 
+    def test_sprint_detail_keeps_the_live_fault_inside_details_with_withdraw_notice_and_drops_a_task_list_equal_to_its_title(self):
+        view = FIXTURES["project-reviewed"]()
+        first = view["entries"][0]["sprints"][0]
+        self.assertEqual((len(first["live_faults"]), first["milestone"], first["title"]), (1, first["title"], REVIEW_TITLES["a" * 16]))
+        probe = """() => {
+          const root = document.getElementById("project-view");
+          const host = root.querySelector(".project-detail");
+          const fold = host.querySelector("details.sprint-detail");
+          const before = Array.from(host.children).slice(0, Array.from(host.children).indexOf(fold));
+          const faults = Array.from(root.querySelectorAll(".live-fault"));
+          return {
+            faultsInFold: faults.map((node) => node.closest("details.sprint-detail") === fold && fold !== null),
+            buttons: Array.from(root.querySelectorAll(".live-fault-withdraw")).map((node) => node.textContent.trim()),
+            before: before.map((node) => node.className),
+            notes: Array.from(host.querySelector(".project-notes").children).map((node) => node.className),
+            tasks: Array.from(root.querySelectorAll(".milestone")).map((node) => node.textContent),
+            ahead: faults.length === 1 && fold.querySelector(".sprint-report, .sprint-goal-full") !== null
+              && Boolean(faults[0].compareDocumentPosition(fold.querySelector(".sprint-goal-full")) & Node.DOCUMENT_POSITION_FOLLOWING),
+            text: root.textContent};
+        }"""
+        page = self.opened_view(view, 1440, 900, "/project/p00?sprint=" + "a" * 16)
+        got = page.evaluate(probe)
+        self.assertEqual(got["faultsInFold"], [True])
+        self.assertEqual(got["buttons"], ["Withdraw notice"])
+        self.assertEqual(got["before"], ["project-ask", "project-notes", "sprint-acts"])  # the question, the update with Next, the Tell controls
+        self.assertEqual(got["notes"], ["report-status", "next"])
+        self.assertEqual(got["tasks"], [])
+        self.assertTrue(got["ahead"])  # in Details, ahead of its report and history
+        self.assertNotIn("Task list: " + first["title"], got["text"])
+        # A task list that is not the sprint's title is still drawn.
+        other = self.opened_view(view, 1440, 900, "/project/p00?sprint=" + REVIEW_LONG).evaluate(probe)
+        self.assertEqual(other["tasks"], ["Task list: Importer resumes"])
+
     def test_a_home_row_opens_its_view_back_keeps_the_featured_decision_and_unfinished_answer_and_a_reload_shows_the_same_view(self):
         third = question(0, "Which store keeps the checkpoints?", ["sqlite", "files"], "files",
                          key="question/hhhhhhhhhhhhhhhh/70/0", project_id="p01", sprint_id="h" * 16,

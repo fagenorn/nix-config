@@ -9,7 +9,7 @@ which a test serves from a route-fulfilled `http://console.test/` (the page the 
 import dataclasses
 
 from agent_tools.console import project_question, service
-from agent_tools.console.sprints import MESSAGE_RUN_STOPPED, MESSAGE_TEXT, Manager, Message
+from agent_tools.console.sprints import MESSAGE_RUN_STOPPED, MESSAGE_TEXT, LiveFault, Manager, Message
 from agent_tools.console.view import InboxRecord, ReadState, derive_view
 
 from .test_console_page import ask, look_of, question, thread
@@ -310,6 +310,7 @@ REVIEW_LONG_UPDATE = "This importer reads each invoice, checks every total again
 REVIEW_TWO_UPDATE = "The importer is building. The third slice waits for review."
 REVIEW_TITLES = {"a" * 16: "Check the invoice list", REVIEW_PAUSED: "Move the billing page", REVIEW_LONG: "Import the invoices",
                  REVIEW_TWO: "Resume after a crash", REVIEW_DONE: "Fix the empty list"}
+REVIEW_FAULT_OBSERVED = "the invoice list shows no amount due on a phone"
 assert len(REVIEW_LONG_UPDATE) == 120 and len(REVIEW_TWO_UPDATE) <= 100
 
 
@@ -336,6 +337,10 @@ def project_reviewed() -> dict:
         made.append((sid, sprint, other))
     made = [(sid, dataclasses.replace(sprint, brief=dataclasses.replace(sprint.brief, parts={**sprint.brief.parts, "title": REVIEW_TITLES[sid]})), other)
             for sid, sprint, other in made]
+    # The waiting sprint declares a live fault, and its task list is its own title (issue 2865, AC4): the detail draws the notice in Details and no task-list line.
+    made[0] = (made[0][0], dataclasses.replace(
+        made[0][1], faults=(LiveFault(1, iso(R + 5 * MIN), LOOK_ISSUE, REVIEW_FAULT_OBSERVED, "12:10 UTC today", "the invoice list lost its amount column"),),
+        report=dataclasses.replace(made[0][1].report, milestone=REVIEW_TITLES["a" * 16])), made[0][2])
     asked = project_question.AskedQuestion("q1", REVIEW_QUESTION, iso(R + 5 * MIN), 1, state=project_question.ANSWERED, answer="Yes.",
                                            answered_at=iso(R + 6 * MIN))
     project = dataclasses.replace(state("p00", 1, work=len(made)), root="/srv/nix-config")
