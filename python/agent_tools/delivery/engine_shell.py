@@ -153,6 +153,9 @@ which clears the folded stop. That continue is the engine's reload (`engine_resu
 files than the process's): it re-enters the pending action in place (`_continue_at`), with no rewind to the earliest stale `live` or `read` result (that rewind sent a reloaded look child back to
 `renew` and opened a second `reverify` child), no new visit and no new child for a call, which walks its named child runs on. The next recorded stop or continue ends it.
 
+A root run whose walk ends at `verify-unrelated` is continued once in the same call (ADR-delivery-057; `_walk_recorded`, `engine_rounds.unrelated_retry_due`): a plain continue, with no answer, at the stop's `reenter` step, before the history line
+and the claim park. It is spent when the previous decisive stop (`WALKED_ON` aside) is `verify-unrelated` too and no answered continue came between; a second one stands and parks as any owner-decision stop.
+
 A root run that ends at a stop of need `owner-decision` parks its claim (`engine_runs.park_claim`: `forge-claim park`, which
 marks it `stopped=<stop>`); a failed park is logged and never changes the stop.
 The leftover rule, the start sweep and the process events a step leaves: see `engine_process_events`.
@@ -578,7 +581,7 @@ def deliver(issue: int, procedures_dir: Path, *, entry: str = ENTRY,
                        _walk_recorded(run_dir, table,
                                       _Scope(run_dir, holder, slots, installed, run_dir if batch is None else Path(batch),
                                               tuple(snapshot["bindings"]["paths"]["standards"]), supplied["repo"]),
-                                      clock, renew_first=continued and parked))
+                                      clock, renew_first=continued and parked, retry_unrelated=True))
     except _WALK_ERRORS as error:
         raise Fault(str(error)) from error
     finally:
@@ -801,11 +804,18 @@ _WALK_ERRORS = (Fault, engine_ledger.LedgerError, engine_core.CoreError, Unknown
 
 
 def _walk_recorded(run_dir: Path, table: CommandTable, scope: _Scope, clock: Callable[[], datetime], recheck: bool = False,
-                   renew_first: bool = False) -> tuple[int, dict]:
+                   renew_first: bool = False, retry_unrelated: bool = False) -> tuple[int, dict]:
     """`_walk` the run, then append its history line: done or a stop, or the fault (any other error: the run ends at
-    the stop `engine-fault`, unless the engine is ending). A stop the parent records is re-raised untouched."""
+    the stop `engine-fault`, unless the engine is ending). A stop the parent records is re-raised untouched.
+
+    A root run (`retry_unrelated`) whose walk ends at `verify-unrelated` is continued once in this call, with no answer, at
+    the stop's `reenter` step, before its history line and its claim park: `engine_rounds.unrelated_retry_due` reads its ledger."""
     try:
         code, line = _walk(run_dir, table, scope, recheck, renew_first)
+        if (retry_unrelated and code == EXIT_STOP and line.get("end") == procedure_terms.VERIFY_UNRELATED
+                and engine_rounds.unrelated_retry_due(engine_ledger.replay(run_dir / "events.jsonl"))):
+            _continue(run_dir, table, engine_ledger.read_run(run_dir)["inputs"])
+            code, line = _walk(run_dir, table, scope)
     except (engine_session.EngineStop, engine_stop.Stopped):
         raise
     except Exception as error:
