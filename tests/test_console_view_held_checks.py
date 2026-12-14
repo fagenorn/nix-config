@@ -288,5 +288,42 @@ class HeldChecksViewTest(unittest.TestCase):
         self.assertIs(guest.OWNER_ONLY_INPUTS["owner_view"], False)
 
 
+MEMORY_FLOOR = ("On eleven-m5, does home/common/verify-pending/checks/memory-floor week --activated d1a0559... exit 0 with panics [] "
+                "and jetsam_exits 0, the 7 days after the activation on eleven-m5?")
+
+
+class CommandCheckOffHomeTest(unittest.TestCase):
+    """A held check that is a command is the manager's, not a Home decision (issue 2837, ADR-console-146); the desk and today's page keep it."""
+
+    now = T0_MS + MIN
+    running = reported(started(A), R, issues=((7, "building"), (8, "building")))
+    card_key = "held-checks/p00/2026-11-12"
+
+    def shown(self, *records):
+        return derive_view([state("p00", 1)], by_key(*records), sprints={A: self.running}, now_ms=self.now)
+
+    def test_a_memory_floor_check_is_off_home_and_for_you_and_its_project_row_but_stays_on_the_daily_card_and_the_desk(self):
+        command = check("p00", "p00/k7", 7, T0, question=MEMORY_FLOOR)
+        shown = self.shown(command)
+        decisions = shown["home"]["decisions"]
+        self.assertEqual((decisions["order"], decisions["count"], decisions["waiting"], decisions["shown"]), ([], 0, [], {}))
+        (project,) = shown["home"]["projects"]["active"]
+        self.assertNotIn("waiting_for_you", project["counts"])
+        sprint = entry(shown)
+        self.assertEqual(sprint["turn"], "owner")  # the desk's sprint line is unchanged
+        self.assertNotEqual(sprint["home_turn"]["turn"], "owner")
+        (card,) = cards(shown)  # today's page still lists the card with that check
+        self.assertEqual((card["key"], [c["key"] for c in card["checks"]]), (self.card_key, ["p00/k7"]))
+        # An answerable check beside it: the card stays, and Home shows that check alone with its digest.
+        both = self.shown(command, check("p00", "p00/k8", 8, T0))
+        decisions = both["home"]["decisions"]
+        self.assertEqual((decisions["order"], decisions["count"]), ([self.card_key], 1))
+        self.assertEqual(decisions["shown"], {self.card_key: {"checks": ["p00/k8"], "accept_all": {
+            "members": held_checks.membership([("p00/k8", "v-p00/k8")]), "count": 1}}})
+        self.assertEqual(entry(both)["turn"], "owner")
+        self.assertNotIn("home_turn", entry(both))  # the answerable check keeps the sprint on the owner's turn
+        self.assertEqual([c["key"] for c in cards(both)[0]["checks"]], ["p00/k7", "p00/k8"])
+
+
 if __name__ == "__main__":
     unittest.main()

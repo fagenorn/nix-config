@@ -33,13 +33,19 @@ counted for All. `derive_view` publishes it on the owner's view only.
 
 `decision_order(items, entries)` is the view's `home.decisions`, the one set of the owner's decisions behind "For you" and behind each
 project's "waiting for you" (ADR-console-144): `{"order": [<key>, ...], "waiting": [{"project_id", "sprint_id"}, ...], "count": <n>,
-"projects": {<project id>: <n>}}`. It holds each of the `items` (`inbox.open`, every kind of card) addressed to the owner (`to` null,
+"projects": {<project id>: <n>}, "shown": {<key>: {...}}}`. It holds each of the `items` (`inbox.open`, every kind of card) addressed to the owner (`to` null,
 ADR-console-118; a card addressed to a colleague is not counted) and each running sprint whose turn reads the owner's (`turn` owner,
 `turn_to` null) that no such card is for (the card's `sprint_id` is the sprint's, or one of its issues is the sprint's in the
 project): that is `waiting`, a wait with no question asked yet. Counts are of questions the owner can answer (issue 2837): `count` is
 the number of cards, and `projects` is each project's number of cards; a wait is listed in `waiting` but counted in neither, and the
 page draws it as a plain queue line that keeps Home from caught up. A project's row does not read `projects`: it counts sprints, so
 the two numbers differ by design (a card is a question, a row counts the sprints in each state). `order` is the cards' keys by, in turn:
+
+A held check that is a command (`is_command_check`, ADR-console-146) is the manager's, not a decision on Home (issue 2837): a sprint entry's
+`home_turn` (its turn read again without such checks, published only when it differs) is the reading Home takes for it, so such a sprint
+is neither "waiting for you" in its row nor a wait; an owner member of a daily card that is a command is not answerable here, a card none
+of whose owner members is answerable leaves `order` and `count`, and a card with some answerable members stays and `shown` maps its key to
+`{"checks": [the answerable members' keys], "accept_all": {"members": <digest of their pairs>, "count": <n>}}`. `_issues` ignores command members.
 
 1. blocked work first: the item's sprint, or the sprint that builds the item's issue, reads the owner's turn (`turn` owner, `turn_to`
    null) in the project `entries`, or a
@@ -53,7 +59,7 @@ from collections.abc import Iterable, Mapping
 from datetime import datetime, timedelta, timezone
 from pathlib import PurePosixPath
 
-from agent_tools.console import prompt_card, turns
+from agent_tools.console import held_checks, prompt_card, turns
 
 ON_TRACK, WAITING_FOR_YOU, WAITING_FOR_SOMEONE_ELSE = "on_track", "waiting_for_you", "waiting_for_someone_else"
 PAUSED, MAY_BE_STUCK, UNABLE_TO_CONFIRM = "paused", "may_be_stuck", "unable_to_confirm"
@@ -78,7 +84,9 @@ READING_STATE = {
 
 
 def reading_of(sprint: Mapping) -> str | None:
-    """The key of `turns.READINGS` a sprint entry reads (None for an ended sprint), from its turn, words and addressee."""
+    """The key of `turns.READINGS` a sprint entry reads (None for an ended sprint), from its turn, words and addressee. A sprint
+    entry carrying `home_turn` (the turn read again without the held checks that are commands, issue 2837) is read from that."""
+    sprint = sprint.get("home_turn") or sprint
     turn, text = sprint.get("turn"), sprint.get("turn_text")
     if turn is None:
         return None
@@ -176,19 +184,44 @@ def _deadline(item: Mapping) -> datetime | None:
     return None if since is None else since + timedelta(seconds=prompt_card.HOLD_SECONDS)
 
 
+def _answerable(check: Mapping) -> bool:
+    """Whether a member of a daily card is the owner's to answer on Home: addressed to the owner and no command (ADR-console-146)."""
+    return check.get("to") is None and not is_command_check(check.get("headline") or "")
+
+
 def _issues(item: Mapping) -> list:
-    """The issues a card is for: its own, its look's and each check of a daily card that is the owner's."""
+    """The issues a card is for: its own, its look's and each check of a daily card that is the owner's and no command."""
     look = item.get("look")
     return [item.get("issue"), look.get("issue") if isinstance(look, Mapping) else None,
-            *(check.get("issue") for check in item.get("checks", ()) if check.get("to") is None)]
+            *(check.get("issue") for check in item.get("checks", ()) if _answerable(check))]
+
+
+def _on_home(item: Mapping) -> bool:
+    """Whether a card is a decision on Home: a daily card whose owner members are all commands is not (a card of no owner member never was)."""
+    if item.get("reason") != held_checks.REASON:
+        return True
+    owners = [check for check in item.get("checks", ()) if check.get("to") is None]
+    return not owners or any(_answerable(check) for check in owners)
+
+
+def _shown(item: Mapping) -> dict | None:
+    """What Home draws of a daily card some of whose owner checks are commands: the answerable checks' keys and their Accept all."""
+    if item.get("reason") != held_checks.REASON:
+        return None
+    owners = [check for check in item.get("checks", ()) if check.get("to") is None]
+    answerable = [check for check in owners if _answerable(check)]
+    if not answerable or len(answerable) == len(owners):
+        return None
+    return {"checks": [check["key"] for check in answerable],
+            "accept_all": {"members": held_checks.membership([(check["key"], check.get("version")) for check in answerable]),
+                           "count": len(answerable)}}
 
 
 def decision_order(items: Iterable[Mapping], entries: Iterable[Mapping]) -> dict:
     """`home.decisions`: the one set of the owner's decisions, the cards addressed to the owner (blocked work first, then by
     deadline, then by age) and the running sprints that read the owner's turn with no such card, which are listed as waits but counted in neither number."""
     projects = [p for entry in entries for p in entry.get("projects", (entry,)) if "sprints" in p]
-    owners = [(p["project_id"], s) for p in projects for s in p["sprints"]
-              if s.get("turn") == turns.OWNER and s.get("turn_to") is None]
+    owners = [(p["project_id"], s) for p in projects for s in p["sprints"] if reading_of(s) == "owner"]
     held = {s["sprint_id"] for _, s in owners}
     open_issues = {(project, i["issue"]) for project, s in owners for i in s["issues"]}
     needed = {(p["project_id"], run["issue"]) for p in projects for run in p["engine_runs"] if run.get("who") == "you"}
@@ -202,7 +235,7 @@ def decision_order(items: Iterable[Mapping], entries: Iterable[Mapping]) -> dict
         return (not blocked(item), deadline is None, deadline or datetime.max.replace(tzinfo=timezone.utc),
                 since is None, since or datetime.max.replace(tzinfo=timezone.utc), item["key"])
 
-    mine = sorted((item for item in items if item.get("to") is None), key=rank)
+    mine = sorted((item for item in items if item.get("to") is None and _on_home(item)), key=rank)
 
     def asked(project: str, sprint: Mapping) -> bool:
         issues = {i["issue"] for i in sprint["issues"]}
@@ -212,4 +245,5 @@ def decision_order(items: Iterable[Mapping], entries: Iterable[Mapping]) -> dict
     waiting = [{"project_id": project, "sprint_id": s["sprint_id"]} for project, s in owners if not asked(project, s)]
     counts = [item.get("project_id") for item in mine]
     return {"order": [item["key"] for item in mine], "waiting": waiting, "count": len(counts),
-            "projects": {project: counts.count(project) for project in dict.fromkeys(counts) if project is not None}}
+            "projects": {project: counts.count(project) for project in dict.fromkeys(counts) if project is not None},
+            "shown": {item["key"]: narrowed for item in mine if (narrowed := _shown(item)) is not None}}
