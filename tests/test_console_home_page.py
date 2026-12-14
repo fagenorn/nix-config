@@ -16,8 +16,8 @@ from agent_tools.console.view import encode_view
 from .accounts_sandbox import setUpModule, tearDownModule  # noqa: F401 -- module fixtures
 from .console_browser import LAUNCH_ARGS, chromium_or_skip
 from .console_home_fixtures import (
-    FIXTURES, LONG_QUESTION, NOW, SHORT_QUESTION, held_checks, home_caught_up, home_page_text, home_stuck, purchase_question, repeated_look,
-    reviewed_workload, with_cards)
+    FIXTURES, LONG_QUESTION, NOW, SHORT_QUESTION, STATUS, held_checks, home_caught_up, home_page_text, home_stuck, purchase_question, repeated_look,
+    reviewed_workload, with_cards, with_desk_parts, work_page_text)
 from .test_console_controls import CONSOLE_URL, PAGE_STUBS, SETTLE
 from .test_console_page import question
 
@@ -52,10 +52,13 @@ DRAWN = """() => {
 
 
 def served(route) -> None:
-    """Home at `/`: the page the service serves there, with the test's token."""
-    path = route.request.url.removeprefix(CONSOLE_URL) or "/"
-    if path == "/":
+    """The pages the service serves, with the test's token: Home at `/`, `/projects` and `/project/<id>` (a query is not part of the
+    route), today's page at `/work`."""
+    path = (route.request.url.removeprefix(CONSOLE_URL) or "/").split("?")[0]
+    if path == "/" or path == "/projects" or path.startswith("/project/"):
         route.fulfill(status=200, content_type="text/html", body=home_page_text())
+    elif path == "/work":
+        route.fulfill(status=200, content_type="text/html", body=work_page_text())
     else:
         route.fulfill(status=204, body="")
 
@@ -84,8 +87,8 @@ class HomeCase(unittest.TestCase):
         view = FIXTURES[fixture]()
         return self.opened_view(view, width, height)
 
-    def opened_view(self, view: dict, width: int, height: int):
-        """The page showing `view` as its first frame, with no error so far."""
+    def opened_view(self, view: dict, width: int, height: int, path: str = "/"):
+        """The page loaded at `path` showing `view` as its first frame, with no error so far."""
         page = self.browser.new_page(viewport={"width": width, "height": height})
         self.addCleanup(page.close)
         errors = []
@@ -93,7 +96,7 @@ class HomeCase(unittest.TestCase):
         page.route(f"{CONSOLE_URL}/**", served)
         page.add_init_script(PAGE_STUBS)
         page.clock.set_fixed_time(NOW / 1000)  # the Python API takes seconds
-        page.goto(CONSOLE_URL + "/")
+        page.goto(CONSOLE_URL + path)
         page.evaluate(SETTLE)
         page.evaluate("(view) => window.__step({ frame: view })", json.loads(encode_view(view)))
         page.evaluate(SETTLE)
@@ -925,3 +928,59 @@ class HomeRenderedContrastTest(HomeCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+# --- a project's view (issue 2844, ADR-console-147) ---------------------------------------------------------------------
+
+# The project view's sections as drawn: each heading and the rows under it (a folded section's rows are read though not drawn).
+SECTIONS = """() => {
+  const shown = (node) => node.checkVisibility({checkOpacity: true, checkVisibilityCSS: true});
+  const flat = (node) => node.textContent.trim().replace(/\\s+/g, " ");
+  return {
+    view: document.getElementById("project-view") !== null && shown(document.getElementById("project-view")),
+    home: shown(document.getElementById("home")),
+    name: Array.from(document.querySelectorAll("#project-view .project-name")).filter(shown).map(flat),
+    back: Array.from(document.querySelectorAll("#project-view .project-back")).filter(shown).map(flat),
+    sections: Array.from(document.querySelectorAll("#project-view .project-section")).filter(shown).map((section) => ({
+      heading: flat(section.querySelector(".project-head")),
+      rows: Array.from(section.querySelectorAll(".home-row")).map(flat)})),
+  };
+}"""
+# What only today's page draws: the lane, its legend and the per-row report fold.
+DESK_ONLY = """() => {
+  const shown = (node) => node.checkVisibility({checkOpacity: true, checkVisibilityCSS: true});
+  return [".lane", ".lane-legend", ".pip-legend", ".closing-report", ".sprint-detail"].filter((selector) =>
+    Array.from(document.querySelectorAll(selector)).some(shown));
+}"""
+
+
+class ProjectViewTest(HomeCase):
+    maxDiff = None
+
+    def test_the_view_draws_its_sections_in_order_and_none_of_the_desks_parts_while_work_still_does(self):
+        view = FIXTURES["project-mixed"]()
+        page = self.opened_view(view, 1440, 900, "/project/p00")
+        got = page.evaluate(SECTIONS)
+        self.assertEqual((got["view"], got["home"], got["name"], got["back"]), (True, False, ["nix-config"], ["Back"]))
+        # The sections of the issue's order, only those that hold a sprint; the question is the card's own, a state word is only where the heading is silent.
+        self.assertEqual(got["sections"], [
+            {"heading": "Needs an answer", "rows": [
+                "Review the new login " + STATUS["asking"],
+                "Redo the settings page Does the settings page look right now? " + STATUS["asking"]]},
+            {"heading": "May be stuck", "rows": ["Speed up the export " + STATUS["going"]]},
+            {"heading": "In progress", "rows": ["Import the invoices " + STATUS["going"], "Resume after a crash " + STATUS["going"]]},
+            {"heading": "Paused", "rows": ["Move the billing page " + STATUS["paused"]]},
+            {"heading": "1 completed", "rows": ["Fix the empty list " + STATUS["done"]]}])
+        drawn = page.evaluate(DRAWN)
+        self.assertEqual(drawn["header"][-3:], ["Ask", "New goal", "Menu"])
+        self.assertEqual(page.evaluate(FIRST_SCREEN)["removed"], [])
+        self.assertEqual(page.evaluate(DESK_ONLY), [])
+        # Today's page, over the same view, draws each of those.
+        work = self.opened_view(with_desk_parts(view), 1440, 900, "/work")
+        work.click(".notices summary")
+        self.assertEqual(work.evaluate(DRAWN)["layout"], "desk")
+        self.assertLessEqual({".digest", "#digest", ".notice", ".new-replies", "#projects"}, set(work.evaluate(FIRST_SCREEN)["removed"]))
+        # The fixture carries no lane figures, so the lane and its legend are not fed; the row's report fold is, and its pip legend once opened.
+        self.assertEqual(work.evaluate(DESK_ONLY), [".sprint-detail"])
+        work.click(".sprint-detail > summary")
+        self.assertEqual(work.evaluate(DESK_ONLY), [".pip-legend", ".sprint-detail"])

@@ -170,6 +170,19 @@ body.layout-home .home-menu > button:hover:not(:disabled):not([aria-disabled="tr
 .home-row[data-state="may_be_stuck"] .home-row-state { color: #f3e5bd; font-weight: 600; }
 .home-row .home-mark { align-self: center; width: 8px; height: 8px; box-shadow: none; }
 .home-row .home-mark.home-mark-open { border-width: 1.5px; }
+/* a project's view (issue 2844, ADR-console-147): Home's quiet rows and hairlines in sections, no glass */
+.project-view { max-width: 760px; margin: 0 auto; padding: 56px 48px 72px; }
+.project-view[hidden] { display: none; }
+.project-bar { display: flex; flex-direction: column; align-items: flex-start; gap: 12px; margin-bottom: 32px; }
+.project-back { color: var(--sub1); font-size: .875rem; line-height: 1.4; text-decoration: none; }
+.project-back:hover { color: #e9edff; }
+.project-name { font: 650 2.25rem/2.5625rem var(--display); letter-spacing: -.02em; text-wrap: balance; overflow-wrap: anywhere; color: #e9edff; }
+.project-section { margin-top: 28px; }
+.project-head { font: 600 .875rem/1.25rem var(--display); letter-spacing: .02em; color: var(--sub1); margin-bottom: 4px; }
+details.project-section > summary.project-head { cursor: pointer; }
+.project-row { flex-direction: column; align-items: flex-start; gap: 4px; }
+.project-row-title { color: var(--text); overflow-wrap: anywhere; }
+.project-row-ask, .project-row-status { color: var(--sub1); font-size: .875rem; overflow-wrap: anywhere; }
 .home-left #inbox { margin-top: 0; max-width: none; }
 .home-left #inbox[hidden] { display: none; }
 .home-left #inbox .home-focal {
@@ -859,6 +872,7 @@ html:has(#viewer:not([hidden])) { overflow: hidden; }
 </aside>
 </div>
 <div class="home" id="home" hidden><div class="home-left" id="home-left"></div><div class="home-right"><div class="home-head-row"><h2 class="home-head">Projects</h2><a class="home-all" href="/work" aria-label="All projects, with those that have no work">All &rsaquo;</a></div><ul class="home-rows" id="home-rows" aria-label="Projects"></ul></div></div>
+<section class="project-view" id="project-view" aria-label="Project" hidden></section>
 <div class="viewer" id="viewer" role="dialog" aria-modal="true" aria-label="Picture" tabindex="-1" hidden></div>
 <template id="quiet-icon"><svg class="ic" viewBox="0 0 16 16" aria-hidden="true"><path d="M12.5 9.5A5 5 0 0 1 6.5 3.5a5 5 0 1 0 6 6z"/></svg></template>
 <template id="decision-icon"><svg class="ic" viewBox="0 0 16 16" aria-hidden="true"><path d="M8 13.5V9.5M8 9.5c0-3-3.6-2.6-3.6-6M8 9.5c0-3 3.6-2.6 3.6-6"/></svg></template>
@@ -8156,6 +8170,17 @@ if (guestDoor) {
 }
 // Home (issue 2801, ADR-console-145): this file with its layout meta set to home, on the owner's door only. The goal box, the offline line and the register leave the desk's grid, which is not drawn.
 const homeLayout = !guestDoor && document.getElementById("console-layout").content === "home";
+// The router (issue 2844): the layout reads where it was opened. `/project/<id>` (the id URL-encoded) is one project's view; every other address is Home.
+const PROJECT_ROUTE = /^\/project\/([^/]+)\/?$/;
+function homeRoute() {
+  const found = PROJECT_ROUTE.exec(location.pathname);
+  if (found === null) return { kind: "home" };
+  try {
+    return { kind: "project", id: decodeURIComponent(found[1]) };
+  } catch (_) {
+    return { kind: "project", id: found[1] };
+  }
+}
 const homeMenu = document.getElementById("home-menu-list");
 function closeHomeMenu() {
   homeMenu.hidden = true;
@@ -8205,7 +8230,7 @@ if (homeLayout) {
   notes.append(document.getElementById("goal"), document.getElementById("offline"));
   home.prepend(notes);
   home.appendChild(place);
-  home.hidden = false;
+  home.hidden = homeRoute().kind !== "home";
   document.getElementById("goal").hidden = true;
   // The header's three controls take the listed roles of the desk's control system, so their kind, size and focus ring are the shared ones; Home draws them only here.
   const ask = el("button", "ask-open btn-quiet", "Ask");
@@ -8481,6 +8506,74 @@ function dressHomeCard(card, item) {
     area.parentNode.insertBefore(more, area);
   }
 }
+// A project's view lists its sprints in sections, in the order the manager decided; a section is drawn only when it holds a sprint. Ended sprints are one folded line.
+const PROJECT_SECTIONS = [["waiting_for_you", "Needs an answer"], ["may_be_stuck", "May be stuck"], ["on_track", "In progress"],
+  ["waiting_for_someone_else", "Waiting for someone else"], ["paused", "Paused"], ["unable_to_confirm", "Unable to confirm"]];
+// A sprint's row carries the manager's sentence cut here: a text of at most PROJECT_STATUS characters is whole; a longer one is cut at its last word boundary within them, or at exactly PROJECT_STATUS characters when they hold no space, and ends with an ellipsis.
+const PROJECT_STATUS = 100;
+function cutStatus(text) {
+  if (text.length <= PROJECT_STATUS) return text;
+  const room = text.slice(0, PROJECT_STATUS);
+  const space = room.search(/\s\S*$/);
+  const cut = /\s/.test(text.charAt(PROJECT_STATUS)) || space <= 0 ? room : room.slice(0, space);
+  return cut.trimEnd() + "\u2026";
+}
+function projectRow(sprint, question) {
+  const row = el("div", "home-row project-row");
+  row.dataset.sprintId = sprint.sprint_id;
+  row.appendChild(el("span", "project-row-title", sprint.title));
+  if (question !== null) row.append(" ", el("span", "project-row-ask", question));
+  if (typeof sprint.status === "string" && sprint.status !== "") row.append(" ", el("span", "project-row-status", cutStatus(sprint.status)));
+  const item = el("li");
+  item.appendChild(row);
+  return item;
+}
+function renderProject(view) {
+  const route = homeRoute();
+  const place = document.getElementById("project-view");
+  place.hidden = route.kind !== "project";
+  if (route.kind !== "project") return;
+  const found = view.home.projects.active.find((project) => project.project_id === route.id);
+  const listed = view.home.projects.all.find((project) => project.project_id === route.id);
+  const bar = el("div", "project-bar");
+  const back = el("button", "project-back btn-quiet btn-bare", "Back");
+  back.type = "button";
+  back.addEventListener("click", () => location.assign("/"));
+  bar.append(back, el("h1", "project-name", found !== undefined ? found.name : listed !== undefined ? listed.name : route.id));
+  const nodes = [bar];
+  if (found !== undefined) {
+    const entry = view.entries.flatMap((each) => each.type === "quiet_group" ? each.projects : [each]).find((project) => project.project_id === route.id);
+    const sprints = entry === undefined ? [] : [...(entry.sprints || []), ...((entry.finished_sprints || {}).sprints || [])];
+    const asked = view.home.decisions.asked || {};
+    const cards = new Map(view.inbox.open.map((item) => [item.key, item]));
+    const rows = (state) => sprints.filter((sprint) => found.sprints[sprint.sprint_id] === state).map((sprint) => {
+      const card = state === "waiting_for_you" && Object.hasOwn(asked, sprint.sprint_id) ? cards.get(asked[sprint.sprint_id]) : undefined;
+      return projectRow(sprint, card === undefined ? null : homeTitle(card));
+    });
+    for (const [state, heading] of PROJECT_SECTIONS) {
+      const held = rows(state);
+      if (held.length === 0) continue;
+      const section = el("section", "project-section");
+      section.dataset.state = state;
+      const list = el("ul", "home-rows");
+      list.append(...held);
+      section.append(el("h2", "project-head", heading), list);
+      nodes.push(section);
+    }
+    const ended = rows("completed");
+    if (ended.length > 0) {
+      const fold = el("details", "project-section");
+      fold.dataset.key = "project-completed";
+      fold.dataset.state = "completed";
+      const list = el("ul", "home-rows");
+      list.append(...ended);
+      const summary = el("summary", "project-head", ended.length + " completed");
+      fold.append(summary, list);
+      nodes.push(fold);
+    }
+  }
+  place.replaceChildren(...nodes);
+}
 function renderHome(view) {
   // `drawInbox` assigns lastView and reads whether this frame is new: a redraw of the same view (a click, a draft) is not.
   const fresh = view !== lastView;
@@ -8596,6 +8689,7 @@ function renderHome(view) {
     return item;
   };
   rows.replaceChildren(...active.map(row));
+  renderProject(view);
 }
 function ownerSays(text) {
   return guestDoor ? text.replace(/^You$/, "The owner").replace(/^for you$/, "for the owner") : text;

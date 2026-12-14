@@ -24,6 +24,11 @@ def home_page_text() -> str:
     return service.HOME_PAGE.replace(b"__CONSOLE_TOKEN__", b"test-token").decode("utf-8")
 
 
+def work_page_text() -> str:
+    """The page served at `/work`: the desk, `page.html` with its layout meta left at desk and the token slot filled."""
+    return service.PAGE.replace(b"__CONSOLE_TOKEN__", b"test-token").decode("utf-8")
+
+
 NOW = R + 10 * MIN  # under ADR-console-042's fifteen minutes, so every sprint below moved a moment ago
 READ = ReadState(True, "2026-11-12T10:19:00.000000+00:00")
 # Three projects with work, each held by one sprint whose manager moved a moment ago: (project id, folder name, sprint id).
@@ -195,6 +200,45 @@ def home_stuck() -> dict:
                        health={"p00": READ, "p01": READ, "p02": UNREAD})
 
 
+MIXED_NOW = R + 20 * MIN
+MIXED_SPRINTS = (("a" * 16, 100, "going"), ("b" * 16, 101, "going"), (LOOK_SPRINT, LOOK_ISSUE, "asking"), ("s" * 16, 103, "quiet"),
+                 ("c" * 16, 104, "wait"), ("f" * 16, 105, "paused"), ("g" * 16, 106, "done"))
+MIXED_TITLES = {"a" * 16: "Import the invoices", "b" * 16: "Resume after a crash", LOOK_SPRINT: "Redo the settings page",
+                "s" * 16: "Speed up the export", "c" * 16: "Review the new login", "f" * 16: "Move the billing page", "g" * 16: "Fix the empty list"}
+
+
+def project_mixed() -> dict:
+    """nix-config holding a sprint in each state a running project shows but waiting for someone else and unable to confirm: two on track, two
+    waiting for the owner (one asks its card's question, one has no card yet), one that has stopped progressing and one paused, and one
+    ended sprint, each titled; arcwave has no work."""
+    made, records = [], {("p00", "look"): open_item("p00", "look", LOOK_ISSUE)}
+    for seq, (sid, issue, mode) in enumerate(MIXED_SPRINTS, 1):
+        sprint, held = running_sprint("p00", "nix-config", sid, seq, issue, "going" if mode in ("quiet", "wait") else mode)
+        at = R if mode == "quiet" else MIXED_NOW - MIN
+        sprint = reported(sprint, at, issues=((issue, "building"),), status=STATUS[{"quiet": "going", "wait": "asking"}.get(mode, mode)])
+        if mode == "paused":
+            sprint = dataclasses.replace(sprint, report=dataclasses.replace(sprint.report, paused="the lead paused it"))
+        if mode == "wait":
+            records[("p00", "wait")] = open_item("p00", "wait", issue)
+        sprint = dataclasses.replace(sprint, brief=dataclasses.replace(sprint.brief, parts={**sprint.brief.parts, "title": MIXED_TITLES[sid]}))
+        made.append((sid, sprint, held))
+    projects = [dataclasses.replace(state("p00", 1, work=len(made)), root="/srv/nix-config"),
+                dataclasses.replace(state("p01", 2), root="/srv/arcwave")]
+    view = derive_view(projects, records, sprints={sid: sprint for sid, sprint, _ in made}, now_ms=MIXED_NOW,
+                       sessions=[held for _, _, held in made], health={"p00": READ, "p01": READ})
+    return with_cards(view, [repeated_look()])
+
+
+def with_desk_parts(view: dict) -> dict:
+    """`view` with the parts only today's page draws: a session digest, a reply total and a project notice (its fold opened by the test)."""
+    notice = {"id": "n1", "kind_text": "Notice", "poster": "owner", "sprint_id": None, "owner": True, "text": "Keep out of the billing folder.",
+              "at": iso(NOW - 5 * MIN)}
+    entries = [{**entry, "notices": [notice], "notice_post": True} if entry["project_id"] == "p00" else entry for entry in view["entries"]]
+    digest = {"first_visit": True, "since": None, "omitted": 0, "earlier": [],
+              "recent": [{"at": iso(NOW - 2 * MIN), "sentence": "Import the invoices went to review."}]}
+    return {**view, "entries": entries, "digest": digest, "new_replies_text": "1 new reply"}
+
+
 FIXTURES = {"home-caught-up": home_caught_up, "home-stuck": home_stuck, "home-reviewed": home_reviewed, "home-one": home_one,
-            "home-every-kind": home_every_kind,
+            "home-every-kind": home_every_kind, "project-mixed": project_mixed,
             "home-long-question": home_long_question, "home-short-question": home_short_question}
