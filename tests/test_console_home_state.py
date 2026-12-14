@@ -1,9 +1,11 @@
 """A project's state on Home is derived from its sprints' turn readings, its runs, its tracker read and the console's faults,
 never from a manager's sentence (issue 2801, ADR-console-144)."""
 
+import ast
 import copy
 import dataclasses
 import unittest
+from pathlib import Path
 
 from agent_tools.console import engine_runs, home, turns
 from agent_tools.console.view import ProjectState, ReadState, derive_view
@@ -172,6 +174,51 @@ class LiveReadingTest(unittest.TestCase):
                          {"nix-config": "3 on track · 2 may be stuck", "jarbird": "1 may be stuck", "nodocom": "1 waiting for you"})
         self.assertEqual(rows["nix-config"]["counts"], {"on_track": 3, "may_be_stuck": 2})
         self.assertEqual((rows["jarbird"]["counts"], rows["nodocom"]["counts"]), ({"may_be_stuck": 1}, {"waiting_for_you": 1}))
+
+
+STATE_KEYS = {"state", "state_text", "turn", "turn_text", "turn_to", "home_turn"}
+HOME = Path(home.__file__)
+ALLOWED = {"sprint_state", "_reading_of"}  # the one function and its private helper
+
+
+def state_key_reads(source: str) -> list[tuple[str | None, int, str]]:
+    """The (enclosing function, line, key) of every read of a sprint's state key in `source`: a `[...]` load or a `.get(...)` with a constant key."""
+    tree = ast.parse(source)
+    reads = []
+
+    def visit(node: ast.AST, function: str | None) -> None:
+        if isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef)):
+            function = node.name
+        key = None
+        if isinstance(node, ast.Subscript) and isinstance(node.ctx, ast.Load) and isinstance(node.slice, ast.Constant):
+            key = node.slice.value
+        elif (isinstance(node, ast.Call) and isinstance(node.func, ast.Attribute) and node.func.attr == "get"
+              and node.args and isinstance(node.args[0], ast.Constant)):
+            key = node.args[0].value
+        if key in STATE_KEYS:
+            reads.append((function, node.lineno, key))
+        for child in ast.iter_child_nodes(node):
+            visit(child, function)
+
+    visit(tree, None)
+    return reads
+
+
+def calls_of(source: str, function: str) -> set[str]:
+    (node,) = [n for n in ast.walk(ast.parse(source)) if isinstance(n, ast.FunctionDef) and n.name == function]
+    return {c.func.id for c in ast.walk(node) if isinstance(c, ast.Call) and isinstance(c.func, ast.Name)}
+
+
+class SingleSourceTest(unittest.TestCase):
+    def test_home_reads_a_sprints_state_only_through_sprint_state(self):
+        source = HOME.read_text()
+        reads = state_key_reads(source)
+        self.assertTrue(reads)  # the scan finds the reads sprint_state makes
+        self.assertEqual([r for r in reads if r[0] not in ALLOWED], [])
+        for function in ("project_health", "decision_order"):
+            self.assertIn("sprint_state", calls_of(source, function), function)
+        planted = "def other(s):\n    return s.get('turn_to'), s['state']\n"
+        self.assertEqual([(f, key) for f, _, key in state_key_reads(planted)], [("other", "turn_to"), ("other", "state")])
 
 
 class HomeProjectsTest(unittest.TestCase):

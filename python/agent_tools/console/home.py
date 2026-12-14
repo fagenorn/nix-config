@@ -38,7 +38,7 @@ counted for All. `derive_view` publishes it on the owner's view only.
 `decision_order(items, entries)` is the view's `home.decisions`, the one set of the owner's decisions behind "For you" and behind each
 project's "waiting for you" (ADR-console-144): `{"order": [<key>, ...], "waiting": [{"project_id", "sprint_id"}, ...], "count": <n>,
 "projects": {<project id>: <n>}}`. It holds each of the `items` (`inbox.open`, every kind of card but a daily card of held checks) addressed to the owner (`to` null,
-ADR-console-118; a card addressed to a colleague is not counted) and each running sprint whose turn reads the owner's (`turn` owner,
+ADR-console-118; a card addressed to a colleague is not counted) and each running sprint whose `sprint_state` is `waiting_for_you` (its own line, issue 2845: `turn` owner,
 `turn_to` null) that no such card is for (the card's `sprint_id` is the sprint's, or one of its issues is the sprint's in the
 project): that is `waiting`, a wait with no question asked yet. Counts are of questions the owner can answer (issue 2837): `count` is
 the number of cards, and `projects` is each project's number of cards; a wait is listed in `waiting` but counted in neither, and the
@@ -132,7 +132,7 @@ def project_health(project: Mapping, faults: Iterable[Mapping] = (), accounts: M
     record's `manager_profile` still names the first one, so it is the account of a sprint `accounts` does not name."""
     accounts = accounts or {}
     name = PurePosixPath(project["root"]).name or project["project_id"]
-    running = [s for s in project["sprints"] if s.get("turn") is not None]
+    running = [s for s in project["sprints"] if sprint_state(s) is not None]
     read = project.get("tracker_read")
     unreadable = [f for f in faults if f["kind"] == "listing_unreadable"]
     unable = (read is None or not read["ok"]
@@ -190,7 +190,7 @@ def decision_order(items: Iterable[Mapping], entries: Iterable[Mapping]) -> dict
     deadline, then by age) and the running sprints that read the owner's turn with no such card, which are listed as waits but counted in neither number.
     A daily card of held checks (`held_checks.REASON`) is none of them (issue 2845): it is not featured, queued or counted, though it still asks its sprints."""
     projects = [p for entry in entries for p in entry.get("projects", (entry,)) if "sprints" in p]
-    owners = [(p["project_id"], s) for p in projects for s in p["sprints"] if _reading_of(s) == "owner"]
+    owners = [(p["project_id"], s) for p in projects for s in p["sprints"] if sprint_state(s) == WAITING_FOR_YOU]
     held = {s["sprint_id"] for _, s in owners}
     open_issues = {(project, i["issue"]) for project, s in owners for i in s["issues"]}
     needed = {(p["project_id"], run["issue"]) for p in projects for run in p["engine_runs"] if run.get("who") == "you"}

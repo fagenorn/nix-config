@@ -56,11 +56,11 @@ LOOK_SPRINT, NODO_SPRINT = "e" * 16, "n" * 16
 LOOK_ISSUE, NODO_ISSUE = 41, 60
 
 
-def running_sprint(project_id: str, folder: str, sprint_id: str, seq: int, issue: int, mode: str):
-    """A sprint of `project_id` and its idle manager session; `mode` is `going`, `asking`, `paused` or `done`."""
+def running_sprint(project_id: str, folder: str, sprint_id: str, seq: int, issue: int, mode: str, reported_at: int = R):
+    """A sprint of `project_id` and its idle manager session; `mode` is `going`, `asking`, `paused` or `done`, and its manager last reported at `reported_at`."""
     name = f"{folder} sprint {sprint_id[:4]}"
     sprint = dataclasses.replace(started(sprint_id), project_id=project_id, manager=Manager("started", T0, "work", name))
-    sprint = reported(sprint, R, issues=((issue, "building"),), status=STATUS[mode])
+    sprint = reported(sprint, reported_at, issues=((issue, "building"),), status=STATUS[mode])
     if mode == "paused":
         sprint = dataclasses.replace(sprint, report=dataclasses.replace(sprint.report, paused="the lead paused it"))
     if mode == "done":
@@ -185,9 +185,10 @@ UNREAD = ReadState(False, "2026-11-12T10:19:00.000000+00:00")
 def home_stuck() -> dict:
     """Three projects: nix-config's sprint is quiet past fifteen minutes, jarbird's is paused, and nodo's tracker read failed."""
     folders = dict(FOLDERS)
-    made = [(pid, *running_sprint(pid, folders[pid], sid, seq, issue, mode))
-            for seq, (pid, sid, issue, mode) in enumerate((("p00", "a" * 16, 100, "going"), ("p01", "h" * 16, 70, "paused"),
-                                                           ("p02", NODO_SPRINT, NODO_ISSUE, "going")), 1)]
+    # A sprint's line reads quiet past fifteen minutes whatever its turn (issue 2845): the paused sprint reported a moment ago, so it reads paused.
+    made = [(pid, *running_sprint(pid, folders[pid], sid, seq, issue, mode, at))
+            for seq, (pid, sid, issue, mode, at) in enumerate((("p00", "a" * 16, 100, "going", R), ("p01", "h" * 16, 70, "paused", STUCK_NOW - MIN),
+                                                               ("p02", NODO_SPRINT, NODO_ISSUE, "going", R)), 1)]
     projects = [dataclasses.replace(state(pid, seq, work=1), root=f"/srv/{folders[pid]}") for seq, (pid, _, _) in enumerate(made, 1)]
     return derive_view(projects, sprints={sprint.sprint_id: sprint for _, sprint, _ in made}, now_ms=STUCK_NOW,
                        sessions=[session for _, _, session in made],
