@@ -31,8 +31,6 @@ from agent_tools.delivery.touched_tests import (
     parse_assignments, select, selection, unmatched_globs)
 from agent_tools.delivery.dotnet_format_lint import Refusal, child_env
 from agent_tools.delivery.dotnet_solution import SOLUTION_ROOT
-from agent_tools.delivery import member_reads
-from agent_tools.delivery.member_reads import changed_names, listing_readers
 from agent_tools.delivery.recipe_changes import parse_recipes, recipe_change, row_change
 from agent_tools.delivery.touched_tests import (
     DotnetSelection, dotnet_relevant, dotnet_selection, exact_changed_paths, tree_files)
@@ -164,7 +162,7 @@ class SelectionTableTest(unittest.TestCase):
                     selection(changed, self.MEMBERS, reader(self.TEXTS),
                               source_roots=["python"], pairs=self.PAIRS, covers=self.COVERS,
                               build_globs=["*.nix"]),
-                    {"changed": changed, "full": full, "full_because": because, "near": [],
+                    {"changed": changed, "full": full, "full_because": because,
                      "selected": selected})
 
 
@@ -818,70 +816,6 @@ class FixtureRepoCase(unittest.TestCase):
         return code, out.getvalue(), err.getvalue()
 
 
-class ListingReadersCostTest(unittest.TestCase):
-    def test_a_helper_and_a_member_text_are_parsed_once_however_many_members_and_paths_ask(self):
-        helper = "PROCEDURES = 'python/pkg/procedures'  # parsed-once marker\n"
-        member = "from tests.helper_listing import PROCEDURES\nPROCEDURES.glob('*.json')  # parsed-once marker\n"
-        texts = {"tests/helper_listing.py": helper}
-        members = [f"tests/test_listing_{n}.py" for n in range(5)]
-        texts.update({m: member for m in members})
-        changed = [*(f"python/pkg/procedures/p{n}.txt" for n in range(3)), "python/pkg/procedures/p.json"]
-        parsed = []
-        real = member_reads.ast.parse
-
-        def counting(text, *rest, **named):
-            parsed.append(text)
-            return real(text, *rest, **named)
-
-        with mock.patch.object(member_reads.ast, "parse", counting):
-            self.assertEqual(listing_readers(changed, members, reader(texts)), members)
-        self.assertEqual((parsed.count(helper), parsed.count(member)), (1, 1))
-        walked = []
-        real_walk = member_reads.ast.walk
-        with mock.patch.object(member_reads.ast, "walk", lambda node: walked.append(node) or real_walk(node)):
-            self.assertEqual(listing_readers([*changed, "python/pkg/procedures/q.json"], members, reader(texts)), members)
-        self.assertEqual(walked, [])  # a later selection over the same texts walks no tree again
-
-
-class ListingReadersExactPathTest(unittest.TestCase):
-    def test_a_non_ascii_changed_file_is_listed_by_its_exact_name_though_git_quotes_it(self):
-        member = "tests/test_listing.py"
-        texts = {member: "PROCEDURES = 'python/pkg/procedures'\nPROCEDURES.glob('*.json')\n"}
-        quoted, exact = '"python/pkg/procedures/caf\\303\\251.json"', "python/pkg/procedures/caf\u00e9.json"
-        chosen = selection([quoted], [member], reader(texts), exact=[exact])
-        self.assertEqual((chosen["selected"], chosen["near"]), ([member], [member]))
-        self.assertEqual(select([quoted], [member], reader(texts), exact=[exact]), [member])
-
-
-class RepositoryReadersTest(unittest.TestCase):
-    DELIVERED = f"{DELIVERY}/procedures/deliver.json"
-    # spelled in two parts: a text that names a member whole is selected by a change to that member
-    LISTING_READERS = ("tests/test_procedure_" + "answer_readers.py", "tests/test_engine_" + "answer_stops_on_dotnet.py")
-
-    def test_a_change_to_the_shipped_deliver_procedure_runs_the_procedure_listing_tests(self):
-        recipe = RecipeTest("test_the_recipe_leaves_the_suite_and_the_dotnet_projects_to_the_online_checks")
-        recipe.setUp()
-        chosen, _ = recipe.chosen_by_the_recipe([self.DELIVERED])
-        for member in self.LISTING_READERS:
-            self.assertIn(member, chosen["near"])
-            self.assertIn(member, chosen["selected"])
-
-    def test_a_change_to_the_deliver_arguments_runs_the_deliver_contract_test(self):
-        engine_path, reader = f"{DELIVERY}/engine.py", "tests/test_engine_" + "deliver_on_dotnet.py"
-        head = (REPO_ROOT / engine_path).read_text(encoding="utf-8")
-        argument = '    deliver_parser.add_argument("--answer", type=Path)\n'
-        self.assertEqual(head.count(argument), 1)
-        names = changed_names(head.replace(argument, ""), head)
-        self.assertEqual(names, {"build_parser"})
-        recipe = RecipeTest("test_the_recipe_leaves_the_suite_and_the_dotnet_projects_to_the_online_checks")
-        recipe.setUp()
-        chosen, _ = recipe.chosen_by_the_recipe([engine_path], {engine_path: names})
-        self.assertIn(reader, chosen["near"])
-        self.assertIn(reader, chosen["selected"])
-        without, _ = recipe.chosen_by_the_recipe([engine_path])
-        self.assertNotIn(reader, without["near"])
-
-
 class OnlineSuiteTest(FixtureRepoCase):
     def online_suite_world(self):
         """A plain member, a member with a darwin skip and a guard whose pair target is no member, all touched."""
@@ -953,29 +887,13 @@ class TouchedTestsTest(FixtureRepoCase):
         self.assertIn("hosts/m.nix", err)
         self.assertEqual(code, 0)
 
-    def test_a_changed_source_that_declares_a_latin_1_encoding_is_read_and_its_changed_name_marks_the_reader_near(self):
-        self.write("justfile", "agent-workflow-tests *args:\n  runner {{args}} \\\n"
-                               "    tests/test_alpha.py \\\n    tests/test_gamma.py\n")
-        self.write("tests/test_gamma.py", "from pkg import alpha\nalpha.edited()\n")
-        source = "# -*- coding: latin-1 -*-\ndef edited():\n    return '\u00e9%d'\n"
-        (self.root / "python/pkg/alpha.py").write_bytes((source % 1).encode("latin-1"))
-        self.commit("a latin-1 source")
-        (self.root / "python/pkg/alpha.py").write_bytes((source % 2).encode("latin-1"))
-        self.commit("edit it")
-        out = self.root / "selection.json"
-        with mock.patch.dict(os.environ, {SELECTION_ENV: str(out)}):
-            code, _, _ = self.run_main("--base", "HEAD~1", "--source-root", "python")
-        written = json.loads(out.read_text(encoding="utf-8"))
-        self.assertEqual((code, written["selected"], written["near"]),
-                         (0, ["tests/test_alpha.py", "tests/test_gamma.py"], ["tests/test_gamma.py"]))
-
-    def test_main_writes_the_selection_to_the_file_the_variable_names(self):
+    def test_the_selection_file_lists_what_runs_and_carries_no_near_list(self):
         out = self.root / "selection.json"
         with mock.patch.dict(os.environ, {SELECTION_ENV: str(out)}):
             self.run_main("--base", "HEAD~1", "--source-root", "python")
         self.assertEqual(json.loads(out.read_text()),
                          {"base": "HEAD~1", "changed": ["hosts/m.nix", "python/pkg/alpha.py"],
-                          "full": False, "full_because": [], "near": [], "selected": ["tests/test_alpha.py"],
+                          "full": False, "full_because": [], "selected": ["tests/test_alpha.py"],
                           "rules": {"build_when": [], "covers": {}, "dotnet_inputs": {},
                                     "dotnet_tests": False, "pairs": {}, "source_roots": ["python"],
                                     "suite_file": "justfile"}, "unmatched": []})
@@ -1981,8 +1899,8 @@ class RecipeTest(unittest.TestCase):
     def recipe_table_path(self) -> Path:
         return REPO_ROOT / DELIVERY / "step_covers.json"
 
-    def chosen_by_the_recipe(self, changed: list[str], changed_names: dict | None = None) -> tuple[dict, list[str]]:
-        """The `selection` result the recipe's rules give `changed` (with the names each changed path edits), and the suite's members."""
+    def chosen_by_the_recipe(self, changed: list[str]) -> tuple[dict, list[str]]:
+        """The `selection` result the recipe's rules give `changed`, and the suite's members."""
         pairs, covers = {}, {}
         for flag, table in (("--pair", pairs), ("--cover", covers)):
             for value in self.recipe_values(flag):
@@ -1995,8 +1913,7 @@ class RecipeTest(unittest.TestCase):
             changed, members,
             lambda path: (REPO_ROOT / path).read_text(encoding="utf-8"),
             source_roots=self.recipe_values("--source-root"), pairs=pairs, covers=covers,
-            cover_table=cover_table, build_globs=self.recipe_values("--build-when"),
-            changed_names=changed_names or {})
+            cover_table=cover_table, build_globs=self.recipe_values("--build-when"))
         return chosen, members
 
     def selected_by_the_recipe(self, changed: list[str]) -> list[str]:
@@ -2016,8 +1933,7 @@ class RecipeTest(unittest.TestCase):
     def test_a_land_procedure_selects_the_land_tests_and_not_the_verify_look_or_outline_ones(self):
         changed = [f"{DELIVERY}/procedures/land-attempt.json"]
         selected = set(self.selected_by_the_recipe(changed))
-        # a member that lists the procedures directory reads the changed file whatever its step: it is near, not routed
-        by_step = selected - set(self.chosen_by_the_recipe(changed)[0]["near"])
+        by_step = selected
         land = self.step_members("land")
         self.assertGreater(len(land), 3)
         self.assertEqual(land - selected, set())

@@ -189,7 +189,7 @@ import subprocess
 import sys
 import tempfile
 import tokenize
-from collections.abc import Callable, Collection, Iterable, Mapping, Sequence
+from collections.abc import Callable, Iterable, Mapping, Sequence
 from pathlib import Path
 from typing import NamedTuple
 
@@ -197,7 +197,6 @@ from agent_tools.delivery.dotnet_format_lint import (
     Refusal, child_env, listed_projects, solution, sources, tools_directory)
 from agent_tools.delivery.dotnet_solution import SOLUTION_ROOT
 from agent_tools.delivery.local_suite import holds_platform_skip, parse
-from agent_tools.delivery.member_reads import changed_names, listing_readers, name_readers
 from agent_tools.delivery.new_test_judges import added_files, judges, nightly_files
 from agent_tools.delivery.new_test_judges import parse as parse_judges
 from agent_tools.delivery.recipe_changes import TableChange, recipe_change, row_change, table_members
@@ -349,19 +348,6 @@ def module_name(path: str, source_roots: Sequence[str]) -> str | None:
     return None
 
 
-def module_names(path: str, source_roots: Sequence[str]) -> list[str]:
-    """The module a `.py` path is imported as: through its source root, else from the repository root."""
-    named = module_name(path, source_roots)
-    if named:
-        return [named]
-    if not path.endswith(".py"):
-        return []
-    parts = path[:-len(".py")].split("/")
-    if parts[-1] == "__init__":
-        parts = parts[:-1]
-    return [".".join(parts)] if parts else []
-
-
 def imports_module(text: str, module: str) -> bool:
     try:
         tree = ast.parse(text)
@@ -440,7 +426,6 @@ def select(changed: Sequence[str], members: Sequence[str], read: Callable[[str],
     stems = [Path(p).stem for p in changed
              if p.endswith(".py") and not Path(p).name.startswith("test_")]
     table_globs = _table_globs(exact or changed, cover_table)  # git quotes a non-ASCII name in `changed`
-    listed = set(listing_readers(exact or changed, members, read))  # exact names: git quotes a non-ASCII one in `changed`
     selected: list[str] = []
     for member in members:
         name = Path(member).name
@@ -454,7 +439,6 @@ def select(changed: Sequence[str], members: Sequence[str], read: Callable[[str],
                        for g in globs)
                 or any(fnmatch.fnmatchcase(member, g) for g in table_globs)
                 or member in judges
-                or member in listed
                 or any(p in text or (Path(p).parent == Path(member).parent
                                      and Path(p).name in text) for p in changed)):
             selected.append(member)
@@ -472,8 +456,7 @@ def selection(changed: Sequence[str], members: Sequence[str], read: Callable[[st
               exact: Sequence[str] = (),
               build_globs: Sequence[str] = (),
               judges: Sequence[str] = (),
-              tables: Sequence[TableChange] = (),
-              changed_names: Mapping[str, Collection[str]] = {}) -> dict:
+              tables: Sequence[TableChange] = ()) -> dict:
     scoped = [t for t in tables if t.narrow]
     scoped_paths = {t.path for t in scoped}
     rest = [p for p in changed if p not in scoped_paths]
@@ -492,13 +475,8 @@ def selection(changed: Sequence[str], members: Sequence[str], read: Callable[[st
         extra = set().union(*(table_members(t, members, read) for t in scoped))
         selected = [m for m in members if m in extra or m in found]
         selected += [m for m in found if m not in members]
-    named = {module: names for path, names in changed_names.items() if path in rest
-             for module in module_names(path, source_roots)}
-    near = [] if full_because or whole_because else [
-        m for m in dict.fromkeys([*listing_readers(exact_rest, members, read), *name_readers(named, members, read)])
-        if m in selected]
     result = {"changed": list(changed), "full": bool(full_because or whole_because),
-              "full_because": full_because, "near": near, "selected": selected}
+              "full_because": full_because, "selected": selected}
     matched = [m for t in scoped for m in t.matches] if not whole_because else []
     if matched:
         result["matched"] = matched
@@ -760,11 +738,9 @@ def main(argv: Sequence[str] | None = None, *,
               for path in args.recipes if path in changed]
     tables += [row_change(path, committed(root, fork, path), committed(root, "HEAD", path))
                for path in args.rows if path in changed]
-    names = {path: changed_names(committed(root, fork, path) or "", committed(root, "HEAD", path) or "")
-             for path in changed if path.endswith(".py") and module_name(path, args.source_root)}
     chosen = selection(changed, members, read, source_roots=args.source_root, pairs=pairs,
                        covers=covers, cover_table=cover_table, exact=exact, build_globs=args.build_when,
-                       tables=tables, changed_names=names,
+                       tables=tables,
                        judges=judges(new_files, members, listed_judges or [], nightly_files(read(args.suite_file))))
     exact_members = (set(exact) & set(members)) - set(chosen["selected"])
     if exact_members:  # git quotes a non-ASCII name in the lines above; a member compares by its exact name
