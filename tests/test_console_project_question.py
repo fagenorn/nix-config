@@ -5000,7 +5000,9 @@ class QuestionThreadServiceTest(QuestionCase):
         self.assertEqual(list(member), [WHY])
         self.assertEqual(member[WHY]["reason"], gap["reason"])
         self.assertTrue(member[WHY]["since"])
-        self.assertNotIn("home", json.loads(svc.guest_view_bytes(visitor("ana").login)))
+        guest_gaps = json.loads(svc.guest_view_bytes(visitor("ana").login))["home"]["production_gaps"]  # the guest's own home holds the gaps of his projects
+        self.assertEqual(list(guest_gaps), [WHY])
+        self.assertEqual(guest_gaps[WHY]["reason"], gap["reason"])
 
         svc._project_reach = lambda root: REACH  # the contract now declares a read
         svc.ask_project_question(WHY, "what is live?", thread_id=first)
@@ -5008,6 +5010,7 @@ class QuestionThreadServiceTest(QuestionCase):
         (closed_project, _), = rows("project.production_gap.closed")
         self.assertEqual(closed_project, WHY)
         self.assertEqual(json.loads(svc.view_bytes)["home"]["production_gaps"], {})
+        self.assertEqual(json.loads(svc.guest_view_bytes(visitor("ana").login))["home"]["production_gaps"], {})
         svc.ask_project_question(WHY, "and now?", thread_id=first)
         self.assertEqual(len(rows("project.production_gap.closed")), 1)
 
