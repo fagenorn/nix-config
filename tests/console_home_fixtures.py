@@ -194,6 +194,32 @@ def home_stuck() -> dict:
                        health={"p00": READ, "p01": READ, "p02": UNREAD})
 
 
+def _published(sprint_id: str, state: str, state_text: str, turn: str, turn_text: str, issues: tuple, turn_to: str | None = None) -> dict:
+    """A sprint entry as the view publishes it, with only the members Home reads: its line (`state`, `state_text`), its turn and its issues."""
+    return {"sprint_id": sprint_id, "state": state, "state_text": state_text, "turn": turn, "turn_text": turn_text, "turn_to": turn_to,
+            "issues": [{"issue": issue} for issue in issues], "manager_profile": "work"}
+
+
+def live_reading() -> list:
+    """The live reading of Home's table (issue 2845): seven published sprint entries in three projects, and the lines each sprint shows.
+    The turn alone gives nix-config two paused, jarbird paused and nodocom waiting for someone else, and the two engine runs reading `since`
+    (issues 2837 and 2801) mark the three moving sprints that carry those issues, so the turn and the runs read nix-config
+    '2 paused · 3 may be stuck'; the lines give '3 on track · 2 may be stuck', jarbird 1 may be stuck and nodocom
+    1 waiting for you."""
+    quiet = ("quiet", "quiet for 25 min \u2014 may be stuck", "paused", "paused")
+    sprints = {"p00": [_published("n1", "on_track", "on track", "moving", "moving on its own", (2837, 2801)),
+                       _published("n3", "on_track", "on track", "moving", "moving on its own", (2837,)),
+                       _published("n4", "on_track", "on track", "moving", "moving on its own", (2801,)),
+                       _published("n5", *quiet, (2701,)), _published("n6", *quiet, (2702,))],
+               "p01": [_published("j1", *quiet, (310,))],
+               "p02": [_published("o1", "waiting", "waiting on you (2)", "paused", "2 cards open", (60,))]}
+    since = "2026-11-20T10:00:00Z"
+    runs = {"p00": [{"issue": 2837, "since": since}, {"issue": 2801, "since": since}], "p01": [], "p02": []}
+    return [{"project_id": pid, "root": f"/srv/{folder}", "quiet": False, "sprints": sprints[pid], "engine_runs": runs[pid],
+             "tracker_read": {"ok": True, "read_at": "t", "began_at": None}}
+            for pid, folder in (("p00", "nix-config"), ("p01", "jarbird"), ("p02", "nodocom"))]
+
+
 FIXTURES = {"home-caught-up": home_caught_up, "home-stuck": home_stuck, "home-reviewed": home_reviewed, "home-one": home_one,
             "home-every-kind": home_every_kind,
             "home-long-question": home_long_question, "home-short-question": home_short_question}

@@ -9,10 +9,11 @@ from agent_tools.console import engine_runs, home, turns
 from agent_tools.console.view import ProjectState, ReadState, derive_view
 
 from .accounts_sandbox import setUpModule, tearDownModule  # noqa: F401 -- module fixtures
+from .console_home_fixtures import live_reading
 from .test_console_engine_runs import LAST_AT, LAST_MS, bare_state
 from .test_console_view import (
     A, MIN, R, U, idle_session, open_item, out, reported, started, state, with_manager)
-from .test_console_view_turns import BASE, LOGIN, NOW, REFUSED, DAY, asked_at
+from .test_console_view_turns import BASE, LOGIN, NOW, PAUSED, REFUSED, DAY, asked_at
 
 TIER = "fast"
 
@@ -49,7 +50,7 @@ class ProjectHealthTest(unittest.TestCase):
             ("a wait on its owner", home_of(BASE, records=OPEN_QUESTION), "waiting_for_you", "1 waiting for you"),
             ("a wait addressed to a colleague", home_of(asked_at(BASE, NOW - DAY)), "waiting_for_someone_else",
              "1 waiting for someone else"),
-            ("a merge refusal", home_of(REFUSED), "waiting_for_someone_else", "1 waiting for someone else"),
+            ("a merge refusal", home_of(REFUSED, EARLY), "waiting_for_someone_else", "1 waiting for someone else"),
             ("a failed tracker read", home_of(BASE, EARLY, tracker=ReadState(False, "r1")), "unable_to_confirm",
              "Unable to confirm"),
             ("no tracker read", home_of(BASE, EARLY, tracker=None), "unable_to_confirm", "Unable to confirm"),
@@ -93,24 +94,24 @@ class ProjectHealthTest(unittest.TestCase):
                 (got,) = shown["home"]["projects"]["active"]
                 self.assertEqual(got["state"], expected)
 
-    def test_a_run_stopped_with_its_manager_past_a_day_marks_the_sprint_that_builds_its_issue_and_a_younger_one_does_not(self):
+    def test_a_run_stopped_with_its_manager_past_a_day_leaves_the_on_track_sprint_that_builds_its_issue_on_track(self):
         run = bare_state(project="p00", issue=41, stage="landing", last_event=LAST_AT,
                          stop={"name": "claim-lost", "need": "owner-decision"})
-        for label, age, expected, text in (
-                ("past a day", engine_runs.STOPPED_SINCE_MS + 1, "may_be_stuck", "1 may be stuck"),
-                ("under a day", engine_runs.STOPPED_SINCE_MS - 1, "on_track", "On track")):
-            with self.subTest(label):
-                # The sprint moved a minute ago and builds the run's issue 41: only the run's age decides whether it is marked.
-                building = reported(with_manager(started(A)), LAST_MS + age - MIN, issues=((41, "building"),))
-                shown = derive_view([state("p00", 1)], sprints={A: building}, now_ms=LAST_MS + age, engine_runs=[run],
-                                    sessions=[idle_session], health={"p00": READ})
-                (got,) = shown["home"]["projects"]["active"]
-                self.assertEqual((got["state"], got["text"], sum(got["counts"].values())), (expected, text, 1))
-        # A run whose issue no running sprint builds adds nothing, however old.
-        shown = derive_view([state("p00", 1)], now_ms=LAST_MS + engine_runs.STOPPED_SINCE_MS + 1, engine_runs=[run],
-                            health={"p00": READ})
+        late = LAST_MS + engine_runs.STOPPED_SINCE_MS + 1
+        # The sprint moved a minute ago and builds the run's issue 41; the run reads `since`, but a run is no state of a sprint (issue 2845).
+        building = reported(with_manager(started(A)), late - MIN, issues=((41, "building"),))
+        shown = derive_view([state("p00", 1)], sprints={A: building}, now_ms=late, engine_runs=[run],
+                            sessions=[idle_session], health={"p00": READ})
+        (entry,) = [e for e in shown["entries"] if e["type"] == "project"]
+        self.assertIsNotNone(entry["engine_runs"][0]["since"])
         (got,) = shown["home"]["projects"]["active"]
-        self.assertEqual((got["state"], got["counts"]), ("on_track", {}))
+        self.assertEqual((got["state"], got["text"], got["counts"], got["sentence"]), ("on_track", "On track", {"on_track": 1}, None))
+
+    def test_a_quiet_sprint_whose_turn_reads_paused_is_may_be_stuck_and_a_stated_pause_is_paused(self):
+        quiet = home_of(PAUSED)  # its line reads "quiet for 20 min \u2014 may be stuck" while its turn reads paused
+        self.assertEqual((quiet["state"], quiet["text"]), ("may_be_stuck", "1 may be stuck"))
+        stated = home_of(PAUSED, EARLY)  # moved a moment ago: the pause the lead stated is the reading
+        self.assertEqual((stated["state"], stated["text"]), ("paused", "1 paused"))
 
     def test_a_project_of_six_sprints_with_many_runs_and_cards_counts_each_sprint_once_and_adds_up_to_six(self):
         def sprint(sid, turn, text, issue):
@@ -118,15 +119,15 @@ class ProjectHealthTest(unittest.TestCase):
 
         sprints = [*[sprint(f"s{n}", "moving", "moving on its own", 10 + n) for n in range(4)],
                    sprint("s4", "owner", "waits on you", 20), sprint("s5", "paused", "paused", 30)]
-        # Eight runs read `since`: two on the issues of one moving sprint, six on the issues of no running sprint.
+        # Eight runs read `since`: two on the issues of one moving sprint, six on the issues of no running sprint; none is a state (issue 2845).
         runs = [{"issue": 10, "since": "2026-11-20T10:00:00Z"}, {"issue": 10, "since": "2026-11-20T11:00:00Z"},
                 *[{"issue": 90 + n, "since": "2026-11-20T10:00:00Z"} for n in range(6)]]
         project = project_row(sprints, runs)
         cards = [{"key": f"k{n}", "project_id": "acme/app", "sprint_id": "s4", "to": None, "issue": 20} for n in range(3)]
         got = home.projects([project])["active"][0]
-        self.assertEqual(got["counts"], {"on_track": 3, "waiting_for_you": 1, "paused": 1, "may_be_stuck": 1})
+        self.assertEqual(got["counts"], {"on_track": 4, "waiting_for_you": 1, "paused": 1})
         self.assertEqual(sum(got["counts"].values()), len(sprints))
-        self.assertEqual(got["text"], "3 on track · 1 waiting for you · 1 paused · 1 may be stuck")
+        self.assertEqual(got["text"], "4 on track · 1 waiting for you · 1 paused")
         self.assertEqual(home.decision_order(cards, [project])["count"], 3)  # the cards count in For you, never in the row
 
     def test_every_reading_of_the_turns_table_has_a_home_state_and_every_turn_the_console_gives_reads_it(self):
@@ -148,9 +149,9 @@ class ProjectHealthTest(unittest.TestCase):
         for got, expected in rules:
             with self.subTest(expected):
                 row = {"turn": got.turn, "turn_text": got.text, "turn_to": got.to}
-                self.assertEqual(home.reading_of(row), expected)
+                self.assertEqual(home.sprint_state(row), home.READING_STATE[expected])
                 self.assertEqual(got.text, turns.READINGS[expected].text.format(login=got.to, cards=2, plural="s"))
-        self.assertIsNone(home.reading_of({"turn": None, "turn_text": None}))
+        self.assertIsNone(home.sprint_state({"turn": None, "turn_text": None}))
 
     def test_changing_every_manager_sentence_changes_no_state(self):
         shown = derive_view([state("p00", 1)], sprints={A: BASE}, now_ms=NOW, sessions=[idle_session], health={"p00": READ})
@@ -162,6 +163,15 @@ class ProjectHealthTest(unittest.TestCase):
         self.assertEqual(home.project_health(changed), before)
         spoken = dataclasses.replace(BASE, report=dataclasses.replace(BASE.report, status="Done, nothing is left."))
         self.assertEqual(home_of(spoken)["state"], home_of(BASE)["state"])
+
+
+class LiveReadingTest(unittest.TestCase):
+    def test_the_seven_sprints_of_the_live_reading_count_under_the_state_their_own_lines_show(self):
+        rows = {row["name"]: row for row in home.projects(live_reading())["active"]}
+        self.assertEqual({name: row["text"] for name, row in rows.items()},
+                         {"nix-config": "3 on track · 2 may be stuck", "jarbird": "1 may be stuck", "nodocom": "1 waiting for you"})
+        self.assertEqual(rows["nix-config"]["counts"], {"on_track": 3, "may_be_stuck": 2})
+        self.assertEqual((rows["jarbird"]["counts"], rows["nodocom"]["counts"]), ({"may_be_stuck": 1}, {"waiting_for_you": 1}))
 
 
 class HomeProjectsTest(unittest.TestCase):
@@ -176,23 +186,15 @@ class HomeProjectsTest(unittest.TestCase):
 
 class HomeSettledTest(unittest.TestCase):
     def test_before_the_first_complete_read_no_project_is_marked_may_be_stuck_and_after_it_the_stuck_sprint_is(self):
-        run = bare_state(project="p00", issue=41, stage="landing", last_event=LAST_AT,
-                         stop={"name": "claim-lost", "need": "owner-decision"})
-        late = LAST_MS + engine_runs.STOPPED_SINCE_MS + 1
-        building = reported(with_manager(started(A)), late - MIN, issues=((41, "building"),))
-        # A stuck sprint (quiet past fifteen minutes) and a sprint whose run reads `since`.
-        for label, build in (
-                ("a stuck sprint", lambda settled: derive_view([state("p00", 1)], sprints={A: BASE}, now_ms=NOW, sessions=[idle_session],
-                                                              health={"p00": READ}, **settled)),
-                ("a run reading since", lambda settled: derive_view([state("p00", 1)], sprints={A: building}, now_ms=late, engine_runs=[run],
-                                                                    sessions=[idle_session], health={"p00": READ}, **settled))):
-            with self.subTest(label):
-                before, after = build({"settled": False}), build({"settled": True})
-                (unsettled,), (marked,) = before["home"]["projects"]["active"], after["home"]["projects"]["active"]
-                self.assertIs(before["home"]["settled"], False)
-                self.assertEqual((unsettled["state"], unsettled["sentence"], unsettled["counts"]), ("on_track", None, {"on_track": 1}))
-                self.assertIs(after["home"]["settled"], True)
-                self.assertEqual((marked["state"], marked["counts"]), ("may_be_stuck", {"may_be_stuck": 1}))
+        def build(settled):
+            return derive_view([state("p00", 1)], sprints={A: BASE}, now_ms=NOW, sessions=[idle_session], health={"p00": READ}, **settled)
+
+        before, after = build({"settled": False}), build({"settled": True})
+        (unsettled,), (marked,) = before["home"]["projects"]["active"], after["home"]["projects"]["active"]
+        self.assertIs(before["home"]["settled"], False)
+        self.assertEqual((unsettled["state"], unsettled["sentence"], unsettled["counts"]), ("on_track", None, {"on_track": 1}))
+        self.assertIs(after["home"]["settled"], True)
+        self.assertEqual((marked["state"], marked["counts"]), ("may_be_stuck", {"may_be_stuck": 1}))
         self.assertIs(build({})["home"]["settled"], True)  # the default leaves existing callers as they were
 
 

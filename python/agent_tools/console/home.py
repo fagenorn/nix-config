@@ -1,30 +1,34 @@
-"""A project's state on Home (issue 2801, ADR-console-144): the turn readings the console already gives every running sprint,
-regrouped into six states. Home has no threshold, wait or limit of its own; it reads the ones already decided.
+"""A project's state on Home (issue 2801, ADR-console-144): what the console already shows on each running sprint's own line, regrouped
+into six states. Home has no threshold, wait or limit of its own; it reads the ones already decided, and a sprint has ONE state
+(issue 2845), `sprint_state`, taken from the members the view publishes for its line (`state`, `turn`, `turn_text`, `turn_to`):
 
-| reading (`turns.READINGS`)  | Home state                | decided in                                                       |
-|-----------------------------|---------------------------|------------------------------------------------------------------|
-| `moving`, `moved`           | `on_track`                | ADR-console-050 (CI, commit, release and land-lock waits move), ADR-console-135 (moving a manager on quota is no pause) |
-| `owner`                     | `waiting_for_you`         | ADR-console-118 (a card addressed to the reader)                 |
-| `colleague`, `lead`, `cards`| `waiting_for_someone_else`| ADR-console-118, the merge refusal, #2401 (a stated wait beside its cards) |
-| `paused`, `paused_until`    | `paused`                  | `turns.sprint_turn`: a stated pause or wait, a quota wait until its reset, a usage limit |
-| `stuck`                     | `may_be_stuck`            | ADR-console-042: nothing the sprint reads moved for fifteen minutes |
-| (a run) `since`             | `may_be_stuck`            | ADR-console-129: a run stopped with its manager for `STOPPED_SINCE_MS` (one day) |
+| the sprint's own line                                     | Home state                | decided in                                                       |
+|-----------------------------------------------------------|---------------------------|------------------------------------------------------------------|
+| ended (no `turn`)                                         | none, not counted         |                                                                  |
+| `state` quiet (`sprints.QUIET`, "may be stuck")           | `may_be_stuck`            | ADR-console-042: nothing the sprint reads moved for fifteen minutes |
+| `state` waiting (`sprints.WAITING`), `turn_to` null       | `waiting_for_you`         | ADR-console-118 (a card addressed to the reader)                 |
+| `state` waiting, `turn_to` a colleague                    | `waiting_for_someone_else`| ADR-console-118                                                  |
+| any other state, then its turn reading (`turns.READINGS`):|                           |                                                                  |
+| `moving`, `moved`                                         | `on_track`                | ADR-console-050 (CI, commit, release and land-lock waits move), ADR-console-135 (moving a manager on quota is no pause) |
+| `owner`                                                   | `waiting_for_you`         | ADR-console-118                                                  |
+| `colleague`, `lead`, `cards`                              | `waiting_for_someone_else`| ADR-console-118, the merge refusal, #2401 (a stated wait beside its cards) |
+| `paused`, `paused_until`                                  | `paused`                  | `turns.sprint_turn`: a stated pause or wait, a quota wait until its reset, a usage limit |
+| `stuck`                                                   | `may_be_stuck`            | ADR-console-042                                                  |
 | a missing or failed tracker read, or a `listing_unreadable` fault on the account of a running sprint | `unable_to_confirm` | ADR-console-111 (the readable tracker), the console fault (#2528) |
 
-A sprint that ended has no reading and is left out. Every key of `turns.READINGS` has a state (`READING_STATE`), so a reading
-added there without one fails `tests/test_console_home_state.py`. No manager sentence (`status`, `now_text`, `work_text`) is read.
+A run reading `since` (ADR-console-129) is no state of a sprint: the run exception is withdrawn (ADR-console-144). Every key of `turns.READINGS`
+has a state (`READING_STATE`), so a reading added there without one fails `tests/test_console_home_state.py`. No manager sentence (`status`,
+`now_text`, `work_text`) is read.
 
 `project_health(project, faults)` gives one active project's `{project_id, name, state, text, counts, sentence}`:
 
 - `unable_to_confirm` is for the whole project, with `counts` empty and `text` "Unable to confirm": never a distribution of what was read.
 - Otherwise `counts` holds the number of its running sprints in each state, in the fixed order of `STATES`: a row counts sprints
-  only (issue 2837), each once, in the state of its own reading, so its numbers add up to its running sprints. A sprint that reads
-  `owner` is one `waiting_for_you`, with a card or without. A run that reads `since` is no unit of its own: it marks as `may_be_stuck`
-  the running sprint whose issues include the run's issue, only when that sprint otherwise reads on track (a paused, waiting or owner
-  sprint keeps its own state, and a run no running sprint builds marks nothing). `text` is "On track" when every one is on track (or
-  none is running), else the distribution in that order, as "4 on track · 1 waiting for you · 1 paused".
-- `settled` (default True) is the console's own first complete read since its start (`ConsoleService._home_settled`). While it is False a `stuck`
-  reading counts as on track and a run reading `since` marks nothing, so no project is `may_be_stuck` and no stuck sentence is drawn.
+  only (issue 2837), each once, in the state `sprint_state` gives it, so its numbers add up to its running sprints. A sprint on the
+  owner's turn is one `waiting_for_you`, with a card or without. `text` is "On track" when every one is on track (or none is running),
+  else the distribution in that order, as "4 on track · 1 waiting for you · 1 paused".
+- `settled` (default True) is the console's own first complete read since its start (`ConsoleService._home_settled`). While it is False a sprint
+  that reads `may_be_stuck` counts as on track, so no project is `may_be_stuck` and no stuck sentence is drawn.
 - `state` is the first of `ATTENTION` the project holds (the one that most needs a look), `on_track` with nothing running.
 - `sentence` is `STUCK_SENTENCE` naming the project for `may_be_stuck`, else None.
 
@@ -56,7 +60,7 @@ from collections.abc import Iterable, Mapping
 from datetime import datetime, timedelta, timezone
 from pathlib import PurePosixPath
 
-from agent_tools.console import held_checks, prompt_card, turns
+from agent_tools.console import held_checks, prompt_card, sprints, turns
 
 ON_TRACK, WAITING_FOR_YOU, WAITING_FOR_SOMEONE_ELSE = "on_track", "waiting_for_you", "waiting_for_someone_else"
 PAUSED, MAY_BE_STUCK, UNABLE_TO_CONFIRM = "paused", "may_be_stuck", "unable_to_confirm"
@@ -80,7 +84,7 @@ READING_STATE = {
 }
 
 
-def reading_of(sprint: Mapping) -> str | None:
+def _reading_of(sprint: Mapping) -> str | None:
     """The key of `turns.READINGS` a sprint entry reads (None for an ended sprint), from its turn, words and addressee."""
     turn, text = sprint.get("turn"), sprint.get("turn_text")
     if turn is None:
@@ -96,6 +100,21 @@ def reading_of(sprint: Mapping) -> str | None:
     return "paused_until" if text == turns.PAUSED_UNTIL_TEXT else "paused"
 
 
+def sprint_state(sprint: Mapping) -> str | None:
+    """The one Home state of a sprint entry, taken from what its own line publishes (issue 2845, ADR-console-144); None for an ended
+    sprint (no `turn`). In order: the line reads quiet (`sprints.QUIET`, "may be stuck"), so `MAY_BE_STUCK`; it reads waiting (`sprints.WAITING`),
+    so `WAITING_FOR_SOMEONE_ELSE` when `turn_to` names a colleague (ADR-console-118), else `WAITING_FOR_YOU`; any other state takes
+    the line's turn reading (`READING_STATE`). A run, a card or a manager's sentence is no state of a sprint."""
+    if sprint.get("turn") is None:
+        return None
+    line = sprint.get("state")
+    if line == sprints.QUIET:
+        return MAY_BE_STUCK
+    if line == sprints.WAITING:
+        return WAITING_FOR_SOMEONE_ELSE if sprint.get("turn_to") is not None else WAITING_FOR_YOU
+    return READING_STATE[_reading_of(sprint)]
+
+
 def _on_account(fault: Mapping, profile: str | None) -> bool:
     """Whether a listing fault's account label (the profile, a colleague's with its login in brackets) is `profile`."""
     account = fault["account"]
@@ -106,8 +125,8 @@ def project_health(project: Mapping, faults: Iterable[Mapping] = (), accounts: M
                    settled: bool = True) -> dict:
     """The Home state of one project entry of the view, with the console `faults` (the `console_faults` argument).
 
-    While `settled` is False (the console has not yet made its first complete read since its start, issue 2837) a sprint reading `stuck`
-    counts as on track and a run reading `since` marks nothing, so no project is `may_be_stuck`.
+    While `settled` is False (the console has not yet made its first complete read since its start, issue 2837) a sprint reading
+    may be stuck counts as on track, so no project is `may_be_stuck`.
 
     `accounts` is the account each sprint's manager runs under now (`manager.live_profile`, issue 2539): after a move the
     record's `manager_profile` still names the first one, so it is the account of a sprint `accounts` does not name."""
@@ -122,16 +141,9 @@ def project_health(project: Mapping, faults: Iterable[Mapping] = (), accounts: M
     health = {"project_id": project["project_id"], "name": name}
     if unable:
         return {**health, "state": UNABLE_TO_CONFIRM, "text": UNABLE_TEXT, "counts": {}, "sentence": None}
-    found = [READING_STATE[reading_of(s)] for s in running]
+    found = [sprint_state(s) for s in running]
     if not settled:
         found = [ON_TRACK if state == MAY_BE_STUCK else state for state in found]
-    # A run stopped with its manager for over a day marks the on-track running sprint that builds its issue; it is no unit of its own.
-    for run in project["engine_runs"] if settled else ():
-        if run.get("since") is None:
-            continue
-        for at, sprint in enumerate(running):
-            if found[at] == ON_TRACK and run.get("issue") in {i["issue"] for i in sprint.get("issues", ())}:
-                found[at] = MAY_BE_STUCK
     counts = {state: found.count(state) for state in STATES if state in found}
     state = next((s for s in ATTENTION if s in counts), ON_TRACK)
     text = ON_TRACK_TEXT if set(counts) <= {ON_TRACK} else " · ".join(f"{n} {STATE_WORDS[s]}" for s, n in counts.items())
@@ -178,7 +190,7 @@ def decision_order(items: Iterable[Mapping], entries: Iterable[Mapping]) -> dict
     deadline, then by age) and the running sprints that read the owner's turn with no such card, which are listed as waits but counted in neither number.
     A daily card of held checks (`held_checks.REASON`) is none of them (issue 2845): it is not featured, queued or counted, though it still asks its sprints."""
     projects = [p for entry in entries for p in entry.get("projects", (entry,)) if "sprints" in p]
-    owners = [(p["project_id"], s) for p in projects for s in p["sprints"] if reading_of(s) == "owner"]
+    owners = [(p["project_id"], s) for p in projects for s in p["sprints"] if _reading_of(s) == "owner"]
     held = {s["sprint_id"] for _, s in owners}
     open_issues = {(project, i["issue"]) for project, s in owners for i in s["issues"]}
     needed = {(p["project_id"], run["issue"]) for p in projects for run in p["engine_runs"] if run.get("who") == "you"}

@@ -101,14 +101,14 @@ class OneSetTest(unittest.TestCase):
 
     def test_a_wait_with_no_card_is_a_waiting_for_you_sprint_in_its_row_and_in_neither_the_total_and_an_answer_changes_only_the_total(self):
         # Sprint A (p00) has a manager that cannot hear the console: its turn reads the owner's and no card is for it.
-        # Sprint B (p01) holds the one card, on its issue 9.
+        # Sprint B (p01) holds the one card, on its issue 9. The frame is ten minutes after the reports: a sprint quiet past fifteen reads may be stuck on its line, not waiting for you (issue 2845).
         deaf, asking = reported(with_manager(started(A)), R), reported(with_manager(started(THEIRS)), R, issues=((9, "building"),))
         held = moving(sessions=(SessionMovement("s1", A, None, None, None, R + MIN, True),))
 
         def shown(records):
             return derive_view(
                 [state("p00", 1, work=1), state("p01", 2, work=1)], records,
-                sprints={A: deaf, THEIRS: dataclasses.replace(asking, project_id="p01")}, now_ms=NOW, managers=True,
+                sprints={A: deaf, THEIRS: dataclasses.replace(asking, project_id="p01")}, now_ms=R + 10 * MIN, managers=True,
                 sessions=[session("s1", "idle", name=NAME), session("s2", "idle", name=NAME)], movement=held,
                 health={"p00": READ, "p01": READ})
 
