@@ -863,9 +863,14 @@ class EarlyTest(RoundCase):
 class VerifiedTest(RoundCase):
     """`verified`: a delivery whose verify run passed and reached done, read against the worktree's HEAD."""
 
-    def done_at_head(self, head: str | None = None) -> Path:
+    def done_at_head(self, head: str | None = None, covered: bool = True) -> Path:
+        """A verify run that passed and reached done; it leaves the covering record a passed run leaves, unless `covered` is False."""
         run = self.verified(document("passed", head=head or self.git("rev-parse", "HEAD")))
         engine_ledger.append_event(run, {"event": "run_done", "at": "2026-11-24T09:00:00Z"})
+        if covered:
+            verified_tree._write_atomically(verified_tree.record_path(self.repo), {
+                "schema": verified_tree.SCHEMA, "tree": verified_tree.current_tree(self.repo),
+                "verification": ["lint", "test"]})
         return run
 
     def test_a_done_verify_run_at_the_worktrees_head_answers_current_and_a_later_commit_answers_moved(self):
@@ -880,6 +885,18 @@ class VerifiedTest(RoundCase):
 
         self.assertEqual(verify_rounds.verified(self.holder, str(self.repo)),
                          {"verdict": "moved", "head": head, "commit": self.git("rev-parse", "HEAD")})
+
+    def test_a_done_verify_run_at_a_tree_no_record_covers_answers_none_so_it_is_verified_again(self):
+        """Issue 2675: `verified` reads the covering record as `early` and `landing prepare` do."""
+        self.done_at_head(covered=False)
+        self.assertEqual(verify_rounds.verified(self.holder, str(self.repo)), {"verdict": "none"})
+
+        self.done_at_head()
+        self.assertEqual(verify_rounds.verified(self.holder, str(self.repo))["verdict"], "current")
+
+        verified_tree._write_atomically(verified_tree.record_path(self.repo), {
+            "schema": verified_tree.SCHEMA, "tree": "0" * 40, "verification": ["lint", "test"]})
+        self.assertEqual(verify_rounds.verified(self.holder, str(self.repo)), {"verdict": "none"})
 
     def test_a_dirty_tree_at_the_verified_head_answers_moved(self):
         head = self.git("rev-parse", "HEAD")

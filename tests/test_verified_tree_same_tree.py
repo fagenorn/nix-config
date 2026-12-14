@@ -327,6 +327,27 @@ class SameTreeSkipTest(base.RunCase):
         self.assertEqual(second["results"][1]["flaky_members"], [script])
         self.assertNotIn("flaky_members", second["results"][0])
 
+    def test_a_flaky_pass_whose_covering_record_is_gone_is_covered_again_by_the_next_run_and_stays_named(self):
+        script = "deploy/ci/throwaway-postgres-interrupt.test.sh"
+        self.declare({"lint": "", "test": ""}, before=["lint", "test"])
+        _, flaky = self.flaking("test", [script])
+        answer = self.run_flaking(flaky)
+        record = base.verified_tree.record_path(self.worktree)
+        record.unlink()
+        self.assertFalse(base.verified_tree.covers(self.worktree))
+        second, _ = self.run_stubbed()
+        self.assertEqual(second["verdict"], "passed")
+        self.assertTrue(base.verified_tree.covers(self.worktree))
+        self.assertEqual(json.loads(record.read_text())["tree"], answer["tree"])
+        self.assertEqual(self.last_results()["test"]["flaky_members"], [script])
+        record.unlink()  # with the run record gone too, the ledger's pass stands in and last.json keeps the name
+        base.verified_tree.run_record_path(self.worktree).unlink()
+        third, calls = self.run_stubbed()
+        self.assertEqual((calls, third["results"][1]["status"]), ([], "skipped"))
+        self.assertTrue(base.verified_tree.covers(self.worktree))
+        self.assertEqual(self.last_results()["test"]["flaky_members"], [script])
+        self.assertEqual(self.last_results()["test"]["status"], "skipped")
+
     def test_a_different_command_runs_again_at_the_same_tree(self):
         self.declare({"lint": "", "test": ""})
         self.run_stubbed()

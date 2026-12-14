@@ -111,7 +111,7 @@ read a `moved` or `none` one as no verification.
 `verified` (issue 2167) says whether the delivery's verification passed at the worktree as it is now, so a continue from a
 checks stop need not verify again. It reads the delivery's latest verify run (`verify_runs(holder)[-1]`) and answers:
 - `current` (with `head`): that run reached `done`, the head of its latest `VERIFICATION_STEPS` result is the worktree's HEAD
-  and the tree is clean.
+  and the tree is clean and `verified_tree.covers` holds (issue 2675), else `none`: a tree no record covers is verified again.
 - `moved` (with `head`, the verified one, and `commit`, the worktree's HEAD): that run reached `done` and the head differs or
   the tree is dirty, so the verification no longer speaks for the worktree.
 - `none`: the delivery has no verify run, its latest one did not reach `done` (it stopped), or its latest verification has no
@@ -627,7 +627,11 @@ def verified(holder: str, worktree: str, root: Path | None = None) -> dict:
     except verified_tree.VerifiedTreeError:
         return {"verdict": NONE}
     if live == head and clean:
-        return {"verdict": CURRENT, "head": head}
+        try:
+            covered = verified_tree.covers(tree)
+        except verified_tree.VerifiedTreeError:
+            covered = False
+        return {"verdict": CURRENT, "head": head} if covered else {"verdict": NONE}  # an uncovered tree is verified again
     return {"verdict": MOVED_HEAD, "head": head, "commit": live}
 
 

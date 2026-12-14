@@ -36,7 +36,7 @@ nothing is added, and when they cannot be read it ends `Size findings unavailabl
 at the merge base with `refs/remotes/origin/<integration>`, read by `git show`, and in the worktree, the changed paths being
 those of `git diff` between them, made guard-safe; `Suite time unavailable: <reason>` when it cannot be read). A flaky line follows the suite line
 (issue 2675): `Flaky: <id> passed only on its retry in <members>; ... Steady it.` for each result of the worktree's `verified-tree-last.json`
-that carries `flaky_members` (the members only when they are not the id itself), made guard-safe, and empty when none does or the file cannot be read.
+that carries `flaky_members`, a same-tree skip of such a pass too (the members only when they are not the id itself), made guard-safe, and empty when none does or the file cannot be read.
 The body ends in ` Accepted head: <head>`, the worktree's `HEAD`. Findings, the
 suite line and the flaky line inform and never gate: the verdict is that of the worktree and the tree alone (a `Review calibration` sentence, `calibration_body`, follows the fallback sentence).
 
@@ -498,7 +498,7 @@ def flaky_text(path: str) -> str:
     named = [f"{entry['id']} passed only on its retry" + ("" if members == [entry["id"]] else f" in {', '.join(members)}")
              for entry in (last or {}).get("results", [])
              for members in [entry.get("flaky_members")]
-             if entry["status"] == "pass" and isinstance(members, list) and members
+             if entry["status"] in ("pass", "skipped") and isinstance(members, list) and members
              and all(isinstance(name, str) for name in members)]
     if not named:
         return ""

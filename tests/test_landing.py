@@ -730,6 +730,10 @@ class PrepareTest(SharedLandingWorld, unittest.TestCase):
         self.assertEqual((code, flaky["verdict"]), (0, "ready"), flaky)
         self.assertIn(f"test passed only on its retry in {script}", flaky["body"])
         self.assertTrue(flaky["body"].endswith(f" Accepted head: {flaky['head']}"), flaky["body"])
+        document["results"] = [{**entry, "status": "skipped", "reason": "passed at an earlier head at this same tree"}
+                               if entry["id"] == "test" else entry for entry in document["results"]]
+        last.write_text(json.dumps(document), encoding="utf-8")  # a same-tree skip keeps the pass's flaky members
+        self.assertIn(f"test passed only on its retry in {script}", land.prepare()[1]["body"])
         last.write_text("not json", encoding="utf-8")
         self.assertNotIn("retry", land.prepare()[1]["body"])
 
