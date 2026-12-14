@@ -152,7 +152,7 @@ continues a run whose last stop is `engine-updated` appends `run_reloaded {from,
 which clears the folded stop. That exec'd continue (`_adopt_started`, `engine_resume.reload_stop`) re-enters the pending action in place, with no rewind to the earliest stale `live` or `read` result (ADR-delivery-057); an owner's continue of a stop that stood keeps the rewind.
 
 A root run that ends at a stop of need `owner-decision` parks its claim (`engine_runs.park_claim`: `forge-claim park`, which
-marks it `stopped=<stop>`); a failed park is logged and never changes the stop.
+marks it `stopped=<stop>`); one that ends at `merged-already` releases its claim (`engine_runs.release_merged`). A failed park or release is logged and never changes the stop.
 The leftover rule, the start sweep and the process events a step leaves: see `engine_process_events`.
 
 A stop that declares `round` is continued by the engine itself, in the same walk (`engine_rounds`, which derives the ledger inputs `answers` and `rounds`).
@@ -585,10 +585,12 @@ def deliver(issue: int, procedures_dir: Path, *, entry: str = ENTRY,
 
 def _parked(table: CommandTable, guard: engine_guard.Hook, run_dir: Path, repo: str | None, issue: int,
             ended: tuple[int, dict]) -> tuple[int, dict]:
-    """`ended` (a root run's end), after its claim is parked when the run stopped for the owner's decision."""
+    """`ended` (a root run's end), after its claim is parked when the run stopped for the owner's decision, or released when it ended at `merged-already`."""
     code, line = ended
     if code == EXIT_STOP and line.get("need") == OWNER_DECISION:
         engine_runs.park_claim(table, guard, run_dir, repo, issue, line["end"])
+    elif code == EXIT_STOP and line.get("end") == "merged-already":
+        engine_runs.release_merged(table, guard, run_dir, repo, issue)
     return ended
 
 

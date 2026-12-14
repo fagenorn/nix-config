@@ -312,11 +312,8 @@ def reload_origin(run_dir: Path) -> dict | None:
 
 
 def reload_stop(run_dir: Path) -> bool:
-    """Whether the run's last stop is `engine-updated` with an `engine_reloading` behind it: a continue of it is the engine's
-    reload when the continuing process is the exec of `engine._reload` (`engine_shell._adopt_started`), not an owner's.
-
-    The installed files are not compared: ones back to their `from` bytes by then are still a reload. The next recorded
-    stop or continue ends it (`reload_origin`)."""
+    """Whether the run's last stop is `engine-updated` with an `engine_reloading` behind it (`reload_origin`): the exec of `engine._reload`
+    continues it (`engine_shell._adopt_started`), not an owner. The installed files are not compared: ones back to their `from` bytes still reload."""
     return reload_origin(run_dir) is not None
 
 
