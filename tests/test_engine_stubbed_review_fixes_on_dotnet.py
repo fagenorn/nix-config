@@ -188,7 +188,7 @@ class ReviewFixesTest(DirectWalk):
         self.assertEqual(replay.action, engine_core.Done())
 
     def test_a_reprove_of_the_escalated_fix_that_still_passes_stops_at_its_gate_naming_the_test(self):
-        passing = {"verdict": "passing", "measured": True, "reason": "", "passing": ["checks/check_a.py"], "tests": [],
+        passing = {"verdict": "passing", "measured": True, "reason": "", "passing": ["checks/check_a.py"], "tests": [], "test_only": False,
                    "named": [{"finding": "checks/check_a.py", "restates": "a test that passes without the change"}]}
 
         replay = self.direct(self.built(), self.lite_group(dict(LITE_CLEAN, escalate=True)),

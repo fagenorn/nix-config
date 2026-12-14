@@ -91,6 +91,8 @@ step reported is model text, which never rides this command's line.
    `fails_without_change` false, and `measured` is true. A row marked untouched never makes the verdict passing: it
    keeps `"untouched": true`, and when it passes without the change its name is in `warnings`, which every measured
    result carries (empty when none) and the engine stores with the step's result (issue 2251, ADR-delivery-039).
+   A measured result also carries `test_only`, true when the change has no non-test path (issue 2875), so the gate of `prove`
+   can tell a test-only change, which no run without the change can fail, from one with a non-test part.
 8. A measured result of a `--branch` call is kept for the checks run (issue 2140), through `suite_record.write_proof`, in
    `<git common dir>/agent-fail-proof/<escaped branch>.json` (the branch percent-encoded whole): `{verdict, head, tests}`
    with the 40-hex head and every test row, replaced whole by each measured proof of that branch. An `unmeasured`
@@ -546,7 +548,7 @@ def no_test_ran(names: list[str], *runs: dict[str, dict]) -> str:
 
 
 def unmeasured(reason: str) -> dict:
-    return {"verdict": "unmeasured", "measured": False, "reason": reason, "tests": [], "passing": [], "named": []}
+    return {"verdict": "unmeasured", "measured": False, "reason": reason, "tests": [], "passing": [], "named": [], "test_only": False}
 
 
 def proof_path(root: Path, branch: str) -> Path:
@@ -660,7 +662,7 @@ def _prove(snapshot: dict, integration_branch: str, head: str | None, run_dir: s
                if not row["fails_without_change"] and "documents" not in row and "untouched" not in row]
     warnings = [row["name"] for row in tests if not row["fails_without_change"] and "untouched" in row]
     result = {"verdict": "passing" if passing else "proved", "measured": True, "reason": "",
-              "tests": tests, "passing": passing, "warnings": warnings, "named": []}
+              "tests": tests, "passing": passing, "warnings": warnings, "named": [], "test_only": not non_test}
     if passing:
         result["named"] = [{"finding": name, "restates": "a test that passes without the change"} for name in passing]
     if ran_nothing or kept:

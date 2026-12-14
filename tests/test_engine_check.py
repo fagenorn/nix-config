@@ -1558,7 +1558,7 @@ SHIPPED_MEMBERS = {
                "lane_paths": {"secrets": ["secrets/"]}},
               {"text": "t", "body": "", "marked": True, "lane_paths": None}),
     "implement": ({}, {"ineligible": True}, {"sensitive": True}, {"acceptance": []}),
-    **{proof: ({"tests": [], "measured": True, "reason": "", "passing": [], "named": []},)
+    **{proof: ({"tests": [], "measured": True, "reason": "", "passing": [], "named": [], "test_only": False},)
        for proof in ("prove", "lite-reprove", "escalated-reprove", "full-reprove")},
     "lite-review": ({}, {"escalate": True}, CLEAN, UNNAMED),
     "full-review": ({}, CLEAN, UNNAMED),
@@ -1609,9 +1609,11 @@ ANSWER_ENTERED = (*(("stack-sync-answer", outcome) for outcome in (
     "free", "current", "merged", "conflict", "dropped", "error", "refused", "exhausted")),
                   *(("sync-answer-round", outcome) for outcome in (
     "done", "claim-lost", "pull-stopped", "unreleased-lock", "fix-stopped", "review-stopped", "exhausted")))
-# The fail proof's answer route (issue 2139) is entered only by a run continued from the stop `test-passes` or
-# `prove-unresolved` (`run.stopped`), which no walk from the start is; `tests/test_engine_fail_proof_stop_on_dotnet.py` replays it
-# in both `direct` and `outline-build`. `prove` and `prove-gate` never outlast their bound of 2 before `prove-answer` does.
+# The fail proof's answer route is entered by a run continued from the stop `test-passes` or `prove-unresolved` (`run.stopped`),
+# or by a passing proof whose `test_only` is true; the synthesized proofs here carry `test_only` false and no walk from the
+# start continues, so none enters it. `tests/test_engine_fail_proof_stop_on_dotnet.py` replays the continued route in both `direct`
+# and `outline-build`, the replay of tests/test_engine_direct_procedures.py walks the test-only proof's. `prove-gate`'s bound of 1
+# ends the build route before `prove-answer`'s bound of 2 does.
 PROVE_ANSWER_ROUTE = (("prove", "exhausted"), ("prove-gate", "answer"), ("prove-gate", "exhausted"),
                       *(("prove-answer", outcome) for outcome in ("done", "blocked", "no-reply", "out-of-bounds", "exhausted")))
 # `SHIPPED_INPUTS` holds no answer, so `prove-failed` never answers and `prove-fix` is never entered (ADR-delivery-050); the

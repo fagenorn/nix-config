@@ -40,7 +40,7 @@ ERRORED = {"verdict": "error", "measured": False, "reason": REASON, "tests": [],
 FIXED = {"status": "done", "start_head": SHA, "commit": SHA, "notes": "n", "tests": []}
 ACCEPTED = {**FIXED, "status": "accepted",
             "notes": "the owner accepts checks/check_a.py as unmeasurable here: it needs a display"}
-PASSING = {"verdict": "passing", "measured": True, "reason": "", "passing": ["checks/check_a.py"],
+PASSING = {"verdict": "passing", "measured": True, "reason": "", "passing": ["checks/check_a.py"], "test_only": False,
            "named": [{"finding": "checks/check_a.py", "restates": "a test that passes without the change"}],
            "tests": [{"name": "checks/check_a.py", "passes_with_change": True, "fails_without_change": False,
                       "seconds": 0.5}]}
