@@ -16,7 +16,7 @@ from agent_tools.console.view import encode_view
 from .accounts_sandbox import setUpModule, tearDownModule  # noqa: F401 -- module fixtures
 from .console_browser import LAUNCH_ARGS, chromium_or_skip
 from .console_home_fixtures import (
-    FIXTURES, LONG_QUESTION, NOW, SHORT_QUESTION, held_checks, home_caught_up, home_page_text, home_stuck, purchase_question, repeated_look,
+    FIXTURES, LONG_QUESTION, NOW, SHORT_QUESTION, home_caught_up, home_page_text, home_stuck, purchase_question, repeated_look,
     reviewed_workload, with_cards)
 from .test_console_controls import CONSOLE_URL, PAGE_STUBS, SETTLE
 from .test_console_page import question
@@ -149,13 +149,8 @@ class HomeCaughtUpTest(HomeCase):
 
 
 def title_of(item: dict) -> str:
-    """The text the queue draws for a decision: a daily card is its first check's own question, then "N more checks" in an element of
-    its own when it holds more, and the commit a sentence names is left out."""
-    if item["reason"] == "held_checks":
-        first, more = item["checks"][0]["headline"], len(item["checks"]) - 1
-        found = first if more == 0 else f"{first} {more} more check" + ("" if more == 1 else "s")
-    else:
-        found = item.get("headline") or item["title"]
+    """The text the queue draws for a decision, with the commit a sentence names left out."""
+    found = item.get("headline") or item["title"]
     return re.sub(r"\s+at\s+[0-9a-f]{7,40}\b", "", found)  # a brief has a title only
 
 
@@ -165,7 +160,7 @@ def headline_of(view: dict, key: str) -> str:
 
 
 class HomeDecisionsTest(HomeCase):
-    def test_four_decisions_expand_exactly_one_form_and_list_three_titles_then_view_all(self):
+    def test_the_decisions_expand_exactly_one_form_and_list_three_titles_then_view_all(self):
         for fixture, width, height in (("home-one", 1440, 900), ("home-reviewed", 1440, 900), ("home-every-kind", 1440, 900),
                                        ("home-reviewed", 390, 844)):
             with self.subTest(fixture=fixture, width=width):
@@ -316,8 +311,8 @@ PHONE = """() => {
 
 class HomePhoneTest(HomeCase):
     def test_the_phone_draws_header_exception_decision_one_queue_line_and_rows_with_no_overlay_or_sideways_scroll(self):
-        stuck_four = with_cards(home_stuck(), [*held_checks(), repeated_look(), purchase_question()])
-        for label, view, exception in (("reviewed", FIXTURES["home-reviewed"](), False), ("stuck", stuck_four, True)):
+        stuck_two = with_cards(home_stuck(), [repeated_look(), purchase_question()])
+        for label, view, exception in (("reviewed", FIXTURES["home-reviewed"](), False), ("stuck", stuck_two, True)):
             with self.subTest(label):
                 page = self.opened_view(view, 390, 844)
                 drawn = page.evaluate(PHONE)
@@ -330,12 +325,12 @@ class HomePhoneTest(HomeCase):
                 if not exception:
                     self.assertIsNone(drawn["exception"])
                 # The rest of the queue is one line, and its titles are not drawn until it is opened.
-                self.assertEqual([line["text"] for line in drawn["queue"]], ["3 more decisions"])
+                self.assertEqual([line["text"] for line in drawn["queue"]], ["1 more decision"])
                 self.assertEqual(drawn["titles"], [])
                 self.assertEqual((drawn["positioned"], drawn["wide"], drawn["body"]), ([], False, False))
                 page.click("#home-next .home-queue-line")
                 opened = page.evaluate(PHONE)
-                self.assertEqual(len(opened["titles"]), 3)
+                self.assertEqual(len(opened["titles"]), 1)
                 self.assertEqual(len(opened["queue"]), 1)
                 self.assertLessEqual(opened["queue"][0]["bottom"], opened["titles"][0]["top"])  # opened in place, below the line
                 self.assertLessEqual(opened["titles"][-1]["bottom"], opened["row"]["top"])
@@ -413,9 +408,9 @@ class HomeReviewedWorkloadTest(HomeCase):
         return counts
 
     def test_the_reviewed_workload_draws_no_identifier_or_removed_element_and_under_120_words_on_the_first_screen(self):
-        # Each of the four decisions in the focal place in turn: whichever the owner is reading, its first screen is plain and short.
+        # Each of the two decisions in the focal place in turn: whichever the owner is reading, its first screen is plain and short.
         reviewed = FIXTURES["home-reviewed"]()
-        self.assertEqual(len(self.plain(self.opened_view(reviewed, 1440, 900), reviewed, True)), 4)
+        self.assertEqual(len(self.plain(self.opened_view(reviewed, 1440, 900), reviewed, True)), 2)
         # And a card of every kind the console has, whose headline or parts may name a commit.
         every = FIXTURES["home-every-kind"]()
         self.plain(self.opened_view(every, 1440, 900), every, False)
@@ -571,9 +566,9 @@ class HomeOneSetTest(HomeCase):
         for width, height in WIDTHS:
             with self.subTest(width=width):
                 drawn = self.opened("home-reviewed", width, height).evaluate(HEADINGS)
-                self.assertEqual([h["text"] for h in drawn["forYou"]], ["For you · 4"])
+                self.assertEqual([h["text"] for h in drawn["forYou"]], ["For you · 2"])
                 waiting = sum(int(m.group(1)) for row in drawn["rows"] for m in [re.search(r"(\d+) waiting for you", row)] if m)
-                self.assertEqual(waiting, 2, drawn["rows"])  # the four questions are asked of two sprints on the owner's turn: nodo's and nix-config's
+                self.assertEqual(waiting, 2, drawn["rows"])  # the two questions are asked of two sprints on the owner's turn: nodo's and nix-config's
                 self.assertIn("nodo 1 waiting for you", drawn["rows"])
 
     def test_a_wait_with_no_card_is_a_queue_line_counted_in_neither_number_and_is_never_featured(self):
@@ -619,69 +614,8 @@ class HomeOneSetTest(HomeCase):
         page.evaluate("(view) => window.__step({ frame: view })", later_frame(view, rest, answered=first))
         page.evaluate(SETTLE)
         drawn = page.evaluate(HEADINGS)
-        self.assertEqual([h["text"] for h in drawn["forYou"]], ["For you · 3"])
+        self.assertEqual([h["text"] for h in drawn["forYou"]], ["For you · 1"])
         self.assertIn("nodo On track", drawn["rows"])
-
-
-# The daily card in the focal place: its question, the lines of its members, the answer forms drawn and the Answer lines that fold the rest.
-SEVERAL = """() => {
-  const shown = (node) => node.checkVisibility({checkOpacity: true, checkVisibilityCSS: true});
-  const text = (node) => node.textContent.trim().replace(/\\s+/g, " ");
-  const card = document.querySelector("#home-left .home-focal");
-  const rows = Array.from(card.querySelectorAll(".held-member"));
-  const forms = Array.from(card.querySelectorAll(".abox")).filter(shown);
-  return {question: text(card.querySelector(".q")), card: text(card),
-          lines: Array.from(card.querySelectorAll(".held-member > .row-head")).filter(shown).map(text),
-          forms: forms.length, formRows: forms.map((form) => rows.indexOf(form.closest(".held-member"))),
-          folds: Array.from(card.querySelectorAll(".home-member-answer > summary")).filter(shown).map(text),
-          below: forms.length === 1 && card.querySelector(".q").getBoundingClientRect().bottom <= forms[0].getBoundingClientRect().top};
-}"""
-FIRST_CHECK, SECOND_CHECK = "Is the invoice list easy to read?", "Does the empty invoice list say what to do next?"
-# The queue button of the card whose question is `title`: its own text node, the count's elements and their style against the queue's quiet heading.
-QUEUE_COUNT = """(title) => {
-  const button = Array.from(document.querySelectorAll("#home-next .home-next-title")).find((node) => node.firstChild.textContent === title);
-  if (button === undefined) return {counts: [], question: null, after: false, color: null, size: null, quiet: null};
-  const more = Array.from(button.querySelectorAll(".home-next-more"));
-  const style = (node) => ({color: getComputedStyle(node).color, size: getComputedStyle(node).fontSize});
-  const head = style(document.querySelector("#home-next .home-next-head"));
-  return {counts: more.map((node) => node.textContent), question: button.firstChild.textContent,
-          after: more.length === 1 && !!(button.firstChild.compareDocumentPosition(more[0]) & Node.DOCUMENT_POSITION_FOLLOWING),
-          color: more.length ? style(more[0]).color : null, size: more.length ? style(more[0]).size : null, quiet: head};
-}"""
-
-
-class HomeSeveralChecksTest(HomeCase):
-    """The real daily card holds several checks of one project (the reviewed workload's nix-config card holds two)."""
-
-    def test_the_queue_shows_a_several_check_cards_count_in_an_element_of_its_own_after_its_question(self):
-        page = self.opened("home-reviewed", 1440, 900)
-        drawn = page.evaluate(QUEUE_COUNT, FIRST_CHECK)
-        self.assertEqual(drawn["counts"], ["1 more check"])
-        self.assertEqual(drawn["question"], FIRST_CHECK)  # the question's own text node, without the count
-        self.assertTrue(drawn["after"])
-        self.assertEqual((drawn["color"], drawn["size"]), (drawn["quiet"]["color"], drawn["quiet"]["size"]))
-        self.assertEqual(drawn["size"], "14px")  # .875rem, the queue's quiet text
-        self.assertIn("Is the export button easy to find?", page.evaluate(TITLES))  # a card of one check is its question alone
-        self.assertFalse([title for title in page.evaluate(TITLES) if "checks need" in title])
-        self.assertFalse([title for title in page.evaluate(TITLES) if " and 1 more" in title])
-
-    def test_a_featured_card_of_several_checks_leads_with_the_first_question_and_lists_the_others_beneath_in_one_expanded_form(self):
-        view = with_cards(reviewed_workload(), held_checks())
-        page = self.opened_view(view, 1440, 900)
-        self.assertEqual(page.evaluate(FOCAL), ["held-checks/p00/2026-11-12"])
-        drawn = page.evaluate(SEVERAL)
-        self.assertEqual(drawn["question"], FIRST_CHECK)
-        self.assertNotIn("checks need", drawn["card"])
-        self.assertEqual(drawn["lines"], [SECOND_CHECK])  # the first question is the card's own, the others are plain lines
-        self.assertEqual((drawn["forms"], drawn["formRows"], drawn["folds"], drawn["below"]), (1, [0], ["Answer"], True))
-        # Answering the first check, as today's card does, opens the next check's form, whose question stays a line above it.
-        page.get_by_role("button", name="Passed").click()
-        page.clock.install(time=NOW / 1000)
-        page.clock.run_for(6000)
-        moved = page.evaluate(SEVERAL)
-        self.assertEqual((moved["question"], moved["folds"]), (FIRST_CHECK, []))
-        self.assertIn(1, moved["formRows"])
-        self.assertIn(SECOND_CHECK, moved["lines"])
 
 
 class HomeSectionsTest(HomeCase):

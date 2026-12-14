@@ -79,8 +79,7 @@ Wire format, one object:
      "console_faults": [{"kind": "listing_unreadable" | "copy_standing", "text"}, ...],
      "home": {"projects": {"active": [<project health>, ...], "quiet": <int>},
               "decisions": {"order": [<key>, ...], "waiting": [{"project_id", "sprint_id"}, ...],
-                           "count": <int>, "projects": {"<project id>": <int>, ...},
-                           "shown": {"<card key>": {"checks": [<key>, ...], "accept_all": {"members", "count"}}}}},
+                           "count": <int>, "projects": {"<project id>": <int>, ...}}},
      "activation": <activation line> | null,
      "spend": <spend view> | null,
      "spend_state": "reading" | "read" | "unreadable" | null,
@@ -95,15 +94,14 @@ Wire format, one object:
 `home` (issue 2801, ADR-console-144) is on the owner's view only (`owner_view`): `home.projects` is `home.projects` over the entries and
 `console_faults`, each active project's Home state (`home.project_health`, a regrouping of the turn readings, its table in `home.py`) and
 the number of quiet projects, which Home counts for All. `home.decisions` is `home.decision_order` over `inbox.open` and the entries, the one set of the owner's decisions: the keys (`order`) of the
-cards addressed to the owner (a colleague's are not counted, ADR-console-118), blocked work first, then a stated deadline, then age, and
+cards addressed to the owner (a colleague's are not counted, ADR-console-118; no daily card of held checks is one, for the owner and a guest alike, issue 2845: it still asks its sprints, so they are no wait), blocked work first, then a stated deadline, then age, and
 `waiting`, each running sprint that reads the owner's turn with no card (a wait with no question asked yet, counted in neither number); `count` is the number of cards and `projects`
 each project's number of them. A project's row in `home.projects` counts sprints only (issue 2837): each running sprint once, in the state
 of its own reading, so a sprint on the owner's turn is one `waiting_for_you` with a card or without, and a run stopped with its manager
 marks its on-track sprint. A held check that is a command (`home.is_command_check`, ADR-console-146) is the manager's, not a Home decision:
 a sprint entry holding one carries `home_turn` ({`turn`, `turn_text`, `turn_to`}, the turn read again without those checks) only when it differs from its own
 `turn`, which stays as the desk reads it; Home reads `home_turn`, so the row and the wait lines leave the sprint, and `inbox.open` keeps the daily card whole.
-A card none of whose owner checks is answerable leaves `home.decisions`; a card of some is narrowed in `decisions.shown` (its answerable checks and their
-Accept all digest and count). The row does not read `home.decisions`: "For you" counts questions, a row counts sprints, and the two differ by design.
+`inbox.open` keeps every daily card whole. The row does not read `home.decisions`: "For you" counts questions, a row counts sprints, and the two differ by design.
 `home.settled` is `derive_view`'s `settled` (default True, so a caller that passes none is unchanged): the service passes `ConsoleService._home_settled`, False from a start until
 one `_poll_round` has returned and one whole `poll_tracker` pass has run to its end since (the console's own first complete read, held in memory and never logged).
 While it is False no project is `may_be_stuck`: a `stuck` reading counts as on track and a run reading `since` marks nothing.

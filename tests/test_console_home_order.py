@@ -11,6 +11,7 @@ from .accounts_sandbox import setUpModule, tearDownModule  # noqa: F401 -- modul
 from .test_console_view import (
     A, ADOPTION_ITEM, MIN, NAME, R, RELEASE_ITEM, SessionMovement, briefed, idle_session, iso, moving, open_item,
     permission_item, reported, session, sprint, started, state, with_manager)
+from .test_console_view_held_checks import by_key, check
 
 TIER = "fast"
 
@@ -53,14 +54,15 @@ class DecisionOrderTest(unittest.TestCase):
         now = NOW
         items = [{"type": "inbox_item", "reason": kind, "key": f"{kind}/1", "project_id": "p00", "to": None,
                   "waiting_since": iso(now - (index * 7 % len(KINDS) + 1) * MIN)} for index, kind in enumerate(KINDS)]
-        items[3] = {**items[3], "issue": 9}  # the held checks' card, the one a run needs the owner's look for
+        items[1] = {**items[1], "issue": 9}  # the look card, the one a run needs the owner's look for
         blocking = {"type": "project", "project_id": "p00", "sprints": [], "engine_runs": [{"issue": 9, "who": "you"}]}
         elsewhere = {"type": "inbox_item", "reason": "brief", "key": "brief/x", "project_id": "p00", "to": LOGIN,
                      "waiting_since": iso(now - 9 * DAY), "to_owner_at": iso(now + DAY)}
         got = home.decision_order([elsewhere, *items], [blocking])
-        age = sorted((i for i in items if i["reason"] not in ("held_checks", "permission")), key=lambda i: i["waiting_since"])
-        self.assertEqual(got["order"], ["held_checks/1", "permission/1", *(i["key"] for i in age)])
-        self.assertEqual(got["count"], len(KINDS))
+        age = sorted((i for i in items if i["reason"] not in ("look", "permission", "held_checks")), key=lambda i: i["waiting_since"])
+        self.assertEqual(got["order"], ["look/1", "permission/1", *(i["key"] for i in age)])
+        self.assertEqual(got["count"], len(KINDS) - 1)  # a daily card of held checks is no decision on Home
+        self.assertNotIn("held_checks/1", got["order"])
         self.assertNotIn("brief/x", got["order"])
         self.assertEqual(prompt_card.HOLD_SECONDS, 600)  # the deadline the permission prompt states
 
@@ -72,6 +74,26 @@ class DecisionOrderTest(unittest.TestCase):
                 "waiting_since": iso(NOW - MIN), "look": {"issue": 9, "pr": 12, "head": "a" * 40, "repo": "owner/p00"}}
         running = {"type": "project", "project_id": "p00", "sprints": [], "engine_runs": [{"issue": 9, "who": "you"}]}
         self.assertEqual(home.decision_order([older, look], [running])["order"], ["look/1", "older"])
+
+
+class HeldChecksOffHomeTest(unittest.TestCase):
+    """No daily card of held checks is a decision on Home (issue 2845): not featured, not queued, not counted; the card still asks."""
+
+    def test_one_question_and_two_daily_cards_of_held_checks_count_one_feature_the_question_and_queue_nothing(self):
+        first = reported(with_manager(started(A)), R, issues=((7, "building"), (8, "building")))
+        second = dataclasses.replace(reported(with_manager(started(THEIRS)), R, issues=((9, "building"),)), project_id="p01")
+        records = {**by_key(check("p00", "p00/k8", 8, iso(NOW - MIN)), check("p01", "p01/k9", 9, iso(NOW - MIN))),
+                   **{("p00", "k1"): open_item("p00", "k1", 7)}}
+        shown = derive_view([state("p00", 1, work=1), state("p01", 2, work=1)], records, sprints={A: first, THEIRS: second},
+                            now_ms=NOW, managers=True, health={"p00": READ, "p01": READ},
+                            sessions=[session("s1", "idle", name=NAME), session("s2", "idle", name=NAME)])
+        cards = [item for item in shown["inbox"]["open"] if item["reason"] == "held_checks"]
+        self.assertEqual(sorted(card["project_id"] for card in cards), ["p00", "p01"])  # the desk's list keeps both cards
+        sprints = [s for e in shown["entries"] for p in e.get("projects", (e,)) for s in p["sprints"]]
+        self.assertEqual({s["turn"] for s in sprints}, {"owner"})  # both sprints read the owner's turn
+        decisions = shown["home"]["decisions"]
+        self.assertEqual((decisions["order"], decisions["count"], decisions["waiting"], decisions["projects"]),
+                         (["k1"], 1, [], {"p00": 1}))  # the p01 sprint is asked by its card, so it is no wait either
 
 
 class OneSetTest(unittest.TestCase):
@@ -108,13 +130,13 @@ class OneSetTest(unittest.TestCase):
 class ReviewedFixtureTest(unittest.TestCase):
     def test_the_reviewed_workloads_three_checks_are_two_cards_of_two_projects_as_the_console_groups_them(self):
         """The console draws one daily card for each project's checks (`held_checks.daily_cards`) and never a single check as a
-        card of its own, so the reviewed workload's four decisions hold a card of two checks and a card of one."""
+        card of its own, so the reviewed workload holds a card of two checks and a card of one, and neither is a decision on Home (issue 2845)."""
         from .console_home_fixtures import FIXTURES  # imported here: a tree with no Home fails the test that draws it
         view = FIXTURES["home-reviewed"]()
         cards = [item for item in view["inbox"]["open"] if item["reason"] == "held_checks"]
         self.assertEqual(sorted(card["project_id"] for card in cards), ["p00", "p01"])
         self.assertEqual([len(card["checks"]) for card in sorted(cards, key=lambda c: c["project_id"])], [2, 1])
-        self.assertEqual(view["home"]["decisions"]["count"], 4)
+        self.assertEqual(view["home"]["decisions"]["count"], 2)
         for name, make in FIXTURES.items():
             with self.subTest(name):
                 self.assertEqual([item["key"] for item in make()["inbox"]["open"] if item["reason"] == "verify-ask"], [])

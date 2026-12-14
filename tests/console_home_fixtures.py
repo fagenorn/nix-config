@@ -13,7 +13,6 @@ from agent_tools.console.sprints import Manager
 from agent_tools.console.view import InboxRecord, ReadState, derive_view
 
 from .test_console_page import look_of, question
-from .test_console_page_held_checks import card as held_card, member as held_member
 from .test_console_view import (
     ADOPTION_ITEM, APPLY_ITEM, ASK_A, MIN, R, RELEASE_ITEM, RETRY_ITEM, T0, first_screen_view, item as base_item, iso, open_item,
     permission_item, register_item, reported, session, started, state)
@@ -144,7 +143,7 @@ CHECK_QUESTIONS = (("p00", 102, "Is the invoice list easy to read?"), ("p00", 10
 
 def held_checks() -> list:
     """The cards of two manual checks as `derive_view` builds them: one daily card for each project that holds one, never one card
-    for each check (`held_checks.daily_cards`), so the reviewed workload's two checks are two decisions, one in each of two projects."""
+    for each check (`held_checks.daily_cards`), so the reviewed workload's two checks are two cards, one in each of two projects, which Home does not count (issue 2845)."""
     records = {}
     for n, (project, issue, text) in enumerate(CHECK_QUESTIONS):
         ready = iso(NOW - (3 - n) * 60 * MIN)
@@ -156,7 +155,8 @@ def held_checks() -> list:
 
 
 def home_reviewed() -> dict:
-    """The reviewed workload with its four decisions: the Nodo purchase question, the repeated look and two daily cards of held checks."""
+    """The reviewed workload with its two decisions, the Nodo purchase question and the repeated look, beside two daily cards of held checks
+    that the desk lists and Home does not: no daily card of held checks is a decision on Home (issue 2845)."""
     return with_cards(reviewed_workload(), [*held_checks(), repeated_look(), purchase_question()])
 
 
@@ -169,9 +169,8 @@ def every_kind() -> list:
     """One card of every kind the fixtures can build, in an order whose first is not the one Home features."""
     brief_view, _ = first_screen_view()
     drawn = {item["reason"]: item for item in brief_view["inbox"]["open"]}
-    held = held_card(held_member("A", project_id="p00"), project_id="p00")
     return [drawn["brief"], drawn["manager"], drawn["progress"], permission_item(), ADOPTION_ITEM, RELEASE_ITEM,
-            register_item(0, ASK_A), RETRY_ITEM, APPLY_ITEM, held, repeated_look(), purchase_question()]
+            register_item(0, ASK_A), RETRY_ITEM, APPLY_ITEM, repeated_look(), purchase_question()]
 
 
 def home_every_kind() -> dict:

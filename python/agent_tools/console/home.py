@@ -33,7 +33,7 @@ counted for All. `derive_view` publishes it on the owner's view only.
 
 `decision_order(items, entries)` is the view's `home.decisions`, the one set of the owner's decisions behind "For you" and behind each
 project's "waiting for you" (ADR-console-144): `{"order": [<key>, ...], "waiting": [{"project_id", "sprint_id"}, ...], "count": <n>,
-"projects": {<project id>: <n>}, "shown": {<key>: {...}}}`. It holds each of the `items` (`inbox.open`, every kind of card) addressed to the owner (`to` null,
+"projects": {<project id>: <n>}}`. It holds each of the `items` (`inbox.open`, every kind of card but a daily card of held checks) addressed to the owner (`to` null,
 ADR-console-118; a card addressed to a colleague is not counted) and each running sprint whose turn reads the owner's (`turn` owner,
 `turn_to` null) that no such card is for (the card's `sprint_id` is the sprint's, or one of its issues is the sprint's in the
 project): that is `waiting`, a wait with no question asked yet. Counts are of questions the owner can answer (issue 2837): `count` is
@@ -41,11 +41,10 @@ the number of cards, and `projects` is each project's number of cards; a wait is
 page draws it as a plain queue line that keeps Home from caught up. A project's row does not read `projects`: it counts sprints, so
 the two numbers differ by design (a card is a question, a row counts the sprints in each state). `order` is the cards' keys by, in turn:
 
-A held check that is a command (`is_command_check`, ADR-console-146) is the manager's, not a decision on Home (issue 2837): a sprint entry's
-`home_turn` (its turn read again without such checks, published only when it differs) is the reading Home takes for it, so such a sprint
-is neither "waiting for you" in its row nor a wait; an owner member of a daily card that is a command is not answerable here, a card none
-of whose owner members is answerable leaves `order` and `count`, and a card with some answerable members stays and `shown` maps its key to
-`{"checks": [the answerable members' keys], "accept_all": {"members": <`shown_digest` of their pairs>, "count": <n>}}`. `_issues` ignores command members.
+A daily card of held checks (`held_checks.REASON`) is no decision on Home, for the owner and a guest alike (issue 2845): it is not featured, not queued
+and not counted, and the desk and today's page still list it. It is still a question asked: `asked` counts it (its sprint, and the issue of each
+owner member, `_issues`), so a sprint whose only card is a held check is no wait. A held check that is a command (`is_command_check`, ADR-console-146)
+is still the manager's: a sprint entry's `home_turn` is the reading Home takes for it.
 
 1. blocked work first: the item's sprint, or the sprint that builds the item's issue, reads the owner's turn (`turn` owner, `turn_to`
    null) in the project `entries`, or a
@@ -116,7 +115,7 @@ def is_command_check(text: str) -> bool:
 
 def check_text(item: Mapping, headline: str) -> str:
     """The text a held check is judged a command by (issue 2837): the criterion's whole text of an owner-review item, which its display `headline`
-    has cut paths out of (`inbox.heading_text`), else the `headline`. The view, the service and `_answerable` all judge by this one text."""
+    has cut paths out of (`inbox.heading_text`), else the `headline`. The view and the service judge by this one text."""
     return item.get("criterion_text") or headline
 
 
@@ -196,45 +195,17 @@ def _deadline(item: Mapping) -> datetime | None:
     return None if since is None else since + timedelta(seconds=prompt_card.HOLD_SECONDS)
 
 
-def _answerable(check: Mapping) -> bool:
-    """Whether a member of a daily card is the owner's to answer on Home: addressed to the owner and no command (ADR-console-146)."""
-    return check.get("to") is None and not is_command_check(check_text(check, check.get("headline") or ""))
-
-
 def _issues(item: Mapping) -> list:
-    """The issues a card is for: its own, its look's and each check of a daily card that is the owner's and no command."""
+    """The issues a card is for: its own, its look's and each owner member of a daily card."""
     look = item.get("look")
     return [item.get("issue"), look.get("issue") if isinstance(look, Mapping) else None,
-            *(check.get("issue") for check in item.get("checks", ()) if _answerable(check))]
-
-
-def _on_home(item: Mapping) -> bool:
-    """Whether a card is a decision on Home: a daily card whose owner members are all commands is not (a card of no owner member never was)."""
-    if item.get("reason") != held_checks.REASON:
-        return True
-    owners = [check for check in item.get("checks", ()) if check.get("to") is None]
-    return not owners or any(_answerable(check) for check in owners)
-
-
-def _shown(item: Mapping) -> dict | None:
-    """What Home draws of a daily card some of whose displayed checks, the owner's or a colleague's, are commands: every check that is no
-    command (the card's colleague members stay) and the Accept all of the owner's answerable ones."""
-    if item.get("reason") != held_checks.REASON:
-        return None
-    members = list(item.get("checks", ()))
-    owners = [check for check in members if check.get("to") is None]
-    answerable = [check for check in owners if _answerable(check)]
-    plain = [check for check in members if not is_command_check(check_text(check, check.get("headline") or ""))]
-    if not answerable or len(plain) == len(members):
-        return None
-    return {"checks": [check["key"] for check in plain],
-            "accept_all": {"members": shown_digest((check["key"], check.get("version")) for check in answerable),
-                           "count": len(answerable)}}
+            *(check.get("issue") for check in item.get("checks", ()) if check.get("to") is None)]
 
 
 def decision_order(items: Iterable[Mapping], entries: Iterable[Mapping]) -> dict:
     """`home.decisions`: the one set of the owner's decisions, the cards addressed to the owner (blocked work first, then by
-    deadline, then by age) and the running sprints that read the owner's turn with no such card, which are listed as waits but counted in neither number."""
+    deadline, then by age) and the running sprints that read the owner's turn with no such card, which are listed as waits but counted in neither number.
+    A daily card of held checks (`held_checks.REASON`) is none of them (issue 2845): it is not featured, queued or counted, though it still asks its sprints."""
     projects = [p for entry in entries for p in entry.get("projects", (entry,)) if "sprints" in p]
     owners = [(p["project_id"], s) for p in projects for s in p["sprints"] if reading_of(s) == "owner"]
     held = {s["sprint_id"] for _, s in owners}
@@ -250,15 +221,16 @@ def decision_order(items: Iterable[Mapping], entries: Iterable[Mapping]) -> dict
         return (not blocked(item), deadline is None, deadline or datetime.max.replace(tzinfo=timezone.utc),
                 since is None, since or datetime.max.replace(tzinfo=timezone.utc), item["key"])
 
-    mine = sorted((item for item in items if item.get("to") is None and _on_home(item)), key=rank)
+    owned = [item for item in items if item.get("to") is None]
+    mine = sorted((item for item in owned if item.get("reason") != held_checks.REASON), key=rank)
 
     def asked(project: str, sprint: Mapping) -> bool:
+        # A daily card of held checks is no decision on Home, but it asks its sprints a question: they are no wait.
         issues = {i["issue"] for i in sprint["issues"]}
         return any(item.get("sprint_id") == sprint["sprint_id"]
-                   or (item.get("project_id") == project and issues.intersection(_issues(item))) for item in mine)
+                   or (item.get("project_id") == project and issues.intersection(_issues(item))) for item in owned)
 
     waiting = [{"project_id": project, "sprint_id": s["sprint_id"]} for project, s in owners if not asked(project, s)]
     counts = [item.get("project_id") for item in mine]
     return {"order": [item["key"] for item in mine], "waiting": waiting, "count": len(counts),
-            "projects": {project: counts.count(project) for project in dict.fromkeys(counts) if project is not None},
-            "shown": {item["key"]: narrowed for item in mine if (narrowed := _shown(item)) is not None}}
+            "projects": {project: counts.count(project) for project in dict.fromkeys(counts) if project is not None}}

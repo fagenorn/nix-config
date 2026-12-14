@@ -307,7 +307,7 @@ class CommandCheckOffHomeTest(unittest.TestCase):
         command = check("p00", "p00/k7", 7, T0, question=MEMORY_FLOOR)
         shown = self.shown(command)
         decisions = shown["home"]["decisions"]
-        self.assertEqual((decisions["order"], decisions["count"], decisions["waiting"], decisions["shown"]), ([], 0, [], {}))
+        self.assertEqual((decisions["order"], decisions["count"], decisions["waiting"]), ([], 0, []))
         (project,) = shown["home"]["projects"]["active"]
         self.assertEqual(project["counts"], {"on_track": 1})  # the row counts its sprint, and not as waiting for you
         sprint = entry(shown)
@@ -315,12 +315,10 @@ class CommandCheckOffHomeTest(unittest.TestCase):
         self.assertNotEqual(sprint["home_turn"]["turn"], "owner")
         (card,) = cards(shown)  # today's page still lists the card with that check
         self.assertEqual((card["key"], [c["key"] for c in card["checks"]]), (self.card_key, ["p00/k7"]))
-        # An answerable check beside it: the card stays, and Home shows that check alone with its digest.
+        # An answerable check beside it: no daily card of held checks is on Home (issue 2845).
         both = self.shown(command, check("p00", "p00/k8", 8, T0))
         decisions = both["home"]["decisions"]
-        self.assertEqual((decisions["order"], decisions["count"]), ([self.card_key], 1))
-        self.assertEqual(decisions["shown"], {self.card_key: {"checks": ["p00/k8"], "accept_all": {
-            "members": "home:" + held_checks.membership([("p00/k8", "v-p00/k8")]), "count": 1}}})
+        self.assertEqual((decisions["order"], decisions["count"]), ([], 0))
         self.assertEqual(entry(both)["turn"], "owner")
         self.assertNotIn("home_turn", entry(both))  # the answerable check keeps the sprint on the owner's turn
         self.assertEqual([c["key"] for c in cards(both)[0]["checks"]], ["p00/k7", "p00/k8"])
@@ -333,15 +331,14 @@ class CommandCheckOffHomeTest(unittest.TestCase):
         decisions = self.shown(command)["home"]["decisions"]
         self.assertEqual((decisions["order"], decisions["count"], decisions["waiting"]), ([], 0, []))
         both = self.shown(command, check("p00", "p00/k8", 8, T0))["home"]["decisions"]
-        self.assertEqual(both["shown"][self.card_key]["checks"], ["p00/k8"])
+        self.assertEqual((both["order"], both["count"]), ([], 0))
 
     def test_a_colleagues_command_check_is_left_off_the_card_home_draws_beside_the_owners_answerable_one(self):
         records = by_key(check("p00", "p00/k7", 7, T0, question=MEMORY_FLOOR), check("p00", "p00/k9", 9, iso(T0_MS - 4 * DAY)))
         shown = derive_view([state("p00", 1)], records, sprints={A: sprint_by(A, ONE, 7)}, now_ms=self.now)
         (card,) = cards(shown)
         self.assertEqual(members(card), [(9, None), (7, ONE)])  # the colleague's command is on the card, as the desk draws it
-        self.assertEqual(shown["home"]["decisions"]["shown"], {card["key"]: {"checks": ["p00/k9"], "accept_all": {
-            "members": "home:" + held_checks.membership([("p00/k9", "v-p00/k9")]), "count": 1}}})
+        self.assertEqual((shown["home"]["decisions"]["order"], shown["home"]["decisions"]["count"]), ([], 0))
 
 
 if __name__ == "__main__":
