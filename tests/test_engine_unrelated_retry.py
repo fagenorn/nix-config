@@ -38,5 +38,29 @@ class UnrelatedRetryTest(unittest.TestCase):
         self.assertEqual([call.args[-1] for call in park.call_args_list], ["verify-unrelated"])
 
 
+    def test_a_plain_continue_of_the_standing_stop_is_not_retried_and_an_answered_one_is(self):
+        project = EngineProject(self)
+        reading = {**step("a", "count-a", "b"), "in": ["run.issue", "run.answers"]}  # a step that reads an answer
+        procedures = project.procedures(
+            [reading, step("b", "standin-fail", "done", failed="verify-unrelated", refused="verify-unrelated")],
+            inputs=("issue", "answers"), stops=UNRELATED)
+        answer = project.tmp / "answer.md"
+        answer.write_text("try again", encoding="utf-8")
+        with project.inside(), mock.patch.object(engine_runs, "park_claim"):
+            engine_shell.deliver(1512, procedures)
+            (root,) = project.runs()
+            seen = len(project.events(root))
+            engine_shell.deliver(1512, procedures)
+            plain = project.events(root)[seen:]
+            seen = len(project.events(root))
+            engine_shell.deliver(1512, procedures, answer=str(answer))
+            answered = project.events(root)[seen:]
+
+        self.assertEqual([e["stop"] for e in plain if e["event"] == "stop_reached"], ["verify-unrelated"])
+        self.assertEqual([e.get("answer") for e in run_continued(plain)], [None])
+        self.assertEqual([e["stop"] for e in answered if e["event"] == "stop_reached"], ["verify-unrelated"] * 2)
+        self.assertEqual([e.get("answer") for e in run_continued(answered)], [str(answer), None])
+
+
 if __name__ == "__main__":
     unittest.main()
