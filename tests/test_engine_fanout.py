@@ -24,7 +24,7 @@ from typing import Callable
 from unittest import mock
 
 from agent_tools.delivery import (
-    engine_actions, engine_commands, engine_ledger, engine_resume, engine_session, engine_shell, engine_stop,
+    engine_actions, engine_commands, engine_ledger, engine_resume, engine_runs, engine_session, engine_shell, engine_stop,
 )
 from agent_tools.delivery.engine_admission import Admission
 from agent_tools.verification import verified_tree
@@ -737,6 +737,25 @@ class PassThroughTest(unittest.TestCase):
         by_run = {run.name: run_document(run) for run in children_of(project)}
         grand = [doc for doc in by_run.values() if doc["procedure"] == "grand"]
         self.assertEqual([doc["inputs"]["item"] for doc in grand], ["approve"] * 3)
+
+
+class NeedNothingChildStopTest(unittest.TestCase):
+    def test_a_child_that_stops_merged_already_ends_the_root_at_it_asking_no_one_and_parking_no_claim(self):
+        project = EngineProject(self)
+        call = {"id": "merge", "stage": "landing", "kind": "call", "holds": "run", "procedure": "merged-child",
+                "on": {"done": "done", "merged-already": "merged-already"}}
+        merged = {"merged-already": {"need": "nothing", "reenter": "work"}}
+        kid = {"steps": [step("work", "standin-fail", "done", failed="merged-already", refused="merged-already")],
+               "inputs": ["issue"], "stops": merged}
+        procedures = project.procedures(
+            [call], stops={"merged-already": {"need": "nothing", "reenter": "merge"}}, children={"merged-child": kid})
+
+        with project.inside(), mock.patch.object(engine_runs, "park_claim") as park:
+            code, line = engine_shell.deliver(1517, procedures)
+
+        self.assertEqual((code, line["end"], line["need"]), (engine_shell.EXIT_STOP, "merged-already", "nothing"), line)
+        park.assert_not_called()
+        self.assertEqual([run_document(run)["procedure"] for run in children_of(project)], ["merged-child"])
 
 
 class ChildKeepAliveTest(unittest.TestCase):
