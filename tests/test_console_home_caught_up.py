@@ -83,6 +83,8 @@ class HomeSettledBannerTest(unittest.TestCase):
     def test_the_desk_page_keeps_its_banner_after_an_unsettled_frame(self):
         framed = json.loads(encode_view(with_cards(reviewed_workload(), [])))
         framed["home"]["settled"] = False
+        (home,) = render_home([HOME_START, {"frame": framed}, {"stream_break": True}, {"snapshot": True}])
+        self.assertTrue(home["offline"]["hidden"])  # the same frame: Home holds its banner back, so the desk page's answer below is the contrast
         (snap,) = render([START, {"frame": framed}, {"stream_break": True}, {"snapshot": True}])
         self.assertFalse(snap["offline"]["hidden"])
         self.assertTrue(snap["offline"]["text"].startswith("Not up to date since "), snap["offline"]["text"])
