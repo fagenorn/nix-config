@@ -12,7 +12,22 @@ from agent_tools.console import guest
 
 from .console_browser import LAUNCH_ARGS, chromium_or_skip
 from .test_console_controls import CONSOLE_URL, SETTLE
+from .test_console_reports import REPORT
 from .test_console_guest_service import COLLEAGUE, JSON, PARTS, TAILNET
+
+NO_PROJECT = "carol@example.com"  # a listed colleague scoped to no project
+FAULT = {"issue": 12, "observed": "saving the settings form drops the billing address", "when": "12:10 UTC today",
+         "proven": "a saved form read back from the production database"}
+# The controls on screen: every visible button, fold summary and field, by its words.
+CONTROLS = """() => {
+  const shown = (node) => node.checkVisibility({checkOpacity: true, checkVisibilityCSS: true});
+  return Array.from(document.querySelectorAll("button, summary, textarea, input, select, a.activate")).filter(shown)
+    .map((node) => (node.textContent || node.placeholder || node.value || "").trim());
+}"""
+# What the guest page hides from a guest, and the owner's menu items, by the words of their controls.
+HIDDEN = {"End the sprint", "Stop and report", "Drop the sprint", "Withdraw", "Withdraw notice", "Delete", "Delete thread", "Spend",
+          "Sharing", "Registration", "Host information", "Everything", "Activate", "Retry", "Move to another account"}
+ANSWERS = {"Approve", "Ask for changes", "Answer"}
 from . import console_test_support as support
 from . import test_console_guest_service as guest_service
 
@@ -66,8 +81,8 @@ class GuestDoorHomeTest(guest_service.GuestCase):
             sprint_ids.append(sid)
         return svc, sprint_ids[0]
 
-    def through_the_socket(self, svc, errors: list):
-        """A page of `http://console.test/` whose every request is answered by the guest socket, as it answers."""
+    def through_the_socket(self, svc, errors: list, login: str = COLLEAGUE):
+        """A page of `http://console.test/` whose every request is answered by the guest socket (as `login`), as it answers."""
         page = self.browser.new_page(viewport={"width": 1440, "height": 900})
         self.addCleanup(page.close)
         page.on("pageerror", lambda err: errors.append(str(err)))
@@ -75,11 +90,11 @@ class GuestDoorHomeTest(guest_service.GuestCase):
         def answer(route) -> None:
             target = route.request.url.removeprefix(CONSOLE_URL) or "/"
             if urlsplit(target).path == "/api/stream":  # the stream never ends: one event of the socket's own state stands for it
-                state = self.guest(svc, "GET", "/api/state")[2]
+                state = self.guest(svc, "GET", "/api/state", logins=(login,))[2]
                 route.fulfill(status=200, content_type="text/event-stream",
                               body="event: view\ndata: " + state.decode("utf-8") + "\n\n")
                 return
-            status, headers, body = self.guest(svc, "GET", target)
+            status, headers, body = self.guest(svc, "GET", target, logins=(login,))
             route.fulfill(status=status, headers=headers, body=body)
 
         page.route(f"{CONSOLE_URL}/**", answer)
@@ -144,6 +159,66 @@ class GuestDoorHomeTest(guest_service.GuestCase):
                 self.assertEqual(response.text(), guest.OWNER_ONLY_TEXT + "\n")
                 self.assertEqual(page.evaluate('() => document.getElementById("project-view") === null && document.getElementById("home") === null'), True)
                 self.assertEqual(page.evaluate("document.body.innerText.trim()"), guest.OWNER_ONLY_TEXT)
+
+    def test_the_guests_new_layout_draws_no_control_the_guest_page_hides(self):
+        self.seed(colleagues={COLLEAGUE: ["owner/p01"], NO_PROJECT: []})
+        svc = self.start()
+        actor = guest.GuestActor(COLLEAGUE, TAILNET, svc._guest_epoch)
+        own = {"Origin": f"http://127.0.0.1:{svc.address[1]}", "X-Console-Token": svc.page_token, **JSON}
+        sprints = {}
+        for name, by in (("his", actor), ("owners", None)):  # the owner's sprint is of his project, and a manager of it declares a live fault
+            sid = svc.state_goal("owner/p01", f"{name} goal", by=by)
+            body = json.dumps({"sprint_id": sid, "secret": self.secret(sid), "brief": PARTS}).encode()
+            self.assertEqual(support.post_page(svc.address, "/api/brief", JSON, body)[0], 200)
+            sprints[name] = sid
+        body = json.dumps({"project_id": "owner/p01", "sprint_id": sprints["owners"], "version": 1}).encode()
+        self.assertEqual(support.post_page(svc.address, "/api/approve", own, body)[0], 204)
+        svc.send_report(sprints["owners"], self.secret(sprints["owners"]), REPORT)
+        body = json.dumps({"sprint_id": sprints["owners"], "secret": self.secret(sprints["owners"]), "fault": FAULT}).encode()
+        self.assertEqual(support.post_page(svc.address, "/api/live-fault", JSON, body)[0], 200)
+        errors = []
+        page = self.through_the_socket(svc, errors)
+        project = "/project/owner%2Fp01"
+        seen = {}
+        for address in ("/", project, f"{project}?sprint={sprints['owners']}", f"{project}?sprint={sprints['his']}"):
+            page.goto(CONSOLE_URL + address)
+            page.evaluate(SETTLE)
+            page.evaluate(SETTLE)
+            seen[address] = page.evaluate(CONTROLS)
+        page.goto(CONSOLE_URL + "/")
+        page.evaluate(SETTLE)
+        page.click("#home-menu-open")
+        seen["menu"] = page.evaluate(CONTROLS)
+        # the owner's sprint carries its live fault, so Withdraw notice would be drawn for the owner
+        page.goto(CONSOLE_URL + f"{project}?sprint={sprints['owners']}")
+        page.evaluate(SETTLE)
+        page.click("#project-view summary:has-text('Details')")
+        self.assertIn("Users hit: " + FAULT["observed"], page.evaluate("document.getElementById('project-view').textContent"))
+        seen["fault"] = page.evaluate(CONTROLS)
+        self.assertEqual(errors, [])
+        for where, controls in seen.items():
+            with self.subTest(where=where):
+                self.assertEqual(sorted(set(controls) & HIDDEN), [])
+        # his own card's answer control is drawn on Home, a card of the owner's has none anywhere, and Tell is his own sprint's alone
+        self.assertIn("Approve", seen["/"])
+        for where, controls in seen.items():
+            if where not in ("/", "menu"):  # Home draws his own card
+                self.assertEqual(sorted(set(controls) & ANSWERS), [], where)
+        self.assertEqual(seen["/"].count("Approve"), 1)
+        self.assertEqual(seen["menu"].count("Accounts"), 1)
+        self.assertNotIn("Tell the manager", seen[f"{project}?sprint={sprints['owners']}"])
+        self.assertIn("Tell the manager", seen[f"{project}?sprint={sprints['his']}"])
+        self.assertIn("New goal", seen["/"])
+        self.assertIn("New goal", seen[project])
+        # a guest with no project has nothing to state a goal on or to ask about
+        bare = self.through_the_socket(svc, errors, NO_PROJECT)
+        bare.goto(CONSOLE_URL + "/")
+        bare.evaluate(SETTLE)
+        bare.evaluate(SETTLE)
+        controls = bare.evaluate(CONTROLS)
+        self.assertEqual(errors, [])
+        self.assertNotIn("New goal", controls)
+        self.assertNotIn("Ask", controls)
 
 
 if __name__ == "__main__":

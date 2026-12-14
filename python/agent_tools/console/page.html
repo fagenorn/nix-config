@@ -4494,6 +4494,8 @@ const TOP_PANELS = {
 };
 function openTop(name) {
   if (lastView === null) return;
+  // The guest's one menu item, Accounts, opens his own part of Home: the top panels are the owner's, and the door removed them.
+  if (guestDoor && homeLayout) return showHomeAccount();
   for (const [other, shown] of Object.entries(TOP_PANELS)) if (other !== name && shown.isOpen()) closeTop(other);
   // The goal picker sits in main, outside the sticky header's stacking context, so it would lie over this panel.
   if (draft.open) closeGoal();
@@ -8170,6 +8172,7 @@ function render(view) {
     for (const fold of document.querySelectorAll("details")) {
       if (wasOpen.has(fold.dataset.key)) fold.open = true;
     }
+    sweepGuestHome();
   });
 }
 function tick() {
@@ -8306,15 +8309,15 @@ if (homeLayout) {
   homeMenu.parentNode.insertBefore(menuOpen, homeMenu);
   document.getElementById("home-bar").prepend(ask, goal);
   document.getElementById("home-bar").hidden = false;
-  // A guest's menu holds his own part alone: the pool's room and his own account. Spend, Sharing, Registration, Host information and Everything are the owner's.
-  if (guestDoor) homeMenu.append(homeMenuItem("Accounts", showHomeAccount));
-  else homeMenu.append(
+  homeMenu.append(
     homeMenuItem("Spend", "/spend"),
     homeMenuItem("Accounts", () => openTop("accounts")),
     homeMenuItem("Sharing", () => openTop("sharing")),
     homeMenuItem("Registration", showHomeRegister),
     homeMenuItem("Host information", () => openTop("alerts")),
     homeMenuItem("Everything", "/work"));
+  // A guest's menu holds his own part alone: Accounts, which shows the pool's room and his own account (`openTop`). Spend, Sharing, Registration, Host information and Everything are the owner's.
+  if (guestDoor) for (const item of Array.from(homeMenu.children)) if (item.textContent !== "Accounts") item.remove();
   document.getElementById("home-menu-open").addEventListener("click", () => {
     homeMenu.hidden = !homeMenu.hidden;
     document.getElementById("home-menu-open").setAttribute("aria-expanded", homeMenu.hidden ? "false" : "true");
@@ -8661,7 +8664,7 @@ function drawSprintDepth(host, entry, sprint) {
     if (context !== null) ask.appendChild(el("p", "project-question-context", context));
     // The slot below is drawn by `renderProject` and kept across redraws, so an open card survives a frame.
     // Only a card with a reply form gets the button: a failed start asks nothing.
-    if (answerable(asked)) {
+    if (answerable(asked) && !readOnly(asked)) {
       const answer = actionButton("project-answer btn-quiet", "Answer", () => {
         const open = projectOpen === itemId(asked);
         projectOpen = open ? null : itemId(asked);
@@ -8681,21 +8684,26 @@ function drawSprintDepth(host, entry, sprint) {
   if (status.children.length > 0) nodes.push(status);
   const stopping = [];
   let stopButton = null;
+  // A guest's sprint page has what his desk row has: Tell the manager on a sprint he started, and nothing that stops, drops or moves one.
+  const stopFail = [];
   if (!ended) {
     const controls = el("div", "sprint-acts");
-    controls.appendChild(tellBox(host, entry, sprint));
+    if (!guestDoor || sprint.steer === true) {
+      controls.appendChild(tellBox(host, entry, sprint));
+      if (guestDoor) controls.dataset.steer = "1";
+    }
     const retrying = retries.get(id);
     const [verb, label] = sprint.retry === true ? ["retry", "Retry"] : sprint.move === true ? ["move", "Move to another account"] : [null, null];
-    if (verb !== null) {
+    if (verb !== null && !guestDoor) {
       const again = actionButton(verb + " btn-quiet", label, () => retry(host, entry, sprint));
       if (retrying !== undefined && retrying.phase === "sending") again.setAttribute("disabled", "");
       markBusy(again, retrying !== undefined && retrying.phase === "sending");
       controls.appendChild(again);
       if (retrying !== undefined && retrying.phase === "failed") controls.appendChild(el("span", "fail", "Could not " + verb + ": " + retrying.reason));
     }
-    nodes.push(controls);
-    stopButton = sprint.stoppable === true ? stopControls(stopping, host, entry, sprint) : null;
-    if (typeof sprint.stop_text === "string") stopping.push(el("span", "stop-fail", sprint.stop_text));
+    if (controls.children.length > 0) nodes.push(controls);
+    stopButton = sprint.stoppable === true && !guestDoor ? stopControls(stopping, host, entry, sprint) : null;
+    if (typeof sprint.stop_text === "string") (guestDoor ? stopFail : stopping).push(el("span", "stop-fail", sprint.stop_text));
   }
   // The checks, waits, declared faults and the unreachable line are technical records: they open the Details fold, ahead of its history (issue 2865).
   const records = [];
@@ -8711,6 +8719,7 @@ function drawSprintDepth(host, entry, sprint) {
     for (const wait of waits) list.appendChild(waitLine(wait, "li"));
     records.push(list);
   }
+  records.push(...stopFail);
   if (typeof sprint.reach_text === "string") records.push(el("span", "unreachable", sprint.reach_text));
   // The technical history: when the goal was set and the report made, who started it, its spend and the manager's own state.
   const history = [];
@@ -8743,7 +8752,7 @@ function drawSprintDepth(host, entry, sprint) {
   const fold = sprintDetail(sprint, [...records, ...history], thread, true);
   if (wasOpen) fold.open = true;
   nodes.push(fold);
-  if (!ended) {
+  if (!ended && !guestDoor) {
     const more = el("details", "sprint-more");
     more.dataset.key = "more:" + id;
     const stopAsked = stops.get(id);
@@ -8759,6 +8768,7 @@ function drawSprintDepth(host, entry, sprint) {
     nodes.push(more);
   }
   host.replaceChildren(...nodes);
+  sweepGuestHome();
 }
 function sprintDepth(entry, sprint, asked, slot) {
   const fresh = !depthItems.has(sprint.sprint_id);
@@ -8934,6 +8944,7 @@ function renderProject(view) {
     }
   }
   place.replaceChildren(...nodes);
+  sweepGuestHome();
   const tellAgain = heldTell === null ? undefined : tellField(heldTell.id);
   if (tellAgain !== undefined) {
     tellAgain.focus();
@@ -9058,6 +9069,9 @@ function renderHome(view) {
   // A guest whose `home` holds no project has nothing to read caught up on or to list: no line, and no Projects heading.
   const nothing = guestDoor && total === 0;
   document.querySelector("#home .home-right").hidden = nothing;
+  // With no project there is nothing to state a goal on or to ask about.
+  document.getElementById("home-ask").hidden = nothing;
+  document.getElementById("home-goal").hidden = nothing;
   const sentences = [];
   if (caughtUp && !nothing) {
     sentences.push(el("p", "home-line", "You're caught up."));
@@ -9158,6 +9172,17 @@ function sweepGuest() {
   // A read-only card keeps no empty action row once its buttons are swept; a steerable card's rows (a brief's reply status) stay.
   for (const act of document.querySelectorAll("#inbox .act")) {
     if (act.children.length === 0 && act.textContent.trim() === "" && !steered(act)) act.remove();
+  }
+}
+// The owner's stopping, dropping, moving, withdrawing and activating controls, by the first class each carries. A guest's Home, project view and sprint page never draw them (the source of each is gated on `guestDoor`); this sweeps what a path might still draw there, and keeps what is steered, as `sweepGuest` does on the desk.
+const GUEST_HOME_DROPS = new Set(["withdraw", "stop", "stop-confirm", "stop-cancel", "sprint-end-open", "live-fault-withdraw",
+  "reading-delete", "reading-delete-send", "activate", "retry", "move"]);
+function sweepGuestHome() {
+  if (!guestDoor) return;
+  for (const id of ["home", "project-view"]) {
+    for (const node of document.querySelectorAll("#" + id + " button, #" + id + " summary")) {
+      if (GUEST_HOME_DROPS.has(node.className.split(" ")[0]) && !steered(node)) node.remove();
+    }
   }
 }
 function poolWindow(cls, left, name, reset) {
