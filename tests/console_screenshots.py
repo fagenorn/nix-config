@@ -3398,7 +3398,7 @@ def _shoot_home(browser, state: str, width: int, out: Path) -> Shot:
     page = shot_clock.open_page(browser, width, HEIGHT, getattr(fixtures, clock) / 1000)
     try:
         page.goto(f"http://127.0.0.1:{door.server_address[1]}{path}")
-        page.wait_for_selector("#projects h2" if layout == "desk" else "#project-view .home-row, #project-view .project-depth" if state in PROJECT_STATES
+        page.wait_for_selector("#projects h2" if layout == "desk" else "#project-view .home-row, #project-view .project-detail" if state in PROJECT_STATES
                                else "#home-rows .home-row")
         drawn = page.evaluate("() => document.getElementById('console-layout').content")
         if drawn != layout:

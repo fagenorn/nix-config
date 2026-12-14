@@ -182,7 +182,11 @@ body.layout-home .home-menu > button:hover:not(:disabled):not([aria-disabled="tr
 .project-head { font: 600 .875rem/1.25rem var(--display); letter-spacing: .02em; color: var(--sub1); margin-bottom: 4px; }
 details.project-section > summary.project-head { cursor: pointer; }
 .project-row { flex-direction: column; align-items: flex-start; gap: 4px; }
-.project-depth { list-style: none; margin: 0; padding: 0; }
+.project-detail { display: flex; flex-direction: column; align-items: stretch; gap: 16px; margin: 0; padding: 0; min-width: 0; }
+.project-detail .report-status { color: var(--text); font-size: 1rem; overflow-wrap: anywhere; }
+.project-detail .next, .project-detail .milestone { color: var(--sub1); overflow-wrap: anywhere; }
+.project-detail .sprint-more { margin-top: 12px; }
+.project-detail details.sprint-detail { font-size: .875rem; }
 .project-row { cursor: pointer; }
 .project-row-title { color: var(--text); overflow-wrap: anywhere; }
 .project-row-ask, .project-row-status, .project-row-pause { color: var(--sub1); font-size: .875rem; overflow-wrap: anywhere; }
@@ -853,9 +857,9 @@ html:has(#viewer:not([hidden])) { overflow: hidden; }
   .project-bar { margin-bottom: 20px; }
   .project-name { font-size: 1.75rem; line-height: 2rem; }
   .project-section { margin-top: 20px; }
-  .project-view :is(.project-row, .project-depth .sprint, .home-row) { min-width: 0; max-width: 100%; }
+  .project-view :is(.project-row, .project-detail, .home-row) { min-width: 0; max-width: 100%; }
   .project-back, .project-view .home-row { min-height: 44px; box-sizing: border-box; }
-  .project-view .project-depth > li { overflow-wrap: anywhere; }
+  .project-view .project-detail { overflow-wrap: anywhere; }
 }
 @media (prefers-reduced-motion: reduce) {
   *, *::before, *::after { animation-duration: .001ms !important; animation-delay: 0s !important; transition-duration: .001ms !important; }
@@ -1128,28 +1132,36 @@ function reportGroups(groups) {
   }
   return report;
 }
-function sprintDetail(sprint, lead = [], thread = []) {
+// A sprint opened on its own (`depth`, issue 2844) draws the manager's notes outside this fold, before it (`sprintNotes`), so the fold is "Details" and holds the report groups, the goal, the issues and the runs.
+function sprintNotes(sprint) {
+  const task = typeof sprint.milestone === "string" ? el("p", "milestone", "Task list: " + sprint.milestone) : null;
+  const notes = [typeof sprint.status === "string" ? el("p", "report-status", sprint.status) : null, typeof sprint.next === "string" ? el("p", "next", "Next: " + sprint.next) : null];
+  return { task, notes, pics: pictureGallery("report/" + sprint.sprint_id + "@" + sprint.status_at, sprint.pictures) };
+}
+function sprintDetail(sprint, lead = [], thread = [], depth = false) {
   const fold = el("details", "sprint-detail");
   fold.dataset.key = "sprint:" + sprint.sprint_id;
   const reported = typeof sprint.status === "string";
   // A sprint whose closing report arrived while it is still stopping has no ended_at yet: its fold keeps the report.
   const closed = sprint.closing !== null && typeof sprint.closing === "object";
-  fold.appendChild(el("summary", "", reported || closed ? "Show the report" : "Show the goal"));
+  fold.appendChild(el("summary", "", depth ? "Details" : reported || closed ? "Show the report" : "Show the goal"));
   for (const node of lead) fold.appendChild(node);
   const grouped = Array.isArray(sprint.report_groups) ? reportGroups(sprint.report_groups) : null;
-  // The manager's note lines (status, Next, Task list) sit together under their own label; the report's pictures follow Next, or the whole block.
-  const task = typeof sprint.milestone === "string" ? el("p", "milestone", "Task list: " + sprint.milestone) : null;
-  const notes = [reported ? el("p", "report-status", sprint.status) : null, typeof sprint.next === "string" ? el("p", "next", "Next: " + sprint.next) : null];
-  const labelled = grouped !== null && sprint.report_groups.length > 0 && (task !== null || notes.some((n) => n !== null));
-  const pics = pictureGallery("report/" + sprint.sprint_id + "@" + sprint.status_at, sprint.pictures);
-  const label = labelled ? el("p", "report-notes", "The manager's notes") : null;
-  for (const node of [grouped, label, ...notes, ...(labelled ? [task, pics] : [pics, task])]) if (node !== null) fold.appendChild(node);
+  if (depth) {
+    if (grouped !== null) fold.appendChild(grouped);
+  } else {
+    // The manager's note lines (status, Next, Task list) sit together under their own label; the report's pictures follow Next, or the whole block.
+    const { task, notes, pics } = sprintNotes(sprint);
+    const labelled = grouped !== null && sprint.report_groups.length > 0 && (task !== null || notes.some((n) => n !== null));
+    const label = labelled ? el("p", "report-notes", "The manager's notes") : null;
+    for (const node of [grouped, label, ...notes, ...(labelled ? [task, pics] : [pics, task])]) if (node !== null) fold.appendChild(node);
+  }
   fold.appendChild(el("p", "sprint-goal-full", sprint.goal));
   const goalPictures = pictureGallery("goal/" + sprint.sprint_id, sprint.goal_pictures);
   if (goalPictures !== null) fold.appendChild(goalPictures);
   const mode = permissionNote(sprint);
   if (mode !== null) fold.appendChild(mode);
-  if (reported && grouped === null) {
+  if ((reported || depth) && grouped === null) {
     const list = el("ul", "sprint-issues");
     for (const issue of sprint.issues || []) {
       const row = el("li");
@@ -1347,10 +1359,11 @@ function messageLife(parent, sprint, earlierWasOpen) {
 function hasNewReply(sprint) {
   return (sprint.messages || []).some((message) => message.new === true);
 }
+// A sprint's row on the desk (`li.sprint`) and its opened depth in a project's view are redrawn from the latest view.
 function refillRows(id) {
   const latest = latestSprints.get(id);
   if (latest === undefined) return;
-  for (const row of document.querySelectorAll("li.sprint")) {
+  for (const row of document.querySelectorAll("li.sprint, #project-view .project-detail")) {
     if (row.dataset.sprintId === id) fillSprint(row, latest.entry, latest.sprint);
   }
 }
@@ -1423,7 +1436,7 @@ function tellBox(item, entry, sprint) {
 function fillSprint(item, entry, sprint) {
   sprintRedraw += 1;
   try {
-    holdPictures(() => drawSprint(item, entry, sprint));
+    holdPictures(() => (item.depth === true ? drawSprintDepth : drawSprint)(item, entry, sprint));
   } finally {
     sprintRedraw -= 1;
   }
@@ -1860,11 +1873,7 @@ async function tell(item, entry, sprint) {
     state.phase = "failed";
     state.reason = reason;
   }
-  const latest = latestSprints.get(id);
-  if (latest === undefined) return;
-  for (const row of document.querySelectorAll("li.sprint")) {
-    if (row.dataset.sprintId === id) fillSprint(row, latest.entry, latest.sprint);
-  }
+  refillRows(id);
 }
 async function withdraw(item, entry, sprint) {
   const id = sprint.sprint_id;
@@ -1893,10 +1902,7 @@ async function withdraw(item, entry, sprint) {
     state.phase = "failed";
     state.reason = reason;
   }
-  const latest = latestSprints.get(id);
-  for (const row of document.querySelectorAll("li.sprint")) {
-    if (row.dataset.sprintId === id) fillSprint(row, latest.entry, latest.sprint);
-  }
+  refillRows(id);
 }
 async function retry(item, entry, sprint) {
   if (guestDoor) return;
@@ -1926,17 +1932,10 @@ async function retry(item, entry, sprint) {
     state.phase = "failed";
     state.reason = reason;
   }
-  const latest = latestSprints.get(id);
-  for (const row of document.querySelectorAll("li.sprint")) {
-    if (row.dataset.sprintId === id) fillSprint(row, latest.entry, latest.sprint);
-  }
+  refillRows(id);
 }
 function redrawSprint(id) {
-  const latest = latestSprints.get(id);
-  if (latest === undefined) return;
-  for (const row of document.querySelectorAll("li.sprint")) {
-    if (row.dataset.sprintId === id) fillSprint(row, latest.entry, latest.sprint);
-  }
+  refillRows(id);
 }
 // A sprint's declared live faults as the first lines of a sprint-checks list: one sentence (`Users hit: ...`) with its closed evidence fold, and for the owner a Withdraw. redraw runs when a withdraw starts and when it ends.
 function liveFaultLines(list, sprint, projectId, redraw) {
@@ -8563,27 +8562,111 @@ function projectRow(sprint, card, projectId) {
   item.appendChild(row);
   return item;
 }
-// A sprint opened on its own: today's `drawSprint` for it alone, its fold open and the report before the controls. A finished sprint is its finished line, opened. No lane is drawn here (`laneFigures` is only set by the desk's list).
+// A sprint opened on its own (issue 2844): its title is the page's heading (`renderProject`), then the manager's whole status, notes and next step, Tell the manager, a closed Details fold with the report, issues, runs and history, and End the sprint apart, last. It reuses today's parts and none of the desk row's: no `li.sprint` wrapper, head, lane, legend or progress figure. A finished sprint has the same shape without Tell and End.
 const depthItems = new Map();
-const DEPTH_REPORT = [".sprint-report", ".report-notes", ".report-status", ".next", ".milestone"];
-function sprintDepth(entry, sprint) {
-  const list = el("ul", "project-depth");
-  if (typeof sprint.ended_at === "string") {
-    const line = finishedLine(sprint, entry.project_id);
-    // The line's fold and, with no closing report, the report's own fold hold the whole status: both are opened.
-    for (const fold of [line.querySelector("details"), ...line.querySelectorAll(".sprint-detail")]) fold.open = true;
-    list.appendChild(line);
-    return list;
+function drawSprintDepth(host, entry, sprint) {
+  const id = sprint.sprint_id;
+  const state = withdrawals.get(id);
+  latestSprints.set(id, { entry, sprint });
+  host.dataset.sprintId = id;
+  const was = (selector) => { const node = host.querySelector(selector); return node !== null && node.open === true; };
+  const [wasOpen, moreWasOpen, threadWasOpen, earlierWasOpen] = ["details.sprint-detail", "details.sprint-more", "details.sprint-thread", "details.sprint-earlier"].map(was);
+  const ended = typeof sprint.ended_at === "string";
+  const nodes = [];
+  // The manager's whole status, notes and next step, outside the fold.
+  const { task, notes, pics } = sprintNotes(sprint);
+  const status = el("div", "project-notes");
+  for (const node of [...notes, task, pics]) if (node !== null) status.appendChild(node);
+  if (typeof sprint.reach_text === "string") status.appendChild(el("span", "unreachable", sprint.reach_text));
+  if (status.children.length > 0) nodes.push(status);
+  const stopping = [];
+  let stopButton = null;
+  if (!ended) {
+    const controls = el("div", "sprint-acts");
+    controls.appendChild(tellBox(host, entry, sprint));
+    const retrying = retries.get(id);
+    const [verb, label] = sprint.retry === true ? ["retry", "Retry"] : sprint.move === true ? ["move", "Move to another account"] : [null, null];
+    if (verb !== null) {
+      const again = actionButton(verb + " btn-quiet", label, () => retry(host, entry, sprint));
+      if (retrying !== undefined && retrying.phase === "sending") again.setAttribute("disabled", "");
+      markBusy(again, retrying !== undefined && retrying.phase === "sending");
+      controls.appendChild(again);
+      if (retrying !== undefined && retrying.phase === "failed") controls.appendChild(el("span", "fail", "Could not " + verb + ": " + retrying.reason));
+    }
+    nodes.push(controls);
+    stopButton = sprint.stoppable === true ? stopControls(stopping, host, entry, sprint) : null;
+    if (typeof sprint.stop_text === "string") stopping.push(el("span", "stop-fail", sprint.stop_text));
   }
+  // The checks, waits and declared faults the sprint holds are what the owner may act on: they stay before the fold.
+  const checks = sprint.checks || [];
+  const waits = Array.isArray(sprint.waits) ? sprint.waits : [];
+  const faults = Array.isArray(sprint.live_faults) ? sprint.live_faults : [];
+  if (faults.length > 0 || checks.length > 0 || waits.length > 0) {
+    const list = el("ul", "sprint-checks");
+    liveFaultLines(list, sprint, entry.project_id, () => redrawSprint(id));
+    for (const check of checks) {
+      const line = el("li", "");
+      line.appendChild(actionButton("sprint-check btn-quiet btn-bare", ownerWords(check.text), () => openCheckCard(check)));
+      list.appendChild(line);
+    }
+    for (const wait of waits) list.appendChild(waitLine(wait, "li"));
+    nodes.push(list);
+  }
+  // The technical history: when the goal was set and the report made, who started it, its spend and the manager's own state.
+  const history = [];
+  const words = el("p", "sp-status");
+  if (typeof sprint.state_until === "string") words.appendChild(timeEl("weekday", sprint.state_until, "until"));
+  if (typeof sprint.status_at === "string") words.appendChild(phrase("span", "status-age", "reported ", timeEl("ago", sprint.status_at, "")));
+  const age = el("span", "age");
+  age.appendChild(el("span", "", "goal set "));
+  age.appendChild(timeEl("ago", sprint.stated_at, ""));
+  words.appendChild(age);
+  if (typeof sprint.started_by === "string") words.appendChild(el("span", "started-by", "started by " + sprint.started_by));
+  history.push(words);
+  const spendBox = spendLine("sprint", id);
+  if (spendBox !== null) history.push(spendBox);
+  if (sprint.manager_text !== null && sprint.manager_text !== undefined) history.push(el("span", "manager", sprint.manager_text));
+  if (typeof sprint.manager_until === "string") history.push(timeEl("weekday", sprint.manager_until, "until"));
+  const exchange = el("div", "sprint-life");
+  messageLife(exchange, sprint, earlierWasOpen);
+  const thread = [];
+  if (exchange.children.length > 0) {
+    const messages = el("details", "sprint-thread");
+    messages.dataset.key = "thread:" + id;
+    if (threadWasOpen) messages.open = true;
+    const summary = el("summary", "", "Messages");
+    if (hasNewReply(sprint)) summary.appendChild(el("span", "message-new", "new reply"));
+    messages.appendChild(summary);
+    for (const node of Array.from(exchange.children)) messages.appendChild(node);
+    thread.push(messages);
+  }
+  const fold = sprintDetail(sprint, history, thread, true);
+  if (wasOpen) fold.open = true;
+  nodes.push(fold);
+  if (!ended) {
+    const more = el("details", "sprint-more");
+    more.dataset.key = "more:" + id;
+    const stopAsked = stops.get(id);
+    if (moreWasOpen || (stopAsked !== undefined && (stopAsked.phase === "confirming" || stopAsked.phase === "sending"))) more.open = true;
+    more.appendChild(el("summary", "more-open btn-quiet", "End the sprint"));
+    if (stopButton !== null) more.appendChild(stopButton);
+    for (const node of stopping) more.appendChild(node);
+    const button = actionButton("withdraw btn-danger", "Drop the sprint", () => withdraw(host, entry, sprint));
+    if (state !== undefined && state.phase === "sending") button.setAttribute("disabled", "");
+    markBusy(button, state !== undefined && state.phase === "sending");
+    more.appendChild(button);
+    if (state !== undefined && state.phase === "failed") more.appendChild(el("span", "fail", "Could not drop: " + state.reason));
+    nodes.push(more);
+  }
+  host.replaceChildren(...nodes);
+}
+function sprintDepth(entry, sprint) {
   const fresh = !depthItems.has(sprint.sprint_id);
-  const item = fresh ? el("li", "sprint") : depthItems.get(sprint.sprint_id);
-  depthItems.set(sprint.sprint_id, item);
-  fillSprint(item, entry, sprint);
-  const fold = Array.from(item.children).find((node) => node.matches(".sprint-detail"));
-  if (fresh) fold.open = true;
-  fold.firstElementChild.after(...Array.from(fold.children).filter((node) => DEPTH_REPORT.some((selector) => node.matches(selector))));
-  list.appendChild(item);
-  return list;
+  const host = fresh ? el("div", "project-detail") : depthItems.get(sprint.sprint_id);
+  if (fresh) host.depth = true;
+  depthItems.set(sprint.sprint_id, host);
+  fillSprint(host, entry, sprint);
+  return host;
 }
 function renderProject(view) {
   const route = homeRoute();
@@ -8621,7 +8704,8 @@ function renderProject(view) {
   const found = view.home.projects.active.find((project) => project.project_id === route.id);
   const listed = view.home.projects.all.find((project) => project.project_id === route.id);
   const bar = el("div", "project-bar");
-  bar.append(back, el("h1", "project-name", found !== undefined ? found.name : listed !== undefined ? listed.name : route.id));
+  const heading = el("h1", "project-name", found !== undefined ? found.name : listed !== undefined ? listed.name : route.id);
+  bar.append(back, heading);
   const nodes = [bar];
   const entry = view.entries.flatMap((each) => each.type === "quiet_group" ? each.projects : [each]).find((project) => project.project_id === route.id);
   if (entry !== undefined) {
@@ -8637,6 +8721,8 @@ function renderProject(view) {
     });
     if (route.sprint !== null) {
       const shown = sprints.find((sprint) => sprint.sprint_id === route.sprint);
+      // The sprint's title is the page's heading.
+      if (shown !== undefined) heading.textContent = shown.title;
       nodes.push(shown === undefined ? el("p", "empty", "This sprint is not in the project.") : sprintDepth(entry, shown));
     } else depthItems.clear();
     for (const [state, heading] of route.sprint !== null ? [] : PROJECT_SECTIONS) {

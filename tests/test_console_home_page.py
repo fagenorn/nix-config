@@ -965,18 +965,16 @@ class ProjectViewTest(HomeCase):
         self.assertEqual(page.evaluate("location.pathname + location.search"), "/project/p00?sprint=" + "a" * 16)
         depth = """() => {
           const shown = (node) => node.checkVisibility({checkOpacity: true, checkVisibilityCSS: true});
-          const fold = document.querySelector("#project-view .sprint-detail");
-          const kids = fold === null ? [] : Array.from(fold.children).map((node) => node.className);
-          const status = fold === null ? null : fold.querySelector(".report-status");
-          return {open: fold !== null && fold.open && shown(fold), kids, status: status === null ? null : status.textContent,
-                  sprints: document.querySelectorAll("#project-view li.sprint").length,
+          const status = Array.from(document.querySelectorAll("#project-view .report-status")).filter(shown);
+          const fold = document.querySelector("#project-view details.sprint-detail");
+          return {status: status.map((node) => node.textContent), folded: fold !== null && !fold.open,
+                  before: fold !== null && status.length === 1 && Boolean(status[0].compareDocumentPosition(fold) & Node.DOCUMENT_POSITION_FOLLOWING),
+                  sprints: document.querySelectorAll("#project-view li.sprint, #project-view .sprint").length,
                   sections: document.querySelectorAll("#project-view .project-section").length,
                   lanes: document.querySelectorAll(".sp-lane, .lane, .lane-axis, .lane-legend, .timeline").length};
         }"""
         got = page.evaluate(depth)
-        self.assertEqual((got["open"], got["status"], got["sprints"], got["sections"], got["lanes"]), (True, spaced, 1, 0, 0))
-        self.assertLess(got["kids"].index("report-status"), got["kids"].index("sprint-acts"))  # the report before the controls
-        self.assertTrue(set(got["kids"][1:got["kids"].index("report-status") + 1]) <= {"sprint-report", "report-notes", "report-status"})
+        self.assertEqual(got, {"status": [spaced], "folded": True, "before": True, "sprints": 0, "sections": 0, "lanes": 0})
 
         page.reload()
         page.evaluate(SETTLE)
@@ -991,6 +989,63 @@ class ProjectViewTest(HomeCase):
         self.assertEqual([section["heading"] for section in back["sections"]], ["In progress"])
         self.assertEqual(len(back["sections"][0]["rows"]), 3)
         self.assertEqual(page.evaluate(depth)["sprints"], 0)
+
+    def test_sprint_detail_is_headed_by_its_title_with_the_managers_notes_before_folded_details_and_end_the_sprint_last(self):
+        view = FIXTURES["project-mixed"]()
+        running = next(s for s in view["entries"][0]["sprints"] if s["sprint_id"] == "a" * 16)
+        self.assertTrue(running["status"] and running["next"] and running["milestone"])
+        running["sessions"] = [{"name": "nix-config sprint aaaa", "state": "idle", "state_text": "waiting"}]  # a run of the sprint
+        probe = """() => {
+          const shown = (node) => node.checkVisibility({checkOpacity: true, checkVisibilityCSS: true});
+          const flat = (node) => node.textContent.trim().replace(/\\s+/g, " ");
+          const root = document.getElementById("project-view");
+          const folds = Array.from(root.querySelectorAll("details.sprint-detail"));
+          const fold = folds[0];
+          const after = (a, b) => a !== null && b !== null && Boolean(a.compareDocumentPosition(b) & Node.DOCUMENT_POSITION_FOLLOWING);
+          const notes = ["report-status", "next", "milestone"].map((cls) => root.querySelector("." + cls));
+          const tell = root.querySelector("button.tell-open");
+          const end = root.querySelector("details.sprint-more");
+          const controls = Array.from(root.querySelectorAll("button, summary, a[href]")).filter((node) => node.closest(".home-bar") === null);
+          return {
+            h1: Array.from(root.querySelectorAll("h1")).filter(shown).map(flat),
+            notes: notes.map((node) => node === null ? null : flat(node)),
+            notesVisible: notes.every((node) => node !== null && shown(node) && node.closest("details") === null),
+            folds: folds.length, closed: fold !== undefined && !fold.open, summary: fold === undefined ? null : flat(fold.querySelector("summary")),
+            order: notes.every((node) => after(node, tell)) && after(tell, fold) && after(fold, end),
+            inside: fold === undefined ? [] : [".sprint-goal-full", ".sprint-issues, .sprint-report", ".sprint-sessions"].map((q) => fold.querySelector(q) !== null),
+            outside: end === null ? null : end.closest("details.sprint-detail") === null,
+            last: end !== null && root.querySelector("[data-sprint-id]").lastElementChild === end,
+            lastControl: flat(controls[controls.length - 1].closest("details.sprint-more") === null ? controls[controls.length - 1]
+              : controls[controls.length - 1].closest("details.sprint-more").querySelector("summary")),
+            wrapper: root.querySelectorAll("li.sprint, .sprint").length,
+            lane: root.querySelectorAll(".sp-lane, .lane, .lane-axis, .lane-legend, .pips, .pip-legend, .sp-prog, .sp-head, .timeline").length,
+            words: root.textContent};
+        }"""
+        page = self.opened_view(view, 1440, 900, "/project/p00?sprint=" + "a" * 16)
+        got = page.evaluate(probe)
+        self.assertEqual(got["h1"], ["Import the invoices"])
+        self.assertEqual(got["notes"], [running["status"], "Next: " + running["next"], "Task list: " + running["milestone"]])
+        self.assertTrue(got["notesVisible"])
+        self.assertEqual((got["folds"], got["closed"], got["summary"]), (1, True, "Details"))
+        self.assertEqual(got["inside"], [True, True, True])  # the goal and report, the issues, the runs
+        self.assertEqual((got["order"], got["outside"], got["last"], got["lastControl"]), (True, True, True, "End the sprint"))
+        self.assertEqual((got["wrapper"], got["lane"]), (0, 0))
+        self.assertNotIn("moving on its own", got["words"])
+        self.assertNotIn("a" * 8, got["words"])  # no sprint code
+        self.assertEqual(got["words"].count("nix-config sprint aaaa"), 1)  # its run is named once, in the fold
+        # Tell the manager keeps its place and opens in the detail; End the sprint stays the last thing drawn.
+        page.click("#project-view button.tell-open")
+        self.assertEqual(page.evaluate("document.querySelectorAll('#project-view textarea.tell').length"), 1)
+        self.assertEqual(page.evaluate(probe)["last"], True)
+
+        # A finished sprint opens the same shape, with neither Tell nor End.
+        page = self.opened_view(view, 1440, 900, "/project/p00?sprint=" + "g" * 16)
+        got = page.evaluate(probe)
+        self.assertEqual(got["h1"], ["Fix the empty list"])
+        self.assertEqual(got["notes"][0], STATUS["done"])
+        self.assertEqual((got["folds"], got["closed"], got["summary"]), (1, True, "Details"))
+        self.assertEqual(page.evaluate("document.querySelectorAll('#project-view button.tell-open, #project-view details.sprint-more').length"), 0)
+        self.assertEqual((got["wrapper"], got["lane"]), (0, 0))
 
     def test_a_home_row_opens_its_view_back_keeps_the_featured_decision_and_unfinished_answer_and_a_reload_shows_the_same_view(self):
         third = question(0, "Which store keeps the checkpoints?", ["sqlite", "files"], "files",
@@ -1147,7 +1202,7 @@ class ProjectViewTest(HomeCase):
           right: node.getBoundingClientRect().right, top: node.getBoundingClientRect().top, bottom: node.getBoundingClientRect().bottom}))"""
         reach = """() => Math.max(...Array.from(document.querySelectorAll("#project-view *")).filter((node) =>
           node.checkVisibility({checkOpacity: true, checkVisibilityCSS: true})).map((node) => node.getBoundingClientRect().right))"""
-        gutter = """() => { const node = document.querySelector("#project-view ul").getBoundingClientRect(); return [node.left, 390 - node.right]; }"""
+        gutter = """() => { const node = document.querySelector("#project-view ul, #project-view .project-detail").getBoundingClientRect(); return [node.left, 390 - node.right]; }"""
         for label, path in (("view", "/project/p00"), ("depth", "/project/p00?sprint=" + "a" * 16), ("list", "/projects")):
             with self.subTest(label):
                 page = self.opened_view(view, 390, 844, path)
