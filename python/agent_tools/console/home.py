@@ -48,6 +48,7 @@ the two numbers differ by design (a card is a question, a row counts the sprints
    `prompt_card.HOLD_SECONDS`); an item with none follows every item with one;
 3. then age, the oldest `waiting_since` first, an item with none last; the key settles a tie.
 """
+import re
 from collections.abc import Iterable, Mapping
 from datetime import datetime, timedelta, timezone
 from pathlib import PurePosixPath
@@ -90,6 +91,19 @@ def reading_of(sprint: Mapping) -> str | None:
     if str(text).endswith(turns.CARD_OPEN_SUFFIX):
         return "cards"
     return "paused_until" if text == turns.PAUSED_UNTIL_TEXT else "paused"
+
+
+# A path into the repository: at least two segments, starting at no "~", no "/" and no part of a longer word or path.
+_REPOSITORY_PATH = re.compile(r"(?<![\w~/.\-])[\w.\-]+(?:/[\w.\-]+)+")
+_FLAG = re.compile(r"(?<![\w\-])--[A-Za-z][\w\-]*")
+_EXIT_PHRASE = re.compile(r"\bexits?\s+\d+\b", re.IGNORECASE)
+
+
+def is_command_check(text: str) -> bool:
+    """Whether a held check's `text` is a command for the manager and no decision for Home (issue 2837, ADR-console-146): it holds a
+    relative path of at least two segments (not starting with `~` or `/`) together with a `--flag` or an `exit N` phrase. A plain
+    question that merely mentions a path or a flag is not one."""
+    return _REPOSITORY_PATH.search(text) is not None and (_FLAG.search(text) is not None or _EXIT_PHRASE.search(text) is not None)
 
 
 def _on_account(fault: Mapping, profile: str | None) -> bool:
