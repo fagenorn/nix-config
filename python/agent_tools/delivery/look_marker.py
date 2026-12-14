@@ -75,7 +75,12 @@ D4, `kept(candidate, head, carry)` judges from reads it is given (`Carry(base, r
 the reads it lacks in `Kept.need`: round one is the set file at B and the compares `B...A`,
 `A...H` and `B...H`; round two is one compare per commit the pull request added after A. A readable
 refusal (a 404 read passed as None, `A...H` not `ahead`, no covered set) is `Kept(False)`; a
-successful answer the rule cannot read raises `Unreadable`. There is no final-diff shortcut. The
+successful answer the rule cannot read raises `Unreadable`. There is no final-diff shortcut except one
+(issue 2882): an `approved` candidate is kept, before any other rule and with no read beyond round one, when
+`A...H` is `ahead` and lists only test files (the contract's declared test paths, `TEST_FILE_GLOBS`, none in `PICTURE_TOOL_FILES`)
+and so does every commit after A: one commit that changed another file and a later one that reverted it keeps nothing here
+(the compares of the one-parent commits are one more round of reads). A merge in the chain, or a read that says otherwise,
+decides nothing here and the rules below judge. A `fix` answer never is kept by it. The
 commits after A are walked first-parent from H to A and must be exactly the commits `B...H` has
 and `B...A` lacks, at most `CHAIN_LIMIT`, and no second parent may be a pull request commit. A
 one-parent commit is a look commit when its compare lists a look file. A merge is clean when, for
@@ -109,8 +114,8 @@ merge with exactly two parents whose second parent is no pull request commit, at
 set file and the per-commit compares the issue 1211 rule wants in one batch, so the fallback
 decides on the third run; `settle_merges` drives `merges_only` alone. A `fix` answer or an approval
 without pictures is judged by the issue 1211 rule exactly as before. An approval with pictures and
-no line is kept by the issue 1597 rule below, `look_files_unchanged`, and by nothing else (issue 2800):
-not by the issue 1211 rule, so a non-merge commit after it keeps nothing, and not by a missing line, so
+no line is kept by the issue 1597 rule below, `look_files_unchanged`, and by nothing else but the test-only rule above
+(issue 2800): not by the issue 1211 rule, so a non-merge commit after it keeps nothing unless it lists only test files, and not by a missing line, so
 it needs no digest line and no picture. A clean merge of the integration branch that changes no look
 file keeps it, and the pull request's own look-file diff must be the same at A and at H. Nothing shot
 settles it, so it is judged more strictly than a pictureless one (`look_files_unchanged` with `pictured`):
@@ -192,6 +197,7 @@ from typing import Any
 
 from agent_tools.claims import forge_markers, issue_body
 from agent_tools.delivery.rule_reader import FENCE_OPEN
+from agent_tools.project_contract import resolve_project
 
 KIND = "look"
 CARRY_KIND = "look-carry"
@@ -205,6 +211,9 @@ ANSWERS: tuple[str, ...] = ("approved", "changes", "fix")
 CARRIED: tuple[str, ...] = ("approved", "fix")
 ROLES: tuple[str, ...] = ("before", "after")
 LOOK_FILES_PATH = ".github/look-files.json"
+# The contract's `bindings.workflow.tests.paths` (`.agents/project.json`), which a test pins; a name matches as `resolve_project.any_path_matches` reads it.
+TEST_FILE_GLOBS = ("tests/test_*.py", "home/common/agent-skills/tests/test_*.py",
+                   "home/common/agent-skills/evals/tests/test-*.sh")
 PICTURE_TOOL_FILES = ("tests/console_screenshots.py", "tests/console_screenshot_clock.py",
                       "tests/console_screenshot_actions.py", "tests/console_screenshot_coming_up.py",
                       "tests/console_screenshot_desk_rows.py",
@@ -1139,8 +1148,41 @@ def look_files_unchanged(approved_head: str, head: str, carry: Carry, pictured: 
     return Kept(True)
 
 
+def _test_only(compare: Any) -> bool:
+    """Whether a compare read is `ahead` and lists only declared test files, none a picture tool."""
+    names = compare_files(compare) if isinstance(compare, dict) else None
+    return bool(names) and compare.get("status") == "ahead" and all(
+        n not in PICTURE_TOOL_FILES and resolve_project.any_path_matches([n], list(TEST_FILE_GLOBS)) for n in names)
+
+
+def _kept_across_tests(candidate: Candidate, head: str, carry: Carry) -> Kept | None:
+    """Issue 2882: kept when `A...H` and every commit after A list only test files; None when it decides nothing.
+
+    The per-commit reads are the compares the issue 1211 rule reads for a one-parent commit, so a refusal here
+    costs the fallback nothing. A merge in the chain lists files nobody looked at and decides nothing.
+    """
+    if candidate.answer != "approved" or not _test_only(carry.reads.get(compare_path(candidate.head, head))):
+        return None
+    base_a, base_h = compare_path(carry.base, candidate.head), compare_path(carry.base, head)
+    missing = tuple(p for p in (base_a, base_h) if p not in carry.reads)
+    if missing:
+        return Kept(False, missing)
+    own_h, own_a = compare_commits(carry.reads[base_h]), compare_commits(carry.reads[base_a])
+    chain = _walk(candidate.head, head, own_h, own_a) if own_h is not None and own_a is not None else None
+    if chain is None or any(len(own_h[commit]) != 1 for commit in chain):
+        return None
+    steps = tuple(dict.fromkeys(compare_path(own_h[commit][0], commit) for commit in chain))
+    missing = tuple(p for p in steps if p not in carry.reads)
+    if missing:
+        return Kept(False, missing)
+    return Kept(True) if all(_test_only(carry.reads[p]) for p in steps) else None
+
+
 def kept(candidate: Candidate, head: str, carry: Carry) -> Kept:
     """Whether the candidate's approval still holds at `head`, or the reads still needed to say."""
+    across = _kept_across_tests(candidate, head, carry)
+    if across is not None:
+        return across
     if candidate.answer == "approved" and candidate.pictures is not None:
         if candidate.line is None:
             return look_files_unchanged(candidate.head, head, carry, pictured=True)
