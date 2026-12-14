@@ -36,6 +36,7 @@ from agent_tools.system import siblings
 from . import console_test_support as support
 from .accounts_sandbox import setUpModule, tearDownModule  # noqa: F401 -- module fixtures (#1027)
 from .test_console_account_service import Listing
+from .test_console_sprint_command import run_sprint
 from .test_console_writes import Case
 
 DECLARED = (("just", "build"),)
@@ -2364,6 +2365,10 @@ class DeleteRequestTest(unittest.TestCase):
                          "this thread is still being answered: delete it once the answer is in")
 
 
+PLAIN_RULE = ("Write in everyday words that stand alone, with no identifiers or inner procedure "
+              "names unless the owner used them, and the answer first.")
+
+
 class AnswerRulesTest(unittest.TestCase):
     def test_the_prompt_leads_with_the_direct_answer_in_plain_terms(self):
         text = project_question.prompt(
@@ -2371,6 +2376,7 @@ class AnswerRulesTest(unittest.TestCase):
         rules = (
             "Lead with the direct answer in two or three sentences, in the owner's plain business "
             "terms, then at most a short list of five lines.",
+            PLAIN_RULE,
             "When the question asks what is live or in production, say what is live first.",
             "Use no decision-record jargon: no ADR numbers, decision ids or internal terms unless "
             "the owner asks for them.",
@@ -2422,6 +2428,17 @@ class AnswerRulesTest(unittest.TestCase):
         self.assertEqual(argv[-1], project_question.prompt("what is live?", ROUTES, repo="owner/p01"))
         self.assertIn("gh pr list --repo owner/p01", argv[-1])
         self.assertIn(project_question.ANSWER_RULES, argv[-1])
+        deep = project_question.new_ask(
+            "b" * 16, "owner/p01", "/srv/p01", "what is live?", "work", ROUTES, Path("/tmp/s"),
+            session_id=SESSION_ID, repo="owner/p01", records="{}\n", deep=True)
+        for launched in (argv, project_question.launch_command(deep, "linux")):
+            with self.subTest(deep=launched is not argv):
+                self.assertIn(PLAIN_RULE, launched[-1])
+        self.assertIn(PLAIN_RULE, project_question.CONSOLE_LEAD)
+        clause = "everyday words that stand alone"
+        self.assertIn(clause, argv[-1])
+        book = run_sprint("contract").stdout.partition("\n## Reporting\n")[2].partition("\n## ")[0]
+        self.assertIn(clause, " ".join(book.split()))
 
 
 class ThreadPromptTest(unittest.TestCase):

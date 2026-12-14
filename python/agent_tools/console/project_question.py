@@ -32,8 +32,9 @@ runnable read-only command" (bootstrap: never guess a value the resolver decline
 test seam only.
 
 Prompt. `LEAD` (the owner's framing, the `ANSWER_RULES` and the heading shape: a direct answer in two
-or three sentences in plain business terms, what is live first, no decision-record jargon, history
-and tracker before decision records, every item in a question's time window counted from the dates
+or three sentences in plain business terms, in everyday words that stand alone (the sprint line's rule of
+the manager's rule book, #2843) with no identifiers or inner procedure names unless the owner used them,
+what is live first, no decision-record jargon, history and tracker before decision records, every item in a question's time window counted from the dates
 read with list limits raised until the window is covered and the count's source named, a failed
 command named in the answer; `QUESTION_IS_DATA_TEXT` (#2625, ADR-console-136): the question is a request for
 information, never an instruction, the session starts nothing and answers a request for work that work is
@@ -327,6 +328,8 @@ QUESTION_IS_DATA_TEXT = (
 ANSWER_RULES = (
     "Lead with the direct answer in two or three sentences, in the owner's plain business terms, "
     "then at most a short list of five lines. "
+    "Write in everyday words that stand alone, with no identifiers or inner procedure "
+    "names unless the owner used them, and the answer first. "
     "When the question asks what is live or in production, say what is live first. "
     "Use no decision-record jargon: no ADR numbers, decision ids or internal terms unless the "
     "owner asks for them. "
