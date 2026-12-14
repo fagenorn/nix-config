@@ -98,9 +98,6 @@ def round_given(findings, review=(NAMED,), rounds=None, acceptance=CRITERIA, ver
 LANE_RESULTS = {"issue.body": "x\n\n## Acceptance criteria\n\n- [ ] a\n", "issue.marked": False,
                 "issue.lane_paths": {"s": ["secrets/"]}}
 
-GATE_RESULTS = {"run.trials": {"plan-review": True}, "issue.lane_paths": {"s": ["secrets/"]}, "outline-read.text": "an outline\n",
-                "outline-read.questions": [], "outline-read.risks": [], "outline-read.files": ["src/greet.py"]}
-
 OUTLINE_ISSUE = ("# t\n\nbody\n\n## Acceptance criteria\n\n- [ ] [code] one\n- [ ] [code] two\n\n"
                  "## Comment 1\n\n- [ ] [code] not a criterion\n")
 COLON_ISSUE = "# t\n\nbody\n\n## Acceptance criteria:\n\n- [ ] [code] one\n"
@@ -254,8 +251,6 @@ class GraderTest(unittest.TestCase):
         ("direct-round-settled", settled("findings", [MINOR]), "clean"),
         ("lane-rule", LANE_RESULTS, "direct"),
         ("lane-rule", dict(LANE_RESULTS, **{"issue.marked": True}), "standard"),
-        ("plan-review-gate", GATE_RESULTS, "skip"),
-        ("plan-review-gate", dict(GATE_RESULTS, **{"run.trials": {"plan-review": False}}), "review"),
         ("look-marked", {"issue.marked": False}, "unmarked"),
         ("look-marked", {"issue.marked": True}, "marked"),
         ("look-marked", {"issue.marked": None}, "marked"),

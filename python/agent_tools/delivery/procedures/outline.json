@@ -1,7 +1,7 @@
 {
   "format": 1,
   "keep_alive": {"command": "forge-claim", "subcommand": "renew", "in": ["run.repo", "run.issue", "run.holder"]},
-  "inputs": ["holder", "issue", "repo", "repo_root", "answers", "trials"],
+  "inputs": ["holder", "issue", "repo", "repo_root", "answers"],
   "grant": {"step": "answer-round", "stage": "landing",
             "stops": ["checks", "checks-fix", "checks-fix-review", "sync", "sync-review", "sync-fix", "land", "head-moved", "restack-land", "land-answer"]},
   "stops": {
@@ -117,10 +117,7 @@
      "on": {"tested": "outline-read", "untested": "plan-refused"}},
     {"id": "outline-read", "stage": "plan review", "kind": "command", "command": "issue-setup", "subcommand": "outline-read", "holds": "run",
      "in": ["run.holder", "run.issue"],
-     "on": {"read": "plan-review-gate", "error": "plan-failed", "refused": "plan-failed"}},
-    {"id": "plan-review-gate", "stage": "plan review", "kind": "decide", "grader": "plan-review-gate", "holds": "run",
-     "in": ["run.trials", "issue.lane_paths", "outline-read.text", "outline-read.questions", "outline-read.risks", "outline-read.files"],
-     "on": {"review": "design-review", "skip": "outline-note"}},
+     "on": {"read": "design-review", "error": "plan-failed", "refused": "plan-failed"}},
     {"id": "design-review", "stage": "plan review", "kind": "agent", "role": "reviewer-lite", "prompt": "design-review.md", "reply": "plan-review.reply.json", "outcome_from": "verdict", "holds": "run",
      "in": ["run.issue", "run.repo", "plan-preflight.issue_text", "plan-preflight.worktree_path", "plan-preflight.branch", "plan-preflight.integration_branch", "outline-read.text"],
      "on": {"pass": "design-graded", "findings": "design-graded", "no-reply": "plan-failed", "out-of-bounds": "plan-failed"}},
