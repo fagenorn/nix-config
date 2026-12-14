@@ -8577,6 +8577,8 @@ if (homeLayout) appLink(document.getElementById("home-all"), "/projects");
 else document.getElementById("home-all").remove();
 // The card open in a project's view (issue 2844): the key of one card of `home.decisions.order`, drawn by `drawInbox` under its sprint's row with the answer controls Home gives it. One is open at a time; selecting its question again, or another's, closes it.
 let projectOpen = null;
+// The sprint whose detail opened that card with its Answer button (issue 2878), or null when the card was opened from a row or none is open: a card opened on a detail is closed when the route leaves that detail, so Back to the project does not show the row's card open.
+let detailOpen = null;
 // Home's own #inbox is not redrawn while a card is open in a project's view (the two draw by the same constructors, and a card built twice would be taken from the one place by the other), so it is stale until the owner is back on Home, which then draws it again.
 let homeStale = false;
 // A sprint's question is its card's own words, whole (issue 2865): `plainText(headline || title)` as written, never a shortened heading, and beneath it the first sentence of the card's context when it has one.
@@ -8632,7 +8634,20 @@ function drawSprintDepth(host, entry, sprint) {
     ask.appendChild(el("p", "project-question", askedQuestion(asked)));
     const context = askedContext(asked);
     if (context !== null) ask.appendChild(el("p", "project-question-context", context));
+    // The slot below is drawn by `renderProject` and kept across redraws, so an open card survives a frame.
+    // Only a card with a reply form gets the button: a failed start asks nothing.
+    if (answerable(asked)) {
+      const answer = actionButton("project-answer btn-quiet", "Answer", () => {
+        const open = projectOpen === itemId(asked);
+        projectOpen = open ? null : itemId(asked);
+        detailOpen = open ? null : id;
+        renderProject(lastView);
+      });
+      answer.setAttribute("aria-expanded", projectOpen === itemId(asked) && detailOpen === id ? "true" : "false");
+      ask.appendChild(answer);
+    }
     nodes.push(ask);
+    if (host.answerSlot !== undefined && host.answerSlot !== null) nodes.push(host.answerSlot);
   }
   // The manager's whole update, Next and the pictures, outside the fold, with no Task list line (issue 2865).
   const { notes, pics } = sprintNotes(sprint);
@@ -8719,12 +8734,13 @@ function drawSprintDepth(host, entry, sprint) {
   }
   host.replaceChildren(...nodes);
 }
-function sprintDepth(entry, sprint, asked) {
+function sprintDepth(entry, sprint, asked, slot) {
   const fresh = !depthItems.has(sprint.sprint_id);
   const host = fresh ? el("div", "project-detail") : depthItems.get(sprint.sprint_id);
   if (fresh) host.depth = true;
   depthItems.set(sprint.sprint_id, host);
   host.asked = asked;
+  host.answerSlot = slot;
   fillSprint(host, entry, sprint);
   return host;
 }
@@ -8766,6 +8782,7 @@ function renderProject(view) {
   place.hidden = route.kind === "home";
   if (route.kind === "home") {
     projectOpen = null;
+    detailOpen = null;
     if (homeStale) {
       homeStale = false;
       renderHome(view);
@@ -8801,7 +8818,13 @@ function renderProject(view) {
     // No card is open here, and this frame is the page's own.
     if (projectOpen !== null) lastView = view;
     projectOpen = null;
+    detailOpen = null;
     return;
+  }
+  // A card opened on a sprint's detail is closed when the route leaves that detail (issue 2878).
+  if (detailOpen !== null && detailOpen !== route.sprint) {
+    projectOpen = null;
+    detailOpen = null;
   }
   const found = view.home.projects.active.find((project) => project.project_id === route.id);
   const listed = view.home.projects.all.find((project) => project.project_id === route.id);
@@ -8815,12 +8838,11 @@ function renderProject(view) {
     const sprints = [...(entry.sprints || []), ...((entry.finished_sprints || {}).sprints || [])];
     // A quiet project is none of Home's active ones and holds only the sprints that ended: they read completed.
     const states = found !== undefined ? found.sprints : Object.fromEntries(sprints.map((sprint) => [sprint.sprint_id, "completed"]));
-    // A project that may be stuck says so above its sections, in the page's own line, its name and "may be stuck." (issue 2865; `home.project_health`'s `sentence` is set only for such a project, and Home keeps drawing it). A sprint opened on its own says so only when that sprint may be stuck, by its title, never for the project's.
+    // A project that may be stuck says so above its sections, in the page's own line, its name and "may be stuck." (issue 2865; `home.project_health`'s `sentence` is set only for such a project, and Home keeps drawing it). A sprint opened on its own says so only when that sprint may be stuck, never for the project's, in the two words "May be stuck" (issue 2878: the heading above already names the sprint, so its title is not repeated).
     if (route.sprint === null) {
       if (found !== undefined && typeof found.sentence === "string") nodes.push(el("p", "project-sentence", found.name + " may be stuck."));
     } else if (states[route.sprint] === "may_be_stuck") {
-      const stuck = sprints.find((sprint) => sprint.sprint_id === route.sprint);
-      if (stuck !== undefined) nodes.push(el("p", "project-sentence", stuck.title + " may be stuck."));
+      if (sprints.some((sprint) => sprint.sprint_id === route.sprint)) nodes.push(el("p", "project-sentence", "May be stuck"));
     }
     const asked = view.home.decisions.asked || {};
     // The question of a row is the card Home draws: one of `home.decisions.order`, which names no held check (ADR-console-146).
@@ -8842,8 +8864,14 @@ function renderProject(view) {
       const shown = sprints.find((sprint) => sprint.sprint_id === route.sprint);
       // The sprint's title is the page's heading.
       if (shown !== undefined) heading.textContent = shown.title;
-      nodes.push(shown === undefined ? el("p", "empty", "This sprint is not in the project.") : sprintDepth(entry, shown,
-        states[shown.sprint_id] === "waiting_for_you" && Object.hasOwn(asked, shown.sprint_id) ? cards.get(asked[shown.sprint_id]) : undefined));
+      const waiting = shown !== undefined && states[shown.sprint_id] === "waiting_for_you" && Object.hasOwn(asked, shown.sprint_id) ? cards.get(asked[shown.sprint_id]) : undefined;
+      // The card the Answer button opened is drawn into a slot under the question, which joins the one the tail below draws Home's card into.
+      let slot = null;
+      if (waiting !== undefined && itemId(waiting) === projectOpen && detailOpen === route.sprint) {
+        slot = el("div", "project-card");
+        slots.push([waiting, slot]);
+      }
+      nodes.push(shown === undefined ? el("p", "empty", "This sprint is not in the project.") : sprintDepth(entry, shown, waiting, slot));
     } else depthItems.clear();
     for (const [state, heading] of route.sprint !== null ? [] : PROJECT_SECTIONS) {
       const held = rows(state);
@@ -8889,6 +8917,7 @@ function renderProject(view) {
     // The card is gone from the view, or the route is no longer the project's sections: nothing is open, and this frame is the page's own.
     if (projectOpen !== null) lastView = view;
     projectOpen = null;
+    detailOpen = null;
     return;
   }
   // The one open card is drawn by Home's own constructors into its slot, then dressed as Home dresses its focal card.
