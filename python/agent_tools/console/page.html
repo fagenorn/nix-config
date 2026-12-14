@@ -8681,7 +8681,7 @@ function drawSprintDepth(host, entry, sprint) {
     more.dataset.key = "more:" + id;
     const stopAsked = stops.get(id);
     if (moreWasOpen || (stopAsked !== undefined && (stopAsked.phase === "confirming" || stopAsked.phase === "sending"))) more.open = true;
-    more.appendChild(el("summary", "more-open btn-quiet", "End the sprint"));
+    more.appendChild(el("summary", "sprint-end-open btn-quiet", "End the sprint"));
     if (stopButton !== null) more.appendChild(stopButton);
     for (const node of stopping) more.appendChild(node);
     const button = actionButton("withdraw btn-danger", "Drop the sprint", () => withdraw(host, entry, sprint));

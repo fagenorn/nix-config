@@ -180,9 +180,8 @@ def projects(entries: Iterable[Mapping], faults: Iterable[Mapping] = (), account
 
     def listed(project: Mapping, health: Mapping) -> dict:
         # A project with no running sprint reads "No active work" (an unable one keeps its own words: Home cannot say there is none).
-        idle = all(sprint_state(s) is None for s in project["sprints"]) and health["state"] != UNABLE_TO_CONFIRM
-        return {"project_id": health["project_id"], "name": health["name"], "state": health["state"],
-                "text": NO_WORK_TEXT if idle else health["text"]}
+        idle = all(sprint_state(s) is None for s in project["sprints"]) and health["text"] != UNABLE_TEXT
+        return {**{key: health[key] for key in ("project_id", "name", "state")}, "text": NO_WORK_TEXT if idle else health["text"]}
 
     return {"active": [health for _, health in pairs], "quiet": len(quiet),
             "all": [listed(p, health) for p, health in pairs]
