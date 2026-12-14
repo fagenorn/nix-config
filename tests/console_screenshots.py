@@ -2,6 +2,12 @@
 
 Run: just console-screenshots [out]   (Playwright and its Chromium come from nixpkgs)
 
+The project view's real-projects pictures (issue 2844, AC8): `--live-copy FILE [--console-port N]` reads the owner's `/api/state` once with a loopback GET and writes it
+to FILE (mode 0600, with the second it was taken at), refusing a FILE inside the repository, and stops; `--out DIR --view FILE --project ID --on-track ID --sprint ID` shoots
+`PROJECT_STATES` at 1440 and 390 px over that copy instead of the stand-in, at `/project/<--project>`, `/project/<--on-track>`, `/project/<--project>?sprint=<--sprint>` and `/projects`,
+the page clock frozen at the copy's time. The copy holds the owner's real titles and cards: it stays outside the repository, is replaced only by taking it again, and is never
+committed or attached anywhere but the look card; nothing is written to the live console, and the tests keep the stand-in fixtures.
+
 Contract:
 - `STATES` names the eighty-nine screens the sprint block, the finished list, the message life, the
   Spend page, the notices fold, the desk's spend figures and the controls must read well on (`tell-box-open` is
@@ -294,11 +300,13 @@ import socket
 import sys
 import tempfile
 import threading
+import time
 from collections.abc import Mapping, Sequence
 from dataclasses import asdict, dataclass, fields, replace
 from datetime import datetime, timedelta, timezone
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
+from urllib.parse import quote
 
 from agent_tools.console import account_add, answer, approve, capacity, contract_draft, deliveries, event_log, manager, pictures, probe, register, sessions, signin, view
 from agent_tools.console.activation import Activation
@@ -377,12 +385,19 @@ STYLE_WIDTHS = (*WIDTHS, *BETWEEN_WIDTHS)
 # and `work-before` is today's page at `/work` over the same workload, the picture Home is judged beside.
 # `home-four` keeps its name but shows the reviewed workload's two decisions (issue 2845): the daily cards of its held checks are listed at `/work`, never on Home.
 WORK_BEFORE_STATE = "work-before"
-HOME_STATES = ("home-caught-up", "home-one", "home-four", "home-stuck", "home-phone", WORK_BEFORE_STATE)
+# The project view's look card (issue 2844, AC8): a project with mixed work, a project that is on track, one sprint opened and the list of every
+# project, each at its own address over a stand-in workload with real-sounding project and sprint names (`console_home_fixtures`).
+PROJECT_STATES = ("project-mixed", "project-on-track", "project-sprint-open", "projects-all")
+PROJECT_ADDRESSES = {"project-mixed": "/project/p00", "project-on-track": "/project/p00", "project-sprint-open": f"/project/p00?sprint={'a' * 16}",
+                     "projects-all": "/projects"}
+HOME_STATES = ("home-caught-up", "home-one", "home-four", "home-stuck", "home-phone", WORK_BEFORE_STATE, *PROJECT_STATES)
 HOME_WIDTHS = (1440, PHONE_WIDTH)
 # The fixture each Home state draws (`console_home_fixtures.FIXTURES`) and the name of the clock its views were derived at.
 HOME_FIXTURES = {"home-caught-up": ("home-caught-up", "NOW"), "home-one": ("home-one", "NOW"), "home-four": ("home-reviewed", "NOW"),
                  "home-stuck": ("home-stuck", "STUCK_NOW"), "home-phone": ("home-reviewed", "NOW"),
-                 WORK_BEFORE_STATE: ("home-reviewed", "NOW")}
+                 WORK_BEFORE_STATE: ("home-reviewed", "NOW"), "project-mixed": ("project-mixed", "MIXED_NOW"),
+                 "project-on-track": ("project-on-track", "MIXED_NOW"), "project-sprint-open": ("project-mixed", "MIXED_NOW"),
+                 "projects-all": ("project-mixed", "MIXED_NOW")}
 HEIGHT = 900
 GOAL_NEAR_CHARS = 1900
 GOAL_OVER_CHARS = 2100
@@ -3327,18 +3342,102 @@ def state_widths(state: str, widths: Sequence[int] = WIDTHS) -> tuple[int, ...]:
     return tuple(own.get(state, widths)) if tuple(widths) == WIDTHS else tuple(widths)
 
 
-def state_path(state: str) -> str:
-    """The path of the console `state` is shot at: Spend's pages at `/spend`, the guest's page and Home's states at `/`, and every other state, with `work-before`, at today's page, `/work`."""
+REPO_ROOT = Path(__file__).resolve().parent.parent
+LOOPBACK_HOSTS = ("127.0.0.1", "localhost", "::1")
+
+
+@dataclass(frozen=True)
+class LiveView:
+    """A read-only copy of the owner's view (issue 2844, AC8): `view` is its `/api/state`, `taken_at` the epoch second it was taken at, and the three ids are the
+    project of the mixed-work picture and of the sprint's detail, the project that is on track, and the sprint opened."""
+    view: dict
+    taken_at: float
+    project: str
+    on_track: str
+    sprint: str
+
+
+def take_live_copy(address: tuple[str, int], dest: Path, *, repo: Path = REPO_ROOT, now=time.time) -> Path:
+    """Read the owner's `/api/state` once, with one GET to the loopback `address`, and write it to `dest` (mode 0600) with the second it was taken at.
+    `dest` may not lie inside the repository `repo`: the copy holds the owner's real titles and cards and is never committed. Nothing is written to the console."""
+    dest = Path(dest)
+    try:
+        shot_clock.refuse_inside(dest, repo)
+    except ValueError:
+        raise ValueError(f"the live copy {dest} lies inside the repository {repo}, where it could be committed: name a file outside it") from None
+    if address[0] not in LOOPBACK_HOSTS:
+        raise ValueError(f"the live copy is read over loopback only, not from {address[0]}")
+    connection = http.client.HTTPConnection(*address, timeout=30)
+    try:
+        connection.request("GET", "/api/state")
+        response = connection.getresponse()
+        body = response.read()
+    finally:
+        connection.close()
+    if response.status != 200:
+        raise RuntimeError(f"GET /api/state answered {response.status}, not 200")
+    copy = json.dumps({"taken_at": now(), "view": json.loads(body)}, ensure_ascii=False, sort_keys=True).encode("utf-8")
+    dest.parent.mkdir(parents=True, exist_ok=True)
+    # A private temporary file in the same directory (mode 0600 from its creation) replaces `dest` whole, so an existing readable `dest` is never written into.
+    fd, name = tempfile.mkstemp(prefix=f".{dest.name}.", dir=dest.parent)
+    try:
+        with os.fdopen(fd, "wb") as handle:
+            handle.write(copy)
+        os.replace(name, dest)
+    except BaseException:
+        Path(name).unlink(missing_ok=True)
+        raise
+    return dest
+
+
+def load_live_view(path: Path, *, project: str, on_track: str, sprint: str) -> LiveView:
+    """The copy in `path`, with the ids the pictures are shot at; an id the copy does not hold is refused, so a wrong one is not a blank picture."""
+    held = json.loads(Path(path).read_text(encoding="utf-8"))
+    view_, taken_at = held["view"], float(held["taken_at"])
+    projects = {each["project_id"]: each for each in view_["home"]["projects"]["all"]}
+    for flag, given in (("--project", project), ("--on-track", on_track)):
+        if given not in projects:
+            raise ValueError(f"{flag} names {given!r}, which the copy does not list as a project")
+    if projects[on_track]["state"] != "on_track":
+        raise ValueError(f"--on-track names {on_track!r}, which reads {projects[on_track]['state']}, not on track")
+    active = {each["project_id"]: each for each in view_["home"]["projects"]["active"]}
+    if sprint not in active.get(project, {}).get("sprints", {}):
+        raise ValueError(f"--sprint names {sprint!r}, which is no sprint of {project!r} in the copy")
+    return LiveView(view_, taken_at, project, on_track, sprint)
+
+
+def live_path(state: str, live: LiveView) -> str:
+    """The address a project state is shot at over the copy: ids are one URL-encoded segment (`/project/<id>`), a sprint's depth its `?sprint=`."""
+    project, on_track = (f"/project/{quote(each, safe='')}" for each in (live.project, live.on_track))
+    return {"project-mixed": project, "project-on-track": on_track, "project-sprint-open": f"{project}?sprint={quote(live.sprint, safe='')}",
+            "projects-all": "/projects"}[state]
+
+
+def live_frame(live: LiveView) -> bytes:
+    """The copy's view as the update stream's one frame."""
+    return view.encode_view(live.view)
+
+
+def live_clock(live: LiveView) -> float:
+    """The second the page's clock is frozen at: the copy's, so the days and ages it draws are as the owner saw them."""
+    return live.taken_at
+
+
+def state_path(state: str, live: LiveView | None = None) -> str:
+    """The path of the console `state` is shot at: Spend's pages at `/spend`, the guest's page and Home's states at `/`, the project states at their own addresses (`PROJECT_ADDRESSES`, or over a live copy the ids chosen, `live_path`), and every other state, with `work-before`, at today's page, `/work`."""
     if state in ("spend-page", SPEND_READING_PAGE_STATE):
         return "/spend"
+    if state in PROJECT_ADDRESSES:
+        return PROJECT_ADDRESSES[state] if live is None else live_path(state, live)
     if state in ("guest-page", "guest-steer") or state in HOME_STATES and state != WORK_BEFORE_STATE:
         return "/"
     return support.WORK_PAGE_PATH
 
 
-def shoot_list(states: Sequence[str] = (*STATES, *HOME_STATES), widths: Sequence[int] = WIDTHS) -> list[tuple[str, int, str]]:
-    """Every picture the shoot takes: (state, width, path) for each of `states` at its widths, `STATES` and then Home's."""
-    return [(state, width, state_path(state)) for state in states for width in state_widths(state, widths)]
+def shoot_list(states: Sequence[str] = (*STATES, *HOME_STATES), widths: Sequence[int] = WIDTHS,
+               live: LiveView | None = None) -> list[tuple[str, int, str]]:
+    """Every picture the shoot takes: (state, width, path) for each of `states` at its widths, `STATES` and then Home's; over a live copy the project states are at its chosen addresses."""
+    return [(state, width, state_path(state, live)) for state in states for width in state_widths(state, widths)]
 
 
 class _HomeDoor(ThreadingHTTPServer):
@@ -3376,20 +3475,22 @@ class _HomeDoorHandler(BaseHTTPRequestHandler):
         pass
 
 
-def _shoot_home(browser, state: str, width: int, out: Path) -> Shot:
-    """The `state` picture at `width`: the console's page for its address, drawn over the view its fixture derives, with the layout it must read."""
+def _shoot_home(browser, state: str, width: int, out: Path, live: LiveView | None = None) -> Shot:
+    """The `state` picture at `width`: the console's page for its address, drawn over the view its fixture derives (a project state over a live copy: the copy's view, at the copy's time), with the layout it must read."""
     from agent_tools.console import service as console_service
     from . import console_home_fixtures as fixtures  # lazily: a base run, which has no Home, never reaches it
     name, clock = HOME_FIXTURES[state]
-    path = state_path(state)
+    live = live if state in PROJECT_STATES else None
+    path = state_path(state, live)
     layout = "desk" if path == support.WORK_PAGE_PATH else "home"
     html = (console_service.PAGE if layout == "desk" else console_service.HOME_PAGE).replace(b"__CONSOLE_TOKEN__", b"shot-token")
-    door = _HomeDoor(path, html, view.encode_view(fixtures.FIXTURES[name]()))
+    door = _HomeDoor(path, html, view.encode_view(fixtures.FIXTURES[name]()) if live is None else live_frame(live))
     threading.Thread(target=door.serve_forever, daemon=True).start()
-    page = shot_clock.open_page(browser, width, HEIGHT, getattr(fixtures, clock) / 1000)
+    page = shot_clock.open_page(browser, width, HEIGHT, getattr(fixtures, clock) / 1000 if live is None else live_clock(live))
     try:
         page.goto(f"http://127.0.0.1:{door.server_address[1]}{path}")
-        page.wait_for_selector("#projects h2" if layout == "desk" else "#home-rows .home-row")
+        page.wait_for_selector("#projects h2" if layout == "desk" else "#project-view .home-row, #project-view .project-detail" if state in PROJECT_STATES
+                               else "#home-rows .home-row")
         drawn = page.evaluate("() => document.getElementById('console-layout').content")
         if drawn != layout:
             raise RuntimeError(f"the {state} shot at {path} draws the {drawn} layout, not {layout}")
@@ -3406,7 +3507,7 @@ def _shoot_home(browser, state: str, width: int, out: Path) -> Shot:
 
 def capture(out: Path, states: Sequence[str] = STATES, widths: Sequence[int] = WIDTHS, *,
             read: tuple[str, str] = (READ_QUESTION, READ_ANSWER), sheets: bool = False, home: Path | None = None,
-            mutate: bool = False, composite: str | None = None, now: float = shot_clock.READING) -> list[Shot]:
+            mutate: bool = False, composite: str | None = None, now: float = shot_clock.READING, live: LiveView | None = None) -> list[Shot]:
     if composite is not None and not sheets:
         raise ValueError("a composite is made of the sheets: pass sheets with it")
     home = shot_clock.shots_home() if home is None else Path(home)
@@ -3428,7 +3529,7 @@ def capture(out: Path, states: Sequence[str] = STATES, widths: Sequence[int] = W
                 # A state that clicks changes its console for good, so each width gets its own.
                 at_widths = state_widths(state, widths)
                 if state in HOME_STATES:
-                    made = [_shoot_home(browser, state, width, out) for width in at_widths]
+                    made = [_shoot_home(browser, state, width, out, live) for width in at_widths]
                     taken += made
                     if sheets:
                         sheet(browser, [shot.path for shot in made], out / f"{state}-sheet.png")
@@ -3958,7 +4059,7 @@ def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(
         prog="console-screenshots",
         description="Shoot the console's sprint states against a fixture console.")
-    parser.add_argument("--out", required=True, help="the directory the PNG files go to")
+    parser.add_argument("--out", help="the directory the PNG files go to (required but with --live-copy, which takes the copy and stops)")
     parser.add_argument("--question", help="the owner's question, shot with --answer-file")
     parser.add_argument("--answer-file", help="the stored answer's text (UTF-8), shot with --question")
     parser.add_argument("--sheets", action="store_true",
@@ -3966,9 +4067,42 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument("--states", help="a comma list of the states to shoot (default every state)")
     parser.add_argument("--composite", help="with --sheets, also write NAME, the shot states' sheets side by side")
     shot_clock.add_flag(parser)
+    parser.add_argument("--live-copy", metavar="FILE",
+                        help="take a read-only copy of the owner's /api/state (one loopback GET, from --console-port) into FILE, which may not lie inside the repository, and stop (issue 2844)")
+    parser.add_argument("--console-port", type=int, default=None, help="the owner's console port --live-copy reads (default the service's own)")
+    parser.add_argument("--view", metavar="FILE", help="shoot the project states (project-mixed, project-on-track, project-sprint-open, projects-all) over the copy in FILE, "
+                                                       "at the --project, --on-track and --sprint ids, with the page clock at the copy's time")
+    parser.add_argument("--project", help="with --view, the project of project-mixed and project-sprint-open (its id as the copy lists it)")
+    parser.add_argument("--on-track", help="with --view, the project of project-on-track, one that reads on track")
+    parser.add_argument("--sprint", help="with --view, the sprint project-sprint-open opens, a sprint of --project")
     parser.add_argument("--widths", help="a comma list of the viewport widths to shoot, in pixels "
                                          f"(default {','.join(map(str, WIDTHS))})")
     args = parser.parse_args(argv)
+    if args.live_copy is None and args.out is None:
+        parser.error("the following arguments are required: --out")
+    if args.live_copy is not None:
+        if args.view is not None:
+            parser.error("--live-copy takes the copy and stops: shoot it in a second run with --view")
+        from agent_tools.console import service as console_service
+        try:
+            copy = take_live_copy(("127.0.0.1", args.console_port or console_service.DEFAULT_PORT), Path(args.live_copy))
+        except (ValueError, OSError, RuntimeError) as error:
+            print(f"console-screenshots: {error}", file=sys.stderr)
+            return 2
+        print(copy)
+        return 0
+    live = None
+    if args.view is not None:
+        if None in (args.project, args.on_track, args.sprint):
+            parser.error("--view goes with --project, --on-track and --sprint")
+        try:
+            live = load_live_view(Path(args.view), project=args.project, on_track=args.on_track, sprint=args.sprint)
+        except (ValueError, OSError, KeyError) as error:
+            parser.error(f"--view {args.view}: {error}")
+        if args.states is None:
+            args.states = ",".join(PROJECT_STATES)
+    elif any(given is not None for given in (args.project, args.on_track, args.sprint)):
+        parser.error("--project, --on-track and --sprint go with --view")
     states = (*STATES, *HOME_STATES)
     if args.states is not None:
         states = tuple(args.states.split(","))
@@ -3986,6 +4120,8 @@ def main(argv: list[str] | None = None) -> int:
         parser.error("--composite goes with --sheets")
     if (args.question is None) != (args.answer_file is None):
         parser.error("--question and --answer-file go together")
+    if live is not None and not set(states) <= set(PROJECT_STATES):
+        parser.error(f"--view shoots the project states only ({', '.join(PROJECT_STATES)})")
     now = shot_clock.parsed_reading(parser, args.now)
     real = args.question is not None
     if real:
@@ -3996,7 +4132,7 @@ def main(argv: list[str] | None = None) -> int:
                              read=(args.question, text), sheets=args.sheets, composite=args.composite,
                              now=now)
                      if real else capture(Path(args.out), states=states, widths=widths, sheets=args.sheets,
-                                          composite=args.composite, now=now))
+                                          composite=args.composite, now=now, live=live))
     except Unavailable as error:
         print(f"console-screenshots: {error}", file=sys.stderr)
         return 2

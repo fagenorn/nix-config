@@ -102,11 +102,26 @@ TABLE = {
     "/api/hooks": "owner", "/api/readings": "owner", "/api/release-card": "owner",
     "/api/release-answer": "owner", "/spend": "owner", "/work": "owner", "/api/permission-prompt": "owner",
     "/api/permission-answer": "guest-write", "/api/sprint-status": "owner", "/api/profile": "owner",
-    "/api/excluded": "owner", "/": "guest", "/api/state": "guest", "/api/stream": "guest",
+    "/api/excluded": "owner", "/projects": "owner", "/project/": "owner", "/": "guest", "/api/state": "guest", "/api/stream": "guest",
     "/api/whoami": "guest", "/api/picture/": "guest", "/api/guest-account": "guest-account",
     "/api/guest-signin-code": "guest-account", "/api/guest-signin-cancel": "guest-account",
     "/api/guest-account-signout": "guest-account", "/api/guest-account-remove": "guest-account",
 }
+
+
+# The member names of a guest's project and sprint entries as the view code at the start of issue 2844 built them over this test's fixture.
+GUEST_PROJECT_KEYS = frozenset({
+    'engine_runs', 'finished_sprints', 'last_activity', 'notice_post', 'notices', 'open_work', 'outside_sprints',
+    'overlaps', 'project_id', 'questions', 'quiet', 'root', 'sprints', 'tracker_read', 'type', 'waits'})
+GUEST_SPRINT_KEYS = frozenset({
+    'account_label', 'age_text', 'approval', 'ball', 'ball_text', 'checks', 'closing', 'done_text', 'ended_at',
+    'faults_text', 'finished_text', 'goal', 'goal_pictures', 'held_since', 'helper', 'issues', 'lane', 'legend',
+    'live_faults', 'manager_state', 'manager_text', 'manager_until', 'messages', 'milestone', 'move', 'movement',
+    'next', 'next_text', 'now_reason', 'now_text', 'now_titled', 'now_until', 'permission_text', 'pictures',
+    'progress', 'progress_text', 'reach_text', 'report_groups', 'retry', 'room', 'sessions', 'sign', 'sprint_id',
+    'started_by', 'state', 'state_text', 'state_until', 'stated_at', 'stated_until', 'status', 'status_at', 'steer',
+    'stop_text', 'stoppable', 'tell_since', 'tell_text', 'title', 'tracker_url', 'turn', 'turn_text', 'turn_to',
+    'turn_until', 'type', 'unread_since', 'unread_text', 'waiting', 'waits', 'work_text'})
 
 
 def dispatch_violations(source: str, names: Mapping[str, object],
@@ -154,8 +169,8 @@ def dispatch_violations(source: str, names: Mapping[str, object],
                   and node.func.attr == "startswith" and is_route(node.func.value)):
                 checked += 1
                 argument = node.args[0] if node.args else None
-                if not (isinstance(argument, ast.Name) and argument.id == "PICTURE_PREFIX"):
-                    violations.append(f"startswith without PICTURE_PREFIX at line {node.lineno}")
+                if not (isinstance(argument, ast.Name) and argument.id in ("PICTURE_PREFIX", "PROJECT_PREFIX")):
+                    violations.append(f"startswith without a registered prefix at line {node.lineno}")
     return checked, violations
 
 
@@ -658,6 +673,46 @@ class GuestQuestionTest(GuestCase):
         transcripts = json.loads(ask.records)["transcripts"]
         self.assertEqual(transcripts["scripts"][0]["tokens"], 40)  # the part is there, without its dollars
         self.assertNotIn("dollars", ask.records)
+
+
+class GuestProjectViewTest(GuestCase):
+    """The project view is an owner read at its own addresses, and the guest door neither serves it nor widens its view (issue 2844, ADR-console-147)."""
+
+    def test_a_guest_is_refused_the_project_addresses_and_their_served_view_gains_no_member(self):
+        self.seed()
+        svc = self.start()
+        self.state_goal_pair(svc)
+        for route in ("/projects", "/project/acme%2Fapp", "/project/acme%2Fapp?sprint=s1"):
+            for method in ("GET", "POST"):
+                with self.subTest(route=route, method=method):
+                    status, headers, body = self.unchanged(
+                        svc, lambda: self.guest(svc, method, route, headers=JSON, length=100))
+                    self.assertEqual(status, 403)
+                    self.assertEqual(body, guest.OWNER_ONLY_TEXT.encode() + b"\n")
+                    self.assertTrue(headers["Content-Type"].startswith("text/plain"))
+        status, _, body = self.guest(svc, "GET", "/api/state")
+        self.assertEqual(status, 200)
+        seen = json.loads(body)
+        self.assertNotIn("home", seen)
+        projects = [p for entry in seen["entries"] for p in entry.get("projects", [entry])]
+        self.assertEqual({p["project_id"] for p in projects}, {"owner/p01"})
+        for one in projects:
+            self.assertEqual(set(one), GUEST_PROJECT_KEYS)
+            self.assertEqual(len(one["sprints"]), 2)
+            for sprint in one["sprints"]:
+                self.assertEqual(set(sprint), GUEST_SPRINT_KEYS)
+        for route in ("/projects", "/project/acme%2Fapp"):
+            with self.subTest(owner=route):
+                status, headers, body = self.owner(svc, "GET", route)
+                self.assertEqual(status, 200)
+                self.assertEqual(body, service.HOME_PAGE.replace(write_guard.TOKEN_SLOT, svc.page_token.encode()))
+                self.assertEqual(headers["Content-Security-Policy"], service.CSP)
+                self.assertEqual(self.owner(svc, "POST", route, headers=JSON, length=0)[0], 405)
+
+    def state_goal_pair(self, svc):
+        """Two sprints of the colleague's project, one with a brief, so the entry holds work in two states."""
+        svc.state_goal("owner/p01", "first goal zq1")
+        self.brief_with_picture(svc, "owner/p01", "second goal zq2", PIXEL)
 
 
 class RouteTableTest(GuestCase):

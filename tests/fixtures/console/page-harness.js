@@ -258,6 +258,7 @@ class Elem {
     this.kids.splice(at, 0, node);
     return node;
   }
+  before(...nodes) { for (const node of this._made(nodes)) this.parentNode.insertBefore(node, this); }
   matches(selector) {
     return selectorChains(selector).some((chain) => matchesChain(this, chain, chain.length - 1));
   }
@@ -431,6 +432,20 @@ function fire(target, name, extra) {
   for (const fn of listeners[target][name] || []) fn(Object.assign({ type: name }, extra));
 }
 const window = { addEventListener: listen("window"), scrollY: 0, scrollTo(x, y) { this.scrollY = y; } };
+// The router (issue 2844) reads location and moves through history: the harness serves Home at "/" and records each push or replace without navigating.
+const location = { pathname: "/", search: "" };
+const history = {
+  state: null,
+  _move(state, path) {
+    this.state = state;
+    const [pathname, query] = String(path).split("?");
+    location.pathname = pathname;
+    location.search = query === undefined ? "" : "?" + query;
+  },
+  pushState(state, _title, path) { this._move(state, path); },
+  replaceState(state, _title, path) { this._move(state, path); },
+  back() {},
+};
 if (state.phone) window.matchMedia = (query) => ({ matches: /max-width: 479/.test(query) });
 const posts = [];
 const replies = [];
@@ -597,7 +612,7 @@ const newest = () => sources[sources.length - 1];
 
 const pageContext = vm.createContext({
   document, window, fetch, EventSource, Date: HarnessDate, JSON, String, Math, Number, Array, Object, console,
-  setTimeout, clearTimeout, URL, createImageBitmap, btoa, NodeFilter: { SHOW_TEXT: 4 },
+  location, history, URLSearchParams, setTimeout, clearTimeout, URL, createImageBitmap, btoa, NodeFilter: { SHOW_TEXT: 4 },
 });
 // A start with {layout: "home"} serves the page as the service serves Home: the layout meta set to home (ADR-console-145).
 if (state.layout !== undefined) {

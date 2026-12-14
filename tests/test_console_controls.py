@@ -84,6 +84,10 @@ DESK_CONTROLS: dict = {
 GUEST_CONTROLS: dict = {"pool-add": QUIET_ONLY, "guest-signin": PRIMARY_ONLY, "guest-code": QUIET_ONLY,
                         "guest-cancel": QUIET_ONLY, "pool-signout": QUIET_ONLY, "pool-remove": DANGER_ONLY,
                         "pool-remove-send": DANGER_ONLY, "pool-remove-cancel": QUIET_ONLY}
+# Home's project view (issue 2844) is drawn only on the owner's Home layout, which the desk scenarios never open.
+# `sprint-end-open` is the End the sprint fold of an opened sprint's detail: the desk row's `more-open` is its own summary
+# there, and a second one of that role would be two summaries one inventory entry names, so the detail's has its own role.
+HOME_CONTROLS: dict = {"project-back": QUIET_ONLY, "project-row-ask": QUIET_ONLY, "sprint-end-open": QUIET_ONLY}
 GUEST_CHECKBOXES = frozenset({"guest-tick"})  # a native tick has no kind: it is neither a button nor a typed field
 SPEND_CONTROLS: dict = {"span": QUIET_ONLY}
 BARE_BUTTONS = frozenset({"cap", "pic-thumb", "sprint-check", "draft-pick", "thread-open", "chat-thread"})
@@ -390,7 +394,7 @@ class ControlInventoryTest(unittest.TestCase):
                 dynamic = literal == "ans-" and re.match(r'\s*"ans-"\s*\+', expression)
                 name = literal.split()[0] if literal.split() else ""
                 if not dynamic and name not in DESK_CONTROLS and name not in GUEST_CONTROLS \
-                        and name not in GUEST_CHECKBOXES:
+                        and name not in HOME_CONTROLS and name not in GUEST_CHECKBOXES:
                     problems.append(f"unlisted role {name!r} in {expression!r}")
                 if not kind_in(literal) and not suffixed and name not in GUEST_CHECKBOXES:
                     problems.append(f"no kind in {expression!r}")
@@ -398,7 +402,7 @@ class ControlInventoryTest(unittest.TestCase):
             if "btn-" in literal:
                 summaries.append(literal)
         self.assertEqual(problems, [])
-        self.assertEqual(sorted(summaries), ["detail-open btn-quiet", "more-open btn-quiet"])
+        self.assertEqual(sorted(summaries), ["detail-open btn-quiet", "more-open btn-quiet", "sprint-end-open btn-quiet"])
 
 
 CALLS = ("actionButton(", "viewerButton(", 'el("button", ', 'el("input", ', 'el("textarea", ',

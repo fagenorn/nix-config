@@ -422,6 +422,21 @@ class PageAddressTest(Case):
             status, headers, _ = support.request(svc.address, method, "/work")
             self.assertEqual((method, status, headers["Allow"]), (method, 405, "GET"))
 
+    def test_a_projects_view_is_homes_file_at_its_own_addresses_with_the_loopback_check_and_no_write(self):
+        svc = self.start()
+        home = service.HOME_PAGE.replace(b"__CONSOLE_TOKEN__", svc.page_token.encode())
+        for path in ("/projects", "/project/acme%2Fapp", "/project/acme%2Fapp?sprint=s1"):
+            with self.subTest(path):
+                status, headers, body = support.request(svc.address, "GET", path)
+                self.assertEqual((status, body), (200, home))
+                self.assertEqual(headers["Content-Security-Policy"], service.CSP)
+                status, _, refused = support.request(svc.address, "GET", path, host="attacker.example")
+                self.assertEqual((status, refused), (403, b"loopback only\n"))
+                for method in ("POST", "PUT", "DELETE"):
+                    status, headers, _ = support.request(svc.address, method, path)
+                    self.assertEqual((method, status, headers["Allow"]), (method, 405, "GET"))
+        self.assertEqual(support.request(svc.address, "GET", "/projectsx")[0], 404)
+
     def test_every_test_that_starts_the_service_opens_todays_page_at_work_through_the_desk_check(self):
         tests = Path(__file__).resolve().parent
         loaders = ("console_screenshots", "console_screenshot_desk_moments", "console_screenshot_not_up_to_date",

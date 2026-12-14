@@ -77,9 +77,12 @@ Wire format, one object:
      "profile_sessions": {"<profile>": <int>, ...},
      "unstopped": [{"project_id", "sprint_id", "title", "text", "failed_at"}, ...],
      "console_faults": [{"kind": "listing_unreadable" | "copy_standing", "text"}, ...],
-     "home": {"projects": {"active": [<project health>, ...], "quiet": <int>},
+     "home": {"projects": {"active": [<project health>, ...], "quiet": <int>,
+                           "all": [{"project_id", "name", "state", "text"}, ...]},
               "decisions": {"order": [<key>, ...], "waiting": [{"project_id", "sprint_id"}, ...],
-                           "count": <int>, "projects": {"<project id>": <int>, ...}}},
+                           "count": <int>, "projects": {"<project id>": <int>, ...},
+                           "asked": {"<sprint id>": <key>, ...}},
+              "outcomes": {"<project id>": [{"kind", "text", "at"}, ...]}},
      "activation": <activation line> | null,
      "spend": <spend view> | null,
      "spend_state": "reading" | "read" | "unreadable" | null,
@@ -93,10 +96,11 @@ Wire format, one object:
 
 `home` (issue 2801, ADR-console-144) is on the owner's view only (`owner_view`): `home.projects` is `home.projects` over the entries and
 `console_faults`, each active project's Home state (`home.project_health`, each running sprint counted once by `home.sprint_state`, the one state of its own line, its table in `home.py`) and
-the number of quiet projects, which Home counts for All. `home.decisions` is `home.decision_order` over `inbox.open` and the entries, the one set of the owner's decisions: the keys (`order`) of the
+the number of quiet projects, which Home counts for All. Each project health carries `sprints` (`{sprint_id: state}`, every sprint of the project once: a running sprint in the state its row counts it in, an ended one `completed`, issue 2844)
+and `home.projects.all` lists every project, the quiet ones too, as `{project_id, name, state, text}` (a quiet one `on_track`; `text` is Home's row text, or `No active work` for a project with no running sprint). `home.decisions` is `home.decision_order` over `inbox.open` and the entries, the one set of the owner's decisions: the keys (`order`) of the
 cards addressed to the owner (a colleague's are not counted, ADR-console-118; no daily card of held checks is one, for the owner and a guest alike, issue 2845: it still asks its sprints, so they are no wait), blocked work first, then a stated deadline, then age, and
-`waiting`, each running sprint that reads the owner's turn with no card (a wait with no question asked yet, counted in neither number); `count` is the number of cards and `projects`
-each project's number of them. A project's row in `home.projects` counts sprints only (issue 2837): each running sprint once, in the state
+`waiting`, each running sprint that reads the owner's turn with no card (a wait with no question asked yet, counted in neither number), and `asked`, each owner-reading sprint's first card of `order` (a held check is none, so it is never named, issue 2844); `count` is the number of cards and `projects`
+each project's number of them. `home.outcomes` is `outcomes.recent` (issue 2844, ADR-console-148): for every project, quiet ones too, at most five outcomes the console holds, newest first, each `{kind, text, at}` (`kind` `issue` for an issue its delivery runs landed, `activation` for the host's activation of a merged change at the project's root, `sprint` for a finished sprint; `at` the UTC instant, which the page draws as its day), read from `deliveries`, `issue_titles`, `activation_run` and the entries' finished sprints and from nothing else: no release is attributed (a release card names no project) and no purchase row exists (the console holds no purchase record). A guest's view has no `home`, so none. A project's row in `home.projects` counts sprints only (issue 2837): each running sprint once, in the state
 of its own line (`state` quiet is may be stuck, waiting is waiting for you or for the colleague `turn_to` names, any other state its turn), so a sprint on the owner's turn is one `waiting_for_you` with a card or without; a run stopped with its manager is no state of a sprint (ADR-console-144). No held check is a Home decision (ADR-console-146): `inbox.open` keeps every daily card whole, and a sprint entry reads its own `turn` on the
 desk and on Home alike. The row does not read `home.decisions`: "For you" counts questions, a row counts sprints, and the two differ by design.
 `home.settled` is `derive_view`'s `settled` (default True, so a caller that passes none is unchanged): the service passes `ConsoleService._home_settled`, False from a start until
@@ -1128,7 +1132,7 @@ from typing import NamedTuple
 
 from agent_tools.console import (
     card_entries, card_parts, clock_due, contract_draft, cpu_parts, engine_runs as engine_runs_module, held_checks,
-    helper_wait, home, inbox,
+    helper_wait, home, inbox, outcomes,
     project_question, question_records, spend as spend_module)
 from agent_tools.console import deliveries as work_words
 from agent_tools.console.activation import Activation
@@ -3586,11 +3590,12 @@ def named_sentence(one: str, many: str, titles: Iterable[str]) -> str:
 
 
 def _home(inbox_open: Iterable[Mapping], entries: list, console_faults: Iterable[Mapping], accounts: Mapping[str, str | None],
-          settled: bool = True) -> dict:
+          settled: bool = True, recent: Mapping[str, list] | None = None) -> dict:
     """The owner's `home`: the one set of decisions derived once (`home.decision_order`), and the projects' states, which count
-    each project's sprints and read nothing of that set (issues 2801 and 2837, ADR-console-144). `settled` is published as `home.settled`."""
+    each project's sprints and read nothing of that set (issues 2801 and 2837, ADR-console-144). `settled` is published as `home.settled`,
+    and `recent` (`outcomes.recent`, issue 2844) as `home.outcomes`."""
     return {"projects": home.projects(entries, console_faults, accounts, settled), "decisions": home.decision_order(inbox_open, entries),
-            "settled": settled}
+            "settled": settled, "outcomes": recent or {}}
 
 
 def _console_fault_entries(faults: Iterable[Mapping], sprints: Mapping[str, SprintState]) -> list[dict]:
@@ -4117,7 +4122,8 @@ def derive_view(
                 key=lambda p: (p.failed_at, p.sprint_id))],
         "console_faults": _console_fault_entries(console_faults, sprints or {}),
         **({"home": _home(inbox_open, entries, console_faults, {
-            sprint.sprint_id: live_profile(sprint, in_sprint.get(sprint.sprint_id, ())) for group in drafted.values() for sprint in group}, settled)}
+            sprint.sprint_id: live_profile(sprint, in_sprint.get(sprint.sprint_id, ())) for group in drafted.values() for sprint in group}, settled,
+            outcomes.recent(entries, deliveries, issue_titles, activation_run))}
            if owner_view else {}),
         "activation": _activation_line(activation, activation_run, now_ms),
         "spend": dict(spend) if spend is not None else None, "spend_state": spend_state,
