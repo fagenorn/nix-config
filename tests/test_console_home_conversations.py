@@ -78,5 +78,19 @@ class RepeatedQuestionTest(unittest.TestCase):
         self.assertEqual(len(firsts), len(set(firsts)))
 
 
+class ConversationSubjectTest(unittest.TestCase):
+    def test_a_long_first_question_is_its_first_sentence_or_whole_words_within_100_characters(self):
+        two = FIRST + " Do look at this before the release goes out Friday and tell me how it looks."
+        one = "Could you go through every open issue in the tracker and tell me which of them are blocked on decisions from me, with the tokens for issues, and why it matters?"
+        self.assertEqual((len(two), len(one)), (160, 160))
+        view, _ = conversations([], [asked("q1", two, 3), asked("q2", one, 4)])
+        self.assertEqual([entry["subject"] for entry in view["home"]["conversations"]["p00"]], [
+            "Could you go through every open issue in the tracker and tell me which of them are blocked on", FIRST])
+
+        # A word longer than 100 characters is cut hard at 100; a text of exactly 100 characters is whole.
+        view, _ = conversations([], [asked("q1", "x" * 150, 3), asked("q2", "y" * 100, 4)])
+        self.assertEqual([entry["subject"] for entry in view["home"]["conversations"]["p00"]], ["y" * 100, "x" * 100])
+
+
 if __name__ == "__main__":
     unittest.main()

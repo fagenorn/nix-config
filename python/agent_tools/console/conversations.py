@@ -10,7 +10,8 @@ an empty list, so the page draws no heading), each list at most `LIMIT` long, ne
 
 The lead's untyped posts, the console's own words (low allowance, an engine's stop, a held check), answers and a guest's message are none of
 them. A message stored before the `typed` mark folds as untyped, so it is never listed (ADR-console-149). The subject is the first question
-or message whole when it is at most `SUBJECT_LIMIT` characters, else its first sentence, never clipped. A question asked more than once (the first line of its text, trimmed and casefolded, the same) is listed once, as its newest conversation with
+or message whole when it is at most `SUBJECT_LIMIT` characters, else its first sentence when that is at most as long, else the text cut at its last whole
+word within `SUBJECT_LIMIT` characters, with no ellipsis (ADR-console-150). A question asked more than once (the first line of its text, trimmed and casefolded, the same) is listed once, as its newest conversation with
 that one's own `at` and thread_id or sprint_id, and the repeats are dropped before `LIMIT` is taken, so a repeat never takes another conversation's
 slot (the Ask box's history keeps every thread). The console records no sender of a
 message, so the mark the page's own Tell box sends is the only thing that tells the owner from the lead. Nothing here reads the clock.
@@ -29,12 +30,17 @@ _SENTENCE = re.compile(r"[.?!](?=\s)")
 
 
 def subject(text: str) -> str:
-    """`text` whole when it is at most `SUBJECT_LIMIT` characters (its whitespace collapsed), else its first sentence."""
+    """`text` whole when it is at most `SUBJECT_LIMIT` characters (its whitespace collapsed), else its first sentence when that is at most as
+    long, else the text cut at its last whole word within `SUBJECT_LIMIT` characters (a hard cut at the limit for a longer word), no ellipsis."""
     text = " ".join(text.split())
     if len(text) <= SUBJECT_LIMIT:
         return text
     stop = _SENTENCE.search(text)
-    return text if stop is None else text[:stop.end()]
+    if stop is not None and stop.end() <= SUBJECT_LIMIT:
+        return text[:stop.end()]
+    head = text[:SUBJECT_LIMIT + 1]
+    cut = head.rfind(" ")
+    return head[:cut] if cut > 0 else text[:SUBJECT_LIMIT]
 
 
 def _instant(text: object) -> datetime:
