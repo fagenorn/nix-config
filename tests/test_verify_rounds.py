@@ -214,6 +214,17 @@ class RoundTest(LedgerCase):
         self.assertEqual(answer["repeated"], [["test"]])
         self.assertEqual(answer["named"], [{"finding": "test", "restates": "round 1"}])
 
+    def test_a_fix_that_called_the_failure_unrelated_addressed_nothing_so_the_same_failure_is_no_repeat(self):
+        first = self.verify_run()
+        self.graded(first, 1, FAILED)
+        self.fix(first)
+        self.visit(first, "fixed", 1, "unrelated", {})
+        self.verified(FAILED)
+
+        answer = self.round()
+
+        self.assertEqual((answer["verdict"], answer["repeated"], answer["named"]), ("fix", [], []))
+
     def look_run(self, *entered: str) -> Path:
         """A run of the `look` procedure the delivery called next, which entered the steps `entered`."""
         look = self.run_of("look", parent=self.root)

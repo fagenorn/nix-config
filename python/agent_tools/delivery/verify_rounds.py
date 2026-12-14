@@ -47,7 +47,8 @@ run is the last. Each command prints one compact JSON line; a failure prints `{"
 No count ends the fix rounds; a repeated failure does, as a review's restated finding does. A failure is keyed
 `(id, member)` for each member of its `fail` result's `failed` list, else `(id,)`; a review finding
 `(review, file, failing_input)`; a dirty or moved tree `(?, summary)`. The keys a `fix` addressed are those of the
-`round` result graded just before that `fix` was entered, read from the stored result of each verify run of the
+`round` result graded just before that `fix` was entered (none for a fix whose reply called the failure `unrelated`, which
+addressed no failure, so the retry after a `verify-unrelated` stop fixes it again), read from the stored result of each verify run of the
 delivery, so the keys are re-derived on every call. A current problem whose key an earlier fix addressed is repeated.
 The answer adds `repeated`, the repeated keys, each a list, and `named`, one `{finding: <id[: member]>, restates:
 round <k>}` per repeated failure, `k` being the 1-based number of the earliest fix that addressed it over the
@@ -145,6 +146,7 @@ CURRENT, MOVED_HEAD, NONE = "current", "moved", "none"
 ROUND = "round"
 ROUND_REVIEWED = "round-reviewed"
 FIX = "fix"
+FIXED = "fixed"
 WS_CHECK = "ws-check"
 RETEST = "retest"
 RETESTED = "retested"
@@ -335,6 +337,8 @@ def _addressed(runs: Sequence[Path]) -> list[list[tuple[str, ...]]]:
                                [p for p in problems if isinstance(p, dict)] if isinstance(problems, list) else [])
             elif event["event"] == "step_entered" and event["step"] == FIX:
                 addressed.append(latest)
+            elif event["event"] == "transition_taken" and event["step"] == FIXED and event["outcome"] == "unrelated" and addressed:
+                addressed.pop()  # a fix that called the failure unrelated addressed none
     return addressed
 
 
