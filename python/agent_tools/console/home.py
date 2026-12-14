@@ -23,10 +23,12 @@ added there without one fails `tests/test_console_home_state.py`. No manager sen
   the running sprint whose issues include the run's issue, only when that sprint otherwise reads on track (a paused, waiting or owner
   sprint keeps its own state, and a run no running sprint builds marks nothing). `text` is "On track" when every one is on track (or
   none is running), else the distribution in that order, as "4 on track · 1 waiting for you · 1 paused".
+- `settled` (default True) is the console's own first complete read since its start (`ConsoleService._settled`). While it is False a `stuck`
+  reading counts as on track and a run reading `since` marks nothing, so no project is `may_be_stuck` and no stuck sentence is drawn.
 - `state` is the first of `ATTENTION` the project holds (the one that most needs a look), `on_track` with nothing running.
 - `sentence` is `STUCK_SENTENCE` naming the project for `may_be_stuck`, else None.
 
-`projects(entries, faults, accounts)` is the view's `home.projects`: `{"active": [project_health ...], "quiet": <n>}`, the quiet projects
+`projects(entries, faults, accounts, settled)` is the view's `home.projects`: `{"active": [project_health ...], "quiet": <n>}`, the quiet projects
 counted for All. `derive_view` publishes it on the owner's view only.
 
 `decision_order(items, entries)` is the view's `home.decisions`, the one set of the owner's decisions behind "For you" and behind each
@@ -96,8 +98,12 @@ def _on_account(fault: Mapping, profile: str | None) -> bool:
     return profile is not None and (account == profile or account.startswith(f"{profile} ("))
 
 
-def project_health(project: Mapping, faults: Iterable[Mapping] = (), accounts: Mapping[str, str | None] | None = None) -> dict:
+def project_health(project: Mapping, faults: Iterable[Mapping] = (), accounts: Mapping[str, str | None] | None = None,
+                   settled: bool = True) -> dict:
     """The Home state of one project entry of the view, with the console `faults` (the `console_faults` argument).
+
+    While `settled` is False (the console has not yet made its first complete read since its start, issue 2837) a sprint reading `stuck`
+    counts as on track and a run reading `since` marks nothing, so no project is `may_be_stuck`.
 
     `accounts` is the account each sprint's manager runs under now (`manager.live_profile`, issue 2539): after a move the
     record's `manager_profile` still names the first one, so it is the account of a sprint `accounts` does not name."""
@@ -113,8 +119,10 @@ def project_health(project: Mapping, faults: Iterable[Mapping] = (), accounts: M
     if unable:
         return {**health, "state": UNABLE_TO_CONFIRM, "text": UNABLE_TEXT, "counts": {}, "sentence": None}
     found = [READING_STATE[reading_of(s)] for s in running]
+    if not settled:
+        found = [ON_TRACK if state == MAY_BE_STUCK else state for state in found]
     # A run stopped with its manager for over a day marks the on-track running sprint that builds its issue; it is no unit of its own.
-    for run in project["engine_runs"]:
+    for run in project["engine_runs"] if settled else ():
         if run.get("since") is None:
             continue
         for at, sprint in enumerate(running):
@@ -127,12 +135,13 @@ def project_health(project: Mapping, faults: Iterable[Mapping] = (), accounts: M
     return {**health, "state": state, "text": text, "counts": counts, "sentence": sentence}
 
 
-def projects(entries: Iterable[Mapping], faults: Iterable[Mapping] = (), accounts: Mapping[str, str | None] | None = None) -> dict:
+def projects(entries: Iterable[Mapping], faults: Iterable[Mapping] = (), accounts: Mapping[str, str | None] | None = None,
+             settled: bool = True) -> dict:
     """`home.projects`: the health of each active project among the view's `entries` (a quiet group's projects too), and
     how many are quiet."""
     faults = list(faults)
     every = [p for entry in entries for p in entry.get("projects", (entry,))]
-    return {"active": [project_health(p, faults, accounts) for p in every if not p["quiet"]],
+    return {"active": [project_health(p, faults, accounts, settled) for p in every if not p["quiet"]],
             "quiet": sum(1 for p in every if p["quiet"])}
 
 

@@ -99,6 +99,9 @@ cards addressed to the owner (a colleague's are not counted, ADR-console-118), b
 each project's number of them. A project's row in `home.projects` counts sprints only (issue 2837): each running sprint once, in the state
 of its own reading, so a sprint on the owner's turn is one `waiting_for_you` with a card or without, and a run stopped with its manager
 marks its on-track sprint. The row does not read `home.decisions`: "For you" counts questions, a row counts sprints, and the two differ by design.
+`home.settled` is `derive_view`'s `settled` (default True, so a caller that passes none is unchanged): the service passes `ConsoleService._settled`, False from a start until
+one `_poll_round` has returned and one whole `poll_tracker` pass has run to its end since (the console's own first complete read, held in memory and never logged).
+While it is False no project is `may_be_stuck`: a `stuck` reading counts as on track and a run reading `since` marks nothing.
 
 `host_alerts` is null without a panel, is never on a guest's view (`guest.scrub`) and never holds the bot token.
 `sharing` is the owner's access list for the guest door and its Serve state (#1237,
@@ -3576,10 +3579,12 @@ def named_sentence(one: str, many: str, titles: Iterable[str]) -> str:
     return many.format(n=len(found))
 
 
-def _home(inbox_open: Iterable[Mapping], entries: list, console_faults: Iterable[Mapping], accounts: Mapping[str, str | None]) -> dict:
+def _home(inbox_open: Iterable[Mapping], entries: list, console_faults: Iterable[Mapping], accounts: Mapping[str, str | None],
+          settled: bool = True) -> dict:
     """The owner's `home`: the one set of decisions derived once (`home.decision_order`), and the projects' states, which count
-    each project's sprints and read nothing of that set (issues 2801 and 2837, ADR-console-144)."""
-    return {"projects": home.projects(entries, console_faults, accounts), "decisions": home.decision_order(inbox_open, entries)}
+    each project's sprints and read nothing of that set (issues 2801 and 2837, ADR-console-144). `settled` is published as `home.settled`."""
+    return {"projects": home.projects(entries, console_faults, accounts, settled), "decisions": home.decision_order(inbox_open, entries),
+            "settled": settled}
 
 
 def _console_fault_entries(faults: Iterable[Mapping], sprints: Mapping[str, SprintState]) -> list[dict]:
@@ -3653,7 +3658,7 @@ def derive_view(
     engine_earlier: Iterable[engine_runs_module.RunState] = (), gone_sessions: Collection[str] = (),
     past_records: Mapping[tuple[str, str, str], InboxRecord] | None = None,
     owner_view: bool = True, room: Collection[str] = (), unmoved: Collection[str] = (), gone_sprints: Collection[str] = (), no_room: Collection[str] = (), activity: ActivityFold = NO_ACTIVITY,
-    console_faults: Iterable[Mapping] = (), steps: Mapping[str, OpenStep] | None = None,
+    console_faults: Iterable[Mapping] = (), steps: Mapping[str, OpenStep] | None = None, settled: bool = True,
 ) -> dict:
     lap = cpu_parts.laps("draw")  # charges each section below to the hourly line's drawing parts; a no-op with no meter (#2723)
     states = list(states)
@@ -4106,7 +4111,7 @@ def derive_view(
                 key=lambda p: (p.failed_at, p.sprint_id))],
         "console_faults": _console_fault_entries(console_faults, sprints or {}),
         **({"home": _home(inbox_open, entries, console_faults, {
-            sprint.sprint_id: live_profile(sprint, in_sprint.get(sprint.sprint_id, ())) for group in drafted.values() for sprint in group})}
+            sprint.sprint_id: live_profile(sprint, in_sprint.get(sprint.sprint_id, ())) for group in drafted.values() for sprint in group}, settled)}
            if owner_view else {}),
         "activation": _activation_line(activation, activation_run, now_ms),
         "spend": dict(spend) if spend is not None else None, "spend_state": spend_state,

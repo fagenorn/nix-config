@@ -174,5 +174,27 @@ class HomeProjectsTest(unittest.TestCase):
         self.assertNotIn("home", guest)
 
 
+class HomeSettledTest(unittest.TestCase):
+    def test_before_the_first_complete_read_no_project_is_marked_may_be_stuck_and_after_it_the_stuck_sprint_is(self):
+        run = bare_state(project="p00", issue=41, stage="landing", last_event=LAST_AT,
+                         stop={"name": "claim-lost", "need": "owner-decision"})
+        late = LAST_MS + engine_runs.STOPPED_SINCE_MS + 1
+        building = reported(with_manager(started(A)), late - MIN, issues=((41, "building"),))
+        # A stuck sprint (quiet past fifteen minutes) and a sprint whose run reads `since`.
+        for label, build in (
+                ("a stuck sprint", lambda settled: derive_view([state("p00", 1)], sprints={A: BASE}, now_ms=NOW, sessions=[idle_session],
+                                                              health={"p00": READ}, **settled)),
+                ("a run reading since", lambda settled: derive_view([state("p00", 1)], sprints={A: building}, now_ms=late, engine_runs=[run],
+                                                                    sessions=[idle_session], health={"p00": READ}, **settled))):
+            with self.subTest(label):
+                before, after = build({"settled": False}), build({"settled": True})
+                (unsettled,), (marked,) = before["home"]["projects"]["active"], after["home"]["projects"]["active"]
+                self.assertIs(before["home"]["settled"], False)
+                self.assertEqual((unsettled["state"], unsettled["sentence"], unsettled["counts"]), ("on_track", None, {"on_track": 1}))
+                self.assertIs(after["home"]["settled"], True)
+                self.assertEqual((marked["state"], marked["counts"]), ("may_be_stuck", {"may_be_stuck": 1}))
+        self.assertIs(build({})["home"]["settled"], True)  # the default leaves existing callers as they were
+
+
 if __name__ == "__main__":
     unittest.main()

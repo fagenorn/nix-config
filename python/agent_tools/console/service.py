@@ -1477,7 +1477,12 @@ log event or a git write within a day, or a waiting line or a not-ready card sti
 replace by its card) and has a GitHub checkout (`slug_of`), one project after another and never inside the ingest lock; a project costs at most
 `inbox.MAX_CALLS` calls. The stop flag is checked between projects and, through `cancelled`, before every page, so
 `close()` waits for at most the one `gh` call already running and a read cancelled or finished after the stop appends
-and publishes nothing. The read also lists held issues (#1129): the due evaluation's forge reads are outside
+and publishes nothing.
+Settled (issue 2837, ADR-console-144): `_settled`, a `VIEW_INPUTS` member held in memory only (never in the log), is False at each construction and set True once,
+under `_ingest`, when both have happened since the start: a `_poll_round` has returned (it notes it at its end), and a `poll_tracker` pass has run to its end
+without returning early on the stop (it notes it after its loop over the projects, and also when there is no tracker; each registered project was read, succeeded
+or failed, or passed over as inactive or slug-less). It never goes back to False until a restart. `derive_view` takes it as `settled` and publishes `home.settled`;
+while it is False no project reads may be stuck. The read also lists held issues (#1129): the due evaluation's forge reads are outside
 `inbox.MAX_CALLS`, and `cancelled` is asked before each of them too, so `close()` still waits for at most the one `gh`
 call already running. What a read finds is appended as the four inbox events (`inbox.seen`, `inbox.changed`,
 `inbox.gone`, `inbox.health`; see `view.py`) and the view is published; a held check without steps is left out of it,
@@ -5226,7 +5231,7 @@ VIEW_INPUTS: tuple[str, ...] = (
     "_looked", "_moments", "_move_notes", "_movement", "_no_room", "_numbers_established", "_other_device_seen",
     "_owner_notices", "_pending", "_pin_launches", "_pinned", "_probe_failed", "_probe_returned", "_probe_started",
     "_probing", "_profiles_read", "_project_questions", "_project_questions_gone", "_prompt_contact", "_prompts", "_question_progress", "_question_zone", "_registering",
-    "_registration", "_release_cards", "_retired_numbers", "_room", "_serve_status", "_sessions", "_shown_under", "_signin_ends",
+    "_registration", "_release_cards", "_retired_numbers", "_room", "_serve_status", "_sessions", "_settled", "_shown_under", "_signin_ends",
     "_signin_generation", "_signin_live", "_signins", "_spend_state", "_spend_view", "_sprints", "_states", "_steps", "_suite_time",
     "_tailnet_addresses", "_tailnet_name", "_titles", "_trust_failures", "_unmoved", "_use", "_worked")
 # The inputs the service changes in place (a key set or a nested entry), not by replacing the object a fold or a poll step
@@ -5606,6 +5611,10 @@ class ConsoleService(ActionPermit):
         self._room: frozenset[str] = frozenset()
         self._no_room: frozenset[str] = frozenset()
         self._unmoved: frozenset[str] = frozenset()
+        # Home's `settled` (issue 2837): False at each start, True once one `_poll_round` and one whole `poll_tracker` pass have both run since; memory only, never logged.
+        self._settled = False
+        self._round_ran = False
+        self._tracker_ran = False
         self._moved: dict[str, int] = {}
         self._worked = worked_activity.Fold()
         self._absences: dict[str, presence.Absence] = {}
@@ -6267,7 +6276,7 @@ class ConsoleService(ActionPermit):
             console_faults=[{"kind": "listing_unreadable", "account": label, "root": root}
                             for (_, root), label in self._listing_faults.items()]
             + [{"kind": "copy_standing", **fault} for fault in self._copy_faults.values()],
-            owner_view=True)
+            owner_view=True, settled=self._settled)
         return inputs
 
     @property
@@ -13758,6 +13767,16 @@ class ConsoleService(ActionPermit):
                     getattr(self, method)()
             except Exception as error:
                 print(f"console: {label}_failed {type(error).__name__}: {error}", file=sys.stderr)
+        self._note_settled(poll_round=True)
+
+    def _note_settled(self, *, poll_round: bool = False, tracker_pass: bool = False) -> None:
+        """Note a poll round returned or a whole tracker pass run to its end; the second of the two settles Home, once, until a restart (issue 2837)."""
+        with self._ingest:
+            self._round_ran = self._round_ran or poll_round
+            self._tracker_ran = self._tracker_ran or tracker_pass
+            if self._round_ran and self._tracker_ran and not self._settled:
+                self._settled = True
+                self._publish(cause="settled")
 
     def _poll_loop(self) -> None:
         while not self._stop.wait(self._session_poll_seconds):
@@ -13993,6 +14012,7 @@ class ConsoleService(ActionPermit):
     def poll_tracker(self) -> None:
         """One refresh of the inbox of every active project; see the module docstring."""
         if self._tracker is None:
+            self._note_settled(tracker_pass=True)
             return
         now = self._clock()
         with self._ingest:
@@ -14026,6 +14046,7 @@ class ConsoleService(ActionPermit):
                 if self._stop.is_set():
                     return
                 self._read_succeeded(project_id, items, generation, began)
+        self._note_settled(tracker_pass=True)
 
     def _with_pictures(self, project_id: str, root: str, items: list[dict]) -> list[dict]:
         """Each verification item with its pictures attached; one that fails is kept without them."""
