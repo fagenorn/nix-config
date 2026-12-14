@@ -232,6 +232,7 @@ body.layout-home .home-menu > button:hover:not(:disabled):not([aria-disabled="tr
 .home-next[hidden] { display: none; }
 .home-next-head { font: 600 .875rem/1.25rem var(--display); letter-spacing: .02em; color: var(--sub1); }
 .home-next-list { list-style: none; margin-top: 4px; }
+.home-next-more { margin-left: .25rem; color: var(--sub1); font-size: .875rem; }
 .home-next-title { display: block; width: 100%; min-height: 44px; padding: 10px 0; border: 0; border-top: 1px solid var(--hair); border-radius: 0; background: none; text-align: left; font: inherit; color: var(--text); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; cursor: pointer; }
 .home-next-title:hover { color: #e9edff; }
 .home-next-wait, .home-next-wait:hover { color: var(--text); white-space: normal; cursor: default; }
@@ -8287,14 +8288,17 @@ function homeProject(project, answered) {
   }
   return { ...project, state, text, counts };
 }
-// A decision's title in Up next: its own words, never a count of checks and never an id. A daily card of several checks of one project is its first check's own question and how many more it holds.
+// A decision's title in Up next: its own words, never a count of checks and never an id. A daily card of several checks of one project is its first check's own question; how many more it holds is homeMore's, set apart in the queue.
 function homeTitle(item) {
-  if (item.reason === "held_checks" && item.checks.length > 0) {
-    const first = plainText(item.checks[0].headline);
-    return item.checks.length === 1 ? first : first + " and " + (item.checks.length - 1) + " more";
-  }
+  if (item.reason === "held_checks" && item.checks.length > 0) return plainText(item.checks[0].headline);
   const name = homeNames.get(item.project_id);
   return plainText(item.reason === "held_checks" && name !== undefined ? item.headline + " in " + name : item.headline || item.title);
+}
+// The count of the other checks of a daily card of several, "1 more check" / "N more checks"; null for any other card.
+function homeMore(item) {
+  if (item.reason !== "held_checks" || item.checks.length < 2) return null;
+  const more = item.checks.length - 1;
+  return more + " more check" + (more === 1 ? "" : "s");
 }
 function homeMark(open) {
   const mark = el("span", open ? "home-mark home-mark-open" : "home-mark");
@@ -8500,10 +8504,16 @@ function renderHome(view) {
       if (item.wait !== undefined) {
         row.appendChild(el("p", "home-next-title home-next-wait", (homeNames.get(item.wait.project_id) || "A project") + " is waiting for you. No question has been asked yet."));
       } else {
-        row.appendChild(actionButton("draft-pick btn-quiet btn-bare home-next-title", homeTitle(item), () => {
+        const button = actionButton("draft-pick btn-quiet btn-bare home-next-title", homeTitle(item), () => {
           homeSelected = item.key;
           renderHome(lastView);
-        }));
+        });
+        const more = homeMore(item);
+        if (more !== null) {
+          button.appendChild(document.createTextNode(" "));
+          button.appendChild(el("span", "home-next-more", more));
+        }
+        row.appendChild(button);
       }
       list.appendChild(row);
     }

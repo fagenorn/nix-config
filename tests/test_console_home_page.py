@@ -149,11 +149,11 @@ class HomeCaughtUpTest(HomeCase):
 
 
 def title_of(item: dict) -> str:
-    """The title Home gives a decision: a daily card is its first check's own question, with "and N more" when it holds more, and the
-    commit a sentence names is left out."""
+    """The text the queue draws for a decision: a daily card is its first check's own question, then "N more checks" in an element of
+    its own when it holds more, and the commit a sentence names is left out."""
     if item["reason"] == "held_checks":
         first, more = item["checks"][0]["headline"], len(item["checks"]) - 1
-        found = first if more == 0 else f"{first} and {more} more"
+        found = first if more == 0 else f"{first} {more} more check" + ("" if more == 1 else "s")
     else:
         found = item.get("headline") or item["title"]
     return re.sub(r"\s+at\s+[0-9a-f]{7,40}\b", "", found)  # a brief has a title only
@@ -633,16 +633,33 @@ SEVERAL = """() => {
           below: forms.length === 1 && card.querySelector(".q").getBoundingClientRect().bottom <= forms[0].getBoundingClientRect().top};
 }"""
 FIRST_CHECK, SECOND_CHECK = "Is the invoice list easy to read?", "Does the empty invoice list say what to do next?"
+# The queue button of the card whose question is `title`: its own text node, the count's elements and their style against the queue's quiet heading.
+QUEUE_COUNT = """(title) => {
+  const button = Array.from(document.querySelectorAll("#home-next .home-next-title")).find((node) => node.firstChild.textContent === title);
+  if (button === undefined) return {counts: [], question: null, after: false, color: null, size: null, quiet: null};
+  const more = Array.from(button.querySelectorAll(".home-next-more"));
+  const style = (node) => ({color: getComputedStyle(node).color, size: getComputedStyle(node).fontSize});
+  const head = style(document.querySelector("#home-next .home-next-head"));
+  return {counts: more.map((node) => node.textContent), question: button.firstChild.textContent,
+          after: more.length === 1 && !!(button.firstChild.compareDocumentPosition(more[0]) & Node.DOCUMENT_POSITION_FOLLOWING),
+          color: more.length ? style(more[0]).color : null, size: more.length ? style(more[0]).size : null, quiet: head};
+}"""
 
 
 class HomeSeveralChecksTest(HomeCase):
     """The real daily card holds several checks of one project (the reviewed workload's nix-config card holds two)."""
 
-    def test_the_queue_names_a_card_of_several_checks_by_its_first_question_and_how_many_more(self):
+    def test_the_queue_shows_a_several_check_cards_count_in_an_element_of_its_own_after_its_question(self):
         page = self.opened("home-reviewed", 1440, 900)
-        self.assertIn(f"{FIRST_CHECK} and 1 more", page.evaluate(TITLES))
+        drawn = page.evaluate(QUEUE_COUNT, FIRST_CHECK)
+        self.assertEqual(drawn["counts"], ["1 more check"])
+        self.assertEqual(drawn["question"], FIRST_CHECK)  # the question's own text node, without the count
+        self.assertTrue(drawn["after"])
+        self.assertEqual((drawn["color"], drawn["size"]), (drawn["quiet"]["color"], drawn["quiet"]["size"]))
+        self.assertEqual(drawn["size"], "14px")  # .875rem, the queue's quiet text
         self.assertIn("Is the export button easy to find?", page.evaluate(TITLES))  # a card of one check is its question alone
         self.assertFalse([title for title in page.evaluate(TITLES) if "checks need" in title])
+        self.assertFalse([title for title in page.evaluate(TITLES) if " and 1 more" in title])
 
     def test_a_featured_card_of_several_checks_leads_with_the_first_question_and_lists_the_others_beneath_in_one_expanded_form(self):
         view = with_cards(reviewed_workload(), held_checks())
