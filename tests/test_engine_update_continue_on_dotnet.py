@@ -508,7 +508,6 @@ class AdoptStartedTest(unittest.TestCase):
 class EngineChangedDuringStepTest(unittest.TestCase):
     OLD = {"platform-revision.json": None, "host-declaration.json": "a" * 64}
     NEW = {"platform-revision.json": None, "host-declaration.json": "b" * 64}
-    NEWER = {"platform-revision.json": None, "host-declaration.json": "c" * 64}
 
     def setUp(self):
         self.base = Path(tempfile.mkdtemp(prefix="engine-changed-"))
@@ -517,43 +516,116 @@ class EngineChangedDuringStepTest(unittest.TestCase):
             project="project", issue=7, procedure="close-out", procedures_dir=PROCEDURES,
             platform_revision="revision", host="host", inputs=INPUTS, token="abcd", root=self.base / "runs",
             now=datetime(2026, 11, 29, tzinfo=timezone.utc))
-        document = json.loads((PROCEDURES / "close-out.json").read_text(encoding="utf-8"))
-        self.step = document["steps"][0]
-        self.action = engine_core.RunCommand(self.step["id"], 1, self.step["command"], self.step["subcommand"], ())
-        self.ran = engine_commands.Ran("merged", {}, 0, 0.0)
-        for patched in (mock.patch.object(engine_commands, "run", return_value=self.ran),
-                        mock.patch.object(engine_shell, "_guard", return_value=object()),
-                        mock.patch.object(engine_shell, "installed_fingerprint", return_value=self.NEW)):
-            patched.start()
-            self.addCleanup(patched.stop)
+        patched = mock.patch.object(engine_shell, "_guard", return_value=object())
+        patched.start()
+        self.addCleanup(patched.stop)
 
-    def events(self) -> list[str]:
-        return [e["event"] for e in engine_ledger.replay(self.run_dir / "events.jsonl")]
+    def test_a_round_that_finishes_under_the_engine_that_started_it_keeps_its_result_and_status_names_it(self):
+        now, ended = [100.0], []
 
-    def visit(self, step: dict) -> None:
-        engine_shell._visit(self.run_dir, mock.Mock(), step, self.action, lambda: False, installed=self.OLD)
+        def run(table, command, subcommand, args, **options):  # the installed file changes while `read` runs, 24 minutes
+            ended.append(subcommand)
+            now[0] += 24 * 60
+            return engine_commands.Ran("merged", {"integration_branch": "main", "merge_commit": "c0ffee"}, 0, 0.0)
 
-    def test_a_read_step_that_ran_while_an_installed_file_changed_is_not_graded(self):
-        with self.assertRaises(engine_shell._Updated) as changed:
-            self.visit(self.step)
-
-        self.assertEqual(changed.exception.now, self.NEW)
-        self.assertEqual(self.events(), ["step_entered"])
-
-    def test_a_mutating_step_that_ran_while_an_installed_file_changed_is_still_graded(self):
-        self.visit({**self.step, "mutates": True})
-
-        self.assertEqual(self.events()[1:], ["result_stored", "outcome_graded", "transition_taken"])
-
-    def test_the_walk_stops_engine_updated_after_a_step_that_ran_while_an_installed_file_changed(self):
-        scope = engine_shell._Scope(self.run_dir, {"pid": 1, "started": "x"}, 1, self.NEW, self.run_dir)
-        with mock.patch.object(engine_shell, "_visit", side_effect=engine_shell._Updated(self.NEWER)):
+        scope = engine_shell._Scope(self.run_dir, {"pid": 1, "started": "x"}, 1, self.OLD, self.run_dir)
+        with (mock.patch.object(engine_commands, "run", side_effect=run),
+              mock.patch.object(engine_shell, "installed_fingerprint",
+                                side_effect=lambda: self.NEW if ended else self.OLD),
+              mock.patch.object(engine_shell, "time", mock.Mock(monotonic=lambda: now[0]))):
             code, line = engine_shell._walk(self.run_dir, mock.Mock(), scope)
 
+        kept = {"step": "read", "visit": 1, "minutes": 24}
         self.assertEqual((code, line["end"], line["need"]), (engine_shell.EXIT_STOP, "engine-updated", "retry"))
+        self.assertEqual(ended, ["read"])
+        self.assertIn("read", line["detail"])
+        self.assertIn("24 minutes", line["detail"])
+        events = engine_ledger.replay(self.run_dir / "events.jsonl")
+        self.assertEqual([e["event"] for e in events if e.get("step") == "read"],
+                         ["step_entered", "result_stored", "outcome_graded", "transition_taken"])
+        self.assertEqual([e["step"] for e in events if e["event"] == "step_entered"], ["read"])
+        self.assertEqual([e["event"] for e in events[-2:]], ["engine_reloading", "stop_reached"])
+        self.assertEqual(events[-2]["kept"], kept)
+        self.assertEqual(events[-2]["to"], self.NEW)
+        run = engine_ledger.read_run(self.run_dir)
+        self.assertEqual(engine_ledger.fold(run, events, lambda *_: False).as_json()["kept"], kept)
+        self.assertEqual(engine_resume.reload_origin(self.run_dir)["kept"], kept)
+
+    def test_a_member_of_a_group_that_finishes_under_the_engine_that_started_it_is_named_in_kept(self):
+        step = json.loads((PROCEDURES / "close-out.json").read_text(encoding="utf-8"))["steps"][0]
+        action = engine_core.RunCommand(step["id"], 1, step["command"], step["subcommand"], ())
+        now = [100.0]
+
+        def run(table, command, subcommand, args, **options):
+            now[0] += 3 * 60
+            return engine_commands.Ran("merged", {"integration_branch": "main", "merge_commit": "c0ffee"}, 0, 0.0)
+
+        scope = engine_shell._Scope(self.run_dir, {"pid": 1, "started": "x"}, 1, self.OLD, self.run_dir)
+        with (mock.patch.object(engine_commands, "run", side_effect=run),
+              mock.patch.object(engine_shell, "installed_fingerprint", return_value=self.NEW),
+              mock.patch.object(engine_shell, "time", mock.Mock(monotonic=lambda: now[0]))):
+            engine_shell._member(self.run_dir, mock.Mock(), step, action, scope)
+
+        self.assertEqual(scope.kept, [{"step": step["id"], "visit": 1, "minutes": 3, "heavy": False}])
+
+    def test_a_step_a_child_run_finished_under_the_engine_that_started_it_is_named_when_the_parent_stops(self):
+        kept = {"step": "read", "visit": 1, "minutes": 5}  # a child's walk ended `done` after it: only the scope remembers it
+        scope = engine_shell._Scope(self.run_dir, {"pid": 1, "started": "x"}, 1, self.OLD, self.run_dir,
+                                    kept=[{**kept, "heavy": False}])
+        with mock.patch.object(engine_shell, "installed_fingerprint", return_value=self.NEW):
+            code, line = engine_shell._walk(self.run_dir, mock.Mock(), scope)
+
+        self.assertEqual((code, line["end"]), (engine_shell.EXIT_STOP, "engine-updated"))
+        self.assertIn("5 minutes", line["detail"])
+        events = engine_ledger.replay(self.run_dir / "events.jsonl")
+        self.assertEqual([e["kept"] for e in events if e["event"] == "engine_reloading"], [kept])
+
+    def test_the_verification_round_is_named_whichever_step_ended_last(self):
+        checks, independent = ({"step": "lite-checks", "visit": 1, "minutes": 9}, {"step": "lite-independent", "visit": 1, "minutes": 20})
+        scope = engine_shell._Scope(self.run_dir, {"pid": 1, "started": "x"}, 1, self.OLD, self.run_dir,
+                                    kept=[{**checks, "heavy": True}, {**independent, "heavy": False}])  # the review ended second and ran longer
+        with mock.patch.object(engine_shell, "installed_fingerprint", return_value=self.NEW):
+            _, line = engine_shell._walk(self.run_dir, mock.Mock(), scope)
+
+        events = engine_ledger.replay(self.run_dir / "events.jsonl")
+        self.assertEqual([e["kept"] for e in events if e["event"] == "engine_reloading"], [checks])
+        self.assertIn("lite-checks", line["detail"])
+
+    def test_a_step_kept_across_a_change_is_named_when_the_run_stops_at_its_own_stop(self):
+        changed = []
+
+        def run(table, command, subcommand, args, **options):  # `read` finds the issue unmerged: the procedure's own stop, no later step
+            changed.append(subcommand)
+            return engine_commands.Ran("unmerged", {}, 0, 0.0)
+
+        scope = engine_shell._Scope(self.run_dir, {"pid": 1, "started": "x"}, 1, self.OLD, self.run_dir)
+        with (mock.patch.object(engine_commands, "run", side_effect=run),
+              mock.patch.object(engine_shell, "installed_fingerprint", side_effect=lambda: self.NEW if changed else self.OLD)):
+            code, line = engine_shell._walk(self.run_dir, mock.Mock(), scope)
+
+        self.assertEqual((code, line["end"]), (engine_shell.EXIT_STOP, "close-out"))
         events = engine_ledger.replay(self.run_dir / "events.jsonl")
         self.assertEqual([e["event"] for e in events[-2:]], ["engine_reloading", "stop_reached"])
-        self.assertEqual(events[-2]["to"], self.NEWER)
+        self.assertEqual(events[-2]["kept"]["step"], "read")
+        run = engine_ledger.read_run(self.run_dir)
+        self.assertEqual(engine_ledger.fold(run, events, lambda *_: False).as_json()["kept"], events[-2]["kept"])
+
+    def test_a_step_kept_by_a_child_run_is_named_in_the_parent_when_the_child_stops_the_call(self):
+        parent = engine_ledger.create_run(
+            project="project", issue=8, procedure="land", procedures_dir=PROCEDURES,
+            platform_revision="revision", host="host", inputs=INPUTS, token="efgh", root=self.base / "runs",
+            now=datetime(2026, 11, 29, tzinfo=timezone.utc))
+        kept = {"step": "read", "visit": 1, "minutes": 5}
+        scope = engine_shell._Scope(parent, {"pid": 1, "started": "x"}, 1, self.OLD, parent, kept=[{**kept, "heavy": True}])
+        ended = engine_session.EngineStop("engine-updated", "retry", "the child stopped")
+        with (mock.patch.object(engine_shell, "_call", side_effect=ended),
+              mock.patch.object(engine_shell, "installed_fingerprint", return_value=self.OLD)):
+            code, line = engine_shell._walk(parent, mock.Mock(), scope)
+
+        self.assertEqual((code, line["end"]), (engine_shell.EXIT_STOP, "engine-updated"))
+        events = engine_ledger.replay(parent / "events.jsonl")
+        self.assertEqual([e["event"] for e in events[-2:]], ["engine_reloading", "stop_reached"])
+        self.assertEqual(engine_ledger.fold(engine_ledger.read_run(parent), events, lambda *_: False).as_json()["kept"], kept)
 
 
 class InstalledFingerprintTest(unittest.TestCase):

@@ -340,7 +340,8 @@ class EventShapeTest(unittest.TestCase):
             with self.subTest(kind=kind):
                 self.assertEqual(read[kind], frozenset(example) - {"event", "at"})
         self.assertEqual(set(engine_ledger.OPTIONAL_BY_CODE),
-                         {"result_stored", "transition_taken", "process_started", "stop_reached", "run_continued"})
+                         {"result_stored", "transition_taken", "process_started", "stop_reached", "run_continued",
+                          "engine_reloading", "run_reloaded"})
         self.assertIn("retired", engine_ledger.OPTIONAL_BY_CODE["stop_reached"])  # `run_retire` writes it
 
     def test_a_table_differing_from_what_the_code_expects_is_refused_when_loaded(self):
@@ -765,7 +766,8 @@ def state(name: str, probe, *, extra: bytes = b"", lines: list[bytes] | None = N
 
 def expected(**members) -> dict:
     return {"run": RUN["run"], "project": RUN["project"], "issue": RUN["issue"],
-            "engine": None, "engine_alive": False, "fanout": None, "answer_unread": None, "grants": [], **members}
+            "engine": None, "engine_alive": False, "fanout": None, "answer_unread": None, "grants": [],
+            "kept": None, **members}
 
 
 class FoldTableTest(unittest.TestCase):
@@ -906,6 +908,31 @@ def fan_out_events(*, then_entered: bool = False) -> list[dict]:
         raw.append({"at": T0, "event": "step_entered", "step": "review", "visit": 1,
                     "stage": "final review"})
     return [engine_ledger.validate_event(event) for event in raw]
+
+
+class FoldTest(unittest.TestCase):
+    KEPT = {"step": "checks", "visit": 1, "minutes": 24}
+
+    def test_the_latest_reload_event_that_kept_a_round_is_the_status_kept(self):
+        def at(kind, **members):
+            return engine_ledger.validate_event({**EXAMPLES[kind], **members})
+        before = [at("step_entered", step="checks", visit=1, stage="building")]
+        self.assertIsNone(engine_ledger.fold(RUN, before, never).as_json()["kept"])
+        reloading = before + [at("engine_reloading", kept=self.KEPT)]
+        self.assertEqual(engine_ledger.fold(RUN, reloading, never).as_json()["kept"], self.KEPT)
+        later = {"step": "read", "visit": 2, "minutes": 0}
+        reloaded = reloading + [at("run_reloaded", kept=later)]
+        self.assertEqual(engine_ledger.fold(RUN, reloaded, never).as_json()["kept"], later)
+        bare = reloaded + [at("engine_reloading")]
+        self.assertEqual(engine_ledger.fold(RUN, bare, never).as_json()["kept"], later)
+
+    def test_a_kept_member_that_is_not_a_step_visit_and_whole_minutes_is_refused(self):
+        for kind in ("engine_reloading", "run_reloaded"):
+            for bad in ({**self.KEPT, "minutes": 1.5}, {**self.KEPT, "minutes": "24"}, {**self.KEPT, "minutes": -1},
+                        {**self.KEPT, "minutes": True}, {**self.KEPT, "visit": 0}, {**self.KEPT, "step": "no such"},
+                        {"step": "checks", "visit": 1}, {**self.KEPT, "extra": 1}, "checks"):
+                with self.subTest(kind=kind, bad=bad), self.assertRaises(LedgerError):
+                    engine_ledger.validate_event({**EXAMPLES[kind], "kept": bad})
 
 
 class SessionsFoldTest(unittest.TestCase):
