@@ -8571,7 +8571,9 @@ function backAction(path, label) {
   });
   return back;
 }
+// The All link is Home's: the desk and the guest page, which never show Home, draw no link to an owner address.
 if (homeLayout) appLink(document.getElementById("home-all"), "/projects");
+else document.getElementById("home-all").remove();
 // The card open in a project's view (issue 2844): the key of one card of `home.decisions.order`, drawn by `drawInbox` under its sprint's row with the answer controls Home gives it. One is open at a time; selecting its question again, or another's, closes it.
 let projectOpen = null;
 // Home's own #inbox is not redrawn while a card is open in a project's view (the two draw by the same constructors, and a card built twice would be taken from the one place by the other), so it is stale until the owner is back on Home, which then draws it again.
@@ -8786,7 +8788,7 @@ function renderProject(view) {
   const named = heading.textContent;
   bar.append(route.sprint !== null ? backAction(projectPath(route.id), named) : backAction("/projects", "Projects"), heading);
   const nodes = [bar];
-  // A stalled project says so above its sections, in Home's own sentence (`home.project_health`'s `sentence`, set only for a project that may be stuck).
+  // A project that may be stuck says so above its sections, in Home's own sentence (`home.project_health`'s `sentence`, set only for a project that may be stuck).
   if (found !== undefined && typeof found.sentence === "string") nodes.push(el("p", "project-sentence", found.sentence));
   const entry = view.entries.flatMap((each) => each.type === "quiet_group" ? each.projects : [each]).find((project) => project.project_id === route.id);
   if (entry !== undefined) {

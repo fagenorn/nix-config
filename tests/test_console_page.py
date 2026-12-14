@@ -46,6 +46,8 @@ class Node {
   setAttribute() {}
   removeAttribute() {}
   appendChild(child) { this.children.push(child); return child; }
+  querySelectorAll() { return []; }
+  remove() {}
   replaceChildren(...nodes) { this.children = nodes; }
   set textContent(text) { this.children = [{text: String(text)}]; }
   get textContent() {
