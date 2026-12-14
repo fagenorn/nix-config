@@ -6,7 +6,7 @@ branch protection's up-to-date rule off (`strict=False`) and only an unrelated f
 reading finds `main`'s latest required run red and holds it, with no lock taken, until a newer run is green (issue 1999);
 the lock-time `fresh` reading then finds nothing shared and the landing merges on its first green checks; when `main` moves
 `checks/check_greet.py`, the test the branch's change selects, an overlap with no conflict, the landing still merges at its
-checked head: `fresh` answers `disjoint`, with no sync and no second head (issue 2828). The runs are counted by the fake forge's `rollup_heads` (kept when
+checked head: `fresh` answers `disjoint`, with no sync and no second head (ADR-delivery-056). The runs are counted by the fake forge's `rollup_heads` (kept when
 `rollups` is given). The cases with the rule on are in tests/test_engine_land_forced_wait_on_dotnet.py and
 tests/test_engine_land_forced_wait_report_on_dotnet.py, split off so that each module records at most 180 s (issue 2124).
 The module runs no coverage scope of its own and takes its fixtures from its own `FIXTURES`.
@@ -54,7 +54,7 @@ class MovedMainTest(MovedMain):
         self.assertIn(("lock", "held"), walk[green:])
         self.assertIn(("fresh", "disjoint"), walk[green:])
         self.assertNotIn("lock-sync", [step for step, _ in walk])
-        heads = self.rollup_heads(run)
+        heads = run.rollup_heads()
         self.assertEqual(len(heads), 1)
         merged = [pull for pull in run.pulls() if pull["state"] == "MERGED"]
         self.assertEqual([pull["headRefOid"] for pull in merged], heads)
@@ -69,7 +69,7 @@ class MovedMainTest(MovedMain):
         self.assertIn(("fresh", "disjoint"), walk)
         self.assertNotIn("sync-unlock", visited)
         self.assertNotIn("lock-sync", visited)
-        heads = self.rollup_heads(run)
+        heads = run.rollup_heads()
         self.assertEqual(len(heads), 1)
         merged = [pull for pull in run.pulls() if pull["state"] == "MERGED"]
         self.assertEqual([pull["headRefOid"] for pull in merged], heads)

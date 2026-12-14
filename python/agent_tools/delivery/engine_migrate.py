@@ -15,7 +15,7 @@ checked first as on any continue. Only a ledger that replays through the source 
 to that action: a continue re-enters it where `engine_core.reentry` puts it, so a ledger that reaches the same re-entry (step, visit, stale steps) or the same
 stop (name and need) is migrated; so is a ledger whose pending command is that of a step the source retired (`FOLDED`), when the source's
 pending action is the command of the step that took its work over (the `merge` of an outline-build copy, now in `implement`). A visit a kill left with
-its outcome and never graded, whose outcome the source's step no longer maps (the `checks` outcomes of the look, ADR-delivery-055), is not graded in the source:
+its outcome and never graded, whose outcome the source's step no longer maps (the `checks` outcomes of the look, ADR-delivery-056), is not graded in the source:
 the migration appends `procedure_reentered` so that no visit before it is graded again, and the run re-enters at the step it stood in. The outcome is that of a
 stored result no grade followed, of a pending visit's staged result a kill left unrecorded, or of a pending call whose child runs all ended or whose result
 file was published; a group member is graded by its group, so its outcome is never held to a map of its own."""

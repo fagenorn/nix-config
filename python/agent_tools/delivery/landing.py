@@ -192,7 +192,7 @@ grades the newest merge alone).
 is `probe` for the lock-time reading, after one reading of `main` when `--repo-root` and `--head` are given (issue 1999: main
 may have gone red while the landing waited for the lock): `red` (`failing`, `commit`, as `main` answers it) when it is red
 and `--head` is not its fix, so the landing frees the lock and waits, else `clean` and `conflicted` as `probe` answers them. A branch that is
-behind with no conflict merges at its checked head (ADR-delivery-055): the pull request's `mergeStateStatus` is read only to
+behind with no conflict merges at its checked head (ADR-delivery-056): the pull request's `mergeStateStatus` is read only to
 tell `BEHIND` apart, which is `forced` (the rule `required_status_checks.strict`, branch protection makes the branch sync);
 any other state is `disjoint`, whatever files `origin/<i>` moved, because the checks run once, on the final head, and `main`'s own
 checks after the merge are the net. Each carries an empty `files`.

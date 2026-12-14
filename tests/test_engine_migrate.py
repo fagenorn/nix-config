@@ -327,7 +327,7 @@ class MigrateTest(LedgerMaker, unittest.TestCase):
 
     @staticmethod
     def before_online_checks_edit(directory: Path) -> None:
-        """The shipped set as it was before the look stopped waiting on online checks (ADR-delivery-055): `looking`
+        """The shipped set as it was before the look stopped waiting on online checks (ADR-delivery-056): `looking`
         maps the four checks outcomes of the look to their stops, the retry stop re-enters `look-reverified`, which
         is still a step."""
         for name in ("deliver", "default", "outline"):
@@ -344,7 +344,7 @@ class MigrateTest(LedgerMaker, unittest.TestCase):
             path.write_text(json.dumps(document, indent=2) + "\n", encoding="utf-8")
 
     def parked_in_the_look(self, name: str, end: str, token: str, *, graded: bool = True, cut: str | None = None) -> Path:
-        """A `name` delivery of a marked issue on the copy saved before ADR-delivery-055, its ledger the visits of the
+        """A `name` delivery of a marked issue on the copy saved before ADR-delivery-056, its ledger the visits of the
         steps up to a `looking` that ended `end`, a checks stop of the look; with `graded` false a kill came after the
         result of that `looking` was stored with its outcome and before the grade. With `cut` the kill came before the
         result of the `looking` was recorded: `child` after the look child run ended `end` (the parent's `call` names

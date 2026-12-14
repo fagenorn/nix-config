@@ -1371,7 +1371,7 @@ class ProtectionPayload(unittest.TestCase):
         self.assertIs(True, data["enforce_admins"])
         # Not strict: GitHub does not make a green pull request sync when main moved in files it does not
         # touch; the landing merges a branch behind with no conflict at its checked head
-        # (`landing fresh`, ADR-delivery-055).
+        # (`landing fresh`, ADR-delivery-056).
         self.assertIs(False, data["required_status_checks"]["strict"])
         # D10: present and explicitly null. A non-null value here would block every
         # solo and unattended merge, which is the opposite of the issue's ask.

@@ -8,11 +8,10 @@ Every other branch of the look is a test of the step that decides it, in this pr
 and the bound of the look and land loop in `tests/test_engine_look_moves.py`, the stops of the owner's fix and of the
 pull request in `tests/test_engine_look_closed.py`, the owner's first answers in `tests/test_engine_look_stops.py` and
 `tests/test_engine_look_land_on_dotnet.py`, and the syncs and the walk to the look with no check wait in
-`tests/test_engine_look_sync.py`. The look reads no check (issue 2828): the landing's gate does."""
+`tests/test_engine_look_sync.py`. The initial look reads no check (ADR-delivery-056): the landing's gate does; a resumed look's mergeability reads request the rollup."""
 
 from __future__ import annotations
 
-import json
 import subprocess
 import sys
 import unittest
@@ -57,7 +56,7 @@ class LookTest(LookRun):
         run = self.stubbed(body=LOOK_BODY, replies=FIXING, rollups=[GREEN])
         procedures, pr, h1 = self.asked(run)
         # the first look read no check
-        self.assertEqual(json.loads(run.pulls_state.read_text("utf-8"))["rollup_heads"], [])
+        self.assertEqual(run.rollup_heads(), [])
         self.assertEqual(run.lock_refs(), {})  # a look takes no lock, so the first stop leaves none on the forge
         self.changes(run, pr, h1, answer="fix", words="make it bold")
 

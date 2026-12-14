@@ -11,7 +11,7 @@ from tests.engine_procedure_copies import PROCEDURES
 TIER = "fast"  # reads the shipped procedure files and runs no engine
 
 
-# the steps ADR-delivery-055 deleted from the look with its check wait:
+# the steps ADR-delivery-056 deleted from the look with its check wait:
 # the gate, the required read and what only they reached
 DELETED = ("gate", "required", "stalled", "unsettled", "pending", "red", "stale", "ci-fix", "ci-fixed", "ci-review")
 
@@ -55,7 +55,7 @@ class LookShapeTest(unittest.TestCase):
                 self.assertEqual(step["stage"], "awaiting look")
         self.assertEqual(look["stops"]["awaiting-look"], {"need": "owner-look", "reenter": "look-answered"})
         self.assertEqual(look["stops"]["claim"]["need"], "retry")
-        # the look waits on no checks (ADR-delivery-055): it declares no checks stop and its caller routes none
+        # the look waits on no checks (ADR-delivery-056): it declares no checks stop and its caller routes none
         self.assertEqual([name for name in look["stops"] if name.startswith("checks")], [])
         self.assertEqual([name for name in steps_of("deliver")["looking"]["on"] if name.startswith("checks")], [])
         self.assertEqual(procedure("deliver")["stops"]["awaiting-look"],
@@ -113,7 +113,7 @@ class LookShapeTest(unittest.TestCase):
         self.assertEqual(steps["reasked"]["on"]["unanswered"], "standing")
         self.assertEqual((steps["standing"]["on"]["clear"], steps["standing"]["on"]["conflicted"]),
                          ("reshoot-ready", "prepare"))
-        # the pull request goes straight to the branch's probe: no check is read before the look (ADR-delivery-055)
+        # the pull request goes straight to the branch's probe: no check is read before the look (ADR-delivery-056)
         self.assertEqual(steps["opened"]["on"]["open"], "published")
         # the pull request is read at the head the look published, with no wait on checks: a moved head stops the look
         self.assertEqual((steps["published"]["subcommand"], steps["published"].get("wait"), steps["published"]["in"]),
@@ -185,7 +185,7 @@ class LookShapeTest(unittest.TestCase):
             with self.subTest(stop=name):
                 self.assertEqual(looking["on"][name], name)
                 self.assertIn(name, deliver_stops)
-        # a run parked at a `look-checks*` stop before ADR-delivery-055 can still be continued:
+        # a run parked at a `look-checks*` stop before ADR-delivery-056 can still be continued:
         # the stop declarations stay
         for name in ("look-checks", "look-checks-fix", "look-checks-fix-review", "look-checks-pending"):
             self.assertIn(name, deliver_stops)
