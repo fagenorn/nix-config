@@ -225,6 +225,20 @@ class RoundTest(LedgerCase):
 
         self.assertEqual((answer["verdict"], answer["repeated"], answer["named"]), ("fix", [], []))
 
+    def test_a_real_fix_after_an_unrelated_one_is_named_round_2(self):
+        first = self.verify_run()
+        self.graded(first, 1, FAILED)
+        self.fix(first)
+        self.visit(first, "fixed", 1, "unrelated", {})
+        second = self.verify_run()
+        self.graded(second, 1, FAILED)
+        self.fix(second)
+        self.verified(FAILED)
+
+        answer = self.round()
+
+        self.assertEqual(answer["named"], [{"finding": "test", "restates": "round 2"}])
+
     def look_run(self, *entered: str) -> Path:
         """A run of the `look` procedure the delivery called next, which entered the steps `entered`."""
         look = self.run_of("look", parent=self.root)
@@ -770,6 +784,20 @@ class EarlyTest(RoundCase):
     def test_a_failed_early_result_and_a_review_fix_commit_answer_none_so_the_plain_checks_run(self):
         self.checked("failed")
         self.fixed()
+
+        self.assertEqual(verify_rounds.early(self.holder, str(self.repo)), {"verdict": "none"})
+
+    def test_a_verify_run_that_stopped_unrelated_leaves_no_early_result_current_for_the_retry(self):
+        """Issue 2829: the retry after `verify-unrelated` must run the checks again, though HEAD is unchanged."""
+        stored = self.checked("failed")
+        verified_tree._write_atomically(verified_tree.last_path(self.repo), {
+            "head": self.head, "results": stored["results"], "schema": verified_tree.LAST_SCHEMA, "tree": "t"})
+        self.assertEqual(verify_rounds.early(self.holder, str(self.repo))["verdict"], "current")
+        stopped = self.verify_run()
+        self.enter(stopped, "fixed")
+        engine_ledger.append_event(stopped, {"event": "stop_reached", "at": "2026-11-24T09:00:00Z", "step": "fixed",
+                                             "stop": "verify-unrelated", "need": "owner-decision"})
+        self.enter(self.verify_run(), "preflight")
 
         self.assertEqual(verify_rounds.early(self.holder, str(self.repo)), {"verdict": "none"})
 

@@ -102,7 +102,7 @@ run begun before the early checks existed) are `none`:
   (the early one), `commit` (HEAD) and `digest` (of the early results) for the narrowed run, which carries a pass only
   when its id is conditional and no path the fix changed matches its globs, and reruns every other check. An early
   result that failed is never `moved`, so its fix gets the plain checks.
-- `none`: anything else, so the plain checks run.
+- `none`: anything else, so the plain checks run; also whenever the delivery's latest verify run to reach a stop or done ended at `verify-unrelated`, so its retry runs the checks again (issue 2829).
 Nothing is stored: the ledger and the worktree are read on every call. `round`, `untested_start` and the
 unreviewed-head rule read an `early` result that is `current` as a verification (its `reading` as the verdict), and
 read a `moved` or `none` one as no verification.
@@ -132,6 +132,7 @@ from pathlib import Path
 
 from agent_tools.delivery import engine_ledger, land_tally
 from agent_tools.delivery.land_tally import TallyError
+from agent_tools.delivery.procedure_terms import VERIFY_UNRELATED
 from agent_tools.verification import verified_tree
 
 VERIFY = "verify"
@@ -338,7 +339,7 @@ def _addressed(runs: Sequence[Path]) -> list[list[tuple[str, ...]]]:
             elif event["event"] == "step_entered" and event["step"] == FIX:
                 addressed.append(latest)
             elif event["event"] == "transition_taken" and event["step"] == FIXED and event["outcome"] == "unrelated" and addressed:
-                addressed.pop()  # a fix that called the failure unrelated addressed none
+                addressed[-1] = []  # a fix that called the failure unrelated addressed none, and still numbers its round
     return addressed
 
 
@@ -539,8 +540,23 @@ def _early_checks(holder: str, root: Path | None) -> dict | None:
     return None
 
 
+def _unrelated_stopped(holder: str, root: Path | None) -> bool:
+    """Whether the delivery's latest verify run that reached a stop or done ended at `verify-unrelated`."""
+    try:
+        runs = verify_runs(holder, root)
+    except TallyError:
+        return False
+    for run in reversed(runs):
+        ended = [e for e in _events(run) if e["event"] in ("stop_reached", "run_done")]
+        if ended:
+            return ended[-1]["event"] == "stop_reached" and ended[-1]["stop"] == VERIFY_UNRELATED
+    return False
+
+
 def early(holder: str, worktree: str, root: Path | None = None) -> dict:
     """`current`, `moved` or `none` for the delivery's early checks against the worktree's HEAD."""
+    if _unrelated_stopped(holder, root):
+        return {"verdict": NONE}  # a verify run that stopped `verify-unrelated` is retried on fresh checks (issue 2829)
     checks = _early_checks(holder, root)
     head, results = (checks or {}).get("head"), (checks or {}).get("results")
     verdicts = ("passed", "failed")
