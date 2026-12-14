@@ -1,0 +1,109 @@
+"""Home's page in Chromium through the guest door (issue 2894, ADR-console-152): the real `page.html` the guest socket of a started
+`ConsoleService` serves, every request `http://console.test/` receives answered with the status, headers and body the guest socket gives that
+path under the admitting Tailscale headers; `/api/stream` alone is reshaped, into one SSE event of the socket's `/api/state` body.
+
+Run: just test-files tests/test_console_guest_home_page.py
+"""
+import json
+import unittest
+from urllib.parse import urlsplit
+
+from agent_tools.console import guest
+
+from .console_browser import LAUNCH_ARGS, chromium_or_skip
+from .test_console_controls import CONSOLE_URL, SETTLE
+from .test_console_guest_service import COLLEAGUE, JSON, PARTS, TAILNET
+from . import console_test_support as support
+from . import test_console_guest_service as guest_service
+
+TIER = "integration"  # it drives Chromium over a spawned console service
+
+# What is drawn: the body's layout class, the visible elements by selector and the words of the visible text.
+DRAWN = """() => {
+  const shown = (node) => node.checkVisibility({checkOpacity: true, checkVisibilityCSS: true});
+  const drawn = (selector) => Array.from(document.querySelectorAll(selector)).some(shown);
+  const words = [];
+  const walker = document.createTreeWalker(document.body, NodeFilter.SHOW_TEXT);
+  for (let node = walker.nextNode(); node !== null; node = walker.nextNode()) {
+    const parent = node.parentElement;
+    if (parent.closest("script, style, template") === null && node.textContent.trim() !== "" && shown(parent)) words.push(node.textContent.trim());
+  }
+  return {
+    body: document.body.className,
+    home: drawn("#home"),
+    focal: Array.from(document.querySelectorAll("#home-left .home-focal")).filter(shown).map((node) => node.dataset.key),
+    rows: Array.from(document.querySelectorAll("#home .home-row")).filter(shown).map((row) => ({
+      text: row.textContent.trim().replace(/\\s+/g, " "), href: row.getAttribute("href")})),
+    desk: ["#statement", "#projects"].filter(drawn),
+    words: words.join(" "),
+  };
+}"""
+
+
+class GuestDoorHomeTest(guest_service.GuestCase):
+    @classmethod
+    def setUpClass(cls) -> None:
+        super().setUpClass()
+        chromium_or_skip(cls("run"))  # raises SkipTest when there is no browser
+        from playwright.sync_api import sync_playwright
+        cls.pw = sync_playwright().start()
+        cls.addClassCleanup(cls.pw.stop)
+        cls.browser = cls.pw.chromium.launch(args=LAUNCH_ARGS)
+        cls.addClassCleanup(cls.browser.close)
+
+    def seeded(self):
+        """A console with sharing on, the colleague scoped to owner/p01 of two projects, and in each project a sprint with a brief card:
+        the colleague's own in owner/p01, the owner's in owner/p00. Returns the colleague's sprint id."""
+        self.seed()
+        svc = self.start()
+        actor = guest.GuestActor(COLLEAGUE, TAILNET, svc._guest_epoch)
+        sprint_ids = []
+        for project_id, by in (("owner/p01", actor), ("owner/p00", None)):
+            sid = svc.state_goal(project_id, f"goal of {project_id}", by=by)
+            body = json.dumps({"sprint_id": sid, "secret": self.secret(sid), "brief": PARTS}).encode()
+            status, _, answer = support.post_page(svc.address, "/api/brief", JSON, body)
+            self.assertEqual(status, 200, answer)
+            sprint_ids.append(sid)
+        return svc, sprint_ids[0]
+
+    def through_the_socket(self, svc, errors: list):
+        """A page of `http://console.test/` whose every request is answered by the guest socket, as it answers."""
+        page = self.browser.new_page(viewport={"width": 1440, "height": 900})
+        self.addCleanup(page.close)
+        page.on("pageerror", lambda err: errors.append(str(err)))
+
+        def answer(route) -> None:
+            target = route.request.url.removeprefix(CONSOLE_URL) or "/"
+            if urlsplit(target).path == "/api/stream":  # the stream never ends: one event of the socket's own state stands for it
+                state = self.guest(svc, "GET", "/api/state")[2]
+                route.fulfill(status=200, content_type="text/event-stream",
+                              body="event: view\ndata: " + state.decode("utf-8") + "\n\n")
+                return
+            status, headers, body = self.guest(svc, "GET", target)
+            route.fulfill(status=status, headers=headers, body=body)
+
+        page.route(f"{CONSOLE_URL}/**", answer)
+        return page
+
+    def test_the_guest_socket_page_draws_home_with_for_you_and_only_the_guests_project_rows(self):
+        svc, sid = self.seeded()
+        errors = []
+        page = self.through_the_socket(svc, errors)
+        page.goto(CONSOLE_URL + "/")
+        page.evaluate(SETTLE)
+        page.evaluate(SETTLE)
+        drawn = page.evaluate(DRAWN)
+        self.assertEqual(errors, [])
+        self.assertIn("layout-home", drawn["body"].split())
+        self.assertTrue(drawn["home"])
+        self.assertEqual(drawn["focal"], ["brief/" + sid])
+        self.assertEqual([row["href"] for row in drawn["rows"]], ["/project/owner%2Fp01"])
+        self.assertEqual(len(drawn["rows"]), 1)
+        self.assertEqual(drawn["desk"], [])
+        self.assertNotIn("waits on the owner", drawn["words"])
+        self.assertNotIn("Nothing waits", drawn["words"])
+        self.assertNotIn("p00", drawn["words"])
+
+
+if __name__ == "__main__":
+    unittest.main()

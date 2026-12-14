@@ -2948,7 +2948,7 @@ function noticeField(projectId) {
 function redrawNotices() {
   if (lastView === null) return;
   if (chatUi !== null) chatUi.drawn = null;
-  if (guestDoor) {
+  if (guestDoor && !homeLayout) {
     renderGuest(lastView);
     return;
   }
@@ -5461,10 +5461,10 @@ function picksComplete(item, state) {
   return item.questions.every((_, i) => typeof state.picks[i] === "number");
 }
 function redraw() {
-  if (guestDoor && lastView !== null) renderGuest(lastView);
+  if (guestDoor && !homeLayout && lastView !== null) renderGuest(lastView);
   else if (lastView !== null) {
     drawDecisions(lastView);
-    renderAccounts(lastView);
+    if (!guestDoor) renderAccounts(lastView);
   }
 }
 // The decisions: the desk's inbox, or in home layout Home's one card and its queue.
@@ -8122,16 +8122,19 @@ function renderGoal() {
 const draftMoreKey = "draft-more";
 const SPEND_NOTES = { reading: "Spend is being read", unreadable: "Spend cannot be read" };
 function render(view) {
-  if (guestDoor) return renderGuest(view);
+  if (guestDoor && !homeLayout) return renderGuest(view);
   questionLive = view.question_live !== null && typeof view.question_live === "object" ? view.question_live : null;
-  const who = document.getElementById("top-who");
-  who.textContent = view.host || "";
-  who.hidden = !view.host;
-  // One muted line by the spend link while spend is not known (#2606): nothing once read, and nothing without a state.
-  const spendNote = document.getElementById("spend-note");
-  const spendSaid = Object.hasOwn(SPEND_NOTES, view.spend_state) ? SPEND_NOTES[view.spend_state] : "";
-  spendNote.textContent = spendSaid;
-  spendNote.hidden = spendSaid === "";
+  // A guest on Home keeps the door's own top line and has no spend line, no account, sharing, host or register part: the door removed them (`OWNER_PARTS`).
+  if (!guestDoor) {
+    const who = document.getElementById("top-who");
+    who.textContent = view.host || "";
+    who.hidden = !view.host;
+    // One muted line by the spend link while spend is not known (#2606): nothing once read, and nothing without a state.
+    const spendNote = document.getElementById("spend-note");
+    const spendSaid = Object.hasOwn(SPEND_NOTES, view.spend_state) ? SPEND_NOTES[view.spend_state] : "";
+    spendNote.textContent = spendSaid;
+    spendNote.hidden = spendSaid === "";
+  }
   holdPictures(() => {
     spendNow = spendIndex(view.spend);
     const wasOpen = new Set();
@@ -8142,13 +8145,17 @@ function render(view) {
     if (!homeLayout) renderStatement(view);
     recentProjects = view.recent_projects || [];
     renderGoal();
-    renderCapacity(view);
+    if (!guestDoor) {
+      renderCapacity(view);
+      renderAccountAdd(view);
+    }
     if (!homeLayout) renderPromoted(view);
-    renderAccountAdd(view);
     drawDecisions(view);
-    renderAccounts(view);
-    renderSharing(view);
-    renderHostAlerts(view);
+    if (!guestDoor) {
+      renderAccounts(view);
+      renderSharing(view);
+      renderHostAlerts(view);
+    }
     if (!homeLayout) {
       renderDigest(view);
       renderProjects(view);
@@ -8156,7 +8163,10 @@ function render(view) {
     if (homeLayout) syncAsks(view);
     renderChat(view);
     if (!homeLayout) renderUnmanaged(view);
-    renderRegister(view);
+    if (guestDoor) {
+      renderPool(view);
+      renderOwnAccount(view);
+    } else renderRegister(view);
     for (const fold of document.querySelectorAll("details")) {
       if (wasOpen.has(fold.dataset.key)) fold.open = true;
     }
@@ -8168,8 +8178,8 @@ function tick() {
   const lapsed = lapsedNow(lastView);
   if (lapsed !== lapsedDrawn) {
     lapsedDrawn = lapsed;
-    if (guestDoor) renderGuest(lastView);
-    else if (!homeLayout) {
+    if (guestDoor && !homeLayout) renderGuest(lastView);
+    else if (!guestDoor && !homeLayout) {
       renderStatement(lastView);
       renderPromoted(lastView);
       redrawAccounts();
@@ -8202,8 +8212,8 @@ if (guestDoor) {
 } else {
   for (const id of ["spend-link", "goal", "capacity", "sharing-open"]) document.getElementById(id).hidden = false;
 }
-// Home (issue 2801, ADR-console-145): this file with its layout meta set to home, on the owner's door only. The goal box, the offline line and the register leave the desk's grid, which is not drawn.
-const homeLayout = !guestDoor && document.getElementById("console-layout").content === "home";
+// Home (issue 2801, ADR-console-145, issue 2894): this file with its layout meta set to home, on either door; the layout is the meta alone. The goal box, the offline line and the register leave the desk's grid, which is not drawn.
+const homeLayout = document.getElementById("console-layout").content === "home";
 // The router (issue 2844): the layout reads where it was opened. `/projects` is the list of every project; `/project/<id>` (the id URL-encoded) is one project's view, and `?sprint=<sid>` opens that sprint's depth; every other address is Home.
 const PROJECT_ROUTE = /^\/project\/([^/]+)\/?$/;
 function homeRoute() {
@@ -8243,6 +8253,11 @@ function showHomeRegister() {
   const place = document.getElementById("home-register");
   place.hidden = !place.hidden;
 }
+// The guest's pool and own account sit outside the desk's grid, which Home does not draw, in a place the menu's Accounts item shows and hides.
+function showHomeAccount() {
+  const place = document.getElementById("home-account");
+  place.hidden = !place.hidden;
+}
 if (homeLayout) {
   document.body.classList.add("layout-home");
   const home = document.getElementById("home");
@@ -8261,12 +8276,20 @@ if (homeLayout) {
   const place = el("div", "home-register");
   place.id = "home-register";
   place.hidden = true;
-  place.appendChild(document.getElementById("register"));
+  const register = document.getElementById("register");
+  if (register !== null) place.appendChild(register);
   const notes = el("div", "home-notes");
   notes.append(document.getElementById("goal"), document.getElementById("offline"));
   // The goal box and the offline line stay outside #home, which a project's view hides, so New goal there is drawn.
   home.before(notes);
   home.appendChild(place);
+  if (guestDoor) {
+    const account = el("div", "home-account");
+    account.id = "home-account";
+    account.hidden = true;
+    account.append(document.getElementById("pool"), document.getElementById("own-account"));
+    home.before(account);
+  }
   home.hidden = homeRoute().kind !== "home";
   document.getElementById("goal").hidden = true;
   // The header's three controls take the listed roles of the desk's control system, so their kind, size and focus ring are the shared ones; Home draws them only here.
@@ -8283,7 +8306,9 @@ if (homeLayout) {
   homeMenu.parentNode.insertBefore(menuOpen, homeMenu);
   document.getElementById("home-bar").prepend(ask, goal);
   document.getElementById("home-bar").hidden = false;
-  homeMenu.append(
+  // A guest's menu holds his own part alone: the pool's room and his own account. Spend, Sharing, Registration, Host information and Everything are the owner's.
+  if (guestDoor) homeMenu.append(homeMenuItem("Accounts", showHomeAccount));
+  else homeMenu.append(
     homeMenuItem("Spend", "/spend"),
     homeMenuItem("Accounts", () => openTop("accounts")),
     homeMenuItem("Sharing", () => openTop("sharing")),
@@ -9030,8 +9055,11 @@ function renderHome(view) {
   const stuck = active.filter((project) => project.state === "may_be_stuck" && project.sentence);
   // A wait on a colleague or on the lead is not the reader's decision (issue 2801). A wait with no card is counted in no number (issue 2837) but keeps Home from reading caught up, and so does a project that may be stuck, whose sentence is then the only line.
   const caughtUp = decisions === 0 && waits.length === 0 && !kept && stuck.length === 0;
+  // A guest whose `home` holds no project has nothing to read caught up on or to list: no line, and no Projects heading.
+  const nothing = guestDoor && total === 0;
+  document.querySelector("#home .home-right").hidden = nothing;
   const sentences = [];
-  if (caughtUp) {
+  if (caughtUp && !nothing) {
     sentences.push(el("p", "home-line", "You're caught up."));
     if (stuck.length === 0 && total > 0 && active.every((project) => project.state === "on_track")) sentences.push(el("p", "home-line", total === 1 ? "The project is on track." : "All " + total + " projects are on track."));
   }
