@@ -1455,17 +1455,21 @@ def _visit_session(run_dir: Path, table: CommandTable, step: dict, action: engin
                                              resumed.text.encode("utf-8"))
 
     if stopped is None:
-        with engine_slots.hold(scope.slot_root, scope.slots,
-                               on_wait=lambda: _record(run_dir, "wait_started", wait=engine_slots.WAIT, until=None),
-                               on_waited=lambda: _record(run_dir, "wait_ended", wait=engine_slots.WAIT)):
-            if resumed is None:
-                _record(run_dir, "session_starting", step=name, visit=visit, session=session, role=role.name,
-                        account=os.environ.get("CLAUDE_ACCOUNT") or "console")
-            launched, reading, stopped, no_reply = _launch_until_answered(
-                run_dir, session_dir, (name, visit, session), prompt, (role, schema, system, step.get("nonblank"), step["outcome_from"], step.get("refuse"), args,
-                                                 step.get("grounded"), names_real), scope.stop,
-                defer=member, resumed=resumed, answered=answered, worktree=w is not None, hold=lambda stop: build_slot.heavy(
-                    build_slot.session_holds(scope.repo), key=scope.root.name, kind=build_slot.session_kind(scope.repo), repository=scope.repo, stop=stop, ending=engine_session.ending, stopped=engine_stop.Stopped, record=lambda event, **fields: _record(scope.root, event, **fields)))
+        try:
+            with engine_slots.hold(scope.slot_root, scope.slots,
+                                   on_wait=lambda: _record(run_dir, "wait_started", wait=engine_slots.WAIT, until=None),
+                                   on_waited=lambda: _record(run_dir, "wait_ended", wait=engine_slots.WAIT)):
+                if resumed is None:
+                    _record(run_dir, "session_starting", step=name, visit=visit, session=session, role=role.name,
+                            account=os.environ.get("CLAUDE_ACCOUNT") or "console")
+                launched, reading, stopped, no_reply = _launch_until_answered(
+                    run_dir, session_dir, (name, visit, session), prompt, (role, schema, system, step.get("nonblank"), step["outcome_from"], step.get("refuse"), args,
+                                                     step.get("grounded"), names_real), scope.stop,
+                    defer=member, resumed=resumed, answered=answered, worktree=w is not None, hold=lambda stop: build_slot.heavy(
+                        build_slot.session_holds(scope.repo), key=scope.root.name, kind=build_slot.session_kind(scope.repo), repository=scope.repo, stop=stop, ending=engine_session.ending, stopped=engine_stop.Stopped, record=lambda event, **fields: _record(scope.root, event, **fields)))
+        except engine_stop.Stopped:  # a pause or stop: its process group has ended, so nothing writes during the save
+            cut_save.record(step, w and session_dir, (name, visit, engine_stop.STOPPED_BY_REQUEST, run_dir.name), Fault)
+            raise
     bound = None if launched is None else engine_session.WALL_TIME if launched.timed_out else engine_session.CAP_SUBTYPES.get(reading.subtype)
     saved = {}
     if word := cut_save.ending(stopped and stopped[1]["end"], bound, no_reply, launched is not None and reading.reply is not None):
