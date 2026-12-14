@@ -48,8 +48,9 @@ class Case(unittest.TestCase):
 
     def start(self, **kwargs):
         svc = support.service(self, self.store, self.registry, **kwargs)
-        svc._note_settled(poll_round=True)  # Home's one `settled` publish (issue 2837) comes now, not at the poll thread's first round, mid-test
-        support.wait_drawn(svc)
+        if "rebuild_dispatch" not in kwargs and "session_poll_seconds" not in kwargs:  # a test that owns the seam holds its passes and one that sets the poll interval owns its rounds: it counts them itself and nothing here may add or wait for one
+            svc._note_settled(poll_round=True)  # Home's one `settled` publish (issue 2837) comes now, not at the poll thread's first round, mid-test
+            support.wait_drawn(svc)
         return svc
 
     def token(self):
