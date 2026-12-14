@@ -5,7 +5,7 @@ The fixtures are those of `test_console_view`.
 import dataclasses
 import unittest
 
-from agent_tools.console import guest, held_checks, home, sprint_time, view
+from agent_tools.console import guest, held_checks, sprint_time, view
 from agent_tools.console.view import InboxRecord, ReadState
 
 from .accounts_sandbox import setUpModule, tearDownModule  # noqa: F401 -- module fixtures
@@ -292,56 +292,29 @@ MEMORY_FLOOR = ("On eleven-m5, does home/common/verify-pending/checks/memory-flo
                 "and jetsam_exits 0, the 7 days after the activation on eleven-m5?")
 
 
-class CommandCheckOffHomeTest(unittest.TestCase):
-    """A held check that is a command is the manager's, not a Home decision (issue 2837, ADR-console-146); the desk and today's page keep it."""
+class HeldChecksOffHomeTest(unittest.TestCase):
+    """No held check is a Home decision (issue 2845), command or not: Home has no command rule and publishes neither `home_turn` nor `shown`."""
 
     now = T0_MS + MIN
     running = reported(started(A), R, issues=((7, "building"), (8, "building")))
     card_key = "held-checks/p00/2026-11-12"
 
     def shown(self, *records):
-        read = {"p00": ReadState(True, iso(T0_MS))}  # a successful tracker read: with none, a project's row is unable to confirm and counts nothing
+        read = {"p00": ReadState(True, iso(T0_MS))}
         return derive_view([state("p00", 1)], by_key(*records), sprints={A: self.running}, now_ms=self.now, health=read)
 
-    def test_a_memory_floor_check_is_off_home_and_for_you_and_its_project_row_but_stays_on_the_daily_card_and_the_desk(self):
+    def test_a_command_check_and_a_plain_check_are_both_off_home_and_the_sprint_entry_carries_no_home_turn(self):
         command = check("p00", "p00/k7", 7, T0, question=MEMORY_FLOOR)
-        shown = self.shown(command)
-        decisions = shown["home"]["decisions"]
-        self.assertEqual((decisions["order"], decisions["count"], decisions["waiting"], decisions["shown"]), ([], 0, [], {}))
-        (project,) = shown["home"]["projects"]["active"]
-        self.assertEqual(project["counts"], {"on_track": 1})  # the row counts its sprint, and not as waiting for you
-        sprint = entry(shown)
-        self.assertEqual(sprint["turn"], "owner")  # the desk's sprint line is unchanged
-        self.assertNotEqual(sprint["home_turn"]["turn"], "owner")
-        (card,) = cards(shown)  # today's page still lists the card with that check
-        self.assertEqual((card["key"], [c["key"] for c in card["checks"]]), (self.card_key, ["p00/k7"]))
-        # An answerable check beside it: the card stays, and Home shows that check alone with its digest.
-        both = self.shown(command, check("p00", "p00/k8", 8, T0))
-        decisions = both["home"]["decisions"]
-        self.assertEqual((decisions["order"], decisions["count"]), ([self.card_key], 1))
-        self.assertEqual(decisions["shown"], {self.card_key: {"checks": ["p00/k8"], "accept_all": {
-            "members": "home:" + held_checks.membership([("p00/k8", "v-p00/k8")]), "count": 1}}})
-        self.assertEqual(entry(both)["turn"], "owner")
-        self.assertNotIn("home_turn", entry(both))  # the answerable check keeps the sprint on the owner's turn
-        self.assertEqual([c["key"] for c in cards(both)[0]["checks"]], ["p00/k7", "p00/k8"])
-
-    def test_a_command_whose_heading_lost_its_relative_path_is_judged_by_its_whole_criterion_text(self):
-        """`inbox.heading_text` cuts `./scripts/check` out of an owner-review heading; the command is judged by the text the criterion holds."""
-        criterion = "Does ./scripts/check --strict exit 0?"
-        command = check("p00", "p00/k7", 7, T0, question="Does --strict exit 0?", criterion_text=criterion)
-        self.assertFalse(home.is_command_check(command.item["question"]))  # the heading alone reads as a plain question
-        decisions = self.shown(command)["home"]["decisions"]
-        self.assertEqual((decisions["order"], decisions["count"], decisions["waiting"]), ([], 0, []))
-        both = self.shown(command, check("p00", "p00/k8", 8, T0))["home"]["decisions"]
-        self.assertEqual(both["shown"][self.card_key]["checks"], ["p00/k8"])
-
-    def test_a_colleagues_command_check_is_left_off_the_card_home_draws_beside_the_owners_answerable_one(self):
-        records = by_key(check("p00", "p00/k7", 7, T0, question=MEMORY_FLOOR), check("p00", "p00/k9", 9, iso(T0_MS - 4 * DAY)))
-        shown = derive_view([state("p00", 1)], records, sprints={A: sprint_by(A, ONE, 7)}, now_ms=self.now)
-        (card,) = cards(shown)
-        self.assertEqual(members(card), [(9, None), (7, ONE)])  # the colleague's command is on the card, as the desk draws it
-        self.assertEqual(shown["home"]["decisions"]["shown"], {card["key"]: {"checks": ["p00/k9"], "accept_all": {
-            "members": "home:" + held_checks.membership([("p00/k9", "v-p00/k9")]), "count": 1}}})
+        plain = check("p00", "p00/k8", 8, T0)
+        for label, records, keys in (("command alone", (command,), ["p00/k7"]), ("command beside a plain check", (command, plain), ["p00/k7", "p00/k8"])):
+            with self.subTest(label):
+                shown = self.shown(*records)
+                decisions = shown["home"]["decisions"]
+                self.assertNotIn("shown", decisions)
+                self.assertEqual((decisions["order"], decisions["count"], decisions["waiting"]), ([], 0, []))
+                self.assertNotIn("home_turn", entry(shown))
+                (card,) = cards(shown)  # the desk and today's page still list the whole daily card
+                self.assertEqual((card["key"], [c["key"] for c in card["checks"]]), (self.card_key, keys))
 
 
 if __name__ == "__main__":

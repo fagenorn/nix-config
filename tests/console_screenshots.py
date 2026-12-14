@@ -375,6 +375,7 @@ STYLE_WIDTHS = (*WIDTHS, *BETWEEN_WIDTHS)
 # Home's look-review pictures (issue 2801, AC11): kept out of STATES so its count and the desk style checks over it stay what they were. The
 # five Home states are shot at `/` over the reviewed workload of `console_home_fixtures` (a service whose stream sends that fixture's view),
 # and `work-before` is today's page at `/work` over the same workload, the picture Home is judged beside.
+# `home-four` keeps its name but shows the reviewed workload's two decisions (issue 2845): the daily cards of its held checks are listed at `/work`, never on Home.
 WORK_BEFORE_STATE = "work-before"
 HOME_STATES = ("home-caught-up", "home-one", "home-four", "home-stuck", "home-phone", WORK_BEFORE_STATE)
 HOME_WIDTHS = (1440, PHONE_WIDTH)
