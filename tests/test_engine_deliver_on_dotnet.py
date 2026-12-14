@@ -206,7 +206,7 @@ class EngineProject:
         def write(name: str, steps: list[dict], inputs, stops) -> None:
             default = {"needs-owner": {"need": "owner-decision", "reenter": steps[0]["id"]}}
             if keep_alive:
-                default["claim-lost"] = {"need": "owner-decision", "reenter": steps[0]["id"]}
+                default["claim-lost"] = {"need": "nothing", "reenter": steps[0]["id"]}
             document = {"format": 1,
                         "inputs": list(inputs),
                         "stops": stops or default,

@@ -4,7 +4,8 @@
   "inputs": ["holder", "issue", "repo", "repo_root", "root_dir", "documents", "accepted", "stopped", "answered", "rounds", "answers"],
   "stops": {
     "setup": {"need": "owner-decision", "reenter": "preflight", "answerable": false},
-    "claim-lost": {"need": "owner-decision", "reenter": "preflight", "answerable": false},
+    "merged-already": {"need": "nothing", "reenter": "preflight"},
+    "claim-lost": {"need": "nothing", "reenter": "preflight"},
     "ineligible": {"need": "owner-decision", "reenter": "preflight", "answerable": false},
     "gone": {"need": "owner-decision", "reenter": "implement", "again": ["implement"]},
     "task": {"need": "owner-decision", "reenter": "implement"},
@@ -21,7 +22,7 @@
   "steps": [
     {"id": "preflight", "stage": "building", "kind": "command", "command": "issue-setup", "subcommand": "preflight", "holds": "read",
      "in": ["run.repo_root", "run.issue", "run.holder"],
-     "on": {"clear": "answer-located", "closed": "setup", "parked": "setup", "duplicate": "setup", "open-pr": "setup", "error": "setup", "refused": "setup"}},
+     "on": {"clear": "answer-located", "closed": "setup", "parked": "setup", "duplicate": "merged-already", "open-pr": "setup", "error": "setup", "refused": "setup"}},
     {"id": "answer-located", "stage": "building", "kind": "command", "command": "landing", "subcommand": "answer-place", "holds": "run",
      "in": ["run.repo_root", "run.issue", "run.holder", "preflight.worktree_path", "preflight.branch", "preflight.integration_branch"],
      "on": {"placed": "answer-pending", "error": "implement", "refused": "implement"}},

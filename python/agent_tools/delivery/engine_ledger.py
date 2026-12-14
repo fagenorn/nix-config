@@ -77,7 +77,7 @@ from typing import Callable, Mapping, Sequence
 from agent_tools.canonical import parse_rfc3339_utc, reject_duplicate_keys, reject_nonfinite_literal
 from agent_tools.delivery import engine_stop
 from agent_tools.delivery.procedure_terms import (
-    BUILD_WAIT, ENGINE_FAULT, INPUT_RE, NAME_RE, NEEDS, NO_RECORD, ROLES, STAGES, WAITS, _inside)
+    BUILD_WAIT, ENGINE_FAULT, INPUT_RE, NAME_RE, NEEDS, NO_RECORD, ROLES, STAGES, VERIFY_UNRELATED, WAITS, WALKED_ON, _inside)
 from agent_tools.project_contract import agent_platform
 
 RUN_ID_RE = re.compile(r"^([1-9][0-9]*)-([0-9]{8}T[0-9]{6}Z)-([a-z0-9]{4})$")
@@ -96,6 +96,21 @@ NOT_DECISIVE = frozenset(("procedure_migrated", "procedure_reentered", "process_
 def last_decisive(events: Sequence[Mapping]) -> Mapping | None:
     """The last of `events` not in `NOT_DECISIVE` and not a `host-build` wait, or None."""
     return next((e for e in reversed(events) if e["event"] not in NOT_DECISIVE and e.get("wait") != BUILD_WAIT), None)
+
+
+def unrelated_retry_due(events: Sequence[Mapping]) -> bool:
+    """Whether the run stands at a `verify-unrelated` stop its engine continues itself once, so it asks no one.
+
+    The retry is spent when the stop before that one (`WALKED_ON` aside) is `verify-unrelated` too and no answered
+    `run_continued` came between them: any other stop in between, or an answer, starts a fresh retry."""
+    last = last_decisive(events)
+    if last is None or last["event"] != "stop_reached" or last["stop"] != VERIFY_UNRELATED:
+        return False
+    stops = [i for i, e in enumerate(events) if e["event"] == "stop_reached" and e["stop"] not in WALKED_ON]
+    if len(stops) < 2 or events[stops[-2]]["stop"] != VERIFY_UNRELATED:
+        return True
+    return any(e["event"] == "run_continued" and e.get("answer") is not None for e in events[stops[-2]:stops[-1]])
+
 
 GRANTERS = ("lead", "owner")  # who may give a landing grant (`run_continued.grant.by`)
 REPEAT_ENTRIES = 3  # the build entries in a row at one stop that make it repeated (`stop_reached.repeated`)
@@ -1082,12 +1097,15 @@ def fold(run: Mapping[str, object], events: Sequence[Mapping[str, object]],
 
 def read_state(state: RunState, events: Sequence[Mapping], locked: bool = True) -> RunState:
     """What `engine status` and the console show: no live holder and no end reads `no-record`; an `engine-fault` stop
-    is hidden only by a live holder that `started` strictly after it (a retry), never the faulting process's own.
+    is hidden only by a live holder that `started` strictly after it (a retry), never the faulting process's own; so is a first
+    `verify-unrelated` stop under a live holder (`unrelated_retry_due`), which continues it itself.
     Not `locked` (no process holds the run's lock) reads no live holder, whatever pid the lock document names."""
     state = state if locked else replace(state, engine_alive=False)
     stop = state.stop
     if stop is None and not state.done and not state.engine_alive:
         return replace(state, stop={"name": NO_RECORD, "need": "retry"})
+    if state.engine_alive and unrelated_retry_due(events):
+        return replace(state, stop=None)  # a first `verify-unrelated` stop is no stop while its engine continues it
     if stop and stop["name"] == ENGINE_FAULT and state.engine_alive:
         at = next(e["at"] for e in reversed(events) if e["event"] == "stop_reached")
         if parse_rfc3339_utc(state.engine["started"]) > parse_rfc3339_utc(at):  # type: ignore[index]

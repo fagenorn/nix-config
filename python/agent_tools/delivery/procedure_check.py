@@ -12,7 +12,7 @@ one of them when the run has one (`engine_core.again`), else the `reenter` step,
 `owner-decision` stop: the stop takes no `--answer` (a continue only), and optional `round`, a `<step>.<member>` path naming a step of the procedure: a round stop never ends
 a run, the engine continues it itself (`engine_rounds`), so a parent call's outcomes leave it out) and `steps` (a non-empty list), all required, and `keep_alive`,
 optional (a procedure with none runs no keep-alive): an object with `command`, a command id, optional `subcommand`, and `in`, a list of distinct `run.<input>` paths, the
-one keep-alive command and where its arguments come from. A procedure naming a `keep_alive` declares a stop `claim-lost`. `grant`, optional, an object of exactly `step`, `stage` and `stops` (issue 2573): `step` names a `call` step
+one keep-alive command and where its arguments come from. A procedure naming a `keep_alive` declares a stop `claim-lost`, whose need is `nothing` and which takes no `round` (a lost claim ends the run and asks no one; any other need, or a round, is an `invalid_field`). `grant`, optional, an object of exactly `step`, `stage` and `stops` (issue 2573): `step` names a `call` step
 of the procedure whose stage is `stage`, one of `STAGES`, and `stops` is a non-empty list of distinct declared stops, none of them `pinned`: the stops at which a granted continue
 (`engine deliver --answer --grant`) enters that step with no visit, so `flow_graph` goes from each of those stops to it, never from `START`, and a step only a granted continue enters is not `unreachable_step`
 (a `grant` step absent or a stop undeclared is `unknown_target`; a step that is no `call` step or of another stage, or a pinned stop, is `invalid_field`; a stage outside `STAGES` is `unknown_stage`). A stop is never named `done`, `exhausted`,
@@ -371,6 +371,8 @@ def _stops(doc: dict, ids: set[str], found: _Findings) -> None:
             found.add("invalid_field", f"stop {name!r} need must be one of {', '.join(NEEDS)}.")
         if "reenter" in stop and not _is_text(stop["reenter"]):
             found.add("invalid_field", f"stop {name!r} reenter must be a step id.")
+        if name == CLAIM_LOST and ("round" in stop or ("need" in stop and stop["need"] != "nothing")):
+            found.add("invalid_field", f"stop {name!r} need must be `nothing` and takes no round: a lost claim ends the run and asks no one.")
 
 
 @dataclass(frozen=True)

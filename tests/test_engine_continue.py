@@ -11,7 +11,9 @@ import json
 import os
 import shutil
 import signal
+import sys
 import tempfile
+import time
 import unittest
 from datetime import datetime, timezone
 from pathlib import Path
@@ -19,7 +21,7 @@ from unittest import mock
 
 from agent_tools.delivery import engine_ledger, engine_shell
 from tests.test_engine_deliver_on_dotnet import (
-    EngineProject, heads, mutating, run_continued, shape, step)
+    REPO_ROOT, EngineProject, heads, mutating, run_continued, shape, start_deliver, step)
 
 TIER = "integration"  # every case runs `engine deliver` against the stand-in command
 
@@ -538,4 +540,103 @@ class InPlaceContinueTest(unittest.TestCase):
         self.assertEqual(second.returncode, 0, second.stdout + second.stderr)
         self.assertEqual([(e["step"], e["visit"]) for e in run_continued(project.events(root)[cut:])],
                          [("r", 1)])
+        self.assertEqual(project.calls("a"), 2)
+
+    def engine_updated_at_b(self, project, procedures, *, active: bool, restored: bool = False):
+        """Run the three steps of `procedures` (a, b, c; b blocks) until an installed file changes under b and b is released:
+        the process ends at `engine-updated` or, with an `engine` on PATH (`active`, this tree's), is exec'd into the reload;
+        `restored` puts the file back to its first bytes just before the exec, as a transient installation change does."""
+        path = [d for d in project.env["PATH"].split(os.pathsep) if not os.access(os.path.join(d, "engine"), os.X_OK)]
+        if active:
+            engine = project.tmp / "active" / "engine"
+            engine.parent.mkdir()
+            put_back = (f"import pathlib\npathlib.Path({str(project.declaration_path)!r}).write_text({project.declaration_path.read_text(encoding='utf-8')!r}, encoding='utf-8')\n"
+                        if restored else "")
+            engine.write_text(f"#!{sys.executable}\nimport os\nimport sys\n{put_back}os.environ['PYTHONPATH'] = {str(REPO_ROOT / 'python')!r}\n"
+                              "os.execv(sys.executable, [sys.executable, '-m', 'agent_tools.delivery.engine', *sys.argv[1:]])\n",
+                              encoding="utf-8")
+            engine.chmod(0o755)
+            path.insert(0, str(engine.parent))
+        project.env["PATH"] = os.pathsep.join(path)
+        process = start_deliver(self, project, procedures)
+        deadline = time.monotonic() + 30
+        while not any(e["event"] == "process_started" and e["step"] == "b"
+                      for run in project.runs() for e in project.events(run)):
+            self.assertLess(time.monotonic(), deadline, "the run never started step b")
+            time.sleep(0.05)
+        project.declaration_path.write_text(project.declaration_path.read_text(encoding="utf-8") + "\n",
+                                            encoding="utf-8")
+        project.release.write_text("go", encoding="utf-8")
+        return process.communicate(timeout=60), process.returncode
+
+    def abc(self, project):
+        return project.procedures([
+            step("a", "count-a", "b", holds="live"), step("b", "standin-block", "c"),
+            step("c", "count-c", "done")])
+
+    def test_a_reload_after_engine_updated_continues_at_its_step_though_an_earlier_live_result_is_stale(self):
+        project = EngineProject(self)
+
+        (stdout, stderr), code = self.engine_updated_at_b(project, self.abc(project), active=True)
+
+        self.assertEqual((code, json.loads(stdout)["end"]), (0, "done"), stdout + stderr)
+        (root,) = project.runs()
+        events = project.events(root)
+        updated = next(i for i, e in enumerate(events) if e["event"] == "stop_reached" and e["stop"] == "engine-updated")
+        after = events[updated + 1:]
+        self.assertEqual(events[updated]["step"], "b")
+        self.assertEqual([(e["step"], e["visit"]) for e in run_continued(after)], [("b", 1)])
+        self.assertEqual([e["event"] for e in after if e["event"] == "run_reloaded"], ["run_reloaded"])
+        self.assertEqual([project.calls(n) for n in ("a", "c")], [1, 1])
+
+    def test_a_reload_goes_on_in_place_though_the_installed_files_are_back_to_their_first_bytes_when_it_reads_them(self):
+        project = EngineProject(self)
+
+        (stdout, stderr), code = self.engine_updated_at_b(project, self.abc(project), active=True, restored=True)
+
+        self.assertEqual((code, json.loads(stdout)["end"]), (0, "done"), stdout + stderr)
+        self.assertEqual([project.calls(n) for n in ("a", "c")], [1, 1])
+
+    def test_a_reload_after_engine_updated_in_a_grandchild_goes_on_in_place_through_the_named_child_and_grandchild(self):
+        project = EngineProject(self)
+        down = {"child-stop": {"need": "retry", "reenter": "call"}}
+
+        def calling(name: str, procedure: str) -> dict:
+            return {"id": name, "stage": "landing", "kind": "call", "holds": "run", "procedure": procedure,
+                    "on": {"done": "done", "child-stop": "child-stop"}}
+
+        procedures = project.procedures(
+            [calling("outer", "mid")],
+            children={"mid": {"steps": [step("pre", "count-d", "call", holds="live", failed="child-stop", refused="child-stop"),
+                                        calling("call", "grand")], "inputs": ["issue"], "stops": down},
+                      "grand": {"steps": [step("a", "count-a", "b", holds="live", failed="child-stop", refused="child-stop"),
+                                          step("b", "standin-block", "c", failed="child-stop", refused="child-stop"),
+                                          step("c", "count-c", "done", failed="child-stop", refused="child-stop")],
+                                "inputs": ["issue"], "stops": {"child-stop": {"need": "retry", "reenter": "a"}}}},
+            stops={"child-stop": {"need": "retry", "reenter": "outer"}})
+
+        (stdout, stderr), code = self.engine_updated_at_b(project, procedures, active=True)
+
+        self.assertEqual((code, json.loads(stdout)["end"]), (0, "done"), stdout + stderr)
+        documents = {run.name: json.loads((run / "run.json").read_text(encoding="utf-8")) for run in project.runs()}
+        self.assertEqual(sorted(d["procedure"] for d in documents.values()), ["deliver", "grand", "mid"])  # no second child run
+        named = sorted(e["child"] for run in project.runs() for e in project.events(run) if e["event"] == "call")
+        self.assertEqual(named, sorted(name for name, d in documents.items() if "parent" in d))  # each is named once
+        self.assertEqual([project.calls(n) for n in ("a", "c", "d")], [1, 1, 1])  # `pre`'s stale live result is not rewound to
+
+    def test_an_owners_continue_of_an_engine_updated_stop_that_stood_rewinds_to_the_stale_live_result(self):
+        """Pins engine-core behaviour main already has, so it passes without issue 2829's change, which is in the
+        shipped procedure declarations: the tests over the shipped procedure files are what fail without it."""
+        project = EngineProject(self)
+        procedures = self.abc(project)
+        (stdout, stderr), code = self.engine_updated_at_b(project, procedures, active=False)
+        self.assertEqual((code, json.loads(stdout)["end"]), (3, "engine-updated"), stdout + stderr)
+
+        later = project.deliver(procedures)  # a new process, with the installed files still those of the stop's `to`
+
+        self.assertEqual((later.returncode, json.loads(later.stdout)["end"]), (0, "done"), later.stdout + later.stderr)
+        (root,) = project.runs()
+        events = project.events(root)
+        updated = next(i for i, e in enumerate(events) if e["event"] == "stop_reached" and e["stop"] == "engine-updated")
+        self.assertEqual([(e["step"], e["visit"]) for e in run_continued(events[updated + 1:])][:1], [("a", 1)])
         self.assertEqual(project.calls("a"), 2)

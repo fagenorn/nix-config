@@ -24,7 +24,7 @@ from typing import Callable
 from unittest import mock
 
 from agent_tools.delivery import (
-    engine_actions, engine_commands, engine_ledger, engine_resume, engine_session, engine_shell, engine_stop,
+    engine_actions, engine_commands, engine_ledger, engine_resume, engine_runs, engine_session, engine_shell, engine_stop,
 )
 from agent_tools.delivery.engine_admission import Admission
 from agent_tools.verification import verified_tree
@@ -739,6 +739,27 @@ class PassThroughTest(unittest.TestCase):
         self.assertEqual([doc["inputs"]["item"] for doc in grand], ["approve"] * 3)
 
 
+class NeedNothingChildStopTest(unittest.TestCase):
+    def test_a_child_that_stops_merged_already_ends_the_root_at_it_asking_no_one_and_parking_no_claim(self):
+        """Pins engine-core behaviour main already has, so it passes without issue 2829's change, which is in the
+        shipped procedure declarations: the tests over the shipped procedure files are what fail without it."""
+        project = EngineProject(self)
+        call = {"id": "merge", "stage": "landing", "kind": "call", "holds": "run", "procedure": "merged-child",
+                "on": {"done": "done", "merged-already": "merged-already"}}
+        merged = {"merged-already": {"need": "nothing", "reenter": "work"}}
+        kid = {"steps": [step("work", "standin-fail", "done", failed="merged-already", refused="merged-already")],
+               "inputs": ["issue"], "stops": merged}
+        procedures = project.procedures(
+            [call], stops={"merged-already": {"need": "nothing", "reenter": "merge"}}, children={"merged-child": kid})
+
+        with project.inside(), mock.patch.object(engine_runs, "park_claim") as park:
+            code, line = engine_shell.deliver(1517, procedures)
+
+        self.assertEqual((code, line["end"], line["need"]), (engine_shell.EXIT_STOP, "merged-already", "nothing"), line)
+        park.assert_not_called()
+        self.assertEqual([run_document(run)["procedure"] for run in children_of(project)], ["merged-child"])
+
+
 class ChildKeepAliveTest(unittest.TestCase):
     def test_a_child_renews_the_claim_before_each_of_its_mutating_steps(self):
         project = EngineProject(self)
@@ -749,7 +770,7 @@ class ChildKeepAliveTest(unittest.TestCase):
                 "in": ["run.item"], "mutates": True, "check": {"command": "standin-stamp"},
                 "on": {"ok": "done", "failed": "child-stop", "refused": "child-stop"}}
         document = child([work])
-        document["stops"]["claim-lost"] = {"need": "retry", "reenter": "work"}
+        document["stops"]["claim-lost"] = {"need": "nothing", "reenter": "work"}
         done = project.deliver(
             project.procedures(steps, keep_alive={"command": "standin-keep-alive",
                                                   "in": ["run.issue"]},
