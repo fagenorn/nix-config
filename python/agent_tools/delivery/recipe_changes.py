@@ -16,16 +16,21 @@ header after the colon names it, when a body line (backslash continuations joine
 `just_executable()` and names it, or when it uses a variable whose value, through the variables
 that value names, runs just and names it; a blank line before an indented line stays in the
 body, and the graph is the union of both revisions, so a renamed or removed recipe still reaches the callers
-that name it; a variable that adds a runner variable to a value naming no recipe (another variable, a function
-call) may call any recipe, so a change reaching one of its users selects the whole tier. `matched` states each caller as `<path>: <caller>
+that name it. `matched` states each caller as `<path>: <caller>
 (calls <changed>)`. A recipe added or removed, or a row added, removed or changed in its value,
 also selects the members whose text holds the table's path, the readers of the table. The
 suite recipe is the exception: a member added to its list (the others unmoved) selects only the
 added members. The whole tier is selected, as `whole_because` with the reason, when a justfile
-line outside any recipe changes (a variable, an import or a setting), the suite recipe's header
-or runner line changes or a member leaves or moves, a Nix line outside the commands table
-changes, the table is missing at either revision, or the file was added or deleted. A change
-that only moves comments or blank lines leaves the file to the ordinary rules. A whole-tier
+line outside any recipe changes (a variable, an import or a setting), an alias is added, removed
+or changed, a changed recipe or one it reaches has an alias (a call through an alias is not
+followed), a change reaches a recipe that an unchanged recipe may call in a way the scan cannot
+follow, the suite recipe's header or runner line changes or a member leaves or moves, a Nix line
+outside the commands table changes, the table is missing at either revision, or the file was
+added or deleted. The calls the scan cannot follow are: a variable whose value only runs just;
+a variable that adds a runner variable to a value naming no recipe (another variable, a function
+call), which may call any recipe; a parameter default that names a variable that runs just; and a
+just with no recipe name after it in its command, the recipe being named in a parameter default or
+on another line, where the reason says which. A change that only moves comments or blank lines leaves the file to the ordinary rules. A whole-tier
 selection from a table builds only when a `--build-when` glob matches a changed path outside a
 narrowed table: a recipe or row change alone never builds, because `just conformance` builds the
 platform package. The selection file gains `matched` (`<path>: <name>` per recipe or row, and
@@ -68,12 +73,13 @@ class TableChange(NamedTuple):
 SUITE_NAME = SUITE_RECIPE.split()[0]
 SHARED_JUST = "a shared part changed (a variable, an import or a setting)"
 _JUST_ASSIGNMENT = re.compile(r"^(?:export\s+)?[\w-]+\s*:?=")
-_JUST_HEADER = re.compile(r"^@?([A-Za-z_][\w-]*)(?:\s[^:]*?)?\s*:(?!=)")
 _JUST_KEYWORDS = ("set", "import", "mod", "alias", "export")
 _JUST_VARIABLE = re.compile(r"^(?:export\s+)?([\w-]+)\s*:?=\s*(.*)")
 _JUST_ALIAS = re.compile(r"^alias\s+([\w-]+)\s*:?=\s*([\w-]+)")
 _RUNS_JUST = re.compile(r"(?<![\w-])just(?![\w-])|just_executable\s*\(\s*\)")
 _JUST_STRING = re.compile(r"""'[^']*'|"(?:[^"\\]|\\.)*"|`[^`]*`""")
+_JUST_HEADER = re.compile(  # the first colon outside a quoted string ends the header
+    rf"""^@?([A-Za-z_][\w-]*)(?:\s(?:{_JUST_STRING.pattern}|[^:'"`])*?)?\s*:(?!=)""")
 _JUST_KNOWN_CALLS = frozenset({"just_executable", "quote", "justfile", "justfile_directory"})
 _NIX_COMMANDS = re.compile(r"^\s*commands\s*=\s*\{\s*$")
 _NIX_END = re.compile(r"^\s*\};\s*$")
@@ -192,6 +198,41 @@ class _Unfollowed(NamedTuple):
     caller: str
     candidates: frozenset[str]
     reason: str
+    where: Mapping[str, frozenset[str]] | None = None  # per candidate, where the caller names it, when the reason says so
+
+
+_PARAMETER_TOKEN = re.compile(
+    rf"(?P<string>{_JUST_STRING.pattern})|(?P<prefix>(?<=\s)[*+$](?=[A-Za-z_]))|(?P<name>[A-Za-z_][\w-]*)|\S")
+
+
+def _parameter_defaults(parameters: str) -> str:
+    """The default expressions of a recipe header's parameters: its text without the parameter names."""
+    kept: list[str] = []
+    default = False
+    complete = False  # the last token ended a value, so a bare name that follows is the next parameter's
+    depth = 0  # a parameter starts, and a prefix means one, only outside a parenthesized expression
+    for found in _PARAMETER_TOKEN.finditer(parameters):
+        token, kind = found.group(), found.lastgroup
+        if depth == 0 and (kind == "prefix" or (kind == "name" and default and complete)):
+            default = complete = False
+        elif token == "=" and depth == 0:
+            default, complete = True, False
+        elif default:
+            kept.append(token)
+            depth += (token == "(") - (token == ")")
+            complete = kind in ("string", "name") or token == ")"
+    return " ".join(kept)
+
+
+_DEFAULT_PLACE = "in a parameter default"
+_LINE_PLACE = "on another line"
+_PLACES = (_DEFAULT_PLACE, _LINE_PLACE)
+
+
+def _places_phrase(named_in: Mapping[str, Sequence[str]], say_which: bool) -> str:
+    """The places a caller names the recipes a change reaches, each with those recipes when there are several."""
+    return " and ".join(f"{place} ({', '.join(recipes)})" if say_which else place
+                        for place, recipes in named_in.items() if recipes)
 
 
 def _recipe_calls(name: str, definitions: Sequence[Sequence[str]], recipes: Sequence[str],
@@ -200,8 +241,8 @@ def _recipe_calls(name: str, definitions: Sequence[Sequence[str]], recipes: Sequ
     """The recipes one recipe calls: by a dependency, by a body line that runs just, or by a variable that does.
 
     A recipe that runs just in a way this scan cannot follow, through a variable that only runs just, on a
-    command that names no recipe after it (the recipe may be on another line) or through a variable a parameter
-    default names, is also returned with the recipes it may call (every recipe, for a variable in `unresolved`).
+    command that names no recipe after it (the recipe may be named in a parameter default or on another line) or through
+    a variable a parameter default names, is also returned with the recipes it may call (every recipe, for a variable in `unresolved`).
     """
     calls: set[str] = set()
     unfollowed: list[_Unfollowed] = []
@@ -209,7 +250,7 @@ def _recipe_calls(name: str, definitions: Sequence[Sequence[str]], recipes: Sequ
         start = next(i for i, line in enumerate(lines) if not line.startswith(("#", "[")))
         header = _JUST_HEADER.match(lines[start])
         dependencies = lines[start][header.end():] if header else ""
-        parameters = lines[start][header.end(1):header.end()] if header else ""
+        defaults = _parameter_defaults(lines[start][header.end(1):header.end()]) if header else ""
         logical: list[str] = []
         joined = ""
         for line in lines[start + 1:]:
@@ -228,7 +269,7 @@ def _recipe_calls(name: str, definitions: Sequence[Sequence[str]], recipes: Sequ
         for variable, reached in variables.items():
             if _mentions(variable, text):
                 calls |= reached
-        named = frozenset(r for r in recipes if r != name and _mentions(r, f"{parameters}\n{text}"))
+        named = frozenset(r for r in recipes if r != name and _mentions(r, f"{defaults}\n{text}"))
         for variable in runners:
             anything = frozenset(r for r in recipes if r != name) if variable in unresolved else frozenset()
             if variable in unresolved and _mentions(variable, text):
@@ -238,13 +279,17 @@ def _recipe_calls(name: str, definitions: Sequence[Sequence[str]], recipes: Sequ
             elif not variables[variable] and _mentions(variable, text):
                 unfollowed.append(_Unfollowed(
                     name, named, f"{name} calls through {variable}, a variable whose value only runs just"))
-            if _mentions(variable, parameters):
+            if _mentions(variable, defaults):
                 unfollowed.append(_Unfollowed(
                     name, named | anything | frozenset(variables[variable]),
                     f"{name} has a parameter default that names {variable}, a variable that runs just"))
         if any(_runs_just_without_recipe(line, recipes) for line in logical):
+            others = [line for line in logical if not _RUNS_JUST.search(line)]
+            where = {r: frozenset(place for place, found in (
+                (_DEFAULT_PLACE, _mentions(r, defaults)),
+                (_LINE_PLACE, any(_mentions(r, line) for line in others))) if found) for r in named}
             unfollowed.append(_Unfollowed(
-                name, named, f"{name} runs just where no recipe name follows it, and a recipe on another line is not followed"))
+                name, named, f"{name} runs just where no recipe name follows it, and a recipe named", where))
     return calls, unfollowed
 
 
@@ -283,10 +328,13 @@ def _callers(revisions: Sequence[tuple[Mapping[str, Sequence[Sequence[str]]], Se
     for alias, target in aliases.items():
         if target in origin:
             reasons.append(f"alias {alias} names {target}, which a change reaches, and a call through an alias is not followed")
-    for caller, candidates, reason in unfollowed:
+    for caller, candidates, reason, where in unfollowed:
         reached = sorted(candidates & set(origin))
         if caller in origin or not reached:
             continue
+        if where:
+            named_in = {place: [r for r in reached if place in where[r]] for place in _PLACES}
+            reason = f"{reason} {_places_phrase(named_in, len(reached) > 1)} is not followed"
         said = f"{reason}, and {reached[0]} changed or is reached by a change"
         if said not in reasons:
             reasons.append(said)
