@@ -10,7 +10,8 @@ Console-built files. Every regular file under `<package_root>/agent_tools/consol
 `__pycache__` directories and `.pyc` files, plus every `agent_tools` module those `.py` files
 import, transitively, plus the `__init__.py` of every package on each imported dotted path. A module
 outside that closure is never a key. Keys are `SOURCE_DIR + "/" + <path relative to package_root>`
-with `/` separators; values are git blob ids (`blob_id`).
+with `/` separators; values are git blob ids (`blob_id`). A console data file is installed only when `python/pyproject.toml`'s
+`[tool.setuptools.package-data]` lists it; `test_every_console_file_the_pending_rule_counts_is_installed_by_the_package_build` holds that.
 
 `changed_paths(running, origin)` names a path when it is a key of `running` and
 `origin.get(path) != running[path]`, or when it is an `origin` key under `python/agent_tools/console/`
