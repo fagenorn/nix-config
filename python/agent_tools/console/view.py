@@ -272,7 +272,7 @@ line is `Picture <n> of the goal` (`GOAL_PICTURE_LINE`, n from 1) and `pair` is 
 `MAX_PICTURE_LINE_CHARS` and never refused; `brief` holds the six parts only.
 
 Every item names its sprint by `title` (`sprints.sprint_title`: the brief's title, else the goal's
-first sentence, at most 60 characters) and none carries the goal: the sprint entry is the only
+first sentence, whole: the brief's title is at most 60 characters) and none carries the goal: the sprint entry is the only
 place the goal text is on the wire (ADR-console-027).
 
 A stalled sprint (a shown sprint whose `stalled` is not None, `sprints.py`) is one entry of

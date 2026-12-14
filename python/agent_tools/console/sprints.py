@@ -101,8 +101,8 @@ as `checked_pictures("brief", brief["pictures"])`: the picture checks of a quest
 below), under the `PART_*` reasons, which read "the brief's picture 1 has no valid line" for the
 question's "question 1 picture 1 has no valid line". `sprint_title(state)` is the latest brief's title (whitespace collapsed, cut by `cut` to
 `MAX_TITLE_CHARS`) when it is a non-empty string, else `goal_title(goal)`: the goal's first line up
-to the first `.`, `!` or `?` followed by whitespace or the end (else the whole line), cut the same
-way, so a logged brief without a title still has a name. `cut(text, limit)` is the text when it fits,
+to the first `.`, `!` or `?` followed by whitespace or the end (else the whole line), never cut
+(issue 2865: no title ends in an ellipsis), so a logged brief without a title still has a name. `cut(text, limit)` is the text when it fits,
 else its first `limit - 1` characters, stripped, and an ellipsis. `checked_reply(text)`
 keeps the text exactly and refuses `EMPTY_REPLY` when its strip is empty, then `REPLY_TOO_LONG` over
 `MAX_REPLY_CHARS` code points. `SecretRefused` (a `Refused`) is the service's refusal of a wrong
@@ -1870,15 +1870,15 @@ def cut(text: str, limit: int) -> str:
 
 
 def goal_title(goal: str) -> str:
-    """The first sentence of a goal's first line, cut to `MAX_TITLE_CHARS`."""
+    """The first sentence of a goal's first line, whole: it is never cut, so no page shows it ending in an ellipsis (issue 2865)."""
     lines = goal.strip().splitlines()
     line = lines[0] if lines else ""
     found = re.match(r"(.+?[.!?])(?=\s|$)", line)
-    return cut(found.group(1) if found else line, MAX_TITLE_CHARS)
+    return found.group(1) if found else line
 
 
 def sprint_title(state: "SprintState") -> str:
-    """The brief's title, else the goal's first sentence; at most `MAX_TITLE_CHARS` long."""
+    """The brief's title (at most `MAX_TITLE_CHARS` long), else the goal's first sentence, whole."""
     parts = state.brief.parts if state.brief is not None else None
     title = parts.get("title") if isinstance(parts, dict) else None
     if isinstance(title, str) and title.strip():
