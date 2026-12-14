@@ -1,15 +1,14 @@
 """`calibration_body`: the findings the independent review held, as one sentence of the pull request body (issue 2484).
 
-`sentence` reads the delivery's ledger and stored results and writes the sentence for a delivery whose root run recorded the
-`review-calibration` switch on and whose stored independent review result says the switch reached its review
-(`calibrated`; an outline-build review is given none). It follows the independent-review fallback sentence in the body.
+`sentence` reads the delivery's stored results and writes the sentence for a delivery whose stored independent review result
+says the review was calibrated (`calibrated`: a reviewer answered). It follows the independent-review fallback sentence in the body.
 The second-model reviewer sets each finding's class at its end, under the diff review contract; a finding with no class,
-or an unknown class, is a fault and blocks; with the switch on a critical or important finding that is not a fault is held,
+or an unknown class, is a fault and blocks; a critical or important finding that is not a fault is held,
 so it never reaches the tally, the fix brief or the re-review, and it stays in the step's stored result. The sentence
 names `the independent review held no finding` or, as `<severity> <class>[ <rule>]: <summary>` joined by `; `, every
 distinct held finding of the delivery's stored independent results (`land_tally.review_held`), cut at the byte limit and then
 ending `and <K> more; the run's stored independent results list every one`. It is recomputed on every `prepare` and stores
-nothing; with the switch off or not recorded, no review it reached, or a ledger that cannot be read, it is empty.
+nothing; with no review calibrated or a ledger that cannot be read, it is empty.
 
 A held finding quotes the reviewer's text, which may cite an issue under a closing phrase (`Fixes #123`). The look gate
 reads the whole body for such phrases, so every citation is written inert (`#` and `issues/` followed by a space before
@@ -21,7 +20,7 @@ from __future__ import annotations
 import re
 from collections.abc import Callable, Sequence
 
-from agent_tools.delivery import engine_ledger, engine_trials, land_tally
+from agent_tools.delivery import engine_ledger, land_tally
 
 CITATION = re.compile(r"#(?=[0-9])|\bissues/(?=[0-9])", re.I)
 PARTIAL_ESCAPE = re.compile(r"%[0-9A-F]?$")
@@ -63,16 +62,13 @@ def held_sentence(found: Sequence[dict], limit: int, safe: Callable[[str], str])
 
 
 def sentence(holder: str | None, limit: int, safe: Callable[[str], str]) -> str:
-    """The body sentence naming the `review-calibration` switch and the findings the independent review held.
+    """The body sentence naming the findings the independent review held.
 
-    Empty with no holder, with the switch recorded off or not recorded, when no independent review of the delivery was
-    given the switch (`land_tally.review_calibrated`), or when the ledger cannot be read."""
+    Empty with no holder, when no independent review of the delivery was calibrated (`land_tally.review_calibrated`), or
+    when the ledger cannot be read."""
     if not holder:
         return ""
     try:
-        root = land_tally.delivery_runs(holder)[0]
-        if not engine_trials.recorded(engine_ledger.replay(root / "events.jsonl")).get("review-calibration"):
-            return ""
         if not land_tally.review_calibrated(holder):
             return ""
         found = land_tally.review_held(holder)
