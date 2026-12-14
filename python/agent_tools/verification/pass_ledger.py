@@ -37,9 +37,15 @@ def changed_digest(changed: Sequence[str] | None, base: str | None = None) -> st
 
 
 def is_pass(entry: object) -> bool:
-    """True for a stored pass that has exactly the documented members and types."""
+    """True for a stored pass that has the documented members and types.
+
+    `flaky_members` is optional: when present it is a non-empty list of strings (the pass kept after a retry)."""
     if (not isinstance(entry, dict)
-            or set(entry) != {"changed", "command", "contract", "head", "id", "tree"}):
+            or set(entry) - {"flaky_members"} != {"changed", "command", "contract", "head", "id", "tree"}):
+        return False
+    members = entry.get("flaky_members")
+    if "flaky_members" in entry and (not isinstance(members, list) or not members
+                                     or not all(isinstance(name, str) for name in members)):
         return False
     command = entry["command"]
     return (isinstance(command, dict) and set(command) == {"argv", "cwd"}
