@@ -56,7 +56,8 @@ class LookTest(LookRun):
         head land moved), and as a replay of the shipped `look` procedure in `test_engine_look_sync`."""
         run = self.stubbed(body=LOOK_BODY, replies=FIXING, rollups=[GREEN])
         procedures, pr, h1 = self.asked(run)
-        self.assertEqual(json.loads(run.pulls_state.read_text("utf-8"))["rollup_heads"], [])  # the first look read no check
+        # the first look read no check
+        self.assertEqual(json.loads(run.pulls_state.read_text("utf-8"))["rollup_heads"], [])
         self.assertEqual(run.lock_refs(), {})  # a look takes no lock, so the first stop leaves none on the forge
         self.changes(run, pr, h1, answer="fix", words="make it bold")
 

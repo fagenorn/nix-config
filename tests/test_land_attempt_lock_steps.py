@@ -464,7 +464,8 @@ class SyncUnlockStepsTest(Walk):
                                       ("resync-unlock", "released", "resync")):
             with self.subTest(step=step, outcome=outcome):
                 self.assertEqual(attempt[step]["on"][outcome], target)
-        self.assertNotIn("behind", attempt["fresh"]["on"])  # a behind branch with no conflict merges at its checked head
+        # a behind branch with no conflict merges at its checked head
+        self.assertNotIn("behind", attempt["fresh"]["on"])
         for step in ("sync-unlock", "resync-unlock", "resolve-unlock", "fix-unlock", "rerun-unlock"):
             self.assertEqual(attempt[step]["subcommand"], "unlock")
             self.assertEqual(attempt[step]["on"]["unreleased"], "unreleased-lock")

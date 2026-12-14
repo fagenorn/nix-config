@@ -54,7 +54,8 @@ PR = 7
 H2 = "b" * 40
 WORDS = "greet in French too"
 AWAITING = Stop("awaiting-look", "owner-look", "looking")
-PROBED = [("probe", "clean")]  # the branch is current with its base: the look is asked for next, with no check read before it
+# the branch is current with its base: the look is asked for next, with no check read before it
+PROBED = [("probe", "clean")]
 FIXED = ("owner-fix", "done", {"status": "done", "start_head": HEAD, "commit": H2, "tests": ["checks/check_greet.py"],
                                "notes": "greeted in French"})
 

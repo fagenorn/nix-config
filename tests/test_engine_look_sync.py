@@ -159,7 +159,8 @@ class LookSyncTest(LedgerMaker, unittest.TestCase):
         in_order(edges, ("opened", "open"), ("published", "pushed"), ("probe", "clean"), ("answer", "needed"))
         waiting = {step["id"] for step in LOOK["steps"] if step.get("wait") == "checks"}
         self.assertEqual({step for step, _ in edges[:edges.index(("answer", "needed"))]} & waiting, set())
-        self.assertEqual(self.announced_waits(*steps), 0)  # `engine_shell._visit` announces no wait on the way to the look
+        # `engine_shell._visit` announces no wait on the way to the look
+        self.assertEqual(self.announced_waits(*steps), 0)
         resumed = [("renew", "renewed"), LOOKED, ("reread", "approved", {"answer": "approved", "words": None}),
                    ("kept", "clear")]
         self.assertEqual(self.announced_waits(*resumed), 1)  # the same count sees the one wait a resumed look keeps

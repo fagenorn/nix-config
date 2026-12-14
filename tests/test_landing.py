@@ -1107,7 +1107,8 @@ class TallyCommandTest(SharedLandingWorld, LedgerMaker, unittest.TestCase):
         self.assertEqual(refused.exception.code, 2)
         self.assertEqual(json.loads(out.getvalue())["error"], "usage")
         self.assertIn("invalid choice", json.loads(out.getvalue())["detail"])
-        # three pending gate reads with a red one between them: a look run's are graded as an attempt's (reset by the red)
+        # three pending gate reads with a red one between them:
+        # a look run's are graded as an attempt's (reset by the red)
         reads = [("gate", "pending"), ("gate", "pending"), ("gate", "red"), ("gate", "pending")]
         for procedure in ("look", "land-attempt"):
             with self.subTest(procedure):

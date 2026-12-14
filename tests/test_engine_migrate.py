@@ -327,8 +327,9 @@ class MigrateTest(LedgerMaker, unittest.TestCase):
 
     @staticmethod
     def before_online_checks_edit(directory: Path) -> None:
-        """The shipped set as it was before the look stopped waiting on online checks (ADR-delivery-055): `looking` maps the
-        four checks outcomes of the look to their stops, the retry stop re-enters `look-reverified`, which is still a step."""
+        """The shipped set as it was before the look stopped waiting on online checks (ADR-delivery-055): `looking`
+        maps the four checks outcomes of the look to their stops, the retry stop re-enters `look-reverified`, which
+        is still a step."""
         for name in ("deliver", "default", "outline"):
             path = directory / f"{name}.json"
             document = json.loads(path.read_text(encoding="utf-8"))
@@ -380,7 +381,8 @@ class MigrateTest(LedgerMaker, unittest.TestCase):
                     run = self.parked_in_the_look(name, end, f"{parked:04x}")
 
                     current = json.loads((source / f"{name}.json").read_text(encoding="utf-8"))
-                    with self.assertRaises((engine_core.CoreError, KeyError)):  # the ledger alone does not replay through the source
+                    # the ledger alone does not replay through the source
+                    with self.assertRaises((engine_core.CoreError, KeyError)):
                         engine_migrate._pending(run, source, engine_ledger.read_run(run))
 
                     result = engine_migrate.migrate(run, source, self.table)

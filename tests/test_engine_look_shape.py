@@ -11,7 +11,8 @@ from tests.engine_procedure_copies import PROCEDURES
 TIER = "fast"  # reads the shipped procedure files and runs no engine
 
 
-# the steps ADR-delivery-055 deleted from the look with its check wait: the gate, the required read and what only they reached
+# the steps ADR-delivery-055 deleted from the look with its check wait:
+# the gate, the required read and what only they reached
 DELETED = ("gate", "required", "stalled", "unsettled", "pending", "red", "stale", "ci-fix", "ci-fixed", "ci-review")
 
 
@@ -184,7 +185,8 @@ class LookShapeTest(unittest.TestCase):
             with self.subTest(stop=name):
                 self.assertEqual(looking["on"][name], name)
                 self.assertIn(name, deliver_stops)
-        # a run parked at a `look-checks*` stop before ADR-delivery-055 can still be continued: the stop declarations stay
+        # a run parked at a `look-checks*` stop before ADR-delivery-055 can still be continued:
+        # the stop declarations stay
         for name in ("look-checks", "look-checks-fix", "look-checks-fix-review", "look-checks-pending"):
             self.assertIn(name, deliver_stops)
 
