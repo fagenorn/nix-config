@@ -1401,6 +1401,17 @@ class ProjectViewTest(HomeCase):
         quiet = self.opened_view(view, 1440, 900, "/project/p00?sprint=" + "a" * 16)
         self.assertEqual(quiet.evaluate("document.querySelectorAll('#project-view .project-answer').length"), 0)
 
+    def test_a_sprint_whose_card_is_a_failed_start_has_no_answer_button_since_it_asks_no_question(self):
+        sprint_id = "c" * 16
+        failed = {"type": "inbox_item", "reason": "failed_start", "key": "failed-start/" + sprint_id, "project_id": "p00",
+                  "sprint_id": sprint_id, "title": "Review the new login", "headline": "The manager for Review the new login failed to start.",
+                  "last_reason": "The manager did not start.", "answered": False, "waiting_since": "2026-11-12T08:00:00+00:00",
+                  "to": None, "to_owner_at": None}
+        view = with_cards(FIXTURES["project-mixed"](), [failed])
+        self.assertEqual(view["home"]["decisions"]["asked"], {sprint_id: failed["key"]})
+        page = self.opened_view(view, 1440, 900, "/project/p00?sprint=" + sprint_id)
+        self.assertEqual(page.evaluate("document.querySelectorAll('#project-view .project-answer').length"), 0)
+
     def test_recent_outcomes_and_conversations_follow_active_work_with_no_unread_count_completed_last_and_empty_ones_absent(self):
         view = FIXTURES["project-history"]()
         self.assertEqual(len(view["home"]["outcomes"]["p00"]), 5)  # seven finished sprints are held; the view keeps the five newest

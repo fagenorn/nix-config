@@ -8634,15 +8634,18 @@ function drawSprintDepth(host, entry, sprint) {
     ask.appendChild(el("p", "project-question", askedQuestion(asked)));
     const context = askedContext(asked);
     if (context !== null) ask.appendChild(el("p", "project-question-context", context));
-    // The Answer button is the last line of the block, directly below the question and its context (issue 2878). It opens the card Home draws, in place, as a row's question does: the card is drawn by `renderProject` into the slot it hands this host, which is put under the block and kept across this redraw.
-    const answer = actionButton("project-answer btn-quiet", "Answer", () => {
-      const open = projectOpen === itemId(asked);
-      projectOpen = open ? null : itemId(asked);
-      detailOpen = open ? null : id;
-      renderProject(lastView);
-    });
-    answer.setAttribute("aria-expanded", projectOpen === itemId(asked) && detailOpen === id ? "true" : "false");
-    ask.appendChild(answer);
+    // The slot below is drawn by `renderProject` and kept across redraws, so an open card survives a frame.
+    // Only a card with a reply form gets the button: a failed start asks nothing.
+    if (answerable(asked)) {
+      const answer = actionButton("project-answer btn-quiet", "Answer", () => {
+        const open = projectOpen === itemId(asked);
+        projectOpen = open ? null : itemId(asked);
+        detailOpen = open ? null : id;
+        renderProject(lastView);
+      });
+      answer.setAttribute("aria-expanded", projectOpen === itemId(asked) && detailOpen === id ? "true" : "false");
+      ask.appendChild(answer);
+    }
     nodes.push(ask);
     if (host.answerSlot !== undefined && host.answerSlot !== null) nodes.push(host.answerSlot);
   }
