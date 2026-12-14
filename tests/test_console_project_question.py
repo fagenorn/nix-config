@@ -5211,6 +5211,41 @@ class QuestionLimitServiceTest(QuestionCase):
         self.assertEqual(len(held), 1)
         held.pop()()
 
+    def test_a_session_that_ends_while_a_spend_read_runs_gets_a_read_right_after_it(self):
+        now, held = [T0 + 3600], []
+        svc = self.start(first_read=False, **_clocks(now), project_question_dispatch=held.append)
+        svc._spend_view = {"approximate": False, "days": [
+            {"day": "2026-01-01", "session": {}, "project": {}, "project_items": {}}]}
+        svc._spend_read_at = now[0]  # a poll's view, as the spend loop leaves it
+        svc.ask_project_question(WHY, "one?")
+        running, release, reads = threading.Event(), threading.Event(), []
+
+        def read(*args, **kwargs):
+            reads.append(now[0])
+            if len(reads) == 1:
+                running.set()  # the read that began before the session ends
+                self.assertTrue(release.wait(10))
+
+        with mock.patch.object(svc._spend, "read", side_effect=read):
+            svc._spend.roots_unreadable = False
+            svc._spend.some_root_unreadable = False
+            poll = threading.Thread(target=svc.poll_spend)
+            poll.start()
+            self.assertTrue(running.wait(10))
+            now[0] += 5
+            ended = now[0]
+            held.pop()()  # the end's own read is skipped: the running read holds the lock
+            self.assertEqual(len(reads), 1)
+            now[0] += 1
+            release.set()
+            poll.join(10)
+            self.assertFalse(poll.is_alive())
+        self.assertEqual(len(reads), 2)  # the held read ran once more as soon as it finished
+        self.assertGreater(svc._spend_read_at, ended)
+        svc.ask_project_question(WHY, "two?")  # admitted with no clock advance to the next poll
+        self.assertEqual(len(held), 1)
+        held.pop()()
+
     def test_after_a_restart_a_question_asked_today_holds_the_next_until_a_spend_view_exists(self):
         now = [T0 + 3600]
         svc = self.start(first_read=False, **_clocks(now))
