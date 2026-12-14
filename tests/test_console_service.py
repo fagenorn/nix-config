@@ -2478,7 +2478,7 @@ class DeliveryTest(Case):
         second.poll_due()
         shown = self.sprint_of(second)
         self.assertEqual((shown["state"], shown["state_text"]),
-                         ("quiet", "quiet for 16 min \u2014 may be stuck"))
+                         ("on_track", "quiet for 16 min"))
 
     def test_a_working_manager_with_an_old_report_never_reads_stuck(self):
         sid = self.svc.state_goal("owner/p00", "make the importer resumable")
@@ -2507,7 +2507,7 @@ class DeliveryTest(Case):
         self.svc.poll_deliveries()
         shown = self.sprint_of(self.svc)
         self.assertEqual((shown["state"], shown["state_text"]),
-                         ("quiet", "quiet for 20 min \u2014 may be stuck"))
+                         ("on_track", "quiet for 20 min"))
         self.assertEqual(shown["ball"], "nobody")
 
     def test_a_run_that_completes_between_polls_leaves_its_close_out_on_the_sprint(self):
@@ -2771,7 +2771,7 @@ class MovementTest(Case):
         self.poll(svc)
         shown = sprint_entry(svc)
         self.assertEqual((shown["state"], shown["state_text"]),
-                         ("quiet", "quiet for 16 min \u2014 may be stuck"))
+                         ("on_track", "quiet for 16 min"))
         self.assertEqual(shown["ball"], "nobody")
 
     def lock_step_run(self, svc, last="pr"):
@@ -2818,7 +2818,7 @@ class MovementTest(Case):
                     svc.ingest_hook(support.hook_body("session end", session_id=sid, cwd="/srv/p00"))
                 self.now = t + 20 * 60
                 self.poll(svc)
-                self.assertEqual(sprint_entry(svc)["state"], "quiet")
+                self.assertTrue(sprint_entry(svc)["state_text"].startswith("quiet for"))
 
     def test_a_run_that_died_holding_the_lock_ages_out_to_may_be_stuck(self):
         self.now = 1_800_000_000.0
@@ -2885,8 +2885,8 @@ class MovementTest(Case):
         self.now = t + 33 * 60
         self.poll(svc)
         shown = sprint_entry(svc)
-        self.assertEqual((shown["state"], shown["ball"]), ("quiet", "nobody"))
-        self.assertEqual(shown["state_text"], "quiet for 16 min \u2014 may be stuck")
+        self.assertEqual((shown["state"], shown["ball"]), ("on_track", "nobody"))
+        self.assertEqual(shown["state_text"], "quiet for 16 min")
 
     def test_a_short_network_drop_inside_a_read_is_ridden_out(self):
         self.now = 1_800_000_000.0
@@ -2956,7 +2956,7 @@ class MovementTest(Case):
         for _ in range(4):
             errors += self.poll(svc)
             shown = sprint_entry(svc)
-            self.assertEqual((shown["ball"], shown["state"]), ("nobody", "quiet"))
+            self.assertEqual((shown["ball"], shown["state"]), ("nobody", "on_track"))
         self.assertEqual(errors.count(line), 2)
 
     def session_reader(self, step=()):
@@ -3028,7 +3028,7 @@ class MovementTest(Case):
         errors = self.poll(svc)
         self.assertIn("console: movement_sessions_failed owner/p00 OSError: gone", errors)
         shown = sprint_entry(svc)
-        self.assertEqual((shown["ball"], shown["state"]), ("nobody", "quiet"))
+        self.assertEqual((shown["ball"], shown["state"]), ("nobody", "on_track"))
 
     def test_a_sprint_with_no_session_of_its_own_reads_no_sessions(self):
         reader = self.session_reader()

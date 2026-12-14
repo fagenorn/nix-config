@@ -47,7 +47,7 @@ class HeldSprintViewTest(unittest.TestCase):
     def test_the_card_waits_for_a_full_hour_of_no_movement(self):
         early = line(self.held, R + 60 * MIN - 1)
         self.assertEqual(early["inbox"]["open"], [])
-        self.assertEqual((entry(early)["state"], entry(early)["ball"]), ("quiet", "nobody"))
+        self.assertEqual((entry(early)["state"], entry(early)["ball"]), ("on_track", "nobody"))
         self.assertEqual(len(self.cards(line(self.held, R + 60 * MIN))), 1)
 
     def test_a_moving_sprint_raises_no_card(self):

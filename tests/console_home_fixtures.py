@@ -178,14 +178,14 @@ def home_every_kind() -> dict:
     return with_cards(reviewed_workload(), every_kind())
 
 
-STUCK_NOW = R + 20 * MIN  # past ADR-console-042's fifteen minutes since the sprints last reported
+STUCK_NOW = R + 70 * MIN  # past ADR-console-042's sixty minutes (`sprints.STUCK_AFTER_MS`) since the sprints last reported
 UNREAD = ReadState(False, "2026-11-12T10:19:00.000000+00:00")
 
 
 def home_stuck() -> dict:
-    """Three projects: nix-config's sprint is quiet past fifteen minutes, jarbird's is paused, and nodo's tracker read failed."""
+    """Three projects: nix-config's sprint is quiet past sixty minutes, jarbird's is paused, and nodo's tracker read failed."""
     folders = dict(FOLDERS)
-    # A sprint's line reads quiet past fifteen minutes whatever its turn (issue 2845): the paused sprint reported a moment ago, so it reads paused.
+    # A sprint's line reads quiet past sixty minutes whatever its turn (issue 2845): the paused sprint reported a moment ago, so it reads paused.
     made = [(pid, *running_sprint(pid, folders[pid], sid, seq, issue, mode, at))
             for seq, (pid, sid, issue, mode, at) in enumerate((("p00", "a" * 16, 100, "going", R), ("p01", "h" * 16, 70, "paused", STUCK_NOW - MIN),
                                                                ("p02", NODO_SPRINT, NODO_ISSUE, "going", R)), 1)]
@@ -207,7 +207,7 @@ def live_reading() -> list:
     (issues 2837 and 2801) mark the three moving sprints that carry those issues, so the turn and the runs read nix-config
     '2 paused · 3 may be stuck'; the lines give '3 on track · 2 may be stuck', jarbird 1 may be stuck and nodocom
     1 waiting for you."""
-    quiet = ("quiet", "quiet for 25 min \u2014 may be stuck", "paused", "paused")
+    quiet = ("quiet", "quiet for 61 min \u2014 may be stuck", "paused", "paused")
     sprints = {"p00": [_published("n1", "on_track", "on track", "moving", "moving on its own", (2837, 2801)),
                        _published("n3", "on_track", "on track", "moving", "moving on its own", (2837,)),
                        _published("n4", "on_track", "on track", "moving", "moving on its own", (2801,)),

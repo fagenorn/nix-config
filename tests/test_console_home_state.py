@@ -22,6 +22,7 @@ TIER = "fast"
 
 READ = ReadState(True, "2026-11-12T10:19:00.000000+00:00")
 EARLY = R + 10 * MIN  # under ADR-console-042's fifteen minutes
+LATE = R + 61 * MIN  # past its sixty minutes (`sprints.STUCK_AFTER_MS`, issue 2855)
 OPEN_QUESTION = {("p00", "k1"): open_item("p00", "k1", 4)}
 
 
@@ -47,7 +48,8 @@ class ProjectHealthTest(unittest.TestCase):
         listing = {"kind": "listing_unreadable", "account": "work", "root": "/srv/p00"}
         cases = (
             ("a sprint that moved under fifteen minutes ago", home_of(BASE, EARLY), "on_track", "On track"),
-            ("a sprint quiet past fifteen minutes", home_of(BASE), "may_be_stuck", "1 may be stuck"),
+            ("a sprint quiet from fifteen to sixty minutes", home_of(BASE), "on_track", "On track"),
+            ("a sprint quiet past sixty minutes", home_of(BASE, LATE), "may_be_stuck", "1 may be stuck"),
             ("a quota wait", home_of(BASE, capacity=out()), "paused", "1 paused"),
             ("a quota move", home_of(BASE, capacity=out(), room={A}), "on_track", "On track"),
             ("a wait on its owner", home_of(BASE, records=OPEN_QUESTION), "waiting_for_you", "1 waiting for you"),
@@ -68,7 +70,7 @@ class ProjectHealthTest(unittest.TestCase):
         for label, got, expected, text in cases:
             with self.subTest(label):
                 self.assertEqual((got["state"], got["text"]), (expected, text))
-        self.assertIn("p00", home_of(BASE)["sentence"])
+        self.assertIn("p00", home_of(BASE, LATE)["sentence"])
         self.assertEqual([home_of(BASE, EARLY)["sentence"], home_of(BASE, capacity=out())["sentence"]], [None, None])
         self.assertEqual(home_of(BASE, EARLY, tracker=None)["counts"], {})
 
@@ -83,8 +85,9 @@ class ProjectHealthTest(unittest.TestCase):
         everything = home.project_health(project_row([
             moving, sprint_row("moving", "moving to another account"), owner, sprint_row("owner", "waits on " + LOGIN, LOGIN),
             sprint_row("lead", "waits on the lead"), sprint_row("paused", "2 cards open"),
-            sprint_row("paused", "paused until"), sprint_row("paused", "paused"), sprint_row("moving", "may be stuck")]))
-        self.assertEqual(everything["text"], "2 on track · 1 waiting for you · 3 waiting for someone else · 2 paused · 1 may be stuck")
+            sprint_row("paused", "paused until"), sprint_row("paused", "paused"),
+            sprint_row("moving", "may be stuck"), {**sprint_row("moving", "moving on its own"), "state": "quiet"}]))  # the turn's own "may be stuck" is no state (issue 2855)
+        self.assertEqual(everything["text"], "3 on track · 1 waiting for you · 3 waiting for someone else · 2 paused · 1 may be stuck")
         self.assertEqual((everything["state"], everything["sentence"] is not None), ("may_be_stuck", True))
 
     def test_an_unreadable_listing_counts_on_the_account_the_manager_runs_under_now_not_the_one_it_started_under(self):
@@ -111,7 +114,7 @@ class ProjectHealthTest(unittest.TestCase):
         self.assertEqual((got["state"], got["text"], got["counts"], got["sentence"]), ("on_track", "On track", {"on_track": 1}, None))
 
     def test_a_quiet_sprint_whose_turn_reads_paused_is_may_be_stuck_and_a_stated_pause_is_paused(self):
-        quiet = home_of(PAUSED)  # its line reads "quiet for 20 min \u2014 may be stuck" while its turn reads paused
+        quiet = home_of(PAUSED, LATE)  # its line reads "quiet for 61 min \u2014 may be stuck" while its turn reads paused
         self.assertEqual((quiet["state"], quiet["text"]), ("may_be_stuck", "1 may be stuck"))
         stated = home_of(PAUSED, EARLY)  # moved a moment ago: the pause the lead stated is the reading
         self.assertEqual((stated["state"], stated["text"]), ("paused", "1 paused"))
@@ -285,7 +288,7 @@ class HomeProjectsTest(unittest.TestCase):
 class HomeSettledTest(unittest.TestCase):
     def test_before_the_first_complete_read_no_project_is_marked_may_be_stuck_and_after_it_the_stuck_sprint_is(self):
         def build(settled):
-            return derive_view([state("p00", 1)], sprints={A: BASE}, now_ms=NOW, sessions=[idle_session], health={"p00": READ}, **settled)
+            return derive_view([state("p00", 1)], sprints={A: BASE}, now_ms=LATE, sessions=[idle_session], health={"p00": READ}, **settled)
 
         before, after = build({"settled": False}), build({"settled": True})
         (unsettled,), (marked,) = before["home"]["projects"]["active"], after["home"]["projects"]["active"]

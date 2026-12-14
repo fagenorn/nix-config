@@ -8,9 +8,8 @@ import unittest
 from datetime import datetime, timedelta, timezone
 
 from agent_tools.console import capacity, clock_due, event_log, project_question, prompt_card, release_card, spend
-from agent_tools.console.deliveries import QUIET_AFTER_MS
 from agent_tools.console.held_checks import TO_OWNER_AFTER_MS
-from agent_tools.console.sprints import FINISHED_AFTER_MS, WAITING, Manager, Message
+from agent_tools.console.sprints import FINISHED_AFTER_MS, STUCK_AFTER_MS, WAITING, Manager, Message
 from agent_tools.console.view import encode_view
 
 from .accounts_sandbox import setUpModule, tearDownModule  # noqa: F401 -- module fixtures
@@ -69,11 +68,11 @@ def reset(now_ms):
 
 # name: (build, the instant its threshold flips, whether the reading has flipped in the view)
 FIXTURES = {
-    "quiet": (quiet, R + OFFSET + QUIET_AFTER_MS, lambda shown: entry(shown)["state"] == "quiet"),
+    "quiet": (quiet, R + OFFSET + STUCK_AFTER_MS, lambda shown: entry(shown)["state"] == "quiet"),
     "finished": (finished, R + 5 * MIN + OFFSET + FINISHED_AFTER_MS,
                  lambda shown: shown["entries"][0]["finished_sprints"] is not None),
     "handed over": (handed_over, R + OFFSET + TO_OWNER_AFTER_MS, lambda shown: len(cards(shown)) == 1),
-    "waiting": (waiting, R + 20 * MIN + OFFSET + QUIET_AFTER_MS, lambda shown: entry(shown)["state"] == "quiet"),
+    "waiting": (waiting, R + 20 * MIN + OFFSET + STUCK_AFTER_MS, lambda shown: entry(shown)["state"] == "quiet"),
     "reset": (reset, RESET, lambda shown: entry(shown)["messages"][0]["state"] == "not_picked_up"),
 }
 

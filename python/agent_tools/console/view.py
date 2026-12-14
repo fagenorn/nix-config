@@ -1259,6 +1259,7 @@ from agent_tools.console.sprints import (
     PICKUP_STEP_TEXT,
     PICKUP_TURN_TEXT,
     QUIET,
+    QUIET_FOR_TEXT,
     QUIET_TEXT,
     QUOTA,
     REPLIED,
@@ -1274,6 +1275,7 @@ from agent_tools.console.sprints import (
     STOPPED_TEXT,
     STOPPING,
     STOPPING_TEXT,
+    STUCK_AFTER_MS,
     TELL_MINUTE_TEXT,
     TELL_STEP_TEXT,
     TELL_TURN_TEXT,
@@ -2111,7 +2113,8 @@ def run_sprint(run: DeliveryState, sprints: Iterable[SprintState],
 def sprint_state(state: SprintState, now_ms: int | None, waiting: int,
                  quota: Wait | None = None, listed: Collection[str] = (),
                  waits: WaitSignals = NO_WAITS) -> tuple[str, str]:
-    """The sprint's one shown state and its text; with `now_ms` None the sprint is never quiet.
+    """The sprint's one shown state and its text; with `now_ms` None the sprint is never quiet. A quiet reading (`sprint_quiet_for`)
+    is `QUIET` ("may be stuck") only from `STUCK_AFTER_MS` (issue 2855); from fifteen minutes up to it the line is `ON_TRACK` with `QUIET_FOR_TEXT`.
     A `quota` (its manager's profile is out, #929) replaces every state but waiting on the owner,
     closing and the ones before them. `listed` is the `state` of each of the sprint's own listed
     sessions and `waits` the sprint's wait signals, which `sprint_quiet_for` reads."""
@@ -2134,7 +2137,11 @@ def sprint_state(state: SprintState, now_ms: int | None, waiting: int,
     quiet_for = sprint_quiet_for(state, now_ms, listed, waits)
     if quiet_for is not None:
         clock_due.counts(now_ms, now_ms - quiet_for, clock_due.MINUTE_MS)  # the text counts whole minutes (#2590)
-        return QUIET, QUIET_TEXT.format(minutes=quiet_for // 60_000)
+        minutes = quiet_for // 60_000
+        if quiet_for >= STUCK_AFTER_MS:  # stuck only from an hour of quiet (issue 2855); from fifteen minutes it is quiet, still on track
+            return QUIET, QUIET_TEXT.format(minutes=minutes)
+        clock_due.flips_at(now_ms, now_ms - quiet_for + STUCK_AFTER_MS)  # the line reads may be stuck from then (#2590)
+        return ON_TRACK, QUIET_FOR_TEXT.format(minutes=minutes)
     if report is not None and report.phase == CLOSING:
         return CLOSING, CLOSING_TEXT
     if report is None:

@@ -1799,6 +1799,13 @@ class HomeSettledServiceTest(Case):
 
     SLUGS = {"/srv/p00": "owner/p00", "/srv/p01": "owner/p01"}
 
+    def run_sprint(self, svc, project):
+        """A running sprint of `project` whose brief is approved: its line, not its turn, reads quiet (only the line says may be stuck, issue 2855)."""
+        sid = svc.state_goal(project, GOAL_TEXT)
+        secret = (self.store.parent / "sprint-secrets" / sid).read_text().removesuffix("\n")
+        svc.send_brief(sid, secret, PARTS)
+        svc.approve_brief(project, sid, 1)
+
     def opened(self, store=None, on_read=None, no_tracker=False, on_pull=None, now=None, forge_down="owner/p01"):
         """A service built and not started (no thread reads the tracker, the movement or rounds the polls, so the test orders them itself),
         over two registered active projects, a tracker that raises for `forge_down` and succeeds for the other, and a movement reader
@@ -1882,8 +1889,8 @@ class HomeSettledServiceTest(Case):
         svc, _ = self.opened(now=now, forge_down=None, on_pull=lambda slug: (pulled.append(slug), stopped[0]._stop.set() if slug == "owner/p01" and pulled.count(slug) == 1 else None))
         stopped.append(svc)
         for project in ("owner/p00", "owner/p01"):
-            svc.state_goal(project, GOAL_TEXT)  # a running sprint of each project
-        now[0] += 20 * MINUTE  # both sprints have been quiet for twenty minutes in the log
+            self.run_sprint(svc, project)  # a running sprint of each project
+        now[0] += 61 * MINUTE  # both sprints have been quiet for sixty-one minutes in the log (ADR-console-042)
 
         def rows():
             support.wait_drawn(svc)
@@ -1912,8 +1919,8 @@ class HomeSettledServiceTest(Case):
 
         svc, _ = self.opened(now=now, forge_down=None, on_pull=pulls_of)
         for project in ("owner/p00", "owner/p01"):
-            svc.state_goal(project, GOAL_TEXT)
-        now[0] += 20 * MINUTE  # both sprints have been quiet for twenty minutes in the log
+            self.run_sprint(svc, project)
+        now[0] += 61 * MINUTE  # both sprints have been quiet for sixty-one minutes in the log (ADR-console-042)
 
         def rows():
             support.wait_drawn(svc)

@@ -1392,7 +1392,7 @@ class SprintQuotaViewTest(unittest.TestCase):
         cases = (
             ("waiting", with_manager(waiting), R + 4 * MIN, records),
             ("closing", closing, R + MIN, None),
-            ("quiet", closing, R + 20 * MIN, None),
+            ("on_track", closing, R + 20 * MIN, None),  # quiet for 20 min: on track until the hour (issue 2855)
             ("done", with_manager(reported(started(A), R, phase="done")), R + MIN, None),
             ("drafting", with_manager(sprint(A)), R + MIN, None),
             ("stopping", dataclasses.replace(with_manager(started(A)), stop_at=T0), R + MIN, None),
@@ -1821,7 +1821,7 @@ class SprintReportViewTest(unittest.TestCase):
         view = line(reported(started(A), R), R + 16 * MIN)
         shown = entry(view)
         self.assertEqual((shown["state"], shown["state_text"]),
-                         ("quiet", "quiet for 16 min \u2014 may be stuck"))
+                         ("on_track", "quiet for 16 min"))
         self.assertNotIn("stalled", json.dumps(view))
 
     def test_state_closing(self):
@@ -1839,23 +1839,33 @@ class SprintReportViewTest(unittest.TestCase):
         shown = entry(line(reported(started(A), R), R + 30 * MIN, records))
         self.assertEqual(shown["state"], "waiting")
         shown = entry(line(reported(started(A), R, phase="closing"), R + 20 * MIN))
+        self.assertEqual((shown["state"], shown["state_text"]), ("on_track", "quiet for 20 min"))
+        shown = entry(line(reported(started(A), R, phase="closing"), R + 61 * MIN))
         self.assertEqual(shown["state"], "quiet")
         shown = entry(line(started(A), T0_MS + 15 * MIN))
         self.assertEqual((shown["state"], shown["state_text"]),
-                         ("quiet", "quiet for 15 min \u2014 may be stuck"))
+                         ("on_track", "quiet for 15 min"))
 
-    def test_quiet_after_fifteen_minutes_with_a_controlled_clock(self):
+    def test_a_sprint_reads_may_be_stuck_only_after_sixty_quiet_minutes_with_nothing_of_its_own_running(self):
         it = reported(started(A), R, issues=SEVEN)
-        for now_ms, expected in ((R + 15 * MIN - 1, ("on_track", "on track")),
-                                 (R + 15 * MIN, ("quiet", "quiet for 15 min \u2014 may be stuck")),
-                                 (R + 16 * MIN, ("quiet", "quiet for 16 min \u2014 may be stuck")),
-                                 (None, ("on_track", "on track"))):
+        health = {"p00": ReadState(True, "2026-11-12T10:19:00.000000+00:00")}
+
+        def shown_at(now_ms):
+            view = line(it, now_ms, health=health, sessions=[idle_session])
+            (project,) = view["home"]["projects"]["active"]
+            shown = entry(view)
+            return (shown["state"], shown["state_text"]), (project["state"], project["text"])
+
+        for now_ms, expected_line, expected_row in (
+                (R + 15 * MIN - 1, ("on_track", "on track"), ("on_track", "On track")),
+                (R + 59 * MIN, ("on_track", "quiet for 59 min"), ("on_track", "On track")),
+                (R + 61 * MIN, ("quiet", "quiet for 61 min \u2014 may be stuck"), ("may_be_stuck", "1 may be stuck")),
+                (None, ("on_track", "on track"), ("on_track", "On track"))):
             with self.subTest(now_ms=now_ms):
-                shown = entry(line(it, now_ms))
-                self.assertEqual((shown["state"], shown["state_text"]), expected)
-        moved = observed(it, R + 10 * MIN, IssueStage(4, "final review"))
-        shown = entry(line(moved, R + 16 * MIN))
-        self.assertEqual((shown["state"], shown["state_text"]), ("on_track", "on track"))
+                self.assertEqual(shown_at(now_ms), (expected_line, expected_row))
+        moved = observed(it, R + 50 * MIN, IssueStage(4, "final review"))
+        shown = entry(line(moved, R + 100 * MIN))  # the minutes count from the latest movement, not the report
+        self.assertEqual((shown["state"], shown["state_text"]), ("on_track", "quiet for 50 min"))
 
     def test_between_reports_an_issue_follows_its_delivery_run(self):
         it = reported(started(A), R, issues=((12, "queued"), (13, "building"), (14, "landing")))
@@ -2223,21 +2233,21 @@ class SprintMovementViewTest(unittest.TestCase):
             with self.subTest(working=has_working_session, run=has_run, report=has_report,
                               approval=has_approval):
                 shown = entry(line(s, now, sessions=sessions))
-                quiet = shown["state"] == "quiet"
+                quiet = shown["state_text"].startswith("quiet for")
                 nobody = shown["ball"] == "nobody"
                 prefixed = shown["now_text"] == "nothing is running"
                 self.assertEqual(quiet, nobody)
                 self.assertEqual(nobody, prefixed)
                 self.assertEqual(quiet, not any(flags))
                 if not any(flags):
-                    self.assertEqual(shown["state_text"], "quiet for 20 min \u2014 may be stuck")
+                    self.assertEqual(shown["state_text"], "quiet for 20 min")
         clockless = entry(line(self.base, None, sessions=[idle_session]))
         self.assertEqual((clockless["state"], clockless["ball"]), ("on_track", "manager"))
 
     def test_a_sprint_with_nothing_moving_for_twenty_minutes_reads_quiet_and_nothing_running(self):
         shown = entry(line(self.base, R + 20 * MIN, sessions=[idle_session]))
         self.assertEqual((shown["state"], shown["state_text"]),
-                         ("quiet", "quiet for 20 min \u2014 may be stuck"))
+                         ("on_track", "quiet for 20 min"))
         self.assertEqual((shown["ball"], shown["ball_text"]),
                          ("nobody", "nothing running, may be stuck"))
         self.assertEqual(shown["now_text"], "nothing is running")
@@ -2259,7 +2269,7 @@ class SprintMovementViewTest(unittest.TestCase):
         with self.subTest("nothing moved for twenty minutes"):
             shown = entry(line(failed_at(reported(started(A), R), R + 5 * MIN), now))
             self.assertEqual((shown["state"], shown["state_text"]),
-                             ("quiet", "quiet for 20 min \u2014 may be stuck"))
+                             ("on_track", "quiet for 20 min"))
             self.assertEqual(shown["ball"], "nobody")
             self.assertEqual(shown["now_text"], "nothing is running")
         with self.subTest("drafting, a failed start is the owner's card"):
@@ -2340,7 +2350,7 @@ class SprintWaitViewTest(unittest.TestCase):
         with self.subTest("not the sprint's pull request"):
             other = reported(with_manager(started(A)), R, issues=((1, "landed"), (2, "building")))
             shown = self.shown(movement, sprint_state=other)
-            self.assertEqual(shown["state"], "quiet")
+            self.assertTrue(shown["state_text"].startswith("quiet for"))
             self.assertEqual(shown["ball"], "nobody")
             self.assertEqual(shown["now_text"], "nothing is running")
 
@@ -2357,8 +2367,8 @@ class SprintWaitViewTest(unittest.TestCase):
                 self.assertEqual(shown["ball"], "manager")
                 self.assertEqual(shown["now_text"], "a delivery is saving its changes")
         with self.subTest("a branch of another issue"):
-            self.assertEqual(
-                self.shown(moving(branches=((99, now - 5 * MIN),)))["state"], "quiet")
+            self.assertTrue(
+                self.shown(moving(branches=((99, now - 5 * MIN),)))["state_text"].startswith("quiet for"))
 
     def test_a_release_in_progress_reads_waiting_for_a_release_step(self):
         shown = self.shown(moving(release_ms=self.now - MIN))
@@ -2398,7 +2408,7 @@ class SprintWaitViewTest(unittest.TestCase):
                 self.assertNotIn("stalled", json.dumps(shown))
         with self.subTest("not the sprint's issue"):
             shown = self.shown(moving(locks=((99, now - MIN),)))
-            self.assertEqual(shown["state"], "quiet")
+            self.assertTrue(shown["state_text"].startswith("quiet for"))
             self.assertEqual(shown["now_text"], "nothing is running")
         with self.subTest("an open question is read first"):
             text = self.shown(moving(locks=((4, now - MIN),)),
@@ -2417,7 +2427,7 @@ class SprintWaitViewTest(unittest.TestCase):
                 shown = self.shown({"p00": gone})
                 if minutes == 16:
                     self.assertEqual((shown["state"], shown["state_text"]),
-                                     ("quiet", "quiet for 16 min \u2014 may be stuck"))
+                                     ("on_track", "quiet for 16 min"))
                     self.assertEqual(shown["ball"], "nobody")
                     self.assertEqual(shown["now_text"], "nothing is running")
                 else:
@@ -2450,7 +2460,7 @@ class SprintWaitViewTest(unittest.TestCase):
                 self.assertEqual(shown["ball"], ball)
                 if quiet_min == 20:
                     self.assertEqual((shown["state"], shown["state_text"]),
-                                     ("quiet", "quiet for 20 min \u2014 may be stuck"))
+                                     ("on_track", "quiet for 20 min"))
                     self.assertEqual(shown["ball_text"], "nothing running, may be stuck")
                     self.assertEqual(shown["now_text"], "nothing is running")
 
@@ -2518,7 +2528,7 @@ class SprintWaitViewTest(unittest.TestCase):
                 self.assertEqual(shown["now_text"], sentence)
                 later = self.shown(gone, now=now + 10 * MIN)
                 self.assertEqual((later["state"], later["state_text"]),
-                                 ("quiet", "quiet for 20 min \u2014 may be stuck"))
+                                 ("on_track", "quiet for 20 min"))
                 self.assertEqual(later["ball"], "nobody")
 
 
@@ -2627,7 +2637,7 @@ class SprintRunLineViewTest(unittest.TestCase):
                              (True, "quiet for 16 min", None))
             self.assertEqual(r["reading_at"],
                              datetime.fromtimestamp((now - 16 * MIN) / 1000, timezone.utc).isoformat())
-            self.assertEqual(entry(view)["state_text"], "quiet for 16 min \u2014 may be stuck")
+            self.assertEqual(entry(view)["state_text"], "quiet for 16 min")
         with self.subTest("another issue's wait"):
             view = self.shown(moving(locks=((5, now - MIN),)))
             r = self.run_line(view)
@@ -2753,7 +2763,7 @@ class SessionSignalViewTest(unittest.TestCase):
     def test_another_sprints_session_moves_nothing(self):
         now = self.now
         shown = self.shown(moving(sessions=(SessionMovement("s1", "b" * 16, now - MIN, None, None),)))
-        self.assertEqual((shown["state"], shown["ball"]), ("quiet", "nobody"))
+        self.assertEqual((shown["state"], shown["ball"]), ("on_track", "nobody"))
 
     def test_a_nudged_idle_managers_reply_does_not_move_the_sprint(self):
         now = self.now
@@ -2765,7 +2775,7 @@ class SessionSignalViewTest(unittest.TestCase):
         reply = moving(sessions=(SessionMovement("s1", A, now - 3 * MIN, now - 3 * MIN, None),))
         shown = self.shown(reply, sprint_state=nudged_at(4 * MIN))
         self.assertEqual((shown["state"], shown["state_text"]),
-                         ("quiet", "quiet for 20 min \u2014 may be stuck"))
+                         ("on_track", "quiet for 20 min"))
         self.assertEqual(shown["ball"], "nobody")
         self.assertEqual(self.shown(reply)["state"], "on_track")
         self.assertEqual(self.shown(reply, sprint_state=nudged_at(9 * MIN))["state"], "on_track")
@@ -2773,8 +2783,7 @@ class SessionSignalViewTest(unittest.TestCase):
         self.assertEqual(self.shown(delivery, sprint_state=nudged_at(4 * MIN))["state"], "on_track")
         known = moving(sessions=(SessionMovement("m2", A, now - 3 * MIN, None, None),))
         self.assertEqual(
-            self.shown(known, sprint_state=nudged_at(4 * MIN, manager_session="m2"))["state"],
-            "quiet")
+            self.shown(known, sprint_state=nudged_at(4 * MIN, manager_session="m2"))["state_text"], "quiet for 20 min")
 
     def test_the_sprint_entry_carries_its_movement_sessions_nudge_and_base_time(self):
         now = self.now
