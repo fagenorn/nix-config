@@ -57,7 +57,9 @@ class ContractPlainWordsTest(unittest.TestCase):
             with self.subTest(line=line):
                 self.assertEqual([f.word for f in sprint.words_found(line)], [])
 
-    def test_the_sprint_line_rule_states_its_limits_and_both_examples(self):
+    def test_the_sprint_line_rule_states_its_limits_and_the_reviewers_examples(self):
+        # Replaces the 2843 examples ("Reports are working again" / "Two landings in line"): issue 2866 puts the
+        # reviewer's rewrites in their place, so a manager is taught the business-language line, not the old pair.
         text = run_sprint("contract").stdout
         section = text.partition("\n## Reporting\n")[2].partition("\n## ")[0]
         self.assertNotEqual(section, "")
@@ -70,15 +72,20 @@ class ContractPlainWordsTest(unittest.TestCase):
             with self.subTest(needle=needle):
                 self.assertIn(needle, flat)
         # Each example sits under its own label: swapped labels would teach the opposite.
-        good, _, bad_example = flat.partition(" Good: ")[2].partition(" Bad: ")
-        self.assertEqual(good.strip(), '"Reports are working again, and future updates can install automatically."')
-        self.assertTrue(bad_example.startswith(
-            '"Two landings in line, both with the lead\'s word, waiting for the landing lock since 05:06."'))
-        bad = "Two landings in line, both with the lead's word"
+        bad_example, _, rest = flat.partition(" Bad: ")[2].partition(" Good: ")
+        good, _, fault = rest.partition(" Fault: ")
+        self.assertEqual(bad_example.strip(), '"The small change to Home\'s rows is green and waits for the lead\'s merge."')
+        self.assertEqual(good.strip(), '"The Home page changes passed testing and are awaiting approval."')
+        self.assertTrue(fault.startswith(
+            '"Orbio reported two top-ups that never happened. No money was spent.", '
+            'then "We\'re correcting how temporary balance changes are counted."'))
+        bad = "The small change to Home's rows is green"
         for span in re.findall(r"for example `([^`]*)`", text):
             self.assertNotIn(bad, span)
 
-    def test_the_decision_card_rule_states_each_limit_and_both_examples(self):
+    def test_the_decision_card_rule_states_each_limit_and_the_reviewers_questions(self):
+        # Replaces the Nodo good/bad pair of the decision card: issue 2866 puts the reviewer's two questions, each
+        # holding its whole decision and cost, in its place. The limits stay pinned.
         text = run_sprint("contract").stdout
         section = text.partition("\n## Questions\n")[2].partition("\n## ")[0]
         self.assertNotEqual(section, "")
@@ -95,30 +102,12 @@ class ContractPlainWordsTest(unittest.TestCase):
         for needle in limits:
             with self.subTest(limit=needle):
                 self.assertIn(needle, flat)
-        # Each example piece sits under its own label: swapped labels would teach the opposite.
-        _, _, labelled = flat.partition(" Good: ")
-        good, _, bad = labelled.partition(" Bad: ")
-        for example in (
-            "Should Nodo offer businesses their own email addresses?",
-            "Businesses could receive email at their own address. "
-            "We would run the service separately to protect Nodo's existing email.",
-            "$10–15/year for the domain",
-            "€5–7/month for hosting",
-            "Customer email stays off until you approve the launch.",
-            "Approve the budget",
-            "Not now",
-        ):
-            with self.subTest(good=example):
-                self.assertIn(example, good)
-                self.assertNotIn(example, bad)
-        bad_example = ("May Nodo buy one mail-only domain and rent one small mail server at Hetzner, "
-                       "and will you create its three Cloudflare keys?")
-        with self.subTest(bad=bad_example):
-            self.assertTrue(bad.lstrip('"').startswith(bad_example))
-            self.assertNotIn(bad_example, good)
+        for example in ("Should Jarbird email new contacts from its own address for about \u20ac7 a month?",
+                        "Should we permanently stop using the Swift relay?"):
+            with self.subTest(example=example):
+                self.assertEqual(flat.count(example), 1)
+        self.assertNotIn("Nodo", flat)
         self.assertEqual(len(re.findall(r"```json\n", text)), 2)
-        for span in re.findall(r"for example `([^`]*)`", text):
-            self.assertNotIn("May Nodo buy", span)
 
     def test_the_card_and_round_rules_keep_the_limits_the_console_enforces(self):
         text = run_sprint("contract").stdout
