@@ -652,30 +652,37 @@ def _continue(run_dir: Path, table: CommandTable, inputs: dict, answer: str | No
     """Record where the run's next walk re-enters; a stored but ungraded visit is graded first.
     An `answer` rides on the `run_continued` appended, and so does a `grant` (issue 2573), so each is recorded with it or
     not at all; no append is a `Fault`. A stop by request takes an answer and never a grant (issue 2785): `_continue_at`
-    records it at the landing's answer round or at the step it re-entered."""
+    records it at the landing's answer round or at the step it re-entered. A request accepted as the walk reached `Done`
+    leaves nothing to re-enter and no step to read the answer: the continue ends the run done and records no answer."""
     before = len(engine_ledger.replay(run_dir / "events.jsonl")) if answer is not None else 0
-    _continue_at(run_dir, table, inputs, answer, grant, reloaded)
-    if answer is not None and not any(
+    finished = _continue_at(run_dir, table, inputs, answer, grant, reloaded)
+    if answer is not None and not finished and not any(
             e["event"] == "run_continued" and e.get("answer") == answer and e.get("grant", {}).get("by") == grant
             for e in engine_ledger.replay(run_dir / "events.jsonl")[before:]):
         raise Fault("the answer was not recorded, because the run did not continue at its stop"
                     if grant is None else "the grant was not recorded, because the run did not continue at its stop")
 
 
+def answers_landing(procedure: dict, stopped: str) -> bool:
+    """Whether an answer at a request stop of step `stopped` goes to the procedure's answer round (issue 2785): the step is
+    of the `grant.stage`, and is not the round itself, whose own request stop re-enters it like any other."""
+    granting = procedure.get("grant", {})
+    return stopped != granting.get("step") and any(
+        step["id"] == stopped and step["stage"] == granting.get("stage") for step in procedure["steps"])
+
+
 def _continue_at(run_dir: Path, table: CommandTable, inputs: dict, answer: str | None, grant: str | None = None,
-                 reloaded: bool = False) -> None:
-    """Record the `run_continued` that re-enters the run, or none when the interrupted visit goes on in place; a `reloaded` run (the engine's own exec, `engine_resume.reload_stop`) re-enters the pending action whatever the stale results before it."""
+                 reloaded: bool = False) -> bool:
+    """Record the `run_continued` that re-enters the run, or none when the interrupted visit goes on in place, and say whether the walk is already `Done`; a `reloaded` run (the engine's own exec, `engine_resume.reload_stop`) re-enters the pending action whatever the stale results before it."""
     _end_leftover(run_dir)
     procedure = _load(run_dir / "procedure" / f"{engine_ledger.read_run(run_dir)['procedure']}.json")
     last = engine_ledger.last_decisive(engine_ledger.replay(run_dir / "events.jsonl")) or {}
     asked = answer is not None and last.get("event") == "stop_reached" and last["stop"] == engine_stop.STOPPED_BY_REQUEST
-    landing = asked and any(step["id"] == last["step"] and step["stage"] == procedure.get("grant", {}).get("stage")
-                            for step in procedure["steps"])
-    if grant is not None or landing:  # issue 2573: a granted continue enters the procedure's grant step with no visit and nothing resumed
-        # issue 2785: so does the answer at a landing request stop, with no grant
+    if grant is not None or (asked and answers_landing(procedure, last["step"])):  # issue 2573: a granted continue enters the procedure's grant step with no visit and nothing resumed
+        # issue 2785: so does the answer at a landing request stop, with no grant; a stop at the round itself re-enters it
         _record(run_dir, "run_continued", step=procedure["grant"]["step"], answer=answer,
                 **({"grant": {"by": grant}} if grant is not None else {}))
-        return
+        return False
     inputs = engine_rounds.run_inputs(run_dir, procedure, inputs)
     steps = {item["id"]: item for item in procedure["steps"]}
     computed = engine_core.group_ids(procedure)
@@ -703,10 +710,10 @@ def _continue_at(run_dir: Path, table: CommandTable, inputs: dict, answer: str |
     events = core_events(run_dir, ledger, computed)
     action = engine_core.replay(procedure, inputs, events).action
     if isinstance(action, engine_core.Done):
-        return
+        return True
     last = engine_ledger.last_decisive(ledger) or {}
     if isinstance(action, engine_core.Stop) and (last.get("event") != "stop_reached" or last["stop"] in procedure_terms.WALKED_ON):
-        return  # the owner never saw this stop (an engine stop the walk recorded in its place is not it): the walk reports it
+        return False  # the owner never saw this stop (an engine stop the walk recorded in its place is not it): the walk reports it
     point = engine_core.reentry(procedure, inputs, events)
 
     def same_read(stale: tuple[str, ...]) -> bool:
@@ -726,22 +733,23 @@ def _continue_at(run_dir: Path, table: CommandTable, inputs: dict, answer: str |
             and engine_resume.resumed(run_dir, ledger, action.step, action.visit) is not None
             and ((action.step, action.visit) == (point.step, point.visit) or same_read(point.stale))):
         end_waits()
-        return  # the interrupted visit resumes its own session: no rewind, no new visit
+        return False  # the interrupted visit resumes its own session: no rewind, no new visit
     if (not asked and isinstance(action, engine_core.RunCall) and engine_resume.named_children(ledger, action.step, action.visit)
             and (reloaded or (action.step, action.visit) == (point.step, point.visit) or same_read(point.stale))):
-        return  # the interrupted call walks its child runs again in place: no rewind, no new child run
+        return False  # the interrupted call walks its child runs again in place: no rewind, no new child run
     if (not asked and not isinstance(action, engine_core.Stop) and point.stale
             and (point.step, point.visit) != (action.step, action.visit) and (reloaded or same_read(point.stale))):
         point = engine_resume.pending_reentry(action, ledger)  # a reload or an unchanged read leaves the pending action in place
         if point is None:
             end_waits()
-            return  # the pending action was never entered, so nothing is rewound
+            return False  # the pending action was never entered, so nothing is rewound
     if (isinstance(action, engine_core.Stop) and point.stale
             and (again := engine_core.again(procedure, inputs, events)) is not None and same_read(point.stale)):
         point = again  # an unchanged read leaves the stop's `again` step to re-enter
     carry = engine_carry.carried_child(run_dir, ledger, procedure, read_head)
     given = {"visit": point.visit, "answer": answer, "carry": carry}
     _record(run_dir, "run_continued", step=point.step, **{k: v for k, v in given.items() if v is not None})
+    return False
 
 
 def _record_grades(run_dir: Path, ledger: list[dict], graded: tuple[engine_core.Graded, ...]) -> None:

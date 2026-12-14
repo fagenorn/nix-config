@@ -111,10 +111,10 @@ entry that no card was asked for is named with its `reason` (no sprint in the en
 the entries past the questions one round takes) on stderr as `start_needs: <JSON list>` before the first issue starts, and
 again in the table's `start_needs`, only when there is one (`engine_batch` is the contract).
 
-`--answer <file>` continues a run stopped at any stop whose recorded need is `owner-decision` and that is not recorded `answerable: false`, with the owner's binding answer,
+`--answer <file>` continues a run stopped at any stop whose recorded need is `owner-decision` and that is not recorded `answerable: false`, or at a `stopped-by-request` stop (issue 2785), with the owner's binding answer,
 the file's UTF-8 text: the continue records it with the one `run_continued` it appends, and the steps that list `run.answers`
 among their `in` (a plan-refused run's `open-findings` then revise step, a split-slice run's planner, the fix and re-review steps) read it. An answer no step reads is allowed: a continue whose route has no reader stops at `unread-answer` first, and a plain continue goes on. An unreadable or blank file, an issue with no open run, a run not at such a stop (a run an answered
-continue already left, a run at a `retry` or `nothing` stop and a stop recorded `answerable: false`, which a continue without `--answer` takes, included) and a call that replaces the open run
+continue already left, a run at a `retry` or `nothing` stop other than `stopped-by-request` and a stop recorded `answerable: false`, which a continue without `--answer` takes, included) and a call that replaces the open run
 are exit 2 with nothing written (`engine_shell` is the contract).
 
 `--grant lead|owner` (issue 2573, ADR-delivery-046; it needs `--answer`, else a usage error) is a self-asserted grant of one fix round at a landing stop: the run
@@ -127,7 +127,7 @@ without a grant, never reuses a spent grant, so a failed round (its stop `land-a
 A stop by request takes an answer and never a grant (issue 2785). An `--answer` at one whose step is of the copy's `grant.stage` (the landing) appends one `run_continued {step: <grant.step>, answer}` with no visit and no
 grant, after ending the leftover process group and resuming nothing; `engine_shell.core_events` gives the core `granted` for it, so the pending landing call is discarded and the round's visit bounds count again, and the walk
 runs the `land-answer` round, so the cut is fixed, reviewed and pushed before any merge. No grant is recorded, so `engine status` shows none. An `--answer` at any other stop by request re-enters the step it stopped at, the
-`run_continued` carrying the answer and a visit, and no resume in place skips that record.
+`run_continued` carrying the answer and a visit, and no resume in place skips that record; a request accepted as the walk reached `done` has no step to read the answer, so the answered continue ends the run done and records none.
 
 `engine stop <issue> [--project <slug>]` asks the run of the issue that is running on this host to stop: it writes the
 run's `stop-request` file naming the lock holder, signals no process, appends no event, waits for nothing, and prints
@@ -175,7 +175,7 @@ def _issue_number(text: str) -> int:
 
 class _Parser(argparse.ArgumentParser):
     def error(self, message: str):
-        raise UsageError(message)
+        raise UsageError(message.replace("--grant", "grant"))  # issue 2785: no usage line names the flag
 
 
 def build_parser() -> argparse.ArgumentParser:

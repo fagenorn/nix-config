@@ -153,10 +153,12 @@ class LandGrantRefusalTest(unittest.TestCase):
             with self.assertRaises(engine_runs.Refused) as refusal:
                 engine_rounds.refuse_grant(open_runs, replaced, "x", "lead")
             messages.append(str(refusal.exception))
-        err = io.StringIO()
-        with contextlib.redirect_stderr(err):
-            self.assertEqual(engine.main(["deliver", "7", "--grant", "lead"]), 2)
-        messages.append(err.getvalue())
+        for argv in (["deliver", "7", "--grant", "lead"], ["deliver", "7", "--answer", "a.txt", "--grant", "stranger"],
+                     ["deliver", "7", "--answer", "a.txt", "--grant"]):
+            err = io.StringIO()
+            with contextlib.redirect_stderr(err):
+                self.assertEqual(engine.main(argv), 2)
+            messages.append(err.getvalue())
         self.assertGreater(len(messages), 40)
         self.assertTrue(any("takes no answer" in message for message in messages))
         self.assertEqual([message for message in messages if "--grant" in message], [])
@@ -181,13 +183,30 @@ class GrantReachesTheCoreOnlyThroughTheBuilderTest(unittest.TestCase):
         answered = {"event": "run_continued", "at": STAMP, "step": "answer-round", "answer": "fix it"}
         granted_continue = [{"type": "continued", "step": "answer-round", "visit": None, "granted": True}]
         self.assertEqual(engine_shell.core_events(Path("unused"), [request, answered]), granted_continue)
-        plain = [{"type": "continued", "step": "answer-round", "visit": None}]
-        for name, ledger in (("another stop", [{**request, "stop": "land"}, answered]),
-                             ("the stopped step", [request, {**answered, "step": "landing"}]),
-                             ("no answer", [request, {k: v for k, v in answered.items() if k != "answer"}]),
-                             ("a visit", [request, {**answered, "visit": 1}])):
+        for name, ledger, plain in (
+                ("another stop", [{**request, "stop": "land"}, answered],
+                 {"type": "continued", "step": "answer-round", "visit": None}),
+                ("the stopped step", [request, {**answered, "step": "landing"}],
+                 {"type": "continued", "step": "landing", "visit": None}),
+                ("the answer round itself", [{**request, "step": "answer-round"}, answered],
+                 {"type": "continued", "step": "answer-round", "visit": None}),
+                ("no answer", [request, {k: v for k, v in answered.items() if k != "answer"}],
+                 {"type": "continued", "step": "answer-round", "visit": None}),
+                ("a visit", [request, {**answered, "visit": 1}],
+                 {"type": "continued", "step": "answer-round", "visit": 1})):
             with self.subTest(name):
-                self.assertNotIn("granted", engine_shell.core_events(Path("unused"), ledger)[0])
+                self.assertEqual(engine_shell.core_events(Path("unused"), ledger), [plain])
+
+    def test_an_answer_at_a_request_stop_goes_to_the_answer_round_only_from_the_landing_stage_and_not_from_the_round(self):
+        for entry in ("default", "outline", "deliver"):
+            copy = json.loads((PROCEDURES / f"{entry}.json").read_text("utf-8"))
+            stage = copy["grant"]["stage"]
+            for step in copy["steps"]:
+                with self.subTest(entry=entry, step=step["id"]):
+                    self.assertEqual(engine_shell.answers_landing(copy, step["id"]),
+                                     step["stage"] == stage and step["id"] != copy["grant"]["step"])
+            self.assertTrue(engine_shell.answers_landing(copy, "landing"))
+            self.assertFalse(engine_shell.answers_landing(copy, copy["grant"]["step"]))
 
     def test_a_grant_with_a_visit_or_by_no_grantor_is_refused_before_the_core_sees_it(self):
         for name, members in (("a visit", {"grant": {"by": "owner"}, "visit": 1}),
