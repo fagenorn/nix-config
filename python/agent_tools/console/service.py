@@ -1478,10 +1478,8 @@ replace by its card) and has a GitHub checkout (`slug_of`), one project after an
 `inbox.MAX_CALLS` calls. The stop flag is checked between projects and, through `cancelled`, before every page, so
 `close()` waits for at most the one `gh` call already running and a read cancelled or finished after the stop appends
 and publishes nothing.
-Settled (issue 2837, ADR-console-144): `_home_settled` (not `_settled`, the sprints' settle times), a `VIEW_INPUTS` member held in memory only (never in the log), is False at each construction and set True once,
-under `_ingest`, when both have happened since the start (a console with no tracker counts the tracker pass as run from its construction, since it starts no tracker thread): a `_poll_round` has returned (it notes it at its end), and a `poll_tracker` pass has run to its end
-without returning early on the stop (it notes it after its loop over the projects, and also when there is no tracker; each registered project was read, succeeded
-or failed, or passed over as inactive or slug-less). It never goes back to False until a restart. `derive_view` takes it as `settled` and publishes `home.settled`;
+Settled (issues 2837 and 2845, ADR-console-144): `_home_settled` (not `_settled`, the sprints' settle times), a `VIEW_INPUTS` member held in memory only (never in the log), is False at each construction and set True once,
+under `_ingest`, when `first_read.FirstRead` says the console's first complete read since its start is done. It never goes back to False until a restart. `derive_view` takes it as `settled` and publishes `home.settled`;
 while it is False no project reads may be stuck. The read also lists held issues (#1129): the due evaluation's forge reads are outside
 `inbox.MAX_CALLS`, and `cancelled` is asked before each of them too, so `close()` still waits for at most the one `gh`
 call already running. What a read finds is appended as the four inbox events (`inbox.seen`, `inbox.changed`,
@@ -2328,7 +2326,7 @@ from urllib.parse import parse_qsl
 
 from agent_tools.console import (
     action_permit, card_entries, project_question, question_limits, account_add, account_remove, activation, card_parts, checkout_remote, clock_due, activation_run, answer, approve, capacity, contract_draft, deliveries, digest, engine_runs, exclusion, held_checks, helper_wait, idle, inbox, look_card, low_allowance,
-    folder_trust, cpu_parts, guest, home, hours_keep, manager, movement, nudge, peer, permission, permit, pin, plan_questions, presence, probe, problems, question_records, prompt_card, register, release_card, request_timing, revive, pictures, sessions, signin, signin_run, spend, sprints, start_cost, suite_time, transcript_digest, write_guard)
+    folder_trust, cpu_parts, first_read, guest, hours_keep, manager, movement, nudge, peer, permission, permit, pin, plan_questions, presence, probe, problems, question_records, prompt_card, register, release_card, request_timing, revive, pictures, sessions, signin, signin_run, spend, sprints, start_cost, suite_time, transcript_digest, write_guard)
 from agent_tools.console import activity as worked_activity  # `ConsoleService` takes an `activity` reader: the module needs another name
 from agent_tools.hosts import host_alerts_panel
 from agent_tools.system import github_remote
@@ -2348,7 +2346,7 @@ from agent_tools.console.event_log import (
     EventLog, utc_now)
 from agent_tools.console.view import (
     HOST_WEEK_DAYS, INBOX_CHANGED, InboxRecord, ReadState, derive_view, encode_view, fresh_wait, health_change, inbox_changes,
-    inbox_past, item_headline, inbox_records, is_waiting, offers_activate, project_for, project_states, read_states,
+    inbox_past, inbox_records, is_waiting, offers_activate, project_for, project_states, read_states,
     QuestionProgress, question_member, registry_changes, no_progress_shown, sprint_absent_managers, sprint_issue_numbers, sprint_nudge_replies, sprint_progress,
     sprint_sessions_of,
     sprint_waiting, tracker_sprint, wait_signals)
@@ -5611,10 +5609,8 @@ class ConsoleService(ActionPermit):
         self._room: frozenset[str] = frozenset()
         self._no_room: frozenset[str] = frozenset()
         self._unmoved: frozenset[str] = frozenset()
-        # Home's `settled` (issue 2837): False at each start, True once one `_poll_round` and one whole `poll_tracker` pass have both run since; memory only, never logged.
-        self._home_settled = False
-        self._round_ran = False
-        self._tracker_ran = tracker is None  # no tracker thread is started without one: its pass is counted as run
+        self._home_settled = False  # Home's `settled`: True once `_first_read` is complete, memory only, never logged
+        self._first_read = first_read.FirstRead(tracker is not None, pull_reader is not None)
         self._moved: dict[str, int] = {}
         self._worked = worked_activity.Fold()
         self._absences: dict[str, presence.Absence] = {}
@@ -7465,8 +7461,7 @@ class ConsoleService(ActionPermit):
 
         Under the ingest lock the card is derived again for the viewer from the current records, sprints and clock; it is
         refused `answer.CARD_CHANGED`, with nothing written, when the card is gone, none of its members is the viewer's
-        or their digest is not `shown_digest` (for the owner, `home.shown_digest` of the members that are no command, `home.is_command_check`, which Home
-        shows, is taken too and answers only those; the card's own digest never matches it). Each member is then answered in card order through `answer_check`, which
+        or their digest is not `shown_digest`. Each member is then answered in card order through `answer_check`, which
         judges it again when it reserves the slot (still that version, eligible and addressed to the viewer); the tracker
         writes run outside the lock. The first refusal or failure stops the rest, and earlier answers stay."""
         viewer = None if by is None else by.login
@@ -7488,11 +7483,6 @@ class ConsoleService(ActionPermit):
                 for member in members:
                     self._tracker_steered(by, project_id, member.record.item)
             current_digest = held_checks.membership(held_checks.pairs(members))
-            if by is None and members and current_digest != shown_digest:
-                # Home draws the card without the owner's checks that are commands (issue 2837, ADR-console-146): its digest covers the rest.
-                answerable = [m for m in members if not home.is_command_check(home.check_text(m.record.item, item_headline(m.record.item)[0]))]
-                if answerable and home.shown_digest(held_checks.pairs(answerable)) == shown_digest:
-                    members, current_digest = answerable, shown_digest
             if not members or current_digest != shown_digest:
                 raise answer.Refused(answer.CARD_CHANGED)
             plan = held_checks.pairs(members)
@@ -13775,12 +13765,11 @@ class ConsoleService(ActionPermit):
                 print(f"console: {label}_failed {type(error).__name__}: {error}", file=sys.stderr)
         self._note_settled(poll_round=True)
 
-    def _note_settled(self, *, poll_round: bool = False, tracker_pass: bool = False) -> None:
-        """Note a poll round returned or a whole tracker pass run to its end; the second of the two settles Home, once, until a restart (issue 2837)."""
+    def _note_settled(self, *, poll_round: bool = False, tracker: str | None = None, movement: str | None = None) -> None:
+        """Note a poll round returned, a project's tracker read or its movement stored; the one that completes the first read settles Home, once. The caller does not hold `_ingest`."""
         with self._ingest:
-            self._round_ran = self._round_ran or poll_round
-            self._tracker_ran = self._tracker_ran or tracker_pass
-            if self._round_ran and self._tracker_ran and not self._home_settled:
+            running = {sprint.project_id for sprint in self._sprints.values() if sprints.ended_at(sprint) is None}
+            if self._first_read.note(self._states, running, poll_round=poll_round, tracker=tracker, movement=movement) and not self._home_settled:
                 self._home_settled = True
                 self._publish(cause="settled")
 
@@ -14030,9 +14019,11 @@ class ConsoleService(ActionPermit):
             if self._stop.is_set():
                 return
             if project_id not in waiting and not inbox.is_active(state.last_at, self._activity(state.root), now):
+                self._note_settled(tracker=project_id)
                 continue
             slug = self._slug_of(state.root)
             if slug is None:
+                self._note_settled(tracker=project_id)
                 continue
             generation = self._answer_generation
             began = utc_now()
@@ -14051,7 +14042,8 @@ class ConsoleService(ActionPermit):
                 if self._stop.is_set():
                     return
                 self._read_succeeded(project_id, items, generation, began)
-        self._note_settled(tracker_pass=True)
+            self._note_settled(tracker=project_id)
+        self._note_settled()  # a pass over no project at all has read them all
 
     def _with_pictures(self, project_id: str, root: str, items: list[dict]) -> list[dict]:
         """Each verification item with its pictures attached; one that fails is kept without them."""
@@ -14703,7 +14695,7 @@ class ConsoleService(ActionPermit):
             except Exception as error:
                 print(f"console: movement_local_failed {project_id} {type(error).__name__}: {error}",
                       file=sys.stderr)
-                local = movement.LocalReading((), False)
+                local = movement.LocalReading((), False, failed=True)
             belong = belonging[project_id]
             if belong or absent[project_id]:
                 try:
@@ -14717,6 +14709,7 @@ class ConsoleService(ActionPermit):
                 except Exception as error:
                     print(f"console: movement_sessions_failed {project_id} "
                           f"{type(error).__name__}: {error}", file=sys.stderr)
+                    local = dataclasses.replace(local, failed=True)
             slug = self._slug_of(root) if self._pull_reader is not None else None
             ended, pulls = (False, None) if slug is None else self._forge_read(
                 project_id, "movement_read_failed",
@@ -14735,8 +14728,10 @@ class ConsoleService(ActionPermit):
                 live, locking = self._live_issues(project_id)
                 self._movement[project_id] = movement.merged(
                     self._movement.get(project_id), pulls, int(self._clock() * 1000), local,
-                    locking=locking, live=live)
+                    locking=locking, live=live, failed=slug is not None and pulls is None)
                 self._publish(cause="poll_movement")
+            self._note_settled(movement=project_id)  # a failed local, session or pull read is stored as `failed`: the project is read, Unable to confirm on Home
+        self._note_settled()  # a pass over no project with a running sprint reads them all
 
     def poll_suite_time(self) -> None:
         """One local read of the suite time of every registered project; see the module docstring."""

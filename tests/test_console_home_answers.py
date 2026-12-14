@@ -17,7 +17,7 @@ from agent_tools.console import service
 
 from . import test_console_pictures as pics
 from .accounts_sandbox import setUpModule, tearDownModule  # noqa: F401 -- module fixtures
-from .test_console_page_held_checks import accepts, card as held_card, member as held_member, row_of
+from .test_console_page_held_checks import card as held_card, member as held_member, row_of
 from .test_console_page import (
     ANSWER, ANSWERABLE, ASK_ANSWERED, BRIEF, GOAL_HEADERS, GOAL_FRAME, PERMISSION_ITEM, PICTURED, RELEASE_ITEM, QC, Q0, SID, START, TOKEN, WAIT_TEXT, check_item,
     HARNESS, asking, asks, frame, full, has_class, look_of, nodes, of_class, picture_posts, posted, project, question, sign_in_card,
@@ -254,20 +254,6 @@ class HomeHeldMembersTest(HomeCase):
         self.assertEqual((self.folded(shown, "A"), len(self.folded(shown, "B"))), ([], 1))
         self.featured(answered, daily["key"])
         self.assertEqual((len(self.folded(answered, "B")), self.folded(answered, "A")), (1, []))
-
-    def test_the_accept_all_button_of_a_narrowed_card_posts_homes_digest_and_a_card_the_console_did_not_narrow_posts_its_own(self) -> None:
-        daily = held_card(held_member("A"), held_member("B"), held_member("C"))  # the card's own Accept all covers all three: digest "d1"
-        whole = home_frame([daily])
-        narrowed = {**whole, "home": {**whole["home"], "decisions": {**whole["home"]["decisions"], "shown": {
-            daily["key"]: {"checks": ["A", "B"], "accept_all": {"members": "d-home", "count": 2}}}}}}
-        for label, framed, members, drawn in (("narrowed", narrowed, "d-home", ["A", "B"]), ("whole", whole, "d1", ["A", "B", "C"])):
-            with self.subTest(label):
-                (shown, snap) = render_home([HOME_START, {"frame": framed}, {"snapshot": "page"}, {"click": "ans-accept-all"},
-                                             {"clock": 6000}, {"snapshot": True}])
-                rows = [n["key"] for n in nodes(shown["inbox"]) if n["tag"] == "li" and str(n.get("key")).startswith("owner/p00#")]
-                self.assertEqual(sorted(rows), sorted("owner/p00#" + key for key in drawn))  # the members the card draws
-                (post,) = accepts(snap)
-                self.assertEqual(posted(post), {"project_id": "owner/p00", "card": daily["key"], "members": members})
 
 
 class HomePlainTextTest(HomeCase):
