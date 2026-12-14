@@ -1578,7 +1578,8 @@ class ProjectViewFaultsTest(HomeCase):
                              "text": "Check: is the list easy to read?"}]  # a held check's card is no decision: Home never draws it
         page = self.opened_view(view, 1440, 900, "/project/p00?sprint=" + "a" * 16)
         self.assertEqual(page.evaluate("document.querySelectorAll('#project-view .sprint-check').length"), 0)
-        self.assertIn("easy to read", page.inner_text("#project-view .sprint-checks"))
+        # The held check's line is a technical record: it sits in the closed Details fold (issue 2865).
+        self.assertIn("easy to read", page.text_content("#project-view details.sprint-detail .sprint-checks"))
 
     def test_a_words_box_keeps_its_focus_and_selection_when_a_frame_arrives(self):
         view = FIXTURES["project-mixed"]()
