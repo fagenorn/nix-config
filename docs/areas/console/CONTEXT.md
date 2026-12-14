@@ -94,7 +94,7 @@ The chat box choice for a question about the whole console, chosen when the word
 _Avoid_: global question, everything
 
 **Chat box**:
-The one place on the page a project question is asked: a slim Ask bar always in view at the top right of the page that opens the box over the page, and at phone width an Ask button that opens it full-page, where the words typed choose the project, the conversation and past threads of every project show, and Open wide opens a thread in the main column (ADR-console-136). A guest's box lists only their listed projects and their own threads; a question runs under the lead's limits, path confinement and withheld lines (ADR-console-136).
+The one place on the page a project question is asked: a slim Ask bar always in view at the top right of the page that opens the box over the page, and at phone width an Ask button that opens it full-page, where the words typed choose the project, the conversation and past threads of every project show, and Open wide opens a thread in the main column (ADR-console-136). A guest's box lists only their listed projects and their own threads; a question runs under the lead's limits, path confinement and withheld lines (ADR-console-136). A project question's records file opens with the `status` part (ADR-console-151): what the console gathered before the session started, at `gathered_at`, from its own read of the project's releases and of each declared read-only production command, what is being built, and what waits with its dates. The session runs no production command; it answers a status or what-is-live question from that part and says as of when, and a guest's question gets the same part, scrubbed.
 _Avoid_: ask box, assistant
 
 **Question thread**:

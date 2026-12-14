@@ -48,6 +48,7 @@ ROUTES = (project_question.Route("nix-build", ("just", "build"), "/srv/p01"),)
 GITHUB = {"kind": "github", "cli": "gh", "repo_slug": "owner/p01",
           "credential_env": {"unset_before_invocation": []}}
 REACH = project_question.Reach(ROUTES, "owner/p01")
+NO_ROUTES = project_question.Reach((), "owner/p01")
 ENVIRON = {"HOME": "/home/u", "PATH": "/bin"}
 SESSION_ID = "0b5c8f9e-1d2a-4c3b-9e8f-7a6b5c4d3e2f"
 SUCCESS = (
@@ -1862,8 +1863,16 @@ class NoProductionTest(unittest.TestCase):
 
             outcome = project_question.run_question(
                 ask, None, platform="linux", run=run, environ=ENVIRON)
-        self.assertEqual(
-            outcome.answer, "Answer: it builds the hosts.\n" + project_question.NO_PRODUCTION_LINE)
+            self.assertEqual(
+                outcome.answer, "Answer: it builds the hosts.\n" + project_question.NO_PRODUCTION_LINE)
+            turn = (project_question.Turn("why?", outcome.answer),)
+            follow = project_question.new_ask(
+                "c" * 16, "owner/p01", str(root), "and the hosts?", "work", (), Path(directory) / "settings",
+                session_id=SESSION_ID, thread=turn)
+            again = project_question.run_question(
+                follow, None, platform="linux", run=lambda argv, *, timeout, cancel=None, **kwargs:
+                subprocess.CompletedProcess(argv, 0, stdout=SUCCESS, stderr=None), environ=ENVIRON)
+            self.assertEqual(again.answer, "Answer: it builds the hosts.")
         argv = seen["argv"]
         self.assertEqual(argv[argv.index("--tools") + 1], "Read,Grep,Glob,Bash")
         self.assertIn("This project declares no read-only command, so production cannot be read", argv[-1])
@@ -1873,7 +1882,7 @@ class NoProductionTest(unittest.TestCase):
                          ["Read", "Grep", "Glob", *GIT_READ_RULES])
 
     def test_declared_routes_get_no_production_line(self):
-        self.assertNotIn(project_question.NO_PRODUCTION_LINE, project_question.answer_text("Answer: x", ROUTES))
+        self.assertNotIn(project_question.NO_PRODUCTION_LINE, project_question.answer_text("Answer: x", an_ask(ROUTES)))
         self.assertIn(
             "Commands you may run, each exactly as written and alone: just build.",
             project_question.prompt("why?", ROUTES))
@@ -1950,6 +1959,13 @@ WHY = "owner/p01"
 TAILNET = "desk.invented-tailnet.ts.net"
 
 
+def an_ask(routes=(), thread=()):
+    """An `Ask` for the answer text's rule (#2784): what its routes and its thread are is all `answer_text` reads."""
+    return project_question.new_ask(
+        "a" * 16, "owner/p01", "/srv/p01", "why?", "work", routes, Path("/tmp/settings"), session_id=SESSION_ID,
+        thread=thread)
+
+
 def visitor(name):
     """The guest `name` on this tailnet, as the guest door admits them (#2625)."""
     return guest.GuestActor(name + "@example.invalid", TAILNET)
@@ -2012,7 +2028,7 @@ class AnswerPartsTest(unittest.TestCase):
         self.assertIsNone(parts.read)
 
     def test_the_production_line_is_its_own_part(self):
-        text = project_question.answer_text("Answer: from the code only\nRan: none", ())
+        text = project_question.answer_text("Answer: from the code only\nRan: none", an_ask())
         parts = project_question.answer_parts(text)
         self.assertEqual(parts.production, project_question.NO_PRODUCTION_LINE)
         self.assertEqual(parts.answer, "from the code only")
@@ -2380,10 +2396,14 @@ class AnswerRulesTest(unittest.TestCase):
             "When the question asks what is live or in production, say what is live first.",
             "Use no decision-record jargon: no ADR numbers, decision ids or internal terms unless "
             "the owner asks for them.",
-            "Answer from the project's history, its pull requests and releases and its declared "
-            "production read, not from its decision records alone.",
-            "If a command you run fails, say plainly in the answer which command failed and what "
-            "it printed.",
+            "Answer from the project's history, its pull requests and releases and the production "
+            "read the console made, not from its decision records alone.",
+            "If a command you run fails, say so once under Could not find out, naming the command "
+            "and what it printed, and never ask the owner to retry it or to arrange a tool.",
+            "Never ask the owner about the console's tools, commands, environment or whether to "
+            "retry: that is the console's to arrange, not the owner's.",
+            "When you answer a status or what-is-live question, say as of when, from the time the "
+            "console gathered it.",
             "When the question covers a time window, count every release, pull request or deploy "
             "dated inside it from the dates you read: raise the list limit (for example --limit) "
             "until a list returns fewer items than the limit, so you have read every item, never "
@@ -2402,6 +2422,25 @@ class AnswerRulesTest(unittest.TestCase):
             self.assertIn(rule, project_question.LEAD)
             self.assertLess(text.index(rule), text.index("Answer: <"))
         self.assertEqual(project_question.ANSWER_RULES, " ".join(rules) + " ")
+        self.assertIn("never a tool, a command or a retry", project_question.HEADING_SHAPE)
+        self.assertIn(project_question.ANSWER_RULES, project_question.CONSOLE_LEAD)
+        records = "/tmp/q.records.json"
+        status_text = project_question.prompt(
+            "what is live?", (), repo="owner/p01", records=records,
+            sections={"status": (2, 40), "spend": (50, 9)})
+        status = ("Read the status part whole and first for any status or what-is-live question: the "
+                  "console read production itself, and you run no production command. Say as of "
+                  "when, from gathered_at, and name a read the console could not make once, under "
+                  "Could not find out.")
+        self.assertIn(status, status_text)
+        self.assertIn(status, project_question.STATUS_TEXT)
+        self.assertLess(status_text.index(status), status_text.index(records))
+        self.assertLess(status_text.index(status), status_text.index("The console's own records"))
+        self.assertIn("status offset 2 limit 40", status_text)
+        self.assertNotIn("Commands you may run", status_text)
+        self.assertNotIn("declares no read-only command", status_text)
+        plain = project_question.prompt("what is live?", (), records=records, sections={"spend": (2, 9)})
+        self.assertNotIn(status, plain)
 
     def test_the_prompt_names_reads_the_hook_admits(self):
         text = project_question.prompt("q", (), repo="owner/p01")
@@ -2694,7 +2733,7 @@ class QuestionViewTest(unittest.TestCase):
 
     def test_a_question_back_and_the_production_line_read_as_their_own_lines(self):
         answer = project_question.answer_text(
-            "Answer: I cannot read the bill.\nQuestion for you: May I run the paid billing export?", ())
+            "Answer: I cannot read the bill.\nQuestion for you: May I run the paid billing export?", an_ask())
         events = [_registered(1, self.P1), _asked(2, self.P1, "q1"),
                   _answered(3, self.P1, "q1", outcome="answered", answer=answer)]
         shown = view.derive_view(view.project_states(events).values(),
@@ -3044,6 +3083,8 @@ class QuestionCase(Case):
             "profile_dirs": [support.profile_dir(self.store, "work")],
             "session_poll_seconds": 3600, "project_asker": self.asker,
             "project_reach": lambda root: REACH,
+            "production_runner": lambda argv, **kwargs: subprocess.CompletedProcess(argv, 0, "", ""),
+            "release_reader": lambda root, repo: [],
             "project_question_dispatch": lambda job: job()}
         for name, value in defaults.items():
             kwargs.setdefault(name, value)
@@ -3106,7 +3147,8 @@ class QuestionServiceTest(QuestionCase):
         svc.ask_project_question(WHY, "why?")
         (ask, cancel), = self.asked
         self.assertEqual((ask.profile, ask.root, ask.routes, ask.question),
-                         ("work", "/srv/p01", ROUTES, "why?"))
+                         ("work", "/srv/p01", (), "why?"))
+        self.assertTrue(ask.production_declared)
         self.assertEqual(ask.repo, "owner/p01")
         self.assertEqual(ask.unset, ())
         self.assertEqual(ask.settings.parent, self.store.with_name("project-question-settings"))
@@ -3455,10 +3497,10 @@ class QuestionStreamServiceTest(QuestionCase):
 
     def test_the_thread_shows_a_doing_line_at_once_and_changes_it_as_the_session_reads_on(self):
         now, held = [1000.0], []
-        self.svc = svc = self.start(project_question_dispatch=held.append, **_clocks(now))
+        self.svc = svc = self.start(project_question_dispatch=held.append, project_reach=lambda root: NO_ROUTES, **_clocks(now))
         svc._project_asker = self.session([
             lambda records: _stream_tool("Read", file_path=str(records)),
-            _stream_tool("Bash", command="just build"),
+            _stream_tool("Bash", command="git diff --stat"),
             _stream_text("First line\n"), _stream_text("Second line\n"), _stream_text("Third line\n")],
             project_question.Outcome("answered", answer="Answer: x"))
         try:
@@ -3474,7 +3516,7 @@ class QuestionStreamServiceTest(QuestionCase):
                 held.pop()()
         self.assertEqual(now, [1000.0])
         self.assertEqual([q["doing_text"] for q in self.noted], [
-            project_question.RECORDS_DOING, project_question.PRODUCTION_DOING, project_question.WRITING_DOING,
+            project_question.RECORDS_DOING, project_question.HISTORY_DOING, project_question.WRITING_DOING,
             project_question.WRITING_DOING, project_question.WRITING_DOING])
         # between two emitted lines the thread holds the first and not the second; the last waits for its pair
         self.assertEqual([q["shown_answer"] for q in self.noted],
@@ -3490,7 +3532,7 @@ class QuestionStreamServiceTest(QuestionCase):
         ana = visitor("ana")
         with contextlib.redirect_stderr(errors):
             self.svc = svc = self.start(
-                share=("ana",), state_wait=0.5, rebuild_dispatch=passes.append,
+                share=("ana",), state_wait=0.5, rebuild_dispatch=passes.append, project_reach=lambda root: NO_ROUTES,
                 guest_socket=support.guest_socket_path(self),
                 project_question_dispatch=jobs.append, **_clocks(now))
 
@@ -3584,6 +3626,9 @@ class QuestionStreamServiceTest(QuestionCase):
         (conversation,) = drawn["home"]["conversations"].pop(WHY)
         self.assertEqual((conversation["kind"], conversation["subject"]), ("thread", "what does the build check?"))
         self.assertEqual(base["home"]["conversations"].pop(WHY), [])
+        # and the project's production gap its question found (the reach declares no route, #2784), which the earlier view did not hold
+        self.assertEqual(drawn["home"]["production_gaps"].pop(WHY)["reason"], project_question.PRODUCTION_GAP_REASON)
+        self.assertEqual(base["home"]["production_gaps"], {})
         self.assertEqual(questions_of(drawn), member)
         questions_of(base)
         self.assertEqual(drawn, base)
@@ -3940,7 +3985,7 @@ class QuestionReplayServiceTest(QuestionCase):
             question_id = svc.ask_project_question(WHY, "what does the build check?")
             jobs.pop()()
         result = json.loads(filled(project_question.records_path(asks[0]), raw[-1]))["result"]
-        outcome = project_question.Outcome("answered", answer=project_question.answer_text(result, asks[0].routes))
+        outcome = project_question.Outcome("answered", answer=project_question.answer_text(result, asks[0]))
         self.assertEqual(outcomes, [outcome])
         self.assertEqual(len(reads), len(raw) + 1)
         self.assertNotIn("view_wait_expired", errors.getvalue())
@@ -4102,6 +4147,102 @@ class QuestionRecordsServiceTest(QuestionCase):
             self.assertNotIn(other, ask.records)
         self.assertEqual([r[0] for r in self.question_rows()][rows_before:], [ASKED, ANSWERED_KIND])
         self.assertEqual(len(self.question_rows()), rows_before + 2)
+
+    def test_a_question_whose_checkout_moved_or_guest_was_revoked_while_it_waited_runs_no_production_command_and_notes_no_gap(self):
+        for name, reach in (("with a route", REACH), ("with no route", project_question.Reach((), "owner/p01"))):
+            for change in ("checkout", "guest"):
+                with self.subTest(name, change=change):
+                    ran, jobs = [], []
+                    svc = self.arrange(
+                        share=("ana",), project_reach=lambda root, reach=reach: reach, project_question_dispatch=jobs.append,
+                        production_runner=lambda argv, **kwargs: ran.append(argv) or subprocess.CompletedProcess(argv, 0, "", ""))
+                    before = len(self.asked)
+                    by = visitor("ana") if change == "guest" else None
+                    svc.ask_project_question(WHY, "what is live?", by=by)
+                    (job,) = jobs
+                    if change == "checkout":
+                        svc._states = {**svc._states, WHY: dataclasses.replace(svc._states[WHY], root="/srv/elsewhere")}
+                    else:
+                        svc.set_sharing(False)
+                    job()
+                    self.assertEqual((ran, len(self.asked)), ([], before))
+                    self.assertEqual([row[2] for row in support.log_rows(self.store) if row[2].startswith("project.production_gap")], [])
+                    self.assertEqual(self.question_rows()[-1][2]["reason"],
+                                     project_question.CHECKOUT_MOVED if change == "checkout" else guest.REVOKED_TEXT)
+
+    def test_the_console_reads_production_itself_and_hands_the_session_a_status_part_and_no_command(self):
+        ran, seen = [], []
+
+        doing = []
+
+        def runner(argv, **kwargs):
+            ran.append((tuple(argv), kwargs["cwd"]))
+            self.assertIs(kwargs["cancel"], svc._stop)  # the console's stop ends a read in progress
+            doing.extend(held.progress.doing for held in svc._question_progress.values())
+            return subprocess.CompletedProcess(argv, 0, "version 1.79.0\n", "")
+
+        def releases(root, repo):
+            seen.append((root, repo))
+            return [{"tag": "v1.79.0", "name": "Release 1.79", "published_at": "2026-12-12T20:00:00Z",
+                     "url": "https://example.test/r/1.79"}]
+
+        svc = self.arrange(share=("ana",), production_runner=runner, release_reader=releases)
+        svc._sessions = {"s-1": sessions.SessionState(
+            "s-1", "/srv/p01", "/srv/p01", sessions.WORKING, None, 1, "2026-11-17T08:00:01+00:00", None)}
+        svc._inbox[(WHY, "owner/p01#7/1")] = view.InboxRecord(
+            {"key": "owner/p01#7/1", "issue": 7, "reason": "verify-wait", "kind": "owner-check", "question": "q",
+             "detail": "", "wait": {"reason": "usage-limit", "until": "2026-12-20T09:00:00+00:00"}},
+            "2026-11-17T08:00:00+00:00", "2026-11-17T08:00:00+00:00")
+        svc._inbox[(WHY, "owner/p01#5/1")] = view.InboxRecord(
+            {"key": "owner/p01#5/1", "project_id": WHY, "repo": WHY, "issue": 5, "comment_id": 11,
+             "url": "https://example.test/x", "reason": "question", "question": "Which one?", "questions": [],
+             "items": [], "answered": False, "held_work": 1},
+            "2026-11-18T08:00:00+00:00", "2026-11-18T08:00:00+00:00")
+        svc._publish()
+
+        asked = {}
+        for who, by in (("owner", None), ("guest", visitor("ana"))):
+            before = len(self.asked)
+            svc.ask_project_question(WHY, "what is live?", by=by)
+            ask, _cancel = self.asked[before]
+            asked[who] = ask, json.loads(ask.records)
+
+        self.assertEqual(ran, [(("just", "build"), "/srv/p01")] * 2)
+        self.assertEqual(doing, [project_question.PRODUCTION_DOING] * 2)
+        self.assertEqual(seen, [("/srv/p01", "owner/p01")] * 2)
+        for who, (ask, records) in asked.items():
+            with self.subTest(who):
+                self.assertTrue(ask.records.startswith('{\n "status": {\n'))
+                index = question_records.section_lines(ask.records)
+                self.assertEqual(list(index)[0], "status")
+                self.assertLessEqual(len(ask.records.encode("utf-8")), question_records.STATUS_MAX_BYTES * 4)
+                self.assertLessEqual(index["status"][1], question_records.STATUS_MAX_LINES)
+                status = records["status"]
+                self.assertRegex(status["gathered_at"], r"^\d{4}-\d\d-\d\dT")
+                self.assertEqual([r["tag"] for r in status["releases"]["items"]], ["v1.79.0"])
+                (read,) = status["production"]["items"]
+                self.assertEqual((read["id"], read["state"], read["output"]), ("nix-build", "ok", "version 1.79.0\n"))
+                self.assertEqual([d["run_id"] for d in status["building"]["deliveries"]["items"]], ["wf_a"])
+                self.assertEqual(status["building"]["deliveries"]["items"][0]["issues"]["items"],
+                                 [{"issue": 7, "stage": "building task 2 of 3"}])
+                self.assertEqual([s["sprint_id"] for s in status["building"]["sprints"]["items"]], ["1111111111111111"])
+                (check,) = status["waiting"]["held_checks"]["items"]
+                self.assertEqual((check["issue"], check["wait_until"]), (7, "2026-12-20T09:00:00+00:00"))
+                self.assertEqual([c["waiting_since"] for c in status["waiting"]["cards"]["items"]]
+                                 if who == "owner" else [], ["2026-11-18T08:00:00+00:00"] if who == "owner" else [])
+                self.assertEqual((ask.routes, ask.production_declared), ((), True))
+                project_question._write_settings(ask)
+                document = json.loads(ask.settings.read_text())
+                self.assertFalse([rule for rule in document["permissions"]["allow"] if "just build" in rule])
+                command = shlex.split(document["hooks"]["PreToolUse"][0]["hooks"][0]["command"])
+                self.assertEqual(command[len(siblings.sibling_argv(project_question.HOOK_MODULE))], "[]")
+                prompt = project_question.launch_command(ask, "linux")[-1]
+                self.assertIn(project_question.STATUS_TEXT.strip(), prompt)
+                self.assertNotIn("just build", prompt)
+                self.assertNotIn("Commands you may run", prompt)
+        self.assertNotIn("dollars", asked["guest"][0].records)
+        self.assertEqual(asked["guest"][1]["status"]["production"], asked["owner"][1]["status"]["production"])
+        self.assertEqual(asked["guest"][1]["status"]["releases"], asked["owner"][1]["status"]["releases"])
 
     def test_an_all_projects_question_reads_every_projects_records_and_stores_no_work(self):
         svc = self.arrange()
@@ -4317,15 +4458,13 @@ class QuestionRecordsServiceTest(QuestionCase):
     def test_a_checkout_taken_by_another_project_before_the_gathering_answers_failed(self):
         svc = self.arrange()
         gather = mock.Mock()
-        real = svc._project_reach
 
-        def reach(root):
-            found = real(root)
-            # Another project takes the root after the question was admitted and before its records are gathered.
+        def releases(root, repo):
+            # Another project takes the root after the question's first check and before its records are gathered.
             svc._states = {**svc._states, WHY: dataclasses.replace(svc._states[WHY], root="/srv/elsewhere")}
-            return found
+            return []
 
-        svc._project_reach = reach
+        svc._release_reader = releases
         stderr = io.StringIO()
         with mock.patch("agent_tools.console.question_records.project_records", gather), \
                 contextlib.redirect_stderr(stderr):
@@ -4804,7 +4943,7 @@ class QuestionThreadServiceTest(QuestionCase):
         self.assertEqual(first_ask.thread, ())
         self.assertIs(cancel, svc._stop)
         self.assertEqual((follow_ask.profile, follow_ask.root, follow_ask.routes),
-                         ("work", "/srv/p01", ROUTES))
+                         ("work", "/srv/p01", ()))
         self.assertEqual(project_question.settings_document(follow_ask.routes),
                          project_question.settings_document(first_ask.routes))
 
@@ -4821,12 +4960,53 @@ class QuestionThreadServiceTest(QuestionCase):
                             ("--setting-sources", "")):
             self.assertEqual(follow_argv[follow_argv.index(flag) + 1], value)
         self.assertEqual(follow_argv[-1], project_question.prompt(
-            "and which host is deployed?", ROUTES, follow_ask.thread, repo="owner/p01",
+            "and which host is deployed?", (), follow_ask.thread, repo="owner/p01",
             records=str(project_question.records_path(follow_ask)),
             sections=question_records.section_lines(follow_ask.records)))
         self.assertIn("Earlier question: what does the build check?\n"
                       "Earlier answer: Answer: it builds.\n", follow_argv[-1])
+        self.assertIn(project_question.STATUS_TEXT.strip(), follow_argv[-1])
+        self.assertNotIn("just build", follow_argv[-1])
         self.assertEqual(_thread_ids(svc), [[first, follow]])
+
+    def test_no_production_read_is_said_once_in_a_thread_and_recorded_once_as_the_projects_gap(self):
+        def asker(ask, cancel):
+            self.asked.append((ask, cancel))
+            return project_question.Outcome("answered", answer=project_question.answer_text("Answer: it builds.", ask))
+
+        def rows(kind):
+            return [(row[3], json.loads(row[4])) for row in support.log_rows(self.store) if row[2] == kind]
+
+        def answers():
+            return [row["answer"] for _, row in rows(ANSWERED_KIND)]
+
+        line = project_question.NO_PRODUCTION_LINE
+        svc = self.start(share=("ana",), project_reach=lambda root: NO_ROUTES, project_asker=asker,
+                         guest_socket=support.guest_socket_path(self))
+        first = svc.ask_project_question(WHY, "what does the build check?")
+        svc.ask_project_question(WHY, "and which host is deployed?", thread_id=first)
+        shown = answers()
+        self.assertTrue(shown[0].endswith(line))
+        self.assertFalse(shown[1].endswith(line))
+        self.assertNotIn(line, shown[1])
+        (project, gap), = rows("project.production_gap")
+        self.assertEqual(project, WHY)
+        self.assertTrue(gap["reason"])
+        self.assertEqual(rows("project.production_gap.closed"), [])
+        member = json.loads(svc.view_bytes)["home"]["production_gaps"]
+        self.assertEqual(list(member), [WHY])
+        self.assertEqual(member[WHY]["reason"], gap["reason"])
+        self.assertTrue(member[WHY]["since"])
+        self.assertNotIn("home", json.loads(svc.guest_view_bytes(visitor("ana").login)))
+
+        svc._project_reach = lambda root: REACH  # the contract now declares a read
+        svc.ask_project_question(WHY, "what is live?", thread_id=first)
+        self.assertEqual(len(rows("project.production_gap")), 1)
+        (closed_project, _), = rows("project.production_gap.closed")
+        self.assertEqual(closed_project, WHY)
+        self.assertEqual(json.loads(svc.view_bytes)["home"]["production_gaps"], {})
+        svc.ask_project_question(WHY, "and now?", thread_id=first)
+        self.assertEqual(len(rows("project.production_gap.closed")), 1)
 
     def test_a_follow_up_to_an_unknown_unanswered_or_too_long_thread_is_refused_and_appends_nothing(self):
         held = []

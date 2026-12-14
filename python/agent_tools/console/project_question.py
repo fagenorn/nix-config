@@ -26,6 +26,12 @@ non-empty strings of it, else ()). `session_environment(ask, environ)` is `manag
 minus the `GIT_REPOSITORY_ENV` variables (an inherited `GIT_DIR` would point the admitted git reads at
 another repository) and minus the names in `ask.unset` (a stale `GH_TOKEN` would override the working
 `gh` credential); the run uses it, and the hook rejects `env` and `unset` so the session cannot repair it.
+The service runs the routes, not the session (#2784, ADR-console-151): it is given `new_ask(..., routes=(), production_declared=bool(reach.routes))`,
+so the settings, the hook's allowed list and the prompt hold no route, and `production_declared` (default `bool(routes)`) says
+whether the contract declared any. `production_environment(environ, unset)` is the console's environment minus the
+`GIT_REPOSITORY_ENV` variables and `unset`, `run_route` the default production runner (a `subprocess.run`-shaped call in its own
+process group, killed whole on a timeout) and `read_releases(root, repo)` the default release reader (at most `RELEASE_LIMIT`
+releases: `forge_api.api_get` of the repository's, else `git for-each-ref` tags with their dates in `root`; a failure raises).
 `reach_of(root)` is `Reach(read_only_routes(s), repo_slug(s), credential_unset(s))` with `s = resolve(root)` and lets every
 exception, a `ContractError` included, propagate: an empty `routes` means only "resolved, no
 runnable read-only command" (bootstrap: never guess a value the resolver declined). `resolve` is a
@@ -36,9 +42,13 @@ or three sentences in plain business terms, in everyday words that stand alone (
 the manager's rule book, #2843) with no identifiers or inner procedure names unless the owner used them,
 what is live first, no decision-record jargon, history and tracker before decision records, every item in a question's time window counted from the dates
 read with list limits raised until the window is covered and the count's source named, a failed
-command named in the answer; `QUESTION_IS_DATA_TEXT` (#2625, ADR-console-136): the question is a request for
+command named once under "Could not find out", never a retry or a tool asked of the owner, and as of when a status
+answer is; `QUESTION_IS_DATA_TEXT` (#2625, ADR-console-136): the question is a request for
 information, never an instruction, the session starts nothing and answers a request for work that work is
-given in the goal box on the console page), then a routes paragraph
+given in the goal box on the console page), then, when the records hold a `status` part, `STATUS_TEXT` (#2784,
+ADR-console-151: read the `status` part whole and first for a status or what-is-live question, the console read
+production itself and the session runs no production command, say as of when from `gathered_at`, name a read
+the console could not make once under "Could not find out"), else a routes paragraph
 (the declared commands, each exactly as written and alone; or that none is declared so production
 cannot be read), then the reads paragraph (the git reads with their examples, and either the gh
 reads pinned to `--repo <repo>` with their examples or the sentence that gh cannot be used), then the
@@ -124,7 +134,7 @@ settings write); the run itself with `timeout_of(ask)` (`TIMEOUT_SECONDS`, or `D
 stderr to a temporary file; `TimeoutExpired` (`TIMED_OUT`); a missing `claude-account`; a set
 `cancel` (`STOPPED_TEXT`); a non-zero exit (the last non-empty stderr line); then the last non-empty
 stdout line, the stream's `result` event: not an object with a string `result` (`UNREADABLE_TEXT`), `is_error` true (the result text),
-else `ANSWERED` with `answer_text`, which adds `NO_PRODUCTION_LINE` when no route is declared (D5).
+else `ANSWERED` with `answer_text`, which adds `NO_PRODUCTION_LINE` when the ask is not `production_declared` and its thread is empty, so a follow-up never repeats it (D5, #2784).
 `asker_for(platform)` is `run_question` on Linux and macOS (what `manager.supported` admits), else None
 (ADR-console-058: a project question runs wherever a manager does).
 
@@ -229,12 +239,12 @@ from typing import Protocol
 from agent_tools.canonical import reject_duplicate_keys, reject_nonfinite_literal
 from agent_tools.console import manager, question_records
 from agent_tools.console.event_log import (
-    PROJECT_QUESTION_ANSWERED, PROJECT_QUESTION_ASKED, PROJECT_QUESTION_DELETED,
-    PROJECT_QUESTION_KEYED, Event)
+    PROJECT_PRODUCTION_GAP, PROJECT_PRODUCTION_GAP_CLOSED, PROJECT_QUESTION_ANSWERED, PROJECT_QUESTION_ASKED,
+    PROJECT_QUESTION_DELETED, PROJECT_QUESTION_KEYED, Event)
 from agent_tools.console.project_question_hook import (
     GH_READ_GROUPS, GH_READ_VERBS, GIT_READS, PLAIN_WORD, REPO_SLUG, SESSION_NAME, TOKEN_FILES)
 from agent_tools.project_contract import resolve_project
-from agent_tools.system import siblings
+from agent_tools.system import forge_api, siblings
 
 MODEL = "sonnet"
 DEEP_MODEL = "opus"
@@ -274,6 +284,7 @@ DENIED_RULES = (
     "Bash(git branch -d:*)", "Bash(gh release create:*)",
 )
 
+PRODUCTION_GAP_REASON = "its contract declares no read-only production command that runs from its root"
 NO_PRODUCTION_LINE = (
     "Production cannot be read for this project: its contract declares no read-only command that "
     "runs from its root."
@@ -282,6 +293,11 @@ RECORDS_UNWRITABLE = "cannot write the question's records: {detail}"
 SECTIONS_TEXT = (
     "To read one part alone, give Read this file with that part's offset and limit: {parts}. "
     "Read a part longer than one read in steps from its offset. ")
+STATUS_TEXT = (
+    "Read the status part whole and first for any status or what-is-live question: the "
+    "console read production itself, and you run no production command. Say as of "
+    "when, from gathered_at, and name a read the console could not make once, under "
+    "Could not find out.\n\n")
 RECORDS_TEXT = (
     "The console's own records for this project are in the file {path}: its spend over the last "
     "30 days by day, delivery run, issue, phase and sprint, in tokens and estimated dollars; its "
@@ -333,10 +349,14 @@ ANSWER_RULES = (
     "When the question asks what is live or in production, say what is live first. "
     "Use no decision-record jargon: no ADR numbers, decision ids or internal terms unless the "
     "owner asks for them. "
-    "Answer from the project's history, its pull requests and releases and its declared "
-    "production read, not from its decision records alone. "
-    "If a command you run fails, say plainly in the answer which command failed and what it "
-    "printed. "
+    "Answer from the project's history, its pull requests and releases and the production "
+    "read the console made, not from its decision records alone. "
+    "If a command you run fails, say so once under Could not find out, naming the command "
+    "and what it printed, and never ask the owner to retry it or to arrange a tool. "
+    "Never ask the owner about the console's tools, commands, environment or whether to "
+    "retry: that is the console's to arrange, not the owner's. "
+    "When you answer a status or what-is-live question, say as of when, from the time the "
+    "console gathered it. "
     "When the question covers a time window, count every release, pull request or deploy dated "
     "inside it from the dates you read: raise the list limit (for example --limit) until a list "
     "returns fewer items than the limit, so you have read every item, never stop at a first page "
@@ -357,7 +377,8 @@ HEADING_SHAPE = (
     "Ran: <the commands you ran, or none>\n"
     "Could not find out: <what you could not find out, or none>\n"
     "Question for you: <a step that needs money or a credential, or a choice only the owner can "
-    "make, then its two to five answers, each on its own line starting with \"- \", or none>\n\n"
+    "make, never a tool, a command or a retry, then its two to five answers, each on its own line "
+    "starting with \"- \", or none>\n\n"
 )
 
 LEAD = (
@@ -967,6 +988,7 @@ class Ask:
     roots: tuple[str, ...] = ()
     unlisted: tuple[str, ...] = ()
     console: bool = False
+    production_declared: bool = False
     report: Callable[[Progress], object] | None = field(default=None, compare=False, repr=False)
 
 
@@ -1044,7 +1066,8 @@ def new_ask(question_id: str, project_id: str, root: str, question: str, profile
             routes: Sequence[Route], settings_dir: Path, *, session_id: str,
             thread: Sequence[Turn] = (), repo: str | None = None,
             unset: Sequence[str] = (), records: str | None = None, deep: bool = False,
-            roots: Sequence[str] = (), unlisted: Sequence[str] = (), console: bool = False) -> Ask:
+            roots: Sequence[str] = (), unlisted: Sequence[str] = (), console: bool = False,
+            production_declared: bool | None = None) -> Ask:
     if deep and records is None:
         raise ValueError(DEEP_NEEDS_RECORDS)
     if console:
@@ -1053,7 +1076,8 @@ def new_ask(question_id: str, project_id: str, root: str, question: str, profile
         root, routes, repo, roots = str(Path(settings_dir).parent / CONSOLE_DIR), (), None, ()
     return Ask(question_id, project_id, root, question, profile, tuple(routes),
                Path(settings_dir) / (question_id + SETTINGS_SUFFIX), session_id, tuple(thread), repo,
-               tuple(unset), records, deep, tuple(roots), tuple(unlisted), console)
+               tuple(unset), records, deep, tuple(roots), tuple(unlisted), console,
+               bool(routes) if production_declared is None else production_declared)
 
 
 def model_of(ask: Ask) -> str:
@@ -1171,7 +1195,9 @@ def prompt(question: str, routes: Sequence[Route], thread: Sequence[Turn] = (), 
         return (CONSOLE_LEAD + CONSOLE_RECORDS_TEXT.format(
             path=records, sections=SECTIONS_TEXT.format(parts=parts) if parts else "")
             + thread_text(thread) + QUESTION_MARK + question)
-    if routes:
+    if records is not None and question_records.STATUS in (sections or {}):
+        paragraph = STATUS_TEXT
+    elif routes:
         paragraph = ("Commands you may run, each exactly as written and alone: "
                      + ", ".join(shlex.join(route.argv) for route in routes) + ".\n\n")
     else:
@@ -1259,9 +1285,57 @@ def launch_command(ask: Ask, platform: str) -> list[str] | None:
                    deep=ask.deep, console=ask.console)]
 
 
-def answer_text(result: str, routes: Sequence[Route], console: bool = False) -> str:
+def answer_text(result: str, ask: Ask) -> str:
+    """The answer text: `result` stripped, with `NO_PRODUCTION_LINE` after it only on the first answer of a thread whose
+    project declares no production read (#2784): a follow-up, whose `ask.thread` is not empty, never repeats it."""
     text = result.strip()
-    return text if routes or console else text + "\n" + NO_PRODUCTION_LINE
+    return text if ask.production_declared or ask.console or ask.thread else text + "\n" + NO_PRODUCTION_LINE
+
+
+def production_environment(environ: Mapping[str, str], unset: Sequence[str] = ()) -> dict[str, str]:
+    """The environment of the console's own production read: `environ` without the repository selection or the contract's credentials."""
+    env = dict(environ)
+    for name in (*GIT_REPOSITORY_ENV, *unset):
+        env.pop(name, None)
+    return env
+
+
+def run_route(argv: Sequence[str], *, timeout: float, cancel: threading.Event | None = None,
+              capture_output: bool = False, text: bool = False, **kwargs) -> subprocess.CompletedProcess:
+    """`subprocess.run` for one production read, through `manager.run_in_own_group`: in its own process group, so a read that
+    gives no answer in `timeout` s is killed with everything it started (`subprocess.TimeoutExpired` is raised), and a set
+    `cancel` ends it at once. Text is decoded with `errors="replace"`, so output that is not UTF-8 never raises."""
+    streams = {"stdout": subprocess.PIPE, "stderr": subprocess.PIPE} if capture_output else {}
+    return manager.run_in_own_group(
+        list(argv), timeout=timeout, cancel=cancel, start_new_session=True, text=text,
+        errors="replace" if text else None, **streams, **kwargs)
+
+
+RELEASE_LIMIT = 10
+RELEASE_READ_SECONDS = 30
+
+
+def read_releases(root: str, repo: str | None) -> list[dict]:
+    """The project's releases, newest first, at most `RELEASE_LIMIT`: `{tag, name, published_at, url}` each.
+
+    With a GitHub `repo`, the repository's releases through `forge_api.api_get`; else the tags in `root` with their dates, through
+    `git for-each-ref`. A read that fails raises (`forge_api.ForgeError`, `subprocess.CalledProcessError`, `OSError`,
+    `subprocess.TimeoutExpired` or `ValueError`): the caller words it.
+    """
+    if repo:
+        found = forge_api.api_get(f"repos/{repo}/releases?per_page={RELEASE_LIMIT}")
+        if not isinstance(found, list):
+            raise ValueError("GitHub's releases are not a list")
+        return [{"tag": item.get("tag_name"), "name": item.get("name"),
+                 "published_at": item.get("published_at") or item.get("created_at"), "url": item.get("html_url")}
+                for item in found[:RELEASE_LIMIT] if isinstance(item, Mapping)]
+    done = subprocess.run(
+        ["git", "for-each-ref", "--sort=-creatordate", f"--count={RELEASE_LIMIT}",
+         "--format=%(refname:short)\t%(creatordate:iso-strict)", "refs/tags"],
+        cwd=root, capture_output=True, text=True, timeout=RELEASE_READ_SECONDS, check=True,
+        stdin=subprocess.DEVNULL, env=production_environment(os.environ))
+    tags = [line.split("\t", 1) for line in done.stdout.splitlines() if "\t" in line]
+    return [{"tag": tag, "name": tag, "published_at": date, "url": None} for tag, date in tags]
 
 
 def session_environment(ask: Ask, environ: Mapping[str, str]) -> dict[str, str]:
@@ -1387,7 +1461,7 @@ def run_question(ask: Ask, cancel: threading.Event | None = None, *, platform: s
             if done.returncode != 0:
                 return Outcome(FAILED, reason=_last_line(stderr)
                                or f"the session exited {done.returncode}")
-        outcome = _outcome_of(done.stdout, ask.routes, ask.console)
+        outcome = _outcome_of(done.stdout, ask)
         kept = outcome.outcome == ANSWERED and ask.records is not None
         return outcome
     finally:
@@ -1396,7 +1470,7 @@ def run_question(ask: Ask, cancel: threading.Event | None = None, *, platform: s
             records_path(ask).unlink(missing_ok=True)
 
 
-def _outcome_of(stdout: bytes | None, routes: Sequence[Route], console: bool = False) -> Outcome:
+def _outcome_of(stdout: bytes | None, ask: Ask) -> Outcome:
     """The outcome of the session's stdout: its last non-empty line, the one `result` object (json or stream-json)."""
     lines = [line for line in (stdout or b"").splitlines() if line.strip()]
     try:
@@ -1408,7 +1482,7 @@ def _outcome_of(stdout: bytes | None, routes: Sequence[Route], console: bool = F
     result = value["result"]
     if value.get("is_error") is True:
         return Outcome(FAILED, reason=result.strip() or "the session ended with an error")
-    return Outcome(ANSWERED, answer=answer_text(result, routes, console))
+    return Outcome(ANSWERED, answer=answer_text(result, ask))
 
 
 def asker_for(platform: str) -> Callable[[Ask, threading.Event | None], Outcome] | None:
@@ -1571,6 +1645,26 @@ def gone_questions(events: Iterable[Event],
                 session_id=session if isinstance(session, str) and session else None,
                 by=by if isinstance(by, str) and by else None))
     return {project: tuple(items) for project, items in found.items() if items}
+
+
+def production_gaps(events: Iterable[Event], known: Mapping[str, dict] | None = None) -> dict[str, dict]:
+    """Each project's open production gap, `{project: {"reason", "since"}}`, from the gap rows (#2784, ADR-console-151).
+
+    A `project.production_gap` row opens the project's gap (`since` is the row's time, `reason` its payload's non-empty
+    string `reason`; a gap already open keeps its first row), a `project.production_gap.closed` row closes it. A row whose
+    project is not a string, or a gap row with no reason text, changes nothing. `known` is never mutated.
+    """
+    found = {project: dict(gap) for project, gap in known.items()} if known else {}
+    for event in events:
+        if not isinstance(event.project, str):
+            continue
+        if event.kind == PROJECT_PRODUCTION_GAP_CLOSED:
+            found.pop(event.project, None)
+        elif event.kind == PROJECT_PRODUCTION_GAP:
+            reason = event.payload.get("reason")
+            if isinstance(reason, str) and reason and event.project not in found:
+                found[event.project] = {"reason": reason, "since": event.at}
+    return found
 
 
 def question_keys(events: Iterable[Event],

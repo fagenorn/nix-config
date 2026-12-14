@@ -143,8 +143,46 @@ at `,`, `;`, `:`, `/`, `&` and the brackets and marks around a word, and every w
 other word, `excluding`, `not`, `skipped`, `but` or `unread`, marks none, as in `deliveries only, spend skipped`), so the part is bound to the citation of the
 question's own file: `<path> (deliveries), old-profile.md (spend)` does not cite the spend part.
 
-The seams of `main` are `state`, `post`, `now`, `sleep`, `new_key`, `revision` and `records` (a question id to its
-records text, None when unreadable).
+The seams of `main` are `state`, `post`, `now`, `sleep`, `new_key`, `revision`, `records` (a question id to its
+records text, None when unreadable) and `status_set` (the status set's questions, `load_status_set` by default).
+
+The status set (#2784, ADR-console-151). `--set status` asks the owner's real status questions again: the committed
+`status_questions.json` (`load_status_set`) holds, first the Jarbird question of 23:17 on 12 Dec 2026 (`4c28e00b2b7b59ab`),
+each as `{question_id, project, asked_at, text, requires}`, where `requires` lists the kinds of thing a passing answer names
+(`STATUS_KINDS`: `live`, `as_of`, `landing`, `waiting`, `asks_nothing`) and a project's texts are distinct. `--project`, when
+given, keeps that project's questions only (it is required without `--set`); `--set` takes no `--deep`, `--run` or `--compare`
+(`bad_usage`, 2). The check asks each question through the page's write route as above (`{"project_id", "question",
+"request_key"}`, one question for each text of each project found in the view), keyed per project and revision: the state file
+`<state dir>/checks/question-check-status.json` has the shape above, so a retry of one revision finds the questions it asked
+and a new revision replaces that project's keys; the result file is `<state dir>/checks/question-check-status-result.json`
+(`--state-file` and `--result-file` override both), and stdout is the same one JSON line. A question whose project is not in the
+view is `refused` ("project not registered"); none of the set's projects in the view is `not_registered`, 75. A key whose
+question the view no longer holds is posted again with the same key and never rotated: a new revision is the way to a new question.
+The questions are asked one at a time, in the set's order, because the console admits one running question a person: the next is
+posted once the last is shown and not `working`, and a post the console refused with 409 (`ASKED_AGAIN`: a question still running,
+a spend read still to land) is posted again after each wait until `--wait` ends; any other refusal is final for the run.
+
+Each shown answer is judged against the `status` part of its own kept records file (`records(question id)`, parsed JSON; a file
+that is unreadable or holds no `status` object fails every kind, naming it) by `judge_status(shown, records_text, requires)`,
+over the `answer` and `unknown_text` of the shown question. Only the required kinds are judged:
+
+- `live`: the answer names the version a `production` item with state `ok` prints in its output (any number with dots, `1.78.2`, with
+  or without a `v`); only when no such item prints one, the newest release tag (`releases.items[0]`, with or without a `v`), since
+  a release is only the newest published and production may run another; when the part holds neither, the answer must say under
+  "Could not find out" that it could not tell.
+- `as_of`: it names the `gathered_at` time as written (hour and minute, `09:15` or `9:15`) and its date (`2026-12-14`, `14 Dec`,
+  `December 14th`). A time converted to another zone names no `gathered_at` time (a stated limit).
+- `landing`: it names the issue (`#2784`, or the number alone) of each issue of every live delivery of `building`.
+- `waiting`: it names the date of each waiting card (`waiting_since`) and held check (`wait_until`, else `waiting_since`), in the
+  forms above.
+- `asks_nothing`: its "Question for you" is none (or absent) and neither the answer, "Could not find out" nor "Question for you" has
+  `retry` (`retries`, `retried`, `retrying`), `try again` or `tool(s)` in it.
+
+`judge_status` returns `{"required": the kinds, "expected": what the status part asks each kind to name, "found": what the answer
+named of it, "missing": ["<kind>: <what is missing>", ...]}`; the verdict is `grounded` when nothing is missing, else `ungrounded`
+(status `not_met`, 1). Each result file question is `{"set_id", "project", "asked_at", "question", "request_key", "verdict",
+"post", "required", "expected", "found", "missing", "shown"}` with `shown` the view question whole (every answer section), so the
+builder posts each answer whole, with what was required and what was found, on the pull request.
 """
 
 import argparse
@@ -157,7 +195,7 @@ import secrets
 import subprocess
 import sys
 import time
-from datetime import datetime, timedelta, timezone
+from datetime import date, datetime, timedelta, timezone
 from pathlib import Path
 
 from agent_tools.console import manager_check, project_question, question_records, service, view
@@ -172,6 +210,7 @@ DEEP_QUESTION = "Where do agents spend time and tokens on issues, which parts of
 TRANSCRIPTS_PART = "transcripts"
 WAIT_SECONDS = 480
 POLL_SECONDS = 5
+ASKED_AGAIN = "refused: 409:"  # the console's refusal that a later try can clear (a question still running, a spend read still to land)
 NOT_YET = manager_check.NOT_YET
 REVISION_TIMEOUT = 10
 _REVISION = re.compile(r"[0-9a-f]{40}")
@@ -199,6 +238,12 @@ _PART_WORDS = frozenset((*question_records.DEEP_SECTIONS, "held", "checks", "off
 _PART_NUMBER = re.compile(r"[\d,.-]+")
 _PART_SPLIT = re.compile(r"[\s,;:/&()\[\]<>`'\"*]+")
 _EXIT = {"met": 0, "not_met": 1, "waiting": NOT_YET}
+STATUS_SET_FILE = Path(__file__).with_name("status_questions.json")
+STATUS_KINDS = ("live", "as_of", "landing", "waiting", "asks_nothing")
+_MONTHS = ("january", "february", "march", "april", "may", "june", "july", "august", "september", "october",
+           "november", "december")
+_MACHINERY = re.compile(r"\bre-?tr(?:y|ies|ied|ying)\b|\btry(?:ing)? again\b|\btools?\b", re.IGNORECASE)
+_VERSION = re.compile(r"(?<![\w.])v?(\d+(?:\.\d+)+)(?![\w]|\.\d)")
 
 
 def questions(run: str | None, deep: bool = False) -> tuple[str, ...]:
@@ -313,7 +358,9 @@ def _git_revision() -> str | None:
 
 def build_parser() -> argparse.ArgumentParser:
     parser = argparse.ArgumentParser(prog="question_check", description=__doc__.splitlines()[0])
-    parser.add_argument("--project", required=True, help="the project id to ask the questions of")
+    parser.add_argument("--project", default=None, help="the project id to ask the questions of (required without --set)")
+    parser.add_argument("--set", choices=("status",), default=None,
+                        help="ask a committed set of the owner's real questions (status, #2784) and judge each answer")
     parser.add_argument("--run", default=None, help="the production run the third question names")
     parser.add_argument("--deep", action="store_true", help="ask the deeper question (#1274) alone, and deep")
     parser.add_argument("--compare", choices=("agree", "disagree"), default=None,
@@ -473,11 +520,14 @@ def _compare(finish, project: str, agrees: bool, state_file: Path, result_file: 
 
 
 def main(argv: list[str] | None = None, *, state=None, post=None, now=None, sleep=None,
-         new_key=None, revision=None, records=None) -> int:
-    args = build_parser().parse_args(argv)
+         new_key=None, revision=None, records=None, status_set=None) -> int:
+    parser = build_parser()
+    args = parser.parse_args(argv)
+    if args.project is None and args.set is None:
+        parser.error("--project is required without --set")
     state_dir = manager_check._state_dir()
     token_file = args.token_file or state_dir / "page-token"
-    suffix = "-deep" if args.deep else ""
+    suffix = "-deep" if args.deep else "-status" if args.set else ""
     state_file = args.state_file or state_dir / "checks" / f"question-check{suffix}.json"
     result_file = args.result_file or state_dir / "checks" / f"question-check{suffix}-result.json"
     state = state or (lambda url: manager_check.Console(url).state())
@@ -494,11 +544,17 @@ def main(argv: list[str] | None = None, *, state=None, post=None, now=None, slee
         print(json.dumps({"status": status, **more}, sort_keys=True))
         return _EXIT.get(status, NOT_YET) if code is None else code
 
-    if args.compare is not None and not args.deep:
+    if (args.compare is not None and not args.deep) or (
+            args.set is not None and (args.deep or args.compare is not None or args.run is not None)):
         return finish("bad_usage", 2)
     rev = revision()
     if rev is None:
         return finish("no_revision", 2)
+    if args.set is not None:
+        items = [item for item in (status_set or load_status_set)()
+                 if args.project is None or item["project"] == args.project]
+        return _status_set(finish, args, items, token_file, state_file, result_file, rev,
+                           state, post, now, sleep, new_key, records)
     if args.compare is not None:
         return _compare(finish, args.project, args.compare == "agree", state_file, result_file, rev, now)
     current = state(args.url)
@@ -588,6 +644,201 @@ def main(argv: list[str] | None = None, *, state=None, post=None, now=None, slee
     comparison = _matching_comparison(state_file, args.project, rev, _shown(entry, keys[texts[0]]), keys[texts[0]])
     return _finish_result(finish, result_file, args.project, rev, now, _deep_status(verdicts[0], comparison),
                           texts, keys, verdicts, posts, entry, {"comparison": comparison})
+
+
+def load_status_set() -> list[dict]:
+    """The committed status set: `{question_id, project, asked_at, text, requires}` each, the Jarbird question of 23:17 first."""
+    questions = json.loads(STATUS_SET_FILE.read_text(encoding="utf-8"))["questions"]
+    for item in questions:
+        if not set(item["requires"]) <= set(STATUS_KINDS):
+            raise ValueError(f"unknown kind in the status set: {item['question_id']}")
+    return questions
+
+
+def _day_named(text: str, day: date) -> bool:
+    """Whether `text` names `day` as `2026-12-14`, `14 Dec`, `14th of December` or `December 14`."""
+    if day.isoformat() in text:
+        return True
+    month = f"(?:{_MONTHS[day.month - 1]}|{_MONTHS[day.month - 1][:3]})\\.?(?![a-z])"
+    number = f"0?{day.day}(?:st|nd|rd|th)?"
+    return re.search(rf"(?<!\d){number}(?!\d)\s+(?:of\s+)?{month}|(?<![a-z]){month}\s+{number}(?!\d)",
+                     text, re.IGNORECASE) is not None
+
+
+def _day_of(stamp: object) -> date | None:
+    try:
+        return date.fromisoformat(stamp[:10]) if isinstance(stamp, str) else None
+    except ValueError:
+        return None
+
+
+def _items(node: object) -> list[dict]:
+    items = node.get("items") if isinstance(node, dict) else None
+    return [item for item in items if isinstance(item, dict)] if isinstance(items, list) else []
+
+
+def judge_status(shown: dict | None, records_text: str | None, requires) -> dict:
+    """What the required kinds of a status answer ask for, what the shown answer named of it and what it left out
+    (see the module docstring); judged against the `status` part of the answer's own records text."""
+    required = [kind for kind in STATUS_KINDS if kind in requires]
+    try:
+        part = json.loads(records_text)["status"] if records_text is not None else None
+    except (ValueError, TypeError, KeyError, RecursionError):
+        part = None
+    if not isinstance(part, dict):
+        return {"required": required, "expected": {}, "found": {},
+                "missing": [f"{kind}: the kept records file holds no status part" for kind in required]}
+    shown = shown or {}
+    unknown = str(shown.get("unknown_text") or "").removeprefix(view.ASK_UNKNOWN_TEXT.format(text=""))
+    back = str(shown.get("back_text") or "").removeprefix(view.ASK_BACK_TEXT.format(text=""))
+    text = f"{shown.get('answer') or ''}\n{unknown}"
+    release = _items(part.get("releases"))
+    versions = [v for item in _items(part.get("production")) if item.get("state") == "ok"
+                for v in _VERSION.findall(str(item.get("output") or ""))]
+    tags = [str(release[0].get("tag"))] if release and release[0].get("tag") else []
+    live = list(dict.fromkeys(versions or tags))  # a release is only the newest published: production's own version wins
+    deliveries = _items((part.get("building") or {}).get("deliveries"))
+    issues = sorted({i["issue"] for d in deliveries for i in _items(d.get("issues"))
+                     if isinstance(i.get("issue"), int)})
+    waiting_node = part.get("waiting") or {}
+    waits = sorted({day for day in (
+        [_day_of(c.get("waiting_since")) for c in _items(waiting_node.get("cards"))]
+        + [_day_of(c.get("wait_until") or c.get("waiting_since")) for c in _items(waiting_node.get("held_checks"))])
+        if day is not None})
+    gathered = part.get("gathered_at")
+    try:
+        clock = datetime.fromisoformat(gathered)
+    except (TypeError, ValueError):
+        clock = None
+
+    def names_version(name: str) -> bool:
+        bare = name.removeprefix("v").removeprefix("V")
+        shape = rf"v?{re.escape(bare)}" if _VERSION.fullmatch(name) or _VERSION.fullmatch(bare) else re.escape(name)
+        return re.search(rf"(?<![\w.]){shape}(?![\w]|\.\d)", text, re.IGNORECASE) is not None
+
+    expected: dict[str, list[str]] = {}
+    found: dict[str, list[str]] = {}
+    missing: list[str] = []
+    if "live" in required:
+        expected["live"] = live
+        found["live"] = [name for name in live if names_version(name)]
+        if live and not found["live"]:
+            missing.append(f"live: names none of {', '.join(live)}")
+        elif not live:
+            found["live"] = ["could not find out"] if unknown.strip() else []
+            if not found["live"]:
+                missing.append("live: the status part holds no version or release and the answer does not say it could not find out")
+    if "as_of" in required:
+        if clock is None:
+            expected["as_of"] = [str(gathered)]
+            found["as_of"] = [str(gathered)] if str(gathered) in text else []
+        else:
+            expected["as_of"] = [f"{clock:%Y-%m-%d} {clock:%H:%M}"]
+            timed = re.search(rf"(?<![\d:])0?{clock.hour}:{clock.minute:02d}(?!\d)", text) is not None
+            found["as_of"] = expected["as_of"] if timed and _day_named(text, clock.date()) else []
+        if not found["as_of"]:
+            missing.append(f"as_of: does not name {expected['as_of'][0]}")
+    if "landing" in required:
+        expected["landing"] = [f"#{n}" for n in issues]
+        found["landing"] = [f"#{n}" for n in issues if re.search(rf"(?<![\d]){n}(?!\d)", text)]
+        if len(found["landing"]) < len(issues):
+            missing.append("landing: does not name " + ", ".join(sorted(set(expected["landing"]) - set(found["landing"]))))
+    if "waiting" in required:
+        expected["waiting"] = [day.isoformat() for day in waits]
+        found["waiting"] = [day.isoformat() for day in waits if _day_named(text, day)]
+        if len(found["waiting"]) < len(waits):
+            missing.append("waiting: does not name " + ", ".join(sorted(set(expected["waiting"]) - set(found["waiting"]))))
+    if "asks_nothing" in required:
+        asked = back.strip().rstrip(".").casefold() not in ("", "none")
+        wording = _MACHINERY.findall(f"{text}\n{back}")
+        expected["asks_nothing"] = ["Question for you: none", "no retry or tool wording"]
+        found["asks_nothing"] = [] if asked or wording else expected["asks_nothing"]
+        if asked:
+            missing.append(f"asks_nothing: Question for you is not none: {back.strip()[:200]}")
+        if wording:
+            missing.append(f"asks_nothing: says {', '.join(sorted({w.casefold() for w in wording}))}")
+    return {"required": required, "expected": expected, "found": found, "missing": missing}
+
+
+def _status_set(finish, args, items, token_file, state_file, result_file, rev, state, post, now, sleep, new_key,
+                records) -> int:
+    """`--set status`: ask each question of `items` of its project and judge each shown answer (see the module docstring)."""
+    started = now()
+    current = state(args.url)
+    if current is None:
+        return finish("not_running")
+    entries = {item["project"]: _project_entry(current, item["project"]) for item in items}
+    present = [project for project, entry in entries.items() if entry is not None]
+    if not present:
+        return finish("not_registered")
+    with _locked(state_file):
+        saved = _read_state(state_file)
+        if saved is None:
+            return finish("bad_state", 2)
+        projects = dict(saved["projects"])
+        for project in present:
+            kept = projects.get(project)
+            if kept is None or kept["revision"] != rev:
+                kept = {"revision": rev, "keys": {}}
+            fresh = {item["text"]: kept["keys"][item["text"]] if item["text"] in kept["keys"] else new_key()
+                     for item in items if item["project"] == project}
+            projects[project] = {**kept, "revision": rev, "keys": {**kept["keys"], **fresh}}
+        manager_check._write_json(state_file, {**saved, "projects": projects})
+    keys = {(item["project"], item["text"]): projects[item["project"]]["keys"][item["text"]]
+            for item in items if item["project"] in present}
+    posts: dict[tuple[str, str], str] = {}
+    no_token = False
+    wait = timedelta(seconds=args.wait)
+    for item in items:  # one question at a time: the console admits one running question a person (ADR-console-136)
+        which = (item["project"], item["text"])
+        while which in keys and not no_token:
+            shown = _shown(entries[item["project"]], keys[which])
+            if shown is not None and shown.get("state") != "working":
+                break
+            if shown is None and posts.get(which) != "posted":
+                if which in posts and not posts[which].startswith(ASKED_AGAIN):
+                    break
+                try:
+                    token = Path(token_file).read_text(encoding="utf-8").strip()
+                except OSError:
+                    no_token = True
+                    break
+                status, detail = post(args.url, token, {
+                    "project_id": item["project"], "question": item["text"], "request_key": keys[which]})
+                posts[which] = "posted" if status == 204 else f"refused: {status}: {detail}"
+            if now() - started >= wait:
+                break
+            sleep(POLL_SECONDS)
+            fresh = state(args.url)
+            if fresh is not None:
+                for project in present:
+                    if (entry := _project_entry(fresh, project)) is not None:
+                        entries[project] = entry
+
+    judged = []
+    for item in items:
+        which = (item["project"], item["text"])
+        key = keys.get(which)
+        shown = _shown(entries[item["project"]], key) if key is not None else None
+        refused = key is None or posts.get(which, "").startswith("refused")
+        about: dict = {"required": [k for k in STATUS_KINDS if k in item["requires"]], "expected": {}, "found": {}, "missing": []}
+        state_of = shown.get("state") if shown else None
+        if state_of in ("failed", "timed_out"):
+            verdict = "failed"
+        elif state_of == "answered":
+            about = judge_status(shown, records(str(shown.get("id"))), item["requires"])
+            verdict = "ungrounded" if about["missing"] else "grounded"
+        else:
+            verdict = "refused" if refused else "pending"
+        judged.append({"set_id": item["question_id"], "project": item["project"], "asked_at": item["asked_at"],
+                       "question": item["text"], "request_key": key, "verdict": verdict,
+                       "post": posts.get(which) or ("refused: project not registered" if key is None else None),
+                       **about, "shown": shown})
+    verdicts = [entry["verdict"] for entry in judged]
+    status = "no_token" if no_token else _status(verdicts)
+    manager_check._write_json(result_file, {
+        "set": args.set, "revision": rev, "checked_at": now().isoformat(), "status": status, "questions": judged})
+    return finish(status, verdicts=verdicts, result_file=str(result_file))
 
 
 def _finish_result(finish, result_file, project, rev, now, status, texts, keys, verdicts, posts,

@@ -68,6 +68,13 @@ open problem and a close is never lost. No card, view or sprint fold reads them;
 The delete trigger of a store created before them does not name them (the schema stays 13); retention still keeps
 them, as it reads `KEPT_KINDS`.
 
+Two kinds record a project whose contract declares no read-only production command (#2784, ADR-console-151):
+`PROJECT_PRODUCTION_GAP` (`project.production_gap`, `{reason}`, one row per project while no gap is open) and
+`PROJECT_PRODUCTION_GAP_CLOSED` (`project.production_gap.closed`, `{}`, written when a later question's reach declares a route), both
+in `KEPT_KINDS`, so the retention pass never drops an open gap and a close is never lost. `project_question.production_gaps` folds
+them and the owner's view publishes the open ones as `home.production_gaps`. The delete trigger of a store created before them
+does not name them (the schema stays 13); retention still keeps them, as it reads `KEPT_KINDS`.
+
 Three more kinds are kept (#892): `SPRINT_CLOSED` (`sprint.closed`), `SPRINT_STOP_REQUESTED`
 (`sprint.stop_requested`) and `MANAGER_STOPPED` (`manager.stopped`). `manager.stopped` is kept
 because it alone ends a stop and a withdrawal's pending stop, and retention runs before the fold at
@@ -317,6 +324,8 @@ FAULT_DECLARED = "fault.declared"
 FAULT_WITHDRAWN = "fault.withdrawn"
 PROBLEM_REPORTED = "problem.reported"
 PROBLEM_CLOSED = "problem.closed"
+PROJECT_PRODUCTION_GAP = "project.production_gap"
+PROJECT_PRODUCTION_GAP_CLOSED = "project.production_gap.closed"
 PROJECT_QUESTION_ASKED = "project_question.asked"
 PROJECT_QUESTION_KEYED = "project_question.keyed"
 PROJECT_QUESTION_ANSWERED = "project_question.answered"
@@ -368,7 +377,7 @@ SHARING_REMOVED = "sharing.removed"
 # Rows of these kinds (the two goal kinds, the three brief kinds, the report
 # kind, the three message kinds, the three question kinds, the look record, the two notice kinds,
 # the closing kind, the stop request and the stop's completion, and the record of a deleted
-# question thread, the two live-fault kinds and the two problem kinds) are never removed: not by the retention pass, not
+# question thread, the two live-fault kinds, the two problem kinds and the two production-gap kinds) are never removed: not by the retention pass, not
 # by a raw connection (the delete trigger of schema 3, 4, 5, 6, 7, 8, 9, 10, 11, 12 and 13).
 # `SPRINT_NUDGED` and `MANAGER_STOP_FAILED` are not among them, nor is any manager kind other
 # than `MANAGER_STOPPED` (`MANAGER_STARTED`, `MANAGER_FAILED`, `MANAGER_WAITING`,
@@ -385,7 +394,8 @@ KEPT_KINDS = frozenset({GOAL_STATED, GOAL_WITHDRAWN,
                         SPRINT_CLOSED, SPRINT_STOP_REQUESTED, MANAGER_STOPPED,
                         PROJECT_QUESTION_DELETED,
                         FAULT_DECLARED, FAULT_WITHDRAWN,
-                        PROBLEM_REPORTED, PROBLEM_CLOSED})
+                        PROBLEM_REPORTED, PROBLEM_CLOSED,
+                        PROJECT_PRODUCTION_GAP, PROJECT_PRODUCTION_GAP_CLOSED})
 
 _APPEND_ONLY = "the console event log is append-only"
 
