@@ -40,6 +40,37 @@ os.rename(sys.argv[1] + ".part", sys.argv[1])
 time.sleep(120)
 """
 
+# The nested start of #2870 in a process of its own: the holder takes the only slot, a nested start in it must reuse that
+# slot (the wait limit of 0 turns a second take into `NoBuildSlot` at once), and a child that keeps the descriptor inherits it.
+NESTED_START = """
+import json, os, subprocess, sys
+from agent_tools.delivery import host_admission
+from agent_tools.hosts import build_slot
+host_admission.load_optional_declaration = lambda: None  # a count host, whatever this host declares
+report, bare = sys.argv[1:3]
+waits, seen = [], {"before": list(build_slot.fds())}
+def wait(): waits.append("wait")
+def waited(): waits.append("waited")
+with build_slot.hold(1, on_wait=wait, on_waited=waited, wait_limit=0):
+    seen["value"] = os.environ[build_slot.ENV]
+    seen["held"] = list(build_slot.fds())
+    with build_slot.hold(1, on_wait=wait, on_waited=waited, wait_limit=0) as nested:
+        seen["nested"] = os.environ[build_slot.ENV]
+        seen["nested_slot_inherited"] = nested.inherited
+    subprocess.run([sys.executable, "-c", %(child)r, report], pass_fds=build_slot.fds(), timeout=30, check=True)
+    seen["child"] = open(report).read()
+    subprocess.run([sys.executable, "-c", %(child)r, bare], timeout=30, check=True)
+    seen["bare"] = open(bare).read()
+    seen["slot_files"] = sorted(name for name in os.listdir(build_slot.slot_dir()) if name.startswith("slot-"))
+seen["waits"] = waits
+seen["after"] = list(build_slot.fds())
+unbounded = []
+with build_slot.hold(None, on_wait=lambda: unbounded.append("wait"), on_waited=lambda: unbounded.append("waited")):
+    pass
+seen["unbounded_waits"] = unbounded
+print(json.dumps(seen))
+""" % {"child": CHILD_REPORT}
+
 
 class BuildSlotTest(unittest.TestCase):
     def setUp(self) -> None:
@@ -153,29 +184,27 @@ class BuildSlotTest(unittest.TestCase):
         self.assertEqual(seen["after"], "")
 
     def test_a_nested_start_in_the_holder_uses_its_slot_and_a_descendant_that_keeps_the_descriptor_inherits_it(self) -> None:
-        waits: list[str] = []
-        self.assertEqual(build_slot.fds(), ())
-        with build_slot.hold(1, on_wait=lambda: waits.append("wait"), on_waited=lambda: waits.append("waited")):
-            value = os.environ[build_slot.ENV]
-            self.assertEqual(build_slot.fds(), (int(value.rsplit(":", 1)[1]),))
-            with build_slot.hold(1, on_wait=lambda: waits.append("wait"), on_waited=lambda: waits.append("waited")):
-                self.assertEqual(os.environ[build_slot.ENV], value)
-            report = self.tmp / "report"
-            done = subprocess.run(
-                [sys.executable, "-c", CHILD_REPORT, str(report)], pass_fds=build_slot.fds(), timeout=30,
-                env={**os.environ, "PYTHONPATH": str(REPO_ROOT / "python")}, capture_output=True, text=True)
-            self.assertEqual((done.returncode, report.read_text(encoding="utf-8")), (0, "True"), done.stderr)
-            # A spawn that does not pass the descriptor on (`close_fds`, the default) does not inherit the slot.
-            bare = self.tmp / "bare"
-            subprocess.run([sys.executable, "-c", CHILD_REPORT, str(bare)], timeout=30, check=True,
-                           env={**os.environ, "PYTHONPATH": str(REPO_ROOT / "python")}, capture_output=True)
-            self.assertEqual(bare.read_text(encoding="utf-8"), "False")
-        self.assertEqual(waits, [])
-        self.assertEqual(build_slot.fds(), ())
-        # No declared count means no bound.
-        with build_slot.hold(None, on_wait=lambda: waits.append("wait"), on_waited=lambda: waits.append("waited")):
-            pass
-        self.assertEqual(waits, [])
+        # `hold` exports its value into the process-wide environment, which a thread another test left running writes
+        # too (issue 2870): the sequence runs in a process of its own, over this test's private slot directory and a
+        # declared count of one, and the test reads what it reported.
+        done = subprocess.run(
+            [sys.executable, "-c", NESTED_START, str(self.tmp / "report"), str(self.tmp / "bare")], timeout=60,
+            env={**os.environ, "PYTHONPATH": str(REPO_ROOT / "python")}, capture_output=True, text=True)
+        self.assertEqual(done.returncode, 0, done.stderr)
+        seen = json.loads(done.stdout)
+        slot_file = str(self.slots / "slot-0.lock")
+        self.assertEqual(seen["before"], [])
+        self.assertTrue(seen["value"].startswith(f"{slot_file}:"), seen["value"])
+        self.assertEqual(seen["held"], [int(seen["value"].rsplit(":", 1)[1])])
+        self.assertEqual(seen["nested"], seen["value"])  # the nested start reused the holder's slot
+        self.assertEqual(seen["nested_slot_inherited"], True)
+        self.assertEqual(seen["slot_files"], ["slot-0.lock"])  # and took no second one
+        self.assertEqual(seen["child"], "True")
+        # A spawn that does not pass the descriptor on (`close_fds`, the default) does not inherit the slot.
+        self.assertEqual(seen["bare"], "False")
+        self.assertEqual(seen["waits"], [])
+        self.assertEqual(seen["after"], [])
+        self.assertEqual(seen["unbounded_waits"], [])  # no declared count means no bound
 
     def test_a_slot_stays_held_by_work_that_outlives_its_killed_holder(self) -> None:
         pids = self.tmp / "child-pid"
