@@ -576,27 +576,26 @@ class HomeOneSetTest(HomeCase):
                 self.assertEqual(waiting, 4, drawn["rows"])  # nodo 1, jarbird 1 and nix-config 2: the four decisions, no sprint counted twice
                 self.assertIn("nodo 1 waiting for you", drawn["rows"])
 
-    def test_a_wait_with_no_card_is_one_of_the_decisions_in_the_total_and_in_its_project_and_is_never_featured(self):
-        # nix-config's sprint reads the owner's turn and no card is for it: one card, one wait, each counted once on both sides.
+    def test_a_wait_with_no_card_is_a_queue_line_counted_in_neither_number_and_is_never_featured(self):
+        # nix-config's sprint reads the owner's turn and no card is for it: the card is counted once on both sides, the wait on neither.
         page = self.opened("home-one", 1440, 900)
         drawn = page.evaluate(HEADINGS)
-        self.assertEqual([h["text"] for h in drawn["forYou"]], ["For you · 2"])
-        self.assertEqual([row for row in drawn["rows"] if "waiting for you" in row],
-                         ["nodo 1 waiting for you", "nix-config 4 on track · 1 waiting for you · 1 paused"])
+        self.assertEqual([h["text"] for h in drawn["forYou"]], ["For you · 1"])
+        self.assertEqual([row for row in drawn["rows"] if "waiting for you" in row], ["nodo 1 waiting for you"])
         self.assertEqual(page.evaluate(TITLES), ["nix-config is waiting for you. No question has been asked yet."])
         self.assertEqual(page.evaluate(FOCAL), [FIXTURES["home-one"]()["home"]["decisions"]["order"][0]])  # the card, never the wait
         self.assertEqual(page.evaluate(PLAIN_WAITS), [{"buttons": 0, "text": "nix-config is waiting for you. No question has been asked yet."}])
 
-    def test_with_nothing_to_answer_but_waits_with_no_card_home_is_not_caught_up_and_features_nothing(self):
+    def test_with_nothing_to_answer_but_waits_with_no_card_home_counts_nothing_is_not_caught_up_and_features_nothing(self):
         view = with_cards(reviewed_workload(), [])
         page = self.opened_view(view, 1440, 900)
         drawn = page.evaluate(HEADINGS)
-        self.assertEqual([h["text"] for h in drawn["forYou"]], ["For you · 2"])
+        self.assertEqual(drawn["forYou"], [])  # no total is shown: nothing is a question to answer
         self.assertEqual(page.evaluate(FOCAL), [])
         self.assertEqual(page.evaluate(DRAWN)["lines"], [])  # neither "You're caught up." nor the second line
         self.assertEqual(sorted(page.evaluate(TITLES)), ["nix-config is waiting for you. No question has been asked yet.",
                                                          "nodo is waiting for you. No question has been asked yet."])
-        self.assertEqual(sum(int(m.group(1)) for row in drawn["rows"] for m in [re.search(r"(\d+) waiting for you", row)] if m), 2)
+        self.assertEqual([row for row in drawn["rows"] if "waiting for you" in row], [])
 
     def test_an_answered_card_leaves_the_total_and_its_projects_wait_at_once_and_a_wait_with_no_card_stays(self):
         view = FIXTURES["home-one"]()
@@ -605,8 +604,8 @@ class HomeOneSetTest(HomeCase):
         page.clock.install(time=NOW / 1000)
         page.clock.run_for(6000)  # the undo window, then the answer is sent; the console's next frame has not come
         drawn = page.evaluate(HEADINGS)
-        self.assertEqual([h["text"] for h in drawn["forYou"]], ["For you · 1"])  # the wait of nix-config stays
-        self.assertEqual([row for row in drawn["rows"] if "waiting for you" in row], ["nix-config 4 on track · 1 waiting for you · 1 paused"])
+        self.assertEqual([h["text"] for h in drawn["forYou"]], [])  # the card was the one question; the wait of nix-config stays a queue line, uncounted
+        self.assertEqual([row for row in drawn["rows"] if "waiting for you" in row], [])  # the wait with no card was never in a count
         self.assertIn("nodo On track", drawn["rows"])
 
     def test_a_frame_that_no_longer_holds_a_decision_clears_that_projects_wait_and_the_total(self):

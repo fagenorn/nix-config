@@ -14,7 +14,7 @@ The per-host loopback service and its two pages: the desk page, which says wheth
 _Avoid_: dashboard, lead console
 
 **Home**:
-The console's page at `/` for the owner (ADR-console-145): `page.html` with its layout meta set to `home`. It is one file with today's page, so every answer mechanism of the desk's cards is Home's too (issue 2801). A colleague's page keeps today's layout. Home's "For you" total and each project's "waiting for you" are counted from one set, derived in the view (`home.decisions`, ADR-console-144): the cards addressed to the owner and the sprints on the owner's turn with no card, each once on both sides, less the cards answered here that no frame has dropped yet.
+The console's page at `/` for the owner (ADR-console-145): `page.html` with its layout meta set to `home`. It is one file with today's page, so every answer mechanism of the desk's cards is Home's too (issue 2801). A colleague's page keeps today's layout. Home's "For you" total and each project's "waiting for you" are counted from one set, derived in the view (`home.decisions`, ADR-console-144): the cards addressed to the owner, each once on both sides, less the cards answered here that no frame has dropped yet. A sprint on the owner's turn with no card is a plain queue line that keeps Home from caught up, but is counted in neither the total nor its project's "waiting for you" (issue 2837).
 _Avoid_: dashboard, start page
 
 **Today's page**:

@@ -21,8 +21,9 @@ added there without one fails `tests/test_console_home_state.py`. No manager sen
   `since` (a run is work of its own), in the fixed order of `STATES`. `text` is "On track" when every one is on track (or none
   is running), else the distribution in that order, as "4 on track · 1 waiting for you · 1 paused".
 - `waiting_for_you` is counted from the one set of the owner's decisions (`decision_order`), not from the sprints' readings: given
-  that set's count for the project, its `waiting_for_you` is that count, so a sprint whose turn reads the owner's with no card
-  counts once, and a card with its sprint counts once. Without the count it is the sprints that read `owner`.
+  that set's count for the project, its `waiting_for_you` is that count: the cards addressed to the owner, so a card with its
+  sprint counts once and a sprint whose turn reads the owner's with no card counts under no `waiting_for_you`, there being nothing
+  for the owner to answer. Without the count it is the sprints that read `owner`.
 - `state` is the first of `ATTENTION` the project holds (the one that most needs a look), `on_track` with nothing running.
 - `sentence` is `STUCK_SENTENCE` naming the project for `may_be_stuck`, else None.
 
@@ -34,8 +35,9 @@ project's "waiting for you" (ADR-console-144): `{"order": [<key>, ...], "waiting
 "projects": {<project id>: <n>}}`. It holds each of the `items` (`inbox.open`, every kind of card) addressed to the owner (`to` null,
 ADR-console-118; a card addressed to a colleague is not counted) and each running sprint whose turn reads the owner's (`turn` owner,
 `turn_to` null) that no such card is for (the card's `sprint_id` is the sprint's, or one of its issues is the sprint's in the
-project): that is `waiting`, a wait with no question asked yet. Each member counts once: `count` is the length of both, and
-`projects` is each project's number of members, which `projects` takes for its `waiting_for_you`. `order` is the cards' keys by, in turn:
+project): that is `waiting`, a wait with no question asked yet. Counts are of questions the owner can answer (issue 2837): `count` is
+the number of cards, and `projects` is each project's number of cards, which `projects` takes for its `waiting_for_you`; a wait is
+listed in `waiting` but counted in neither, and the page draws it as a plain queue line that keeps Home from caught up. `order` is the cards' keys by, in turn:
 
 1. blocked work first: the item's sprint, or the sprint that builds the item's issue, reads the owner's turn (`turn` owner, `turn_to`
    null) in the project `entries`, or a
@@ -162,7 +164,7 @@ def _issues(item: Mapping) -> list:
 
 def decision_order(items: Iterable[Mapping], entries: Iterable[Mapping]) -> dict:
     """`home.decisions`: the one set of the owner's decisions, the cards addressed to the owner (blocked work first, then by
-    deadline, then by age) and the running sprints that read the owner's turn with no such card."""
+    deadline, then by age) and the running sprints that read the owner's turn with no such card, which are listed as waits but counted in neither number."""
     projects = [p for entry in entries for p in entry.get("projects", (entry,)) if "sprints" in p]
     owners = [(p["project_id"], s) for p in projects for s in p["sprints"]
               if s.get("turn") == turns.OWNER and s.get("turn_to") is None]
@@ -187,6 +189,6 @@ def decision_order(items: Iterable[Mapping], entries: Iterable[Mapping]) -> dict
                    or (item.get("project_id") == project and issues.intersection(_issues(item))) for item in mine)
 
     waiting = [{"project_id": project, "sprint_id": s["sprint_id"]} for project, s in owners if not asked(project, s)]
-    counts = [item.get("project_id") for item in mine] + [each["project_id"] for each in waiting]
+    counts = [item.get("project_id") for item in mine]
     return {"order": [item["key"] for item in mine], "waiting": waiting, "count": len(counts),
             "projects": {project: counts.count(project) for project in dict.fromkeys(counts) if project is not None}}

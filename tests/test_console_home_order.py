@@ -75,7 +75,7 @@ class DecisionOrderTest(unittest.TestCase):
 
 
 class OneSetTest(unittest.TestCase):
-    """The inbox total and each project's "waiting for you" are one set, derived here (issue 2801, ADR-console-144)."""
+    """The inbox total and each project's "waiting for you" count the same cards, derived here (issues 2801 and 2837, ADR-console-144)."""
 
     @staticmethod
     def both_ways(shown: dict) -> tuple:
@@ -83,7 +83,7 @@ class OneSetTest(unittest.TestCase):
         waiting = sum(p["counts"].get("waiting_for_you", 0) for p in shown["home"]["projects"]["active"])
         return shown["home"]["decisions"]["count"], waiting
 
-    def test_a_wait_with_no_card_counts_once_in_the_total_and_in_its_project_and_an_answer_leaves_both(self):
+    def test_a_wait_with_no_card_is_listed_but_counted_in_neither_the_total_nor_its_project_and_an_answer_leaves_both(self):
         # Sprint A (p00) has a manager that cannot hear the console: its turn reads the owner's and no card is for it.
         # Sprint B (p01) holds the one card, on its issue 9.
         deaf, asking = reported(with_manager(started(A)), R), reported(with_manager(started(THEIRS)), R, issues=((9, "building"),))
@@ -97,14 +97,15 @@ class OneSetTest(unittest.TestCase):
                 health={"p00": READ, "p01": READ})
 
         before = shown({("p01", "k1"): open_item("p01", "k1", 9)})
-        self.assertEqual(self.both_ways(before), (2, 2))  # the card and the wait, each once on both sides
+        self.assertEqual(self.both_ways(before), (1, 1))  # the card counts once on both sides, the wait on neither
         self.assertEqual(before["home"]["decisions"]["order"], ["k1"])
-        self.assertEqual(before["home"]["decisions"]["waiting"], [{"project_id": "p00", "sprint_id": A}])
-        self.assertEqual({p["project_id"]: p["counts"] for p in before["home"]["projects"]["active"]},
-                         {"p00": {"waiting_for_you": 1}, "p01": {"waiting_for_you": 1}})
+        self.assertEqual(before["home"]["decisions"]["waiting"], [{"project_id": "p00", "sprint_id": A}])  # still listed
+        self.assertEqual({p["project_id"]: p["counts"].get("waiting_for_you") for p in before["home"]["projects"]["active"]},
+                         {"p00": None, "p01": 1})
         after = shown({})  # the card is answered: the next frame has none
-        self.assertEqual(self.both_ways(after), (1, 1))  # only the wait with no card stays, on both sides
+        self.assertEqual(self.both_ways(after), (0, 0))  # the wait with no card stays listed and counts nothing
         self.assertEqual(after["home"]["decisions"]["order"], [])
+        self.assertEqual(after["home"]["decisions"]["waiting"], [{"project_id": "p00", "sprint_id": A}])
 
 
 class ReviewedFixtureTest(unittest.TestCase):
