@@ -343,10 +343,12 @@ class MigrateTest(LedgerMaker, unittest.TestCase):
                                                 "on": {**reverified["on"], "current": "looking"}})
             path.write_text(json.dumps(document, indent=2) + "\n", encoding="utf-8")
 
-    def parked_in_the_look(self, name: str, end: str, token: str, *, graded: bool = True) -> Path:
+    def parked_in_the_look(self, name: str, end: str, token: str, *, graded: bool = True, cut: str | None = None) -> Path:
         """A `name` delivery of a marked issue on the copy saved before ADR-delivery-055, its ledger the visits of the
         steps up to a `looking` that ended `end`, a checks stop of the look; with `graded` false a kill came after the
-        result of that `looking` was stored with its outcome and before the grade."""
+        result of that `looking` was stored with its outcome and before the grade. With `cut` the kill came before the
+        result of the `looking` was recorded: `child` after the look child run ended `end` (the parent's `call` names
+        it), `published` after the call's result file was published with that end and before `result_stored`."""
         run = engine_ledger.create_run(
             project="project", issue=7, procedure=name, procedures_dir=self.procedures(
                 f"{name}-before-online-checks-{token}", self.before_online_checks_edit), platform_revision="revision",
@@ -363,6 +365,9 @@ class MigrateTest(LedgerMaker, unittest.TestCase):
             else:
                 step = event["step"]
                 killed = not graded and step == "looking"
+                if cut is not None and step == "looking":
+                    self.cut_look_call(run, seen[step], end, cut)
+                    continue
                 engine_ledger.store_result(run, step=step, visit=seen[step], result=event.get("result", {}), at=NOW,
                                            wall_seconds=0, turns=0, tokens=dict(NO_TOKENS), spend_usd=0,
                                            outcome=event["outcome"] if killed else None)
@@ -370,6 +375,22 @@ class MigrateTest(LedgerMaker, unittest.TestCase):
                     engine_ledger.append_event(run, {"event": kind, "at": NOW, "step": step, "visit": seen[step],
                                                      "outcome": event["outcome"], **extra})
         return run
+
+    def cut_look_call(self, run: Path, visit: int, end: str, cut: str) -> None:
+        """The look call's entered visit `visit` as a killed engine left it: its child run ended `end` (`child`) or its
+        result file published with that end (`published`), the `result_stored` never appended."""
+        if cut == "published":
+            document = {"items": [{"end": end, "item": None, "run": "x"}]}
+            (run / "results" / f"looking.{visit}.json").write_text(json.dumps(document), encoding="utf-8")
+            return
+        child = engine_ledger.create_run(
+            project="project", issue=7, procedure="look", procedures_dir=run / "procedure", platform_revision="revision",
+            host="host", inputs=INPUTS, now=datetime(2026, 11, 29, tzinfo=timezone.utc), token=f"c{run.name[-3:]}",
+            parent=run.name)
+        engine_ledger.append_event(child, {"event": "stop_reached", "at": NOW, "step": "answer", "stop": end,
+                                           "need": "owner-decision"})
+        engine_ledger.append_event(run, {"event": "call", "at": NOW, "step": "looking", "visit": visit,
+                                         "child": child.name, "index": 0, "items": 1})
 
     def test_a_run_parked_at_a_checks_stop_the_look_raised_is_migrated_and_a_continue_re_enters_the_look(self):
         source = self.procedures("source")
@@ -417,6 +438,94 @@ class MigrateTest(LedgerMaker, unittest.TestCase):
                     inputs = engine_rounds.run_inputs(run, procedure, INPUTS)
                     events = engine_shell.core_events(run, ledger, engine_core.group_ids(procedure))
                     self.assertEqual(engine_core.reentry(procedure, inputs, events).step, "looking")
+
+    def test_a_run_killed_before_recording_a_look_call_that_ended_at_a_retired_checks_stop_re_enters_the_look(self):
+        source = self.procedures("source")
+        parked = 0
+        for name in ("deliver", "default", "outline"):
+            for cut in ("child", "published"):
+                with self.subTest(procedure=name, cut=cut):
+                    parked += 1
+                    run = self.parked_in_the_look(name, "checks-pending", f"{parked + 0x200:04x}", cut=cut)
+
+                    result = engine_migrate.migrate(run, source, self.table)
+                    engine_shell._continue(run, self.table, INPUTS)
+
+                    self.assertIsInstance(result, engine_migrate.Migrated, result)
+                    ledger = engine_ledger.replay(run / "events.jsonl")
+                    self.assertEqual([e["step"] for e in ledger if e["event"] == "procedure_reentered"], ["looking"])
+                    self.assertEqual([e for e in ledger if e["event"] == "transition_taken" and e["step"] == "looking"], [])
+                    self.assertEqual([e for e in ledger if e["event"] == "result_stored" and e["step"] == "looking"], [])
+
+    def land_attempt_cut_at_fresh(self, token: str, outcome: str) -> Path:
+        """A `land-attempt` run on a copy that still maps `fresh`'s `behind`, its ledger the visits up to the lock and a
+        `fresh` visit whose result was staged with `outcome` and never recorded (a kill came after the staging)."""
+        def edit(directory: Path) -> None:
+            document = json.loads((directory / "land-attempt.json").read_text(encoding="utf-8"))
+            fresh = next(item for item in document["steps"] if item["id"] == "fresh")
+            fresh["on"]["behind"] = "sync-unlock"
+            (directory / "land-attempt.json").write_text(json.dumps(document, indent=2) + "\n", encoding="utf-8")
+        placed = {"worktree_path": "/w", "branch": "b", "integration_branch": "main", "title": "t", "body": "b",
+                  "head": "a" * 40}
+        walked = [("renew", "renewed", {}), ("prepare", "ready", placed), ("settled", "unmerged", {}),
+                  ("expect", "clean", {"head": "a" * 40}), ("push", "ok", {}), ("pushed", "pushed", {}),
+                  ("find-pull", "open", {"pr": 7}), ("refresh", "unchanged", {}), ("opened", "open", {"pr": 7}),
+                  ("undraft", "ready", {}), ("probe", "clean", {}), ("gate", "green", {}), ("main", "green", {}),
+                  ("lock", "held", {})]
+        run = engine_ledger.create_run(
+            project="project", issue=7, procedure="land-attempt", procedures_dir=self.procedures(f"behind-{token}", edit),
+            platform_revision="revision", host="host", inputs=INPUTS, now=datetime(2026, 11, 29, tzinfo=timezone.utc),
+            token=token, root=self.base / "runs")
+        seen: dict[str, int] = {}
+        for step, graded, result in [*walked, ("fresh", outcome, {})]:
+            seen[step] = visit = seen.get(step, 0) + 1
+            engine_ledger.append_event(run, {"event": "step_entered", "at": NOW, "step": step, "visit": visit,
+                                             "stage": "landing"})
+            engine_ledger.store_result(run, step=step, visit=visit, result=result, at=NOW, wall_seconds=0, turns=0,
+                                       tokens=dict(NO_TOKENS), spend_usd=0, outcome=graded if step == "fresh" else None)
+            if step != "fresh":
+                for kind, extra in (("outcome_graded", {}), ("transition_taken", {"to": "next"})):
+                    engine_ledger.append_event(run, {"event": kind, "at": NOW, "step": step, "visit": visit,
+                                                     "outcome": graded, **extra})
+        lines = (run / "events.jsonl").read_text(encoding="utf-8").splitlines(keepends=True)
+        (run / "events.jsonl").write_text("".join(lines[:-1]), encoding="utf-8")  # the kill: staged, never appended
+        return run
+
+    def test_a_staged_result_with_an_outcome_the_source_retired_is_not_adopted_after_the_migration(self):
+        run = self.land_attempt_cut_at_fresh("be0a", "behind")
+        self.assertEqual(engine_ledger.staged_event(run, "fresh", 1)["outcome"], "behind")
+
+        result = engine_migrate.migrate(run, self.procedures("source"), self.table)
+        engine_shell._continue(run, self.table, INPUTS)
+
+        self.assertIsInstance(result, engine_migrate.Migrated, result)
+        ledger = engine_ledger.replay(run / "events.jsonl")
+        self.assertEqual([e["step"] for e in ledger if e["event"] == "procedure_reentered"], ["fresh"])
+        self.assertEqual([e for e in ledger if e["event"] in ("result_stored", "outcome_graded") and e["step"] == "fresh"], [])
+
+    def test_a_staged_result_with_an_outcome_the_source_still_maps_is_adopted_and_graded_after_the_migration(self):
+        run = self.land_attempt_cut_at_fresh("be0b", "disjoint")
+
+        result = engine_migrate.migrate(run, self.procedures("source"), self.table)
+        engine_shell._continue(run, self.table, INPUTS)
+
+        self.assertIsInstance(result, engine_migrate.Migrated, result)
+        ledger = engine_ledger.replay(run / "events.jsonl")
+        self.assertEqual([e["step"] for e in ledger if e["event"] == "procedure_reentered"], [])
+        self.assertEqual([e["outcome"] for e in ledger if e["event"] == "outcome_graded" and e["step"] == "fresh"], ["disjoint"])
+
+    def test_a_group_member_stored_with_an_outcome_and_never_graded_is_graded_by_its_group_not_retired(self):
+        run = engine_ledger.create_run(
+            project="project", issue=7, procedure="direct", procedures_dir=self.procedures("members"), platform_revision="revision",
+            host="host", inputs=INPUTS, now=datetime(2026, 11, 29, tzinfo=timezone.utc), token="9a0b", root=self.base / "runs")
+        engine_ledger.append_event(run, {"event": "step_entered", "at": NOW, "step": "lite-review", "visit": 1,
+                                         "stage": "final review"})
+        engine_ledger.store_result(run, step="lite-review", visit=1, result={}, at=NOW, wall_seconds=0, turns=0,
+                                   tokens=dict(NO_TOKENS), spend_usd=0, outcome="pass")
+
+        retired = engine_migrate._ungradable(run, PROCEDURES, engine_ledger.read_run(run), engine_core.Done())
+
+        self.assertFalse(retired)
 
     def test_a_copy_that_checks_is_kept_and_nothing_is_written(self):
         run = self.run_of(self.procedures("current"))

@@ -14,9 +14,11 @@ earlier entered step of the ledger that does. `engine_core` replays from the lat
 checked first as on any continue. Only a ledger that replays through the source to another pending action stays `Moved`, except that a run at a stop is not held
 to that action: a continue re-enters it where `engine_core.reentry` puts it, so a ledger that reaches the same re-entry (step, visit, stale steps) or the same
 stop (name and need) is migrated; so is a ledger whose pending command is that of a step the source retired (`FOLDED`), when the source's
-pending action is the command of the step that took its work over (the `merge` of an outline-build copy, now in `implement`). A visit a kill left stored with
+pending action is the command of the step that took its work over (the `merge` of an outline-build copy, now in `implement`). A visit a kill left with
 its outcome and never graded, whose outcome the source's step no longer maps (the `checks` outcomes of the look, ADR-delivery-055), is not graded in the source:
-the migration appends `procedure_reentered` so that no visit before it is graded again, and the run re-enters at the step it stood in."""
+the migration appends `procedure_reentered` so that no visit before it is graded again, and the run re-enters at the step it stood in. The outcome is that of a
+stored result no grade followed, of a pending visit's staged result a kill left unrecorded, or of a pending call whose child runs all ended or whose result
+file was published; a group member is graded by its group, so its outcome is never held to a map of its own."""
 
 from __future__ import annotations
 
@@ -25,7 +27,7 @@ import shutil
 from dataclasses import dataclass, replace
 from pathlib import Path
 
-from agent_tools.delivery import engine_check, engine_core, engine_ledger, engine_rounds, procedure_terms
+from agent_tools.delivery import engine_check, engine_core, engine_ledger, engine_resume, engine_rounds, procedure_terms
 from agent_tools.delivery.engine_commands import CommandTable
 from agent_tools.delivery.engine_runs import load
 
@@ -115,16 +117,45 @@ def _reentry(run_dir: Path, staged: Path, run: dict, source: str, target: str) -
     raise engine_core.CoreError("the ledger does not replay through the source, and no step it entered survives there")
 
 
-def _ungradable(run_dir: Path, staged: Path, run: dict) -> bool:
-    """Whether a visit the ledger stored with its outcome and never graded (a kill came between) has an outcome the staged
-    step no longer maps: a continue would grade it there and fault, so the run re-enters instead."""
+def _ungradable(run_dir: Path, staged: Path, run: dict, reached: engine_core.Action) -> bool:
+    """Whether a visit the ledger holds with an outcome and never graded has an outcome the staged step no longer maps:
+    a continue would grade it there and fault, so the run re-enters instead.
+
+    The outcomes held are those of a `result_stored` no grade followed (a kill came between); of a pending visit of
+    `reached` whose result file and staged event a kill left with no `result_stored` (`engine_resume.adopt_staged` records
+    it); and of a pending call, which a continue grades from the ends of the child runs its `call` events name when they
+    all ended, or from its published result file (`engine_shell._call`). A group member's outcome is its group's to judge,
+    so a member has no `on` map to hold it to."""
     ledger = engine_ledger.replay(run_dir / "events.jsonl")
     since = next((i + 1 for i in range(len(ledger) - 1, -1, -1) if ledger[i]["event"] == "procedure_reentered"), 0)
-    on = {step["id"]: step.get("on", {}) for step in load(staged / f"{run['procedure']}.json")["steps"]}
+    procedure = load(staged / f"{run['procedure']}.json")
+    steps = {step["id"]: step for step in procedure["steps"]}
+    members = {member["step"] for name in engine_core.group_ids(procedure) for member in steps[name]["members"]}
     graded = {(e["step"], e["visit"]) for e in ledger[since:] if e["event"] == "outcome_graded"}
-    return any(e["event"] == "result_stored" and "outcome" in e and (e["step"], e["visit"]) not in graded
-               and e["step"] in on and e["outcome"] not in on[e["step"]] and e["outcome"] != procedure_terms.OUT_OF_BOUNDS
-               for e in ledger[since:])
+    held = [(e["step"], e["outcome"]) for e in ledger[since:]
+            if e["event"] == "result_stored" and "outcome" in e and (e["step"], e["visit"]) not in graded]
+    stored = {(e["step"], e["visit"]) for e in ledger if e["event"] == "result_stored"}
+    for name, visit in engine_resume.pending_visits(reached):
+        staged_result = (None if (name, visit) in stored or not (run_dir / "results" / f"{name}.{visit}.json").is_file()
+                         else engine_ledger.staged_event(run_dir, name, visit))
+        if staged_result is not None and "outcome" in staged_result:
+            held.append((name, staged_result["outcome"]))
+    if isinstance(reached, engine_core.RunCall) and (called := _call_outcome(run_dir, ledger, reached)) is not None:
+        held.append((reached.step, called))
+    return any(name in steps and name not in members and outcome not in steps[name].get("on", {})
+               and outcome != procedure_terms.OUT_OF_BOUNDS for name, outcome in held)
+
+
+def _call_outcome(run_dir: Path, ledger: list[dict], call: engine_core.RunCall) -> str | None:
+    """The outcome a continue grades the pending `call` with, None while a child run is still to be walked."""
+    if (published := engine_resume.published_ends(run_dir, ledger, call.step, call.visit)) is not None:
+        return engine_core.call_outcome([entry["end"] for entry in published])
+    named = engine_resume.named_children(ledger, call.step, call.visit)
+    try:
+        ends = [engine_resume.ended(engine_ledger.runs_root() / named[index]) for index in sorted(named)]
+    except (OSError, engine_ledger.LedgerError):  # a child run that cannot be read is walked again
+        return None
+    return engine_core.call_outcome(ends) if ends and None not in ends else None
 
 
 def _on(directory: Path) -> dict[str, object]:
@@ -179,7 +210,7 @@ def migrate(run_dir: Path, source: Path, table: CommandTable) -> Kept | Migrated
         except (engine_core.CoreError, KeyError):  # the ledger does not replay through the source: re-enter in it
             reentered = _reentry(run_dir, staged, run, digest(copy), digest(staged))
         else:
-            if _ungradable(run_dir, staged, run):  # the outcome of a visit a kill left ungraded is one the source retired
+            if _ungradable(run_dir, staged, run, reached):  # the outcome of a visit a kill left ungraded is one the source retired
                 reentered = _reentry(run_dir, staged, run, digest(copy), digest(staged))
             elif before is not None and before != reached and not _folded(name, before, reached) and not (isinstance(before, engine_core.Stop) and (  # a stop that re-enters elsewhere is held
                     replace(before, reenter=getattr(reached, "reenter", None)) == reached or _same_continue(run_dir, copy, staged, run))):
