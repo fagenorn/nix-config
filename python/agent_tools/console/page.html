@@ -8634,10 +8634,10 @@ function drawSprintDepth(host, entry, sprint) {
     if (context !== null) ask.appendChild(el("p", "project-question-context", context));
     nodes.push(ask);
   }
-  // The manager's whole update, Next and the pictures, outside the fold; a task list that is the sprint's own title is left out (issue 2865).
-  const { task, notes, pics } = sprintNotes(sprint);
+  // The manager's whole update, Next and the pictures, outside the fold, with no Task list line (issue 2865).
+  const { notes, pics } = sprintNotes(sprint);
   const status = el("div", "project-notes");
-  for (const node of [...notes, sprint.milestone === sprint.title ? null : task, pics]) if (node !== null) status.appendChild(node);
+  for (const node of [...notes, pics]) if (node !== null) status.appendChild(node);
   if (status.children.length > 0) nodes.push(status);
   const stopping = [];
   let stopButton = null;
@@ -8810,13 +8810,18 @@ function renderProject(view) {
   const named = heading.textContent;
   bar.append(route.sprint !== null ? backAction(projectPath(route.id), named) : backAction("/projects", "Projects"), heading);
   const nodes = [bar];
-  // A project that may be stuck says so above its sections, in the page's own line, its name and "may be stuck." (issue 2865; `home.project_health`'s `sentence` is set only for such a project, and Home keeps drawing it).
-  if (found !== undefined && typeof found.sentence === "string") nodes.push(el("p", "project-sentence", found.name + " may be stuck."));
   const entry = view.entries.flatMap((each) => each.type === "quiet_group" ? each.projects : [each]).find((project) => project.project_id === route.id);
   if (entry !== undefined) {
     const sprints = [...(entry.sprints || []), ...((entry.finished_sprints || {}).sprints || [])];
     // A quiet project is none of Home's active ones and holds only the sprints that ended: they read completed.
     const states = found !== undefined ? found.sprints : Object.fromEntries(sprints.map((sprint) => [sprint.sprint_id, "completed"]));
+    // A project that may be stuck says so above its sections, in the page's own line, its name and "may be stuck." (issue 2865; `home.project_health`'s `sentence` is set only for such a project, and Home keeps drawing it). A sprint opened on its own says so only when that sprint may be stuck, by its title, never for the project's.
+    if (route.sprint === null) {
+      if (found !== undefined && typeof found.sentence === "string") nodes.push(el("p", "project-sentence", found.name + " may be stuck."));
+    } else if (states[route.sprint] === "may_be_stuck") {
+      const stuck = sprints.find((sprint) => sprint.sprint_id === route.sprint);
+      if (stuck !== undefined) nodes.push(el("p", "project-sentence", stuck.title + " may be stuck."));
+    }
     const asked = view.home.decisions.asked || {};
     // The question of a row is the card Home draws: one of `home.decisions.order`, which names no held check (ADR-console-146).
     // A card the owner has answered leaves its row at once, as it leaves Home's focal place.

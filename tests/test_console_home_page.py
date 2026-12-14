@@ -1037,7 +1037,7 @@ class ProjectViewTest(HomeCase):
           const folds = Array.from(root.querySelectorAll("details.sprint-detail"));
           const fold = folds[0];
           const after = (a, b) => a !== null && b !== null && Boolean(a.compareDocumentPosition(b) & Node.DOCUMENT_POSITION_FOLLOWING);
-          const notes = ["report-status", "next", "milestone"].map((cls) => root.querySelector("." + cls));
+          const notes = ["report-status", "next"].map((cls) => root.querySelector("." + cls));
           const tell = root.querySelector("button.tell-open");
           const end = root.querySelector("details.sprint-more");
           const controls = Array.from(root.querySelectorAll("button, summary, a[href]")).filter((node) => node.closest(".home-bar") === null);
@@ -1054,12 +1054,14 @@ class ProjectViewTest(HomeCase):
               : controls[controls.length - 1].closest("details.sprint-more").querySelector("summary")),
             wrapper: root.querySelectorAll("li.sprint, .sprint").length,
             lane: root.querySelectorAll(".sp-lane, .lane, .lane-axis, .lane-legend, .pips, .pip-legend, .sp-prog, .sp-head, .timeline").length,
+            tasks: root.querySelectorAll(".milestone").length,
             words: root.textContent};
         }"""
         page = self.opened_view(view, 1440, 900, "/project/p00?sprint=" + "a" * 16)
         got = page.evaluate(probe)
         self.assertEqual(got["h1"], ["Import the invoices"])
-        self.assertEqual(got["notes"], [running["status"], "Next: " + running["next"], "Task list: " + running["milestone"]])
+        self.assertEqual(got["notes"], [running["status"], "Next: " + running["next"]])
+        self.assertEqual(got["tasks"], 0)  # a sprint's detail has no Task list line, whatever the milestone says (issue 2865)
         self.assertTrue(got["notesVisible"])
         self.assertEqual((got["folds"], got["closed"], got["summary"]), (1, True, "Details"))
         self.assertEqual(got["inside"], [True, True, True])  # the goal and report, the issues, the runs
@@ -1082,7 +1084,7 @@ class ProjectViewTest(HomeCase):
         self.assertEqual(page.evaluate("document.querySelectorAll('#project-view button.tell-open, #project-view details.sprint-more').length"), 0)
         self.assertEqual((got["wrapper"], got["lane"]), (0, 0))
 
-    def test_sprint_detail_keeps_the_live_fault_inside_details_with_withdraw_notice_and_drops_a_task_list_equal_to_its_title(self):
+    def test_sprint_detail_keeps_the_live_fault_inside_details_with_withdraw_notice_and_has_no_task_list_line(self):
         view = FIXTURES["project-reviewed"]()
         first = view["entries"][0]["sprints"][0]
         self.assertEqual((len(first["live_faults"]), first["milestone"], first["title"]), (1, first["title"], REVIEW_TITLES["a" * 16]))
@@ -1111,9 +1113,18 @@ class ProjectViewTest(HomeCase):
         self.assertEqual(got["tasks"], [])
         self.assertTrue(got["ahead"])  # in Details, ahead of its report and history
         self.assertNotIn("Task list: " + first["title"], got["text"])
-        # A task list that is not the sprint's title is still drawn.
+        # A task list that is not the sprint's title is left out too.
         other = self.opened_view(view, 1440, 900, "/project/p00?sprint=" + REVIEW_LONG).evaluate(probe)
-        self.assertEqual(other["tasks"], ["Task list: Importer resumes"])
+        self.assertEqual(other["tasks"], [])
+
+    def test_a_sprints_detail_says_it_may_be_stuck_only_when_that_sprint_may_be_stuck_never_for_its_project(self):
+        view = FIXTURES["project-mixed"]()
+        states = view["home"]["projects"]["active"][0]["sprints"]
+        self.assertEqual((states["s" * 16], states["a" * 16]), ("may_be_stuck", "on_track"))
+        self.assertIsInstance(view["home"]["projects"]["active"][0]["sentence"], str)  # the project may be stuck
+        lines = "() => Array.from(document.querySelectorAll('#project-view .project-sentence')).map((node) => node.textContent.trim())"
+        self.assertEqual(self.opened_view(view, 1440, 900, "/project/p00?sprint=" + "a" * 16).evaluate(lines), [])
+        self.assertEqual(self.opened_view(view, 1440, 900, "/project/p00?sprint=" + "s" * 16).evaluate(lines), ["Speed up the export may be stuck."])
 
     def test_a_home_row_opens_its_view_back_keeps_the_featured_decision_and_unfinished_answer_and_a_reload_shows_the_same_view(self):
         third = question(0, "Which store keeps the checkpoints?", ["sqlite", "files"], "files",
