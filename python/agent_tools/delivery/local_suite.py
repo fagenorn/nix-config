@@ -1,34 +1,26 @@
-"""The local suite: the `agent-workflow-tests` members that `test-touched` runs, less the online-only list (issue 2271).
+"""The local suite: what `just test-touched` can run locally (issues 2271, 2574 and 2830).
 
-`online_only.json` is a JSON list of `fnmatch` globs naming suite members that leave the local run. `just
-test-touched` reads it through `touched_tests --online-only-file`, and `Agent Workflow Tests` in CI still runs every
-member, so a listed member runs on every pull request. The list changes only through a committed edit.
+`just test-touched` passes `--online-suite`: the required online checks (`Agent Workflow Tests`, `Agent Workflow Tests .NET`,
+`.NET Solution`) run the suite and the .NET projects, so a selected suite member runs locally only when its source holds a
+platform skip, which single-platform online CI cannot run. There is no online-only list or budget. The local suite is those
+members plus each `--pair` target that is no suite member (the lifecycle guard's table).
 
-`load_online_only(path)` reads that file as a strict JSON list of strings and raises `ValueError` for anything else.
-`local_members(members, online_only)` is the members no entry matches (`fnmatch.fnmatchcase`).
+`load_online_only(path)` reads a JSON list of strings (the run-alone and by-class lists `suite_runner` reads) and raises
+`ValueError` for anything else.
 `over_ceiling(timings, members, ceiling)` is the `(member, seconds)` pairs of `members` whose recorded time is strictly
 above `ceiling`, slowest first; a member with no row is skipped. `CEILING_SECONDS` is the per-file ceiling, 60 s.
 `recipe_option_values(justfile_text, option)` is the values of every `option` (`--opt V` or `--opt=V`) on the command lines
-of the justfile's `test-touched` recipe; `online_only_entries(justfile_text, root)` is the globs that recipe leaves out,
-its `--online-only` values and the entries of each `--online-only-file` (resolved against `root`); and
-`local_run_members(members, justfile_text, root)` is what `just test-touched` can run locally: `members` less those
-entries, plus the target of each `--pair SOURCE=TARGET` that is not a member (the lifecycle guard's table), so the
-ceiling and the total cover every file a local check runs.
+of the justfile's `test-touched` recipe; `platform_skipped(root, members)` is the `members` whose source holds a
+`skipIf`/`skipUnless` (a decorator or a call) whose condition reads `sys.platform` or `platform.system()`, directly, through
+a module-level constant bound to such a read (here or in a helper of `tests/`) or through a decorator a helper binds (imported
+by name or reached as `helper.NAME`), or a `skipTest(...)` or `raise SkipTest` under an `if` on such a condition; and
+`local_run_members(members, justfile_text, root)` is what `just test-touched` can run locally: those members, plus the
+target of each `--pair SOURCE=TARGET` that is not a member, so the ceiling and the total cover every file a local check runs.
 `recorded_total(timings, members)` is the sum of the recorded times of `members` (a member with no row adds nothing);
 `TOTAL_SECONDS` is the ceiling of that sum, 3,000 s.
-`needless_online_only(timings, members, entries, local)` is the `(entry, seconds)` pairs of the `entries` that match no member
-recorded over the ceiling and whose matched members' recorded total, added to `recorded_total(timings, local)`, stays at or
-under the total: bringing that entry back local would break neither limit (an entry matching nothing, or only unrecorded
-members, weighs 0 s).
-`platform_skipped(root, entries, members)` is the `members` that an `entries` glob leaves out of the local run and that hold
-a `skipIf`/`skipUnless` (a decorator or a call) whose condition reads `sys.platform` or `platform.system()`, directly, through
-a module-level constant bound to such a read (here or in a helper of `tests/`) or through a decorator a helper binds (imported
-by name or reached as `helper.NAME`), or a `skipTest(...)` or `raise SkipTest` under an `if` on such a condition: online CI
-is a single platform, so such a test runs nowhere.
 """
 
 import ast
-import fnmatch
 import json
 import shlex
 from collections.abc import Collection, Mapping, Sequence
@@ -49,11 +41,6 @@ def load_online_only(path: Path) -> list[str]:
     return data
 
 
-def local_members(members: Sequence[str], online_only: Sequence[str]) -> list[str]:
-    """`members` that no `online_only` entry matches with `fnmatchcase`, in order."""
-    return [m for m in members if not any(fnmatch.fnmatchcase(m, entry) for entry in online_only)]
-
-
 def over_ceiling(timings: Mapping[str, float], members: Sequence[str], ceiling: float) -> list[tuple[str, float]]:
     """The `(member, seconds)` pairs of `members` recorded strictly above `ceiling`, slowest first; no row, skipped."""
     over = [(m, timings[m]) for m in members if m in timings and timings[m] > ceiling]
@@ -63,19 +50,6 @@ def over_ceiling(timings: Mapping[str, float], members: Sequence[str], ceiling: 
 def recorded_total(timings: Mapping[str, float], members: Sequence[str]) -> float:
     """The sum of the recorded seconds of `members`; a member with no row adds nothing."""
     return sum(timings[m] for m in members if m in timings)
-
-
-def needless_online_only(timings: Mapping[str, float], members: Sequence[str], entries: Sequence[str],
-                         local: Sequence[str]) -> list[tuple[str, float]]:
-    """The `(entry, seconds)` of each `entries` glob that matches no member over `CEILING_SECONDS` and whose matched members, added to `local`'s recorded total, stay at or under `TOTAL_SECONDS`."""
-    base = recorded_total(timings, local)
-    needless = []
-    for entry in entries:
-        matched = [m for m in members if fnmatch.fnmatchcase(m, entry)]
-        seconds = recorded_total(timings, matched)
-        if not over_ceiling(timings, matched, CEILING_SECONDS) and base + seconds <= TOTAL_SECONDS:
-            needless.append((entry, seconds))
-    return needless
 
 
 TOUCHED_RECIPE = "test-touched:"
@@ -96,19 +70,10 @@ def recipe_option_values(justfile_text: str, option: str) -> list[str]:
     return values + [word.partition("=")[2] for word in words if word.startswith(option + "=")]
 
 
-def online_only_entries(justfile_text: str, root: Path) -> list[str]:
-    """The globs the `test-touched` recipe leaves out: its `--online-only` values and each `--online-only-file`'s entries."""
-    entries = recipe_option_values(justfile_text, "--online-only")
-    for file in recipe_option_values(justfile_text, "--online-only-file"):
-        entries += load_online_only(Path(root) / file)
-    return entries
-
-
 def local_run_members(members: Sequence[str], justfile_text: str, root: Path) -> list[str]:
-    """What `just test-touched` can run locally: `members` less the recipe's online-only entries, plus each `--pair` target that is no member."""
-    local = local_members(members, online_only_entries(justfile_text, root))
+    """What `just test-touched` can run locally: the `members` whose source holds a platform skip, plus each `--pair` target that is no member."""
     targets = [pair.partition("=")[2] for pair in recipe_option_values(justfile_text, "--pair")]
-    return local + [t for t in dict.fromkeys(targets) if t and t not in members]
+    return platform_skipped(root, members) + [t for t in dict.fromkeys(targets) if t and t not in members]
 
 
 SKIP_NAMES = ("skipIf", "skipUnless")
@@ -234,11 +199,10 @@ def holds_platform_skip(root: Path, tree: ast.Module) -> bool:
     return False
 
 
-def platform_skipped(root: Path, entries: Sequence[str], members: Sequence[str]) -> list[str]:
-    """The `members` that an `entries` glob leaves out of the local run and whose source holds a platform skip, in order."""
-    online = [m for m in members if m not in local_members([m], entries)]
+def platform_skipped(root: Path, members: Sequence[str]) -> list[str]:
+    """The `members` whose source holds a platform skip, in order."""
     found = []
-    for member in online:
+    for member in members:
         tree = parse(Path(root) / member) if member.endswith(".py") else None
         if tree is not None and holds_platform_skip(root, tree):
             found.append(member)

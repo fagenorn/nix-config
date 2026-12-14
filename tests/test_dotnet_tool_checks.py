@@ -351,7 +351,7 @@ class TouchedRecipeTest(unittest.TestCase):
             (work / "fakebin").mkdir()
             (work / "justfile").write_text(
                 "agent-workflow-tests *args:\n  runner {{args}} \\\n    'tests/test_*.py'\n", encoding="utf-8")
-            for name in ("step_covers.json", "new_test_judges.json", "online_only.json"):
+            for name in ("step_covers.json", "new_test_judges.json"):
                 target = work / "python" / "agent_tools" / "delivery" / name
                 target.parent.mkdir(parents=True, exist_ok=True)
                 shutil.copy(self.DELIVERY / name, target)
