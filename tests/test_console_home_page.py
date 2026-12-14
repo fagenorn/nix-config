@@ -1127,18 +1127,21 @@ class ProjectViewTest(HomeCase):
     def test_ask_and_new_goal_open_with_the_viewed_project_selected_and_opening_ask_posts_nothing(self):
         view = FIXTURES["project-mixed"]()
         self.assertEqual(view["recent_projects"][0], "p01")  # the goal box would choose p01 unasked; the chat box would choose All projects
-        page = self.opened_view(view, 1440, 900, "/project/p00")
-        page.evaluate(RECORD_CALLS)  # the page's fetch is a stub, so the browser's own request log sees nothing
-        page.click("#home-ask")
-        self.assertTrue(page.evaluate("() => document.getElementById('chat').hasAttribute('data-open')"))
-        self.assertEqual(page.evaluate("() => document.querySelector('#chat .chat-project').value"), "p00")
-        self.assertTrue(page.evaluate("() => document.getElementById('chat').checkVisibility()"))  # the owner sees the box, not only the page's state
-        page.click("#home-goal")
-        self.assertEqual(page.evaluate("""() => Array.from(document.querySelectorAll("#goal .goal-project[aria-pressed='true']")).map((b) => b.textContent)"""),
-                         ["p00"])
-        self.assertTrue(page.evaluate("() => document.getElementById('goal').checkVisibility()"))  # the goal box is drawn in the project's view, not inside the hidden Home
-        page.evaluate(SETTLE)
-        self.assertEqual([call for call in page.evaluate("window.__calls") if call[0] == "POST"], [])
+        # The project's page and one of its sprints' detail alike: the viewed project is selected, whatever the box would choose unasked.
+        for address in ("/project/p00", "/project/p00?sprint=" + "a" * 16):
+            with self.subTest(address):
+                page = self.opened_view(view, 1440, 900, address)
+                page.evaluate(RECORD_CALLS)  # the page's fetch is a stub, so the browser's own request log sees nothing
+                page.click("#home-ask")
+                self.assertTrue(page.evaluate("() => document.getElementById('chat').hasAttribute('data-open')"))
+                self.assertEqual(page.evaluate("() => document.querySelector('#chat .chat-project').value"), "p00")
+                self.assertTrue(page.evaluate("() => document.getElementById('chat').checkVisibility()"))  # the owner sees the box, not only the page's state
+                page.click("#home-goal")
+                self.assertEqual(page.evaluate("""() => Array.from(document.querySelectorAll("#goal .goal-project[aria-pressed='true']")).map((b) => b.textContent)"""),
+                                 ["p00"])
+                self.assertTrue(page.evaluate("() => document.getElementById('goal').checkVisibility()"))  # the goal box is drawn in the project's view, not inside the hidden Home
+                page.evaluate(SETTLE)
+                self.assertEqual([call for call in page.evaluate("window.__calls") if call[0] == "POST"], [])
 
     def test_a_sprint_row_opened_with_enter_approves_no_brief_hidden_on_home(self):
         brief = next(item for item in first_screen_view()[0]["inbox"]["open"] if item["reason"] == "brief")
