@@ -13,9 +13,15 @@ so no review reads the blocker's change as the issue's. The branch is `issue-bra
 origin). The verdict is the first gate that refuses, in this order: `closed` (the issue is
 not open), `parked` (it carries the label `needs-verification` or `parked`), `duplicate` (a
 merged pull request whose closing references list the issue; one that only mentions it does
-not count), `open-pr` (an open pull request found by searching the issue number whose head
-is not the branch and is not closable, see below); else `clear`. `pr` is the number for `duplicate` and `open-pr`. `merged_refs` is
-`[{number, closes}]`, one per merged pull request the search found, in order, `closes` true only when
+not count), `open-pr` (an open pull request that belongs to the issue, whose head
+is not the branch and is not closable, see below); else `clear`. A pull request the search or the listing finds belongs to the issue when its
+head is the issue's branch, its head starts with the issue's branch prefix (`issue_branch.render` of `vcs.branch_pattern` with an
+empty slug, used only when the pattern ends in `<slug>` and has an exact matcher), its closing references list the issue, or a
+body holds `Refs #<n>` or `Closes #<n>` as a word (anywhere in a line, not after a word character, `/` or `#`) and no digit follows;
+a closing reference to another repository's issue of that number does not count; one that only has the number inside text, such as
+`service.py:2625`, does not belong, so neither gate reads it. The pull requests read are the number search's and, beside them, each
+open pull request headed in this repository that `worktree_forge.open_pull_heads` lists (a head the search misses is judged too). `pr` is the number for `duplicate` and `open-pr`. `merged_refs` is
+`[{number, closes}]`, one per merged pull request that belongs, in order, `closes` true only when
 its closing references list the issue. `published` is the number of the open pull request headed at the issue
 branch into the integration branch, or null when there is none (one into another base does not count): it is read
 with `gh pr list --repo <slug> --head <branch> --state open --json number,baseRefName`, as `landing pull` reads
@@ -24,7 +30,7 @@ holds `read`, so every walk runs it again and the number is never carried stale 
 An open pull request on a retired branch (`retiredbranch.<b>.run` in the clone's git config, `issue_branch.retired_branches`:
 no live run holds it) that is headed in this repository (`isCrossRepository` false; a fork's same-named branch is not) and
 whose branch is one of this issue's own under `vcs.branch_pattern` (another issue's retired pull request that only
-mentions this one is not) is closable and does not refuse: when the gates before `open-pr` pass, preflight closes each with one
+mentions this one does not belong to it at all) is closable and does not refuse: when the gates before `open-pr` pass, preflight closes each with one
 `gh pr close <n> --repo <slug> --comment <text>` (the text says the run that retired the branch has ended and names the
 run's branch and its `published` pull request), reports the numbers as `closed_pulls` and goes on, so the next walk no
 longer lists it as open. A failed close is the forge error of the other reads.
@@ -273,7 +279,8 @@ from pathlib import Path
 
 from agent_tools.claims import issue_body
 from agent_tools.delivery import (blocker_reading, branch_renumber, engine_graders, engine_ledger, holding, issue_branch,issue_reads, land_tally, lane_rule, look_marker, outline_builds, outline_lanes,
-                                  outline_record, planner_reads, rereview_brief, router, session_spend, stacked_branch, stdin_args)
+                                  outline_record, planner_reads, rereview_brief, router, session_spend, stacked_branch, stdin_args,
+                                  worktree_forge)
 from agent_tools.delivery import fail_proof as proof  # `fail_proof` is this module's own function
 from agent_tools.project_contract import agent_platform, resolve_project
 from agent_tools.system import forge_api
@@ -292,7 +299,7 @@ APPROVED_LIMIT = 4096
 PLAN_MARKER = "<!-- engine-plan:"
 # Between the digest and the closing of the first line, the run that approved the plan: its holder.
 PLAN_RUN = " run:"
-PR_FIELDS = "number,state,headRefName,closingIssuesReferences,isCrossRepository"
+PR_FIELDS = "number,state,headRefName,closingIssuesReferences,isCrossRepository,body"
 HEAD_FIELDS = "number,baseRefName"
 # The variables that select another repository than the one `-C` names (a copy of the engine's list).
 REPOSITORY_ENV = ("GIT_DIR", "GIT_WORK_TREE", "GIT_COMMON_DIR", "GIT_INDEX_FILE",
@@ -330,17 +337,36 @@ def issue_text(issue: Mapping, comments: Sequence[Mapping]) -> str:
     return "\n\n".join(parts)
 
 
+def closes(pull: Mapping, number: int, slug: str) -> bool:
+    """Whether the pull request's closing references list issue `number` of repository `slug` (a reference
+    to another repository's issue of the same number does not; one with no url is read as local)."""
+    for ref in pull.get("closingIssuesReferences") or ():
+        url = ref.get("url")
+        if ref.get("number") == number and (not isinstance(url, str) or url.lower().endswith(f"/{slug}/issues/{number}".lower())):
+            return True
+    return False
+
+
+def belongs(pull: Mapping, number: int, branch: str, prefix: str | None, slug: str) -> bool:
+    """Whether the pull request is the issue's: its head is the issue's branch or starts with the derived `prefix`, its
+    closing references list the issue (`closes`), or its body holds `Refs #<n>` or `Closes #<n>` as a word, no digit after."""
+    head = str(pull.get("headRefName"))
+    if head == branch or (prefix and head.startswith(prefix)) or closes(pull, number, slug):
+        return True
+    return re.search(rf"(?<![\w/#])(?:Refs|Closes) #{number}(?!\d)", str(pull.get("body") or "")) is not None
+
+
 def judge(issue: Mapping, pulls: Sequence[Mapping], branch: str, number: int,
-          closable: Collection[int]) -> tuple[str, int | None]:
-    """The first refusing gate for the issue, with the pull request number when one decides it. An open pull
-    request whose number is in `closable` does not refuse."""
+          closable: Collection[int], prefix: str | None, slug: str) -> tuple[str, int | None]:
+    """The first refusing gate for the issue, with the pull request number when one decides it. Only the pull
+    requests that `belongs` to the issue count. An open pull request whose number is in `closable` does not refuse."""
     if str(issue.get("state", "")).lower() != "open":
         return "closed", None
     if any(label.get("name") in PARKED_LABELS for label in issue.get("labels") or ()):
         return "parked", None
+    pulls = [pull for pull in pulls if belongs(pull, number, branch, prefix, slug)]
     for pull in pulls:
-        referenced = {ref.get("number") for ref in pull.get("closingIssuesReferences") or ()}
-        if pull.get("state") == "MERGED" and number in referenced:
+        if pull.get("state") == "MERGED" and closes(pull, number, slug):
             return "duplicate", pull.get("number")
     for pull in pulls:
         if pull.get("state") == "OPEN" and pull.get("headRefName") != branch and pull.get("number") not in closable:
@@ -348,11 +374,20 @@ def judge(issue: Mapping, pulls: Sequence[Mapping], branch: str, number: int,
     return "clear", None
 
 
-def merged_refs(pulls: Sequence[Mapping], number: int) -> list[dict]:
-    """Each merged pull request, in list order, with whether its closing references list the issue."""
-    return [{"number": pull.get("number"),
-             "closes": number in {ref.get("number") for ref in pull.get("closingIssuesReferences") or ()}}
-            for pull in pulls if pull.get("state") == "MERGED"]
+def merged_refs(pulls: Sequence[Mapping], number: int, branch: str, prefix: str | None, slug: str) -> list[dict]:
+    """Each merged pull request that `belongs` to the issue, in list order, with whether its closing references list it."""
+    return [{"number": pull.get("number"), "closes": closes(pull, number, slug)}
+            for pull in pulls if pull.get("state") == "MERGED" and belongs(pull, number, branch, prefix, slug)]
+
+
+def open_pulls(slug: str, found: Sequence[Mapping]) -> list[dict]:
+    """`found` (the number search) with each open pull request headed in this repository that `worktree_forge.open_pull_heads`
+    lists and the search lacks, in the search's shape (no closing references, no body), so a head the search misses,
+    as `issue-7-old` with text that never names the number, is judged too."""
+    seen = {pull.get("number") for pull in found}
+    return [*found, *({"number": head["number"], "state": "OPEN", "headRefName": ref, "closingIssuesReferences": [],
+                       "isCrossRepository": False}
+                      for ref, head in worktree_forge.open_pull_heads(slug).items() if head["number"] not in seen)]
 
 
 planning_paths = lane_rule.planning_paths  # the paths a text names, line references dropped (`lane_rule` owns the grammar)
@@ -408,6 +443,7 @@ def _judged(args: argparse.Namespace, snapshot: Mapping, derived: Mapping) -> di
                                    str(args.issue), "--json", PR_FIELDS])
         if not isinstance(pulls, list):
             raise forge_api.ForgeError("payload_invalid", "pull request list is not an array")
+        pulls = open_pulls(slug, pulls)
         comments = _comments(slug, args.issue)
         headed = forge_api.gh_json(["pr", "list", "--repo", slug, "--head", branch, "--state", "open",
                                     "--json", HEAD_FIELDS])
@@ -425,7 +461,9 @@ def _judged(args: argparse.Namespace, snapshot: Mapping, derived: Mapping) -> di
     closable = [pull for pull in pulls if own and pull.get("state") == "OPEN" and pull.get("isCrossRepository") is False
                 and pull.get("headRefName") in retired and pull.get("headRefName") != branch
                 and own.fullmatch(str(pull.get("headRefName")))]
-    verdict, pr = judge(issue, pulls, branch, args.issue, {pull.get("number") for pull in closable})
+    pattern = snapshot["bindings"]["vcs"]["branch_pattern"]
+    prefix = issue_branch.render(pattern, args.issue, "") if pattern.endswith("<slug>") and own else None
+    verdict, pr = judge(issue, pulls, branch, args.issue, {pull.get("number") for pull in closable}, prefix, slug)
     closed_pulls = []
     if verdict in ("clear", "open-pr"):
         for pull in closable:
@@ -445,7 +483,7 @@ def _judged(args: argparse.Namespace, snapshot: Mapping, derived: Mapping) -> di
     return {"verdict": verdict, "branch": branch, "worktree_path": derived["worktree_path"],
             "integration_branch": integration,
             "issue_text": issue_text(issue, comments), "plan": plan, "pr": pr, "published": published,
-            "detail": detail, "merged_refs": merged_refs(pulls, args.issue), "fail_proof": fail_proof(snapshot),
+            "detail": detail, "merged_refs": merged_refs(pulls, args.issue, branch, prefix, slug), "fail_proof": fail_proof(snapshot),
             "closed_pulls": closed_pulls}
 
 
