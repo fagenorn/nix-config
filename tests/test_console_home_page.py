@@ -600,7 +600,8 @@ class HomeOneSetTest(HomeCase):
     def test_an_answered_card_leaves_the_total_and_its_projects_wait_at_once_and_a_wait_with_no_card_stays(self):
         view = FIXTURES["home-one"]()
         page = self.opened_view(view, 1440, 900)
-        page.click("#home-left .home-focal .send")  # the recommended choice is the pick
+        page.click("#home-left .home-focal .opt")  # the renewal opens unchosen: the owner picks "Renew for $48"
+        page.click("#home-left .home-focal .send")
         page.clock.install(time=NOW / 1000)
         page.clock.run_for(6000)  # the undo window, then the answer is sent; the console's next frame has not come
         drawn = page.evaluate(HEADINGS)
@@ -729,6 +730,37 @@ CARD = """() => {
     headingBottom: Math.round(document.getElementById("home-for-you").getBoundingClientRect().bottom),
   };
 }"""
+
+
+# The featured card's options and which of them is picked, and the requests the page has sent since `RECORD` ran.
+OPTIONS = """() => ({
+  options: Array.from(document.querySelectorAll("#home-left .home-focal .opt")).map((node) => ({
+    text: node.querySelector(".ot").textContent.trim(), picked: node.classList.contains("picked") || node.getAttribute("aria-pressed") === "true",
+    recommended: node.querySelector(".rec") !== null})),
+  focal: Array.from(document.querySelectorAll("#home-left .home-focal")).map((node) => node.dataset.key),
+  asked: window.__asked})"""
+RECORD = """() => { window.__asked = []; const real = window.fetch; window.fetch = (url, ...rest) => { window.__asked.push(String(url)); return real(url, ...rest); }; }"""
+
+
+class HomeRenewalTest(HomeCase):
+    """The stand-in renewal is consequential: it opens with nothing chosen, and only the owner's own pick approves it (issue 2837)."""
+
+    def test_the_untouched_renewal_is_approved_neither_by_send_answer_nor_by_enter(self):
+        view = FIXTURES["home-one"]()
+        page = self.opened_view(view, 1440, 900)
+        page.evaluate(RECORD)
+        key = view["home"]["decisions"]["order"][0]
+        opened = page.evaluate(OPTIONS)
+        self.assertEqual(opened["focal"], [key])
+        self.assertEqual([(o["text"], o["picked"], o["recommended"]) for o in opened["options"]],
+                         [("Renew for $48", False, True), ("Not this month", False, False)])  # the badge stays, the pick does not
+        page.click("#home-left .home-focal .send", force=True)
+        page.keyboard.press("Enter")
+        page.clock.install(time=NOW / 1000)
+        page.clock.run_for(6000)  # past the undo window, when an answer would be sent
+        after = page.evaluate(OPTIONS)
+        self.assertEqual([url for url in after["asked"] if "/api/answer" in url], [])
+        self.assertEqual(after["focal"], [key])  # the card stays featured
 
 
 class HomeCardTest(HomeCase):

@@ -95,12 +95,15 @@ def with_cards(view: dict, cards: list) -> dict:
 
 
 def purchase_question() -> dict:
-    return question(0, "Renew nodo.example for $48 a year?", ["Renew for $48", "Not this month"],
-                    "Renew for $48", key=f"question/{NODO_SPRINT}/{NODO_ISSUE}/0", project_id="p02", sprint_id=NODO_SPRINT,
-                    title="Renew the Nodo domain", blocks="the renewal slice", issue=NODO_ISSUE,
-                    context="The registration ends on 3 January. If you choose Not this month, nodo.example stops loading that day "
-                            "and the registrar keeps the name for 30 days before it can be taken.",
-                    waiting_since=iso(NOW - 5 * 60 * MIN))
+    """The renewal is a consequential card (issue 2837): it opens with nothing chosen and names its recommendation only by the badge."""
+    asked = question(0, "Renew nodo.example for $48 a year?", ["Renew for $48", "Not this month"],
+                     "Renew for $48", key=f"question/{NODO_SPRINT}/{NODO_ISSUE}/0", project_id="p02", sprint_id=NODO_SPRINT,
+                     title="Renew the Nodo domain", blocks="the renewal slice", issue=NODO_ISSUE, consequential=True,
+                     context="The registration ends on 3 January. If you choose Not this month, nodo.example stops loading that day "
+                             "and the registrar keeps the name for 30 days before it can be taken.",
+                     waiting_since=iso(NOW - 5 * 60 * MIN))
+    asked["questions"] = [{**asked["questions"][0], "badge_index": 0, "recommended": None, "recommended_index": None}]
+    return asked
 
 
 def repeated_look() -> dict:
