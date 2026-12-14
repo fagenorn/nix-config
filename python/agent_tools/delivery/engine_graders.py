@@ -26,7 +26,7 @@ only its argument, and any value may be `None` (a group member that sent no repl
 - `verify-fixed`: a verify fix reply -> unrelated (a test and its evidence), not-done or done.
 - `verify-narrowing`: the fix review (read by the suffix `.findings`, so a second ask of the review is graded the same) and the round -> unusable (a finding that is not minor and names neither a file nor a failing input), findings, rerun-failed-only or rerun-all. A reviewed fix with no blocking finding is rerun-failed-only when the round is clean, every row is pass, fail or skipped with no no_slot, and at least one row fails; the fix need not be whitespace-only and needs no attestation. Any other round is rerun-all.
 - `lane-rule`: the issue step's body, marker and lane paths -> direct or standard, by `lane_rule.choose`, with an unknown marker read as marked.
-- `plan-review-gate` (issue 2487): `run.trials`, `issue.lane_paths` and the `outline-read` members `text`, `questions`, `risks` and `files` -> skip only when `plan-review` is exactly true in the run's recorded trials, the outline lists no non-blank question and no non-blank risk, and no slice file and no path `lane_rule.named_paths` finds in the rendered text falls under a lane path set (`lane_rule.under`; none declared match nothing); else review. An absent or malformed value, and lane paths that are not a mapping of lists of str, are review. It reads no word of the outline: any non-blank entry counts.
+- `plan-review-gate` (issue 2487): `run.trials`, `issue.lane_paths` and the `outline-read` members `text`, `questions`, `risks` and `files` -> skip only when `plan-review` is exactly true in the run's recorded trials, the outline lists no non-blank question and no non-blank risk, and no slice file and no path `lane_rule.planning_paths` finds in the rendered text (line references dropped) falls under a lane path set (`lane_rule.under`; lane paths None, none declared, match nothing); else review. An absent or malformed value, and lane paths that are not a non-empty mapping of lists of str (`{}` is a declaration the reader refused), are review. It reads no word of the outline: any non-blank entry counts.
 - `look-marked`: the issue's marker -> unmarked only when it is exactly `False`, else marked.
 - `look-answer`: answer first when `run.answered` is in `LOOK_ROUTE_STOPS` and `answer-placed.read` is not true, else the re-read answer and its words -> changes or fix (non-blank words), wordless or unanswered.
 - `look-reviewed`: an owner-fix or answer-fix review (read by the suffixes `.verdict` and `.findings`) -> clear only for a `pass` verdict with a list of findings none of which is blocking, else findings.
@@ -423,9 +423,10 @@ def _blank_list(value: object) -> bool:
 
 def _plan_review_gate(results: Mapping[str, object]) -> str:
     """`skip` only for a run that recorded `plan-review` as exactly true, an outline with no non-blank question or risk,
-    and no slice file or path of the rendered text under a lane path set; anything else, an absent or malformed value
-    included, is `review`. Declared lane paths that are not a mapping of lists of str read as a review; none declared
-    (None) match nothing."""
+    and no slice file or path of the rendered text (line references dropped) under a lane path set; anything else, an
+    absent or malformed value included, is `review`. Lane paths are None when the project declares none (they match
+    nothing); any other value that is not a non-empty mapping of lists of str (`{}`, a declaration the reader refused)
+    reads as a review."""
     trials, files, text = results.get("run.trials"), results.get("outline-read.files"), results.get("outline-read.text")
     lane_paths = results.get("issue.lane_paths")
     if not (isinstance(trials, Mapping) and trials.get("plan-review") is True):
@@ -434,12 +435,14 @@ def _plan_review_gate(results: Mapping[str, object]) -> str:
         return "review"
     if not (isinstance(files, list) and all(isinstance(name, str) for name in files) and isinstance(text, str)):
         return "review"
-    if lane_paths is not None and not (isinstance(lane_paths, Mapping) and all(
+    if lane_paths is None:
+        return "skip"
+    if not (isinstance(lane_paths, Mapping) and lane_paths and all(
             isinstance(v, (list, tuple)) and all(isinstance(e, str) for e in v) for v in lane_paths.values())):
         return "review"
     named = (re.sub(r"^(\./)+", "", name) for name in files)
-    return "review" if lane_paths and any(
-        lane_rule.under(path, lane_paths) is not None for path in (*named, *lane_rule.named_paths(text))) else "skip"
+    return "review" if any(
+        lane_rule.under(path, lane_paths) is not None for path in (*named, *lane_rule.planning_paths(text))) else "skip"
 
 
 def _look_marked(results: Mapping[str, object]) -> str:

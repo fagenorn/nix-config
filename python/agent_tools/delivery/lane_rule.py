@@ -64,6 +64,15 @@ def named_paths(body: str) -> tuple[str, ...]:
     return tuple(_read(body))
 
 
+# A `:<line>` or `:<from>-<to>` reference after an extension, which the path grammar would refuse whole.
+LINE_REF = re.compile(r"(\.[A-Za-z][A-Za-z0-9]{0,9}):\d+(?:[-:]\d+)?(?![\w/])")
+
+
+def planning_paths(text: str) -> list[str]:
+    """The paths `text` names by the grammar above, line references dropped, no existence test."""
+    return sorted(set(named_paths(LINE_REF.sub(r"\1", text))))
+
+
 def criteria(body: str) -> int:
     """The checkbox items of every `Acceptance criteria` section."""
     count, inside = 0, False
