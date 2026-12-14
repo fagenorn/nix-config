@@ -225,8 +225,10 @@ def paused_until(sprint_state, at_ms):
 class DeskCountTest(unittest.TestCase):
     IDS = {name: name * 16 for name in "abcdefg"}
 
-    def desk(self, sprints, records=None):
-        return derive_view([state("p00", 1)], records, sprints={s.sprint_id: s for s in sprints}, now_ms=NOW)
+    STUCK_NOW = R + 61 * MIN  # an hour and a minute after the report: the sprints nothing moved since read may be stuck (issue 2855)
+
+    def desk(self, sprints, records=None, now_ms=NOW):
+        return derive_view([state("p00", 1)], records, sprints={s.sprint_id: s for s in sprints}, now_ms=now_ms)
 
     def seven(self, paused_at=R + 120 * MIN):
         """Project order, newest first: paused a, moving b and c, owner d, refused e, moving f and g."""
@@ -264,9 +266,9 @@ class DeskCountTest(unittest.TestCase):
 
     def test_a_sprint_that_may_be_stuck_is_counted_apart_from_the_moving_ones(self):
         ids = self.IDS
-        sprints = [reported(s, NOW - MIN, issues=s.report.issues) if s.sprint_id in (ids["b"], ids["c"], ids["f"])
-                   else s for s in self.seven()]
-        got = self.desk(sprints, {("p00", "k1"): open_item("p00", "k1", 13)})
+        sprints = [reported(s, self.STUCK_NOW - MIN, issues=s.report.issues)
+                   if s.sprint_id in (ids["b"], ids["c"], ids["f"]) else s for s in self.seven()]
+        got = self.desk(sprints, {("p00", "k1"): open_item("p00", "k1", 13)}, self.STUCK_NOW)
         by_id = {s["sprint_id"]: s["turn_text"] for e in got["entries"] for s in e["sprints"]}
         self.assertEqual([by_id[ids[c]] for c in "bcfg"],
                          ["moving on its own"] * 3 + ["may be stuck"], "one of the four moving sprints may be stuck")
@@ -276,13 +278,14 @@ class DeskCountTest(unittest.TestCase):
 
     def test_seven_sprints_order_by_whose_turn_under_one_count_line(self):
         ids = self.IDS
-        got = self.desk(self.seven(), {("p00", "k1"): open_item("p00", "k1", 13)})
+        got = self.desk(self.seven(), {("p00", "k1"): open_item("p00", "k1", 13)}, self.STUCK_NOW)
         self.assertEqual(got["turns"], {
             "text": "1 waits on you, 1 on the lead, 4 may be stuck, 1 paused until",
             "until": iso(R + 120 * MIN),
             "order": [ids[c] for c in "debcfga"]})
         two = self.desk((paused_until(running(ids["a"], 3, 10), R + 180 * MIN),
-                         paused_until(running(ids["b"], 2, 11), R + 120 * MIN), running(ids["c"], 1, 12)))
+                         paused_until(running(ids["b"], 2, 11), R + 120 * MIN), running(ids["c"], 1, 12)),
+                        now_ms=self.STUCK_NOW)
         self.assertEqual(two["turns"], {
             "text": "1 may be stuck, 2 paused, the first until", "until": iso(R + 120 * MIN),
             "order": [ids[c] for c in "cab"]})
