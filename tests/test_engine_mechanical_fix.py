@@ -18,7 +18,7 @@ from agent_tools.delivery import engine_ledger, engine_trials, land_tally, mecha
 
 from .engine_land_replay import (BASE, CONFLICTED, FIXING, H1, H2, H3, PASS, RED, RESOLVED, LandReplay,
                                  document as land_document, fix_reply as land_fix_reply, published, republished)
-from .engine_look_support import FIRST_READ, HEAD, LOOK, PLACED, WORKTREE, Replayed as LookReplayed, edges_of, step_argv
+from .engine_look_support import FIRST_READ, HEAD, LOOK, Replayed as LookReplayed, edges_of, step_argv
 from .engine_procedure_copies import PROCEDURES
 from .engine_step_coverage import StepCoverage
 from agent_tools.delivery.engine_core import Done, Stop
