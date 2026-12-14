@@ -171,11 +171,15 @@ class OutlineCutSweepTest(OutlineCutSweep):
                 finally:
                     self.doCleanups()
 
-    def test_the_sampled_outline_cut_leaves_no_session_spawned_that_the_ledger_never_recorded(self):
+    def test_the_sampled_outline_cut_lands_after_every_parallel_child_finished_and_leaves_no_session_unrecorded(self):
         run, _ = self.world()
         cut_at(run, OUTLINE_SAMPLE[0], self.PLAN)
 
         events = [event for directory in run.run_dirs() for event in run.events(directory)]
+        children = [directory for directory in run.run_dirs() if json.loads(
+            (directory / "run.json").read_text(encoding="utf-8"))["procedure"] in ("outline-lane", "outline-slice")]
+        self.assertEqual(len(children), 4)
+        self.assertEqual([run.events(directory)[-1]["event"] for directory in children], ["run_done"] * 4)
         started = [event for event in events if event["event"] == "session_starting" and event["step"] == "build"]
         recorded = [event for event in events if event["event"] == "process_started" and event["step"] == "build"]
 
