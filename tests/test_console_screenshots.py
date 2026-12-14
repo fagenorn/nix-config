@@ -1202,6 +1202,18 @@ class ProjectLookStatesTest(unittest.TestCase):
                          dict.fromkeys(("project-mixed", "project-sprint-open", "projects-all"), "project-mixed"))
         self.assertEqual(shots.HOME_FIXTURES["project-on-track"][0], "project-on-track")
 
+    def test_the_reviewed_sprint_detail_is_shot_at_both_widths_over_its_own_fixture_and_clock_and_is_no_live_copy_state(self) -> None:
+        from . import console_home_fixtures as fixtures
+        path = f"/project/p00?sprint={'a' * 16}"
+        listed = shots.shoot_list()
+        for width in (1440, 390):
+            self.assertEqual(listed.count(("project-reviewed", width, path)), 1)
+        self.assertEqual(shots.HOME_FIXTURES["project-reviewed"], ("project-reviewed", "REVIEW_NOW"))
+        self.assertTrue(hasattr(fixtures, "REVIEW_NOW"))
+        self.assertNotIn("project-reviewed", shots.PROJECT_STATES)
+        (fault,) = fixtures.FIXTURES["project-reviewed"]()["entries"][0]["sprints"][0]["live_faults"]
+        self.assertTrue(fault["hit_text"])
+
     def test_a_live_copy_is_one_get_written_outside_the_repository_and_the_project_states_draw_it_at_the_chosen_addresses(self) -> None:
         from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
         from agent_tools.console import view as console_view
@@ -1360,7 +1372,7 @@ class ScreenshotFixtureTest(unittest.TestCase):
     def test_the_home_set_is_five_states_and_todays_page_before_at_two_widths(self) -> None:
         # Home's pictures (issue 2801): kept apart from STATES, so the state count and the desk style checks over it are unchanged.
         self.assertEqual(shots.HOME_STATES[:6], ("home-caught-up", "home-one", "home-four", "home-stuck", "home-phone", "work-before"))
-        self.assertEqual(shots.HOME_STATES[6:], shots.PROJECT_STATES)  # issue 2844's four, beside them
+        self.assertEqual(shots.HOME_STATES[6:], (*shots.PROJECT_STATES, shots.PROJECT_REVIEWED_STATE))  # issue 2844's four, beside them, and issue 2865's sprint detail
         self.assertFalse(set(shots.HOME_STATES) & set(shots.STATES))
         self.assertEqual(shots.HOME_WIDTHS, (1440, 390))
         listed = shots.shoot_list()
@@ -1369,7 +1381,7 @@ class ScreenshotFixtureTest(unittest.TestCase):
                 path = "/work" if state == "work-before" else dict(shots.PROJECT_ADDRESSES).get(state, "/")
                 with self.subTest(state=state, width=width):
                     self.assertEqual(listed.count((state, width, path)), 1)
-        self.assertEqual(len([entry for entry in listed if entry[0] in shots.HOME_STATES]), 20)
+        self.assertEqual(len([entry for entry in listed if entry[0] in shots.HOME_STATES]), 22)
         # The desk states stay what they were: each at its own widths, at today's page, the guest's and Spend at theirs.
         self.assertIn(("live-several", 1440, "/work"), listed)
         self.assertIn(("guest-page", 480, "/"), listed)

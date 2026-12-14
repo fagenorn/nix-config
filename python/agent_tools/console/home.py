@@ -1,10 +1,11 @@
 """A project's state on Home (issue 2801, ADR-console-144): what the console already shows on each running sprint's own line, regrouped
 into six states. Home has no threshold, wait or limit of its own; it reads the ones already decided, and a sprint has ONE state
-(issue 2845), `sprint_state`, taken from the members the view publishes for its line (`state`, `turn`, `turn_text`, `turn_to`; the owner's `home_line` in their place when held checks alone make the sprint wait):
+(issue 2845), `sprint_state`, taken from the members the view publishes for its line (`state`, `turn`, `turn_text`, `turn_until`, `turn_to`; the owner's `home_line` in their place when held checks alone make the sprint wait):
 
 | the sprint's own line                                     | Home state                | decided in                                                       |
 |-----------------------------------------------------------|---------------------------|------------------------------------------------------------------|
 | ended (no `turn`)                                         | none, not counted         |                                                                  |
+| turn reads `paused_until` and `turn_until` is after `now_ms` | `paused`               | ADR-console-149 (a deliberate pause, on any line; the instant it ends is named to `clock_due`; a run-out or unparsable time, or no time, falls through) |
 | `state` quiet (`sprints.QUIET`, "may be stuck")           | `may_be_stuck`            | ADR-console-042: nothing the sprint reads moved for sixty minutes (`sprints.STUCK_AFTER_MS`, issue 2855) |
 | `state` waiting (`sprints.WAITING`), `turn_to` null       | `waiting_for_you`         | ADR-console-118 (a card addressed to the reader)                 |
 | `state` waiting, `turn_to` a colleague                    | `waiting_for_someone_else`| ADR-console-118                                                  |
@@ -13,7 +14,7 @@ into six states. Home has no threshold, wait or limit of its own; it reads the o
 | `owner`                                                   | `waiting_for_you`         | ADR-console-118                                                  |
 | `colleague`, `lead`, `cards`                              | `waiting_for_someone_else`| ADR-console-118, the merge refusal, #2401 (a stated wait beside its cards) |
 | `paused`, `paused_until`                                  | `paused`                  | `turns.sprint_turn`: a stated pause or wait, a quota wait until its reset, a usage limit |
-| on track line, `paused`, `paused_until`, `stuck`          | `on_track`                | ADR-console-144 (issue 2855: an on track line is on track whatever its turn's word is) |
+| on track line, `paused`, `paused_until`, `stuck`          | `on_track`                | ADR-console-144 (issue 2855: an on track line is on track whatever its turn's word is; a pause until a future time is `paused` above, ADR-console-149) |
 | `stuck`, on any other line                                | `may_be_stuck`            | ADR-console-042 (a brief being drafted, a closing: the line has no quiet of its own) |
 | a missing or failed tracker read, a failed movement read (`movement_failed`), or a `listing_unreadable` fault on the account of a running sprint | `unable_to_confirm` | ADR-console-111 (the readable tracker), ADR-console-144, the console fault (#2528) |
 
@@ -21,7 +22,7 @@ A run reading `since` (ADR-console-129) is no state of a sprint: the run excepti
 has a state (`READING_STATE`), so a reading added there without one fails `tests/test_console_home_state.py`. No manager sentence (`status`,
 `now_text`, `work_text`) is read.
 
-`project_health(project, faults)` gives one active project's `{project_id, name, state, text, counts, sentence, sprints}`:
+`project_health(project, faults, accounts, settled, now_ms)` gives one active project's `{project_id, name, state, text, counts, sentence, sprints}`:
 
 - `unable_to_confirm` is for the whole project, with `counts` empty and `text` "Unable to confirm": never a distribution of what was read.
 - Otherwise `counts` holds the number of its running sprints in each state, in the fixed order of `STATES`: a row counts sprints
@@ -37,12 +38,12 @@ has a state (`READING_STATE`), so a reading added there without one fails `tests
   is tallied from (after the `settled` rule), so the two never differ; an ended sprint (no `turn`, in `sprints` or in `finished_sprints`) reads
   `completed`; an `unable_to_confirm` project reads each running sprint `unable_to_confirm`. A sprint entry with no `sprint_id` is left out.
 
-`projects(entries, faults, accounts, settled)` is the view's `home.projects`: `{"active": [project_health ...], "quiet": <n>, "all": [...]}`, the
+`projects(entries, faults, accounts, settled, now_ms)` is the view's `home.projects`: `{"active": [project_health ...], "quiet": <n>, "all": [...]}`, the
 quiet projects counted for All. `all` is every project's `{project_id, name, state, text}` for the all-projects list: Home's active rows in their order,
 then the quiet projects by name, each `on_track`. `text` is Home's own row text (`project_health`'s), or `NO_WORK_TEXT` "No active work" for a project with no running
 sprint, quiet or active (issue 2844); the stalled project's `sentence` stays on `project_health` for the project's page. `derive_view` publishes it on the owner's view only.
 
-`decision_order(items, entries)` is the view's `home.decisions`, the one set of the owner's decisions behind "For you" and behind each
+`decision_order(items, entries, now_ms)` is the view's `home.decisions`, the one set of the owner's decisions behind "For you" and behind each
 project's "waiting for you" (ADR-console-144): `{"order": [<key>, ...], "waiting": [{"project_id", "sprint_id"}, ...], "count": <n>,
 "projects": {<project id>: <n>}, "asked": {<sprint id>: <key>}}`. `asked` holds, for each owner-reading sprint with a card among the cards that are Home decisions
 (a daily card of held checks is none, ADR-console-146, so it is never named), the first card of `order` that is for it (issue 2844: the project view shows that card's question
@@ -69,7 +70,7 @@ from collections.abc import Iterable, Mapping
 from datetime import datetime, timedelta, timezone
 from pathlib import PurePosixPath
 
-from agent_tools.console import held_checks, prompt_card, sprints, turns
+from agent_tools.console import clock_due, held_checks, prompt_card, sprints, turns
 
 ON_TRACK, WAITING_FOR_YOU, WAITING_FOR_SOMEONE_ELSE = "on_track", "waiting_for_you", "waiting_for_someone_else"
 PAUSED, MAY_BE_STUCK, UNABLE_TO_CONFIRM = "paused", "may_be_stuck", "unable_to_confirm"
@@ -111,16 +112,27 @@ def _reading_of(sprint: Mapping) -> str | None:
     return "paused_until" if text == turns.PAUSED_UNTIL_TEXT else "paused"
 
 
-def sprint_state(sprint: Mapping) -> str | None:
+def sprint_state(sprint: Mapping, now_ms: int | None = None) -> str | None:
     """The one Home state of a sprint entry, taken from what its own line publishes (issue 2845, ADR-console-144), or from its `home_line`
     when the owner's view published one (the line read again without the owner's held checks, issue 2855); None for an ended
     sprint (no `turn`). In order: the line reads quiet (`sprints.QUIET`, "may be stuck"), so `MAY_BE_STUCK`; it reads waiting (`sprints.WAITING`),
     so `WAITING_FOR_SOMEONE_ELSE` when `turn_to` names a colleague (ADR-console-118), else `WAITING_FOR_YOU`; any other state takes
     the line's turn reading (`READING_STATE`), except that an on track line whose turn reads paused, paused until or may be stuck is `ON_TRACK` (its own quiet is `sprints.QUIET`).
+    Before all of these (ADR-console-149), a turn that reads paused until a time later than `now_ms` is `PAUSED` on any line, and the instant it
+    ends is named to `clock_due`; once it has passed, or with a time that is not one, the rules below read the sprint as any other.
     A run, a card or a manager's sentence is no state of a sprint."""
     sprint = sprint.get("home_line") or sprint
     if sprint.get("turn") is None:
         return None
+    until = _instant(sprint.get("turn_until")) if _reading_of(sprint) == "paused_until" else None
+    if until is not None:
+        # A pause until a time still ahead is deliberate (ADR-console-149): paused on any line, and the view is published again when it ends.
+        # With no clock the stated pause stands; a time that has passed or is no time falls through to the rules below.
+        at_ms = until.timestamp() * 1000
+        if now_ms is None or at_ms > now_ms:
+            if now_ms is not None:
+                clock_due.flips_at(now_ms, at_ms)
+            return PAUSED
     line = sprint.get("state")
     if line == sprints.QUIET:
         return MAY_BE_STUCK
@@ -141,7 +153,7 @@ def _name(project: Mapping) -> str:
 
 
 def project_health(project: Mapping, faults: Iterable[Mapping] = (), accounts: Mapping[str, str | None] | None = None,
-                   settled: bool = True) -> dict:
+                   settled: bool = True, now_ms: int | None = None) -> dict:
     """The Home state of one project entry of the view, with the console `faults` (the `console_faults` argument).
 
     While `settled` is False (the console has not yet read every served project since its start, issues 2837 and 2845) a sprint reading
@@ -151,7 +163,7 @@ def project_health(project: Mapping, faults: Iterable[Mapping] = (), accounts: M
     record's `manager_profile` still names the first one, so it is the account of a sprint `accounts` does not name."""
     accounts = accounts or {}
     name = _name(project)
-    running = [s for s in project["sprints"] if sprint_state(s) is not None]
+    running = [s for s in project["sprints"] if sprint_state(s, now_ms) is not None]
     read = project.get("tracker_read")
     unreadable = [f for f in faults if f["kind"] == "listing_unreadable"]
     unable = (read is None or not read["ok"] or (project.get("movement_failed", False) and bool(running))
@@ -159,11 +171,11 @@ def project_health(project: Mapping, faults: Iterable[Mapping] = (), accounts: M
                     for f in unreadable for s in running))
     health = {"project_id": project["project_id"], "name": name}
     ended = {s["sprint_id"]: COMPLETED for s in [*project["sprints"], *((project.get("finished_sprints") or {}).get("sprints") or ())]
-             if sprint_state(s) is None and s.get("sprint_id") is not None}
+             if sprint_state(s, now_ms) is None and s.get("sprint_id") is not None}
     if unable:
         return {**health, "state": UNABLE_TO_CONFIRM, "text": UNABLE_TEXT, "counts": {}, "sentence": None,
                 "sprints": {**{s["sprint_id"]: UNABLE_TO_CONFIRM for s in running if s.get("sprint_id") is not None}, **ended}}
-    found = [sprint_state(s) for s in running]
+    found = [sprint_state(s, now_ms) for s in running]
     if not settled:
         found = [ON_TRACK if state == MAY_BE_STUCK else state for state in found]
     counts = {state: found.count(state) for state in STATES if state in found}
@@ -175,17 +187,17 @@ def project_health(project: Mapping, faults: Iterable[Mapping] = (), accounts: M
 
 
 def projects(entries: Iterable[Mapping], faults: Iterable[Mapping] = (), accounts: Mapping[str, str | None] | None = None,
-             settled: bool = True) -> dict:
+             settled: bool = True, now_ms: int | None = None) -> dict:
     """`home.projects`: the health of each active project among the view's `entries` (a quiet group's projects too), and
     how many are quiet."""
     faults = list(faults)
     every = [p for entry in entries for p in entry.get("projects", (entry,))]
-    pairs = [(p, project_health(p, faults, accounts, settled)) for p in every if not p["quiet"]]
+    pairs = [(p, project_health(p, faults, accounts, settled, now_ms)) for p in every if not p["quiet"]]
     quiet = sorted((p for p in every if p["quiet"]), key=_name)
 
     def listed(project: Mapping, health: Mapping) -> dict:
         # A project with no running sprint reads "No active work" (an unable one keeps its own words: Home cannot say there is none).
-        idle = all(sprint_state(s) is None for s in project["sprints"]) and health["text"] != UNABLE_TEXT
+        idle = all(sprint_state(s, now_ms) is None for s in project["sprints"]) and health["text"] != UNABLE_TEXT
         return {**{key: health[key] for key in ("project_id", "name", "state")}, "text": NO_WORK_TEXT if idle else health["text"]}
 
     return {"active": [health for _, health in pairs], "quiet": len(quiet),
@@ -222,12 +234,12 @@ def _sprint_issues(sprint: Mapping) -> set:
     return {i["issue"] for i in sprint["issues"]} | set(sprint.get("movement", {}).get("issues", ()))
 
 
-def decision_order(items: Iterable[Mapping], entries: Iterable[Mapping]) -> dict:
+def decision_order(items: Iterable[Mapping], entries: Iterable[Mapping], now_ms: int | None = None) -> dict:
     """`home.decisions`: the one set of the owner's decisions, the cards addressed to the owner (blocked work first, then by
     deadline, then by age) and the running sprints that read the owner's turn with no such card, which are listed as waits but counted in neither number.
     A daily card of held checks (`held_checks.REASON`) is none of them (issue 2845): it is not featured, queued or counted, though it still asks its sprints."""
     projects = [p for entry in entries for p in entry.get("projects", (entry,)) if "sprints" in p]
-    owners = [(p["project_id"], s) for p in projects for s in p["sprints"] if sprint_state(s) == WAITING_FOR_YOU]
+    owners = [(p["project_id"], s) for p in projects for s in p["sprints"] if sprint_state(s, now_ms) == WAITING_FOR_YOU]
     held = {s["sprint_id"] for _, s in owners}
     open_issues = {(project, i["issue"]) for project, s in owners for i in s["issues"]}
     needed = {(p["project_id"], run["issue"]) for p in projects for run in p["engine_runs"] if run.get("who") == "you"}

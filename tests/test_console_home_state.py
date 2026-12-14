@@ -7,7 +7,7 @@ import dataclasses
 import unittest
 from pathlib import Path
 
-from agent_tools.console import engine_runs, home, sprints, turns
+from agent_tools.console import clock_due, engine_runs, home, sprints, turns
 from agent_tools.console.view import ProjectState, ReadState, derive_view
 
 from .accounts_sandbox import setUpModule, tearDownModule  # noqa: F401 -- module fixtures
@@ -116,11 +116,10 @@ class ProjectHealthTest(unittest.TestCase):
         quiet = home_of(PAUSED, LATE)  # its line reads "quiet for 61 min \u2014 may be stuck" while its turn reads paused
         self.assertEqual((quiet["state"], quiet["text"]), ("may_be_stuck", "1 may be stuck"))
 
-    def test_an_on_track_line_counts_on_track_whatever_pause_its_turn_reads_and_a_drafting_sprint_nobody_runs_is_may_be_stuck(self):
-        for label, fixture in (("a stated wait between two steps", STATED), ("a stated pause", PAUSED)):
-            with self.subTest(label):  # the line reads on track, the turn reads paused until or paused
-                got = home_of(fixture, EARLY)
-                self.assertEqual((got["state"], got["text"], got["counts"]), ("on_track", "On track", {"on_track": 1}))
+    def test_an_on_track_line_counts_on_track_whatever_pause_with_no_time_its_turn_reads_and_a_drafting_sprint_nobody_runs_is_may_be_stuck(self):
+        # A pause until a time still ahead is `paused` (ADR-console-149, PausedUntilTest); one with no time is a pause no one dated.
+        got = home_of(PAUSED, EARLY)  # the line reads on track, the turn reads paused
+        self.assertEqual((got["state"], got["text"], got["counts"]), ("on_track", "On track", {"on_track": 1}))
         drafting = home_of(with_manager(sprint(A)), LATE)  # the line says drafting, which has no quiet of its own: only its turn can say stuck
         self.assertEqual((drafting["state"], drafting["text"]), ("may_be_stuck", "1 may be stuck"))
         soon = home_of(with_manager(sprint(A)), R + 30 * MIN)  # the same brief nobody runs, quiet 31 minutes: not yet an hour (issue 2855)
@@ -178,6 +177,30 @@ class ProjectHealthTest(unittest.TestCase):
         self.assertEqual(home_of(spoken)["state"], home_of(BASE)["state"])
 
 
+class PausedUntilTest(unittest.TestCase):
+    def test_a_sprint_paused_until_a_future_time_is_paused_alone_and_read_as_any_other_once_it_passes(self):
+        # STATED's turn reads paused until R+120 min; at LATE (R+61) its line reads quiet, at EARLY (R+10) on track (ADR-console-149).
+        end_ms = R + 120 * MIN
+        for label, now in (("a quiet line", LATE), ("an on track line", EARLY)):
+            with self.subTest(label):
+                got = home_of(STATED, now)
+                self.assertEqual((got["state"], got["text"], got["counts"], got["sentence"]), ("paused", "1 paused", {"paused": 1}, None))
+                self.assertEqual(list(got["sprints"].values()), ["paused"])
+        over = home_of(STATED, end_ms + 1)  # the pause has run out: the quiet line reads may be stuck again
+        self.assertEqual((over["state"], over["counts"]), ("may_be_stuck", {"may_be_stuck": 1}))
+        # The view is published again when the pause ends: the state names the pause's end to `clock_due`.
+        for line, quiet in ((sprints.QUIET, True), (sprints.ON_TRACK, False)):
+            with self.subTest(line):
+                row = {**sprint_row("paused", turns.PAUSED_UNTIL_TEXT), "sprint_id": "s", "state": line, "turn_until": iso(end_ms)}
+                with clock_due.collecting() as due:
+                    got = home.project_health(project_row([row]), now_ms=end_ms - 5 * MIN)
+                self.assertEqual((got["sprints"], due.at_ms), ({"s": "paused"}, end_ms))
+                self.assertEqual(home.sprint_state(row, end_ms), "may_be_stuck" if quiet else "on_track")
+                self.assertEqual(home.sprint_state(row), "paused")  # no clock: the stated pause stands
+                self.assertEqual(home.sprint_state({**row, "turn_until": "no time"}, end_ms - MIN),
+                                 "may_be_stuck" if quiet else "on_track")  # an unparsable time falls through to today's rules
+
+
 class HeldCheckRowTest(unittest.TestCase):
     def test_a_sprint_whose_only_owner_wait_is_a_held_check_card_is_not_waiting_for_you_and_one_with_a_question_is(self):
         # A held check on issue 12 blocks the open issue 7: the sprint's line reads "waiting on you (1)" (the check is a wait of its sprint).
@@ -198,6 +221,22 @@ class HeldCheckRowTest(unittest.TestCase):
         project, entry = shown(asked)
         self.assertEqual((entry["state"], entry["turn"]), ("waiting", "owner"))
         self.assertEqual((project["state"], project["text"]), ("waiting_for_you", "1 waiting for you"))
+
+
+class HeldCheckPauseTest(unittest.TestCase):
+    def test_a_timed_pause_a_held_check_hid_is_paused_with_its_time_on_the_home_line(self):
+        # The line waits on the held check (issue 12 blocks issue 7); without it the sprint's turn reads paused until R+120 min (issue 2865).
+        end_ms = R + 120 * MIN
+        base = reported(with_manager(started(A)), R, issues=((7, "building"),), inbox=(12,))
+        stated = dataclasses.replace(base, report=dataclasses.replace(base.report, wait_until=iso(end_ms)))
+        frame = derive_view([state("p00", 1, work=1)], by_key(check("p00", "p00/k12", 12, iso(R + MIN), blocking=[7])),
+                            sprints={A: stated}, now_ms=R + 5 * MIN, managers=True, health={"p00": READ},
+                            sessions=[session("s1", "idle", name=NAME)])
+        (project,) = frame["home"]["projects"]["active"]
+        (entry,) = [s for e in frame["entries"] for p in e.get("projects", (e,)) for s in p["sprints"]]
+        self.assertEqual((entry["turn"], entry["turn_until"]), ("owner", None))  # the entry's own line is unchanged
+        self.assertEqual(entry["home_line"]["turn_until"], iso(end_ms))
+        self.assertEqual((project["state"], project["counts"]), ("paused", {"paused": 1}))
 
 
 class LiveReadingTest(unittest.TestCase):

@@ -1516,7 +1516,9 @@ class TitleTest(unittest.TestCase):
         sentence = "Make the importer resumable."
         self.assertEqual(sprints.sprint_title(self.state(sentence + " Then " + "x" * 1400)),
                          sentence)
-        self.assertEqual(sprints.sprint_title(self.state("y" * 1400)), "y" * 59 + "…")
+        self.assertEqual(sprints.sprint_title(self.state("y" * 1400)), "y" * 1400)  # a goal's title is whole, never an ellipsis (issue 2865)
+        long_sentence = "Make the importer resumable after a crash, whatever the size of the file the lead hands it."
+        self.assertEqual(sprints.sprint_title(self.state(long_sentence + " Then more.")), long_sentence)
         spaced = {**PARTS, "title": "  Importer   resumes "}
         self.assertEqual(sprints.sprint_title(self.state("g", spaced)), "Importer resumes")
         no_title = {k: v for k, v in PARTS.items() if k != "title"}
@@ -1747,7 +1749,16 @@ class MessageFoldTest(unittest.TestCase):
         self.assertEqual(
             sprints.parse_message(
                 ('{"project_id": "owner/p00", ' + secret_id + ', "text": "hi"}').encode()),
-            ("owner/p00", SID, "hi"))
+            ("owner/p00", SID, "hi", False))
+        for typed, expected in (("true", True), ("false", False)):
+            self.assertEqual(
+                sprints.parse_message(
+                    ('{"project_id": "owner/p00", ' + secret_id + ', "text": "hi", "typed": ' + typed + '}').encode()),
+                ("owner/p00", SID, "hi", expected))
+        for typed in ('"yes"', "1", "null"):  # a `typed` that is no boolean is refused
+            with self.subTest(typed=typed), self.assertRaises(ValueError):
+                sprints.parse_message(
+                    ('{"project_id": "owner/p00", ' + secret_id + ', "text": "hi", "typed": ' + typed + '}').encode())
         self.assertEqual(
             sprints.parse_inbox_request(('{' + secret_id + ', "secret": "k"}').encode()),
             (SID, "k"))

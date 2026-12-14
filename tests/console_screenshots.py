@@ -388,16 +388,18 @@ WORK_BEFORE_STATE = "work-before"
 # The project view's look card (issue 2844, AC8): a project with mixed work, a project that is on track, one sprint opened and the list of every
 # project, each at its own address over a stand-in workload with real-sounding project and sprint names (`console_home_fixtures`).
 PROJECT_STATES = ("project-mixed", "project-on-track", "project-sprint-open", "projects-all")
+# The sprint detail of the reviewed project (issue 2865, AC4): the question, the update and Tell before Details, the live fault inside it. A stand-in picture only, so it is no live-copy state.
+PROJECT_REVIEWED_STATE = "project-reviewed"
 PROJECT_ADDRESSES = {"project-mixed": "/project/p00", "project-on-track": "/project/p00", "project-sprint-open": f"/project/p00?sprint={'a' * 16}",
-                     "projects-all": "/projects"}
-HOME_STATES = ("home-caught-up", "home-one", "home-four", "home-stuck", "home-phone", WORK_BEFORE_STATE, *PROJECT_STATES)
+                     "projects-all": "/projects", PROJECT_REVIEWED_STATE: f"/project/p00?sprint={'a' * 16}"}
+HOME_STATES = ("home-caught-up", "home-one", "home-four", "home-stuck", "home-phone", WORK_BEFORE_STATE, *PROJECT_STATES, PROJECT_REVIEWED_STATE)
 HOME_WIDTHS = (1440, PHONE_WIDTH)
 # The fixture each Home state draws (`console_home_fixtures.FIXTURES`) and the name of the clock its views were derived at.
 HOME_FIXTURES = {"home-caught-up": ("home-caught-up", "NOW"), "home-one": ("home-one", "NOW"), "home-four": ("home-reviewed", "NOW"),
                  "home-stuck": ("home-stuck", "STUCK_NOW"), "home-phone": ("home-reviewed", "NOW"),
                  WORK_BEFORE_STATE: ("home-reviewed", "NOW"), "project-mixed": ("project-mixed", "MIXED_NOW"),
                  "project-on-track": ("project-on-track", "MIXED_NOW"), "project-sprint-open": ("project-mixed", "MIXED_NOW"),
-                 "projects-all": ("project-mixed", "MIXED_NOW")}
+                 "projects-all": ("project-mixed", "MIXED_NOW"), PROJECT_REVIEWED_STATE: ("project-reviewed", "REVIEW_NOW")}
 HEIGHT = 900
 GOAL_NEAR_CHARS = 1900
 GOAL_OVER_CHARS = 2100
@@ -3489,7 +3491,7 @@ def _shoot_home(browser, state: str, width: int, out: Path, live: LiveView | Non
     page = shot_clock.open_page(browser, width, HEIGHT, getattr(fixtures, clock) / 1000 if live is None else live_clock(live))
     try:
         page.goto(f"http://127.0.0.1:{door.server_address[1]}{path}")
-        page.wait_for_selector("#projects h2" if layout == "desk" else "#project-view .home-row, #project-view .project-detail" if state in PROJECT_STATES
+        page.wait_for_selector("#projects h2" if layout == "desk" else "#project-view .home-row, #project-view .project-detail" if state in (*PROJECT_STATES, PROJECT_REVIEWED_STATE)
                                else "#home-rows .home-row")
         drawn = page.evaluate("() => document.getElementById('console-layout').content")
         if drawn != layout:
@@ -3715,7 +3717,7 @@ JARGON_COUNT = r"""(() => {
     /\bon track\b|\bstated (just now|\d)|\bwithdraw|\bnudge|\bstop or\b|would do differently/gi);
   const owners = Array.from(document.querySelectorAll(
     '#projects button.notice-withdraw, #projects button.live-fault-withdraw')).filter(
-    (button) => button.innerText.trim() === 'Withdraw').length;
+    (button) => ['Withdraw', 'Withdraw notice'].includes(button.innerText.trim())).length;
   return folds + rows + Math.max(0, (phrases ? phrases.length : 0) - owners);
 })()"""
 
