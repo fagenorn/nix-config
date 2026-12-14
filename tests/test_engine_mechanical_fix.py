@@ -90,6 +90,14 @@ class LintCommandTest(unittest.TestCase):
         self.assertEqual(held["findings"], [])
 
 
+    def test_a_bare_suppression_of_another_rule_is_no_skipped_test_and_holds(self):
+        marker = "suppress" + "-standard:B5"
+        with tempfile.TemporaryDirectory() as tmp:
+            answer = lint(world(tmp, "other", ADDED + f"\n\n# {marker}\n"))
+
+        self.assertEqual(answer, {"verdict": "held", "findings": []})
+
+
 class Switched:
     """A delivery whose every run recorded `trials` on its first event, as the engine writes it."""
 

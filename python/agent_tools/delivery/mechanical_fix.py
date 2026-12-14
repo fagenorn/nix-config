@@ -13,7 +13,8 @@ step reads the list on every answer; `rose` (exit 1) with
 `findings`, one `{severity: important, file, failing_input: B23, summary}` for each skip the branch added; `error`
 (exit 1) when the comparison gave no verdict (a failed git read, a missing `origin/<branch>`) or the enforcer could
 not judge, with `detail`. A usage error is `error` too. The lint judges the whole branch against the merge base, not
-only the fix, so a skip the branch added before the fix is a rise on the fix's round.
+only the fix, so a skip the branch added before the fix is a rise on the fix's round. It reads only the rises of its own
+rule: a bare suppression of another rule, which `never_rise.judge` also reports, is no skipped test.
 
 `switched_on(run_dir)` is the switch as the run's first event, `run_started`, recorded it (`engine_trials.recorded`),
 so a run made before the record reads off; the switch is fixed when the run is created and a continue keeps it. No
@@ -60,7 +61,7 @@ def lint(worktree_path: str, integration_branch: str) -> dict:
         return {"verdict": "error", "detail": str(error)}
     if verdict is None:
         return {"verdict": "error", "detail": "the branch could not be compared with its merge base"}
-    new = [violation for rise in verdict.rises for violation in rise.new]
+    new = [violation for rise in verdict.rises if rise.rule == skipped_test_lint.RULE_ID for violation in rise.new]
     if not new:
         return {"verdict": "held", "findings": []}
     return {"verdict": "rose", "findings": [_finding(violation) for violation in new]}
