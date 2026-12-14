@@ -46,6 +46,8 @@ class Node {
   setAttribute() {}
   removeAttribute() {}
   appendChild(child) { this.children.push(child); return child; }
+  querySelectorAll() { return []; }
+  remove() {}
   replaceChildren(...nodes) { this.children = nodes; }
   set textContent(text) { this.children = [{text: String(text)}]; }
   get textContent() {
@@ -173,7 +175,7 @@ class PageTest(unittest.TestCase):
         self.assertEqual(re.findall(r'\shref="([^"]*)"', header), ["/spend"])
         self.assertEqual(
             re.findall(r'\shref="([^"]*)"', self.text[:self.text.index("<script>")]),
-            ["data:,", "/spend", "/work"],  # the last is Home's own "All" link, which opens today's page (issue 2801)
+            ["data:,", "/spend", "/projects"],  # the last is Home's own "All" link, which opens the list of every project (issue 2844)
         )
 
     def test_the_top_bar_fits_480_wide(self) -> None:
@@ -370,12 +372,15 @@ class PageTest(unittest.TestCase):
 
     def test_the_tracker_sign_in_and_spend_links_are_the_only_hrefs(self) -> None:
         # Nine: the tracker, the sign-in, the spend links, the report's small issue links, and Home's two links, the menu's
-        # (to Spend and to today's page at /work) and each project row's, which open today's page (issue 2801).
+        # (to Spend and to everything at /work) and each project row's, which open that project's view (issues 2801, 2844).
         self.assertEqual(len(re.findall(r"\.href\s*=", self.text)), 9)
         # The two Home sinks: the menu's link takes only a string its callers pass, which must be one of two literals,
-        # and each project row's link is the literal /work.
+        # and each project row's link is /project/ and the encoded project id.
         self.assertEqual(self.text.count("link.href = choose;"), 1)
-        self.assertEqual(self.text.count('link.href = "/work";'), 1)
+        # A project view's rows (issue 2844) are real links: one constructor sets their href, from the path its caller gives, and none is a div with a link role.
+        self.assertEqual(self.text.count('link.setAttribute("href", path);'), 1)
+        self.assertNotIn('"role", "link"', self.text)
+        self.assertEqual(self.text.count('const path = "/project/" + encodeURIComponent(project.project_id);\n    link.href = path;'), 1)
         # Every call, whatever its quotes, in order: a seventh call, or any second argument other than these six, fails here.
         calls = [row.strip() for row in self.text.splitlines()
                  if "homeMenuItem(" in row and "function homeMenuItem(" not in row]
@@ -385,7 +390,7 @@ class PageTest(unittest.TestCase):
             'homeMenuItem("Sharing", () => openTop("sharing")),',
             'homeMenuItem("Registration", showHomeRegister),',
             'homeMenuItem("Host information", () => openTop("alerts")),',
-            'homeMenuItem("Today\'s page", "/work"));',
+            'homeMenuItem("Everything", "/work"));',
         ])
         self.assertEqual(
             self.text.count('link.href = "/spend#" + kind + "=" + encodeURIComponent(id);'), 1)

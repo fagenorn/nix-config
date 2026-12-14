@@ -16,10 +16,11 @@ from agent_tools.console.view import encode_view
 from .accounts_sandbox import setUpModule, tearDownModule  # noqa: F401 -- module fixtures
 from .console_browser import LAUNCH_ARGS, chromium_or_skip
 from .console_home_fixtures import (
-    FIXTURES, LONG_QUESTION, NOW, SHORT_QUESTION, home_caught_up, home_page_text, home_stuck, purchase_question, repeated_look,
-    reviewed_workload, with_cards)
+    DAY, FIXTURES, LONG_QUESTION, LONG_STATUSES, LOOK_SPRINT, MIXED_NOW, NOW, SHORT_QUESTION, STATUS, held_checks, home_caught_up, home_page_text, home_stuck, purchase_question, repeated_look,
+    reviewed_workload, with_cards, with_desk_parts, work_page_text)
 from .test_console_controls import CONSOLE_URL, PAGE_STUBS, SETTLE
 from .test_console_page import question
+from .test_console_view import MIN, R, first_screen_view
 
 TIER = "integration"  # it drives Chromium
 
@@ -52,10 +53,13 @@ DRAWN = """() => {
 
 
 def served(route) -> None:
-    """Home at `/`: the page the service serves there, with the test's token."""
-    path = route.request.url.removeprefix(CONSOLE_URL) or "/"
-    if path == "/":
+    """The pages the service serves, with the test's token: Home at `/`, `/projects` and `/project/<id>` (a query is not part of the
+    route), today's page at `/work`."""
+    path = (route.request.url.removeprefix(CONSOLE_URL) or "/").split("?")[0]
+    if path == "/" or path == "/projects" or path.startswith("/project/"):
         route.fulfill(status=200, content_type="text/html", body=home_page_text())
+    elif path == "/work":
+        route.fulfill(status=200, content_type="text/html", body=work_page_text())
     else:
         route.fulfill(status=204, body="")
 
@@ -84,8 +88,8 @@ class HomeCase(unittest.TestCase):
         view = FIXTURES[fixture]()
         return self.opened_view(view, width, height)
 
-    def opened_view(self, view: dict, width: int, height: int):
-        """The page showing `view` as its first frame, with no error so far."""
+    def opened_view(self, view: dict, width: int, height: int, path: str = "/"):
+        """The page loaded at `path` showing `view` as its first frame, with no error so far."""
         page = self.browser.new_page(viewport={"width": width, "height": height})
         self.addCleanup(page.close)
         errors = []
@@ -93,7 +97,7 @@ class HomeCase(unittest.TestCase):
         page.route(f"{CONSOLE_URL}/**", served)
         page.add_init_script(PAGE_STUBS)
         page.clock.set_fixed_time(NOW / 1000)  # the Python API takes seconds
-        page.goto(CONSOLE_URL + "/")
+        page.goto(CONSOLE_URL + path)
         page.evaluate(SETTLE)
         page.evaluate("(view) => window.__step({ frame: view })", json.loads(encode_view(view)))
         page.evaluate(SETTLE)
@@ -131,8 +135,8 @@ class HomeCaughtUpTest(HomeCase):
                 self.assertEqual(drawn["layout"], "home")
                 self.assertEqual(drawn["header"], ["Console", "Ask", "New goal", "Menu"])
                 self.assertEqual(drawn["lines"], ["You're caught up.", "All 3 projects are on track."])
-                self.assertEqual(drawn["rows"], [{"text": f"{name} On track", "href": "/work"}
-                                                 for name in ("nodo", "jarbird", "nix-config")])
+                self.assertEqual(drawn["rows"], [{"text": f"{name} On track", "href": f"/project/{pid}"}
+                                                 for pid, name in (("p02", "nodo"), ("p01", "jarbird"), ("p00", "nix-config"))])
                 self.assertEqual(drawn["others"], [])  # the desk's sections, the Ask dock, the boxes and the menu are not drawn
                 self.assertLess(len(drawn["words"]), 40, drawn["words"])
 
@@ -624,7 +628,7 @@ class HomeSectionsTest(HomeCase):
             with self.subTest(fixture):
                 drawn = self.opened(fixture, 1440, 900).evaluate(HEADINGS)
                 (for_you,), (projects,) = drawn["forYou"], drawn["projects"]
-                self.assertEqual((projects["text"], drawn["all"]), ("Projects", {"text": "All ›", "href": "/work"}))
+                self.assertEqual((projects["text"], drawn["all"]), ("Projects", {"text": "All ›", "href": "/projects"}))
                 self.assertEqual(for_you["top"], projects["top"])
                 self.assertFalse([row for row in drawn["rows"] if row.startswith("All ")], drawn["rows"])  # no row for the inactive ones
 
@@ -676,6 +680,7 @@ OPTIONS = """() => ({
     recommended: node.querySelector(".rec") !== null})),
   focal: Array.from(document.querySelectorAll("#home-left .home-focal")).map((node) => node.dataset.key),
   asked: window.__asked})"""
+RECORD_CALLS = """() => { window.__calls = []; const real = window.fetch; window.fetch = (url, options, ...rest) => { window.__calls.push([(options && options.method) || "GET", String(url)]); return real(url, options, ...rest); }; }"""
 RECORD = """() => { window.__asked = []; const real = window.fetch; window.fetch = (url, ...rest) => { window.__asked.push(String(url)); return real(url, ...rest); }; }"""
 
 
@@ -859,3 +864,660 @@ class HomeRenderedContrastTest(HomeCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+# --- a project's view (issue 2844, ADR-console-147) ---------------------------------------------------------------------
+
+# The project view's sections as drawn: each heading and the rows under it (a folded section's rows are read though not drawn).
+SECTIONS = """() => {
+  const shown = (node) => node.checkVisibility({checkOpacity: true, checkVisibilityCSS: true});
+  const flat = (node) => node.textContent.trim().replace(/\\s+/g, " ");
+  return {
+    view: document.getElementById("project-view") !== null && shown(document.getElementById("project-view")),
+    home: shown(document.getElementById("home")),
+    name: Array.from(document.querySelectorAll("#project-view .project-name")).filter(shown).map(flat),
+    back: Array.from(document.querySelectorAll("#project-view .project-back")).filter(shown).map(flat),
+    sections: Array.from(document.querySelectorAll("#project-view .project-section")).filter(shown).map((section) => ({
+      heading: flat(section.querySelector(".project-head")),
+      rows: Array.from(section.querySelectorAll(".home-row")).map((row) => Array.from(row.closest("li").children).map(flat).join(" ").replace(/ \u203a/g, ""))})),  // a row's own chevron is read by the navigation test
+  };
+}"""
+# What only today's page draws: the lane, its legend and the per-row report fold.
+DESK_ONLY = """() => {
+  const shown = (node) => node.checkVisibility({checkOpacity: true, checkVisibilityCSS: true});
+  return [".lane", ".lane-legend", ".pip-legend", ".closing-report", ".sprint-detail"].filter((selector) =>
+    Array.from(document.querySelectorAll(selector)).some(shown));
+}"""
+
+
+class ProjectViewTest(HomeCase):
+    maxDiff = None
+
+    def test_the_view_draws_its_sections_in_order_and_none_of_the_desks_parts_while_work_still_does(self):
+        view = FIXTURES["project-mixed"]()
+        page = self.opened_view(view, 1440, 900, "/project/p00")
+        got = page.evaluate(SECTIONS)
+        self.assertEqual((got["view"], got["home"], got["name"], got["back"]), (True, False, ["nix-config"], ["\u2039 Projects"]))
+        # The sections of the issue's order, only those that hold a sprint; the question is the card's own, a state word is only where the heading is silent.
+        self.assertEqual(got["sections"], [
+            {"heading": "Needs an answer", "rows": [
+                "Review the new login " + STATUS["asking"],
+                "Redo the settings page " + STATUS["asking"] + " Does the settings page look right now?"]},
+            {"heading": "May be stuck", "rows": ["Speed up the export " + STATUS["going"]]},
+            {"heading": "In progress", "rows": ["Import the invoices " + STATUS["going"], "Resume after a crash " + STATUS["going"]]},
+            {"heading": "Paused", "rows": ["Move the billing page " + STATUS["paused"]]},
+            {"heading": "1 completed", "rows": ["Fix the empty list " + STATUS["done"]]}])
+        drawn = page.evaluate(DRAWN)
+        self.assertEqual(drawn["header"][-3:], ["Ask", "New goal", "Menu"])
+        self.assertEqual(page.evaluate(FIRST_SCREEN)["removed"], [])
+        self.assertEqual(page.evaluate(DESK_ONLY), [])
+        # Today's page, over the same view, draws each of those.
+        work = self.opened_view(with_desk_parts(view), 1440, 900, "/work")
+        work.click(".notices summary")
+        self.assertEqual(work.evaluate(DRAWN)["layout"], "desk")
+        self.assertLessEqual({".digest", "#digest", ".notice", ".new-replies", "#projects"}, set(work.evaluate(FIRST_SCREEN)["removed"]))
+        # The fixture carries no lane figures, so the lane and its legend are not fed; the row's report fold is, and its pip legend once opened.
+        self.assertEqual(work.evaluate(DESK_ONLY), [".sprint-detail"])
+        work.click(".sprint-detail > summary")
+        self.assertEqual(work.evaluate(DESK_ONLY), [".pip-legend", ".sprint-detail"])
+
+    def test_a_row_shows_only_the_managers_status_or_the_consoles_pause_line_and_no_invented_sentence(self):
+        view = FIXTURES["project-rows"]()
+        paused = next(s for s in view["entries"][0]["sprints"] if s["sprint_id"] == "f" * 16)
+        self.assertEqual((paused["turn_text"], paused["stated_until"] is not None), ("paused until", True))
+        page = self.opened_view(view, 1440, 900, "/project/p00")
+        rows = page.evaluate("""() => Object.fromEntries(Array.from(document.querySelectorAll("#project-view .project-row")).map((row) => [
+          row.querySelector(".project-row-title").textContent, {
+            text: row.textContent.trim().replace(/\\s+/g, " "),
+            parts: Array.from(row.children).map((node) => node.className),
+            stamps: Array.from(row.querySelectorAll("time")).map((node) => node.getAttribute("datetime"))}]))""")
+        self.assertEqual(sorted(rows), ["Import the invoices", "Move the billing page", "Resume after a crash", "Review the new login"])
+        # A status the manager wrote is the whole of its row after the title; one it did not write leaves the title alone.
+        self.assertEqual(rows["Import the invoices"]["text"], "Import the invoices " + STATUS["going"] + " \u203a")
+        self.assertEqual(rows["Resume after a crash"]["text"], "Resume after a crash \u203a")
+        self.assertEqual(rows["Resume after a crash"]["parts"], ["project-row-title", "project-chevron"])
+        # A sprint on the owner's turn with no card asks no question and states no turn.
+        self.assertEqual(rows["Review the new login"]["text"], "Review the new login The login pages are ready for you to read. \u203a")
+        self.assertEqual(rows["Review the new login"]["parts"], ["project-row-title", "project-row-status", "project-chevron"])
+        # A paused sprint adds the console's pause line: the entry's turn words and its stated until.
+        pause = rows["Move the billing page"]
+        self.assertEqual(pause["parts"], ["project-row-title", "project-row-status", "project-row-pause", "project-chevron"])
+        self.assertTrue(pause["text"].startswith("Move the billing page Waiting for the build to finish. paused until "), pause["text"])
+        self.assertEqual(pause["stamps"], [paused["stated_until"]])
+        words = page.evaluate("document.getElementById('project-view').textContent")
+        for invented in ("A question about the next step is waiting for you", "moving on its own", "waits on you", "waiting for you"):
+            self.assertNotIn(invented, words)
+
+    def test_a_long_status_is_cut_at_a_word_or_at_100_with_no_space_in_the_row_and_whole_in_the_opened_depth(self):
+        view = FIXTURES["project-statuses"]()
+        page = self.opened_view(view, 1440, 900, "/project/p00")
+        spaced, unbroken, short = (LONG_STATUSES[sid * 16] for sid in "abc")
+        shown = page.evaluate("""() => Object.fromEntries(Array.from(document.querySelectorAll("#project-view .project-row")).map((row) =>
+          [row.querySelector(".project-row-title").textContent, row.querySelector(".project-row-status").textContent]))""")
+        cut = shown["Sprint a"]
+        self.assertTrue(cut.endswith("\u2026") and len(cut) <= 101)
+        self.assertTrue(spaced.startswith(cut[:-1]) and spaced[len(cut) - 1] == " ")  # a word boundary: the next character is a space
+        self.assertEqual(shown["Sprint b"], unbroken[:100] + "\u2026")
+        self.assertEqual(len(shown["Sprint b"]), 101)
+        self.assertEqual(shown["Sprint c"], short)
+
+        page.click(".project-row:has(.project-row-title:text-is('Sprint a'))")
+        self.assertEqual(page.evaluate("location.pathname + location.search"), "/project/p00?sprint=" + "a" * 16)
+        depth = """() => {
+          const shown = (node) => node.checkVisibility({checkOpacity: true, checkVisibilityCSS: true});
+          const status = Array.from(document.querySelectorAll("#project-view .report-status")).filter(shown);
+          const fold = document.querySelector("#project-view details.sprint-detail");
+          return {status: status.map((node) => node.textContent), folded: fold !== null && !fold.open,
+                  before: fold !== null && status.length === 1 && Boolean(status[0].compareDocumentPosition(fold) & Node.DOCUMENT_POSITION_FOLLOWING),
+                  sprints: document.querySelectorAll("#project-view li.sprint, #project-view .sprint").length,
+                  sections: document.querySelectorAll("#project-view .project-section").length,
+                  lanes: document.querySelectorAll(".sp-lane, .lane, .lane-axis, .lane-legend, .timeline").length};
+        }"""
+        got = page.evaluate(depth)
+        self.assertEqual(got, {"status": [spaced], "folded": True, "before": True, "sprints": 0, "sections": 0, "lanes": 0})
+
+        page.reload()
+        page.evaluate(SETTLE)
+        page.evaluate("(view) => window.__step({ frame: view })", json.loads(encode_view(view)))
+        page.evaluate(SETTLE)
+        self.assertEqual(page.evaluate("location.pathname + location.search"), "/project/p00?sprint=" + "a" * 16)
+        self.assertEqual(page.evaluate(depth), got)
+
+        page.click("#project-view .project-back")
+        self.assertEqual(page.evaluate("location.pathname + location.search"), "/project/p00")
+        back = page.evaluate(SECTIONS)
+        self.assertEqual([section["heading"] for section in back["sections"]], ["In progress"])
+        self.assertEqual(len(back["sections"][0]["rows"]), 3)
+        self.assertEqual(page.evaluate(depth)["sprints"], 0)
+
+    def test_sprint_detail_is_headed_by_its_title_with_the_managers_notes_before_folded_details_and_end_the_sprint_last(self):
+        view = FIXTURES["project-mixed"]()
+        running = next(s for s in view["entries"][0]["sprints"] if s["sprint_id"] == "a" * 16)
+        self.assertTrue(running["status"] and running["next"] and running["milestone"])
+        running["sessions"] = [{"name": "nix-config sprint aaaa", "state": "idle", "state_text": "waiting"}]  # a run of the sprint
+        probe = """() => {
+          const shown = (node) => node.checkVisibility({checkOpacity: true, checkVisibilityCSS: true});
+          const flat = (node) => node.textContent.trim().replace(/\\s+/g, " ");
+          const root = document.getElementById("project-view");
+          const folds = Array.from(root.querySelectorAll("details.sprint-detail"));
+          const fold = folds[0];
+          const after = (a, b) => a !== null && b !== null && Boolean(a.compareDocumentPosition(b) & Node.DOCUMENT_POSITION_FOLLOWING);
+          const notes = ["report-status", "next", "milestone"].map((cls) => root.querySelector("." + cls));
+          const tell = root.querySelector("button.tell-open");
+          const end = root.querySelector("details.sprint-more");
+          const controls = Array.from(root.querySelectorAll("button, summary, a[href]")).filter((node) => node.closest(".home-bar") === null);
+          return {
+            h1: Array.from(root.querySelectorAll("h1")).filter(shown).map(flat),
+            notes: notes.map((node) => node === null ? null : flat(node)),
+            notesVisible: notes.every((node) => node !== null && shown(node) && node.closest("details") === null),
+            folds: folds.length, closed: fold !== undefined && !fold.open, summary: fold === undefined ? null : flat(fold.querySelector("summary")),
+            order: notes.every((node) => after(node, tell)) && after(tell, fold) && after(fold, end),
+            inside: fold === undefined ? [] : [".sprint-goal-full", ".sprint-issues, .sprint-report", ".sprint-sessions"].map((q) => fold.querySelector(q) !== null),
+            outside: end === null ? null : end.closest("details.sprint-detail") === null,
+            last: end !== null && root.querySelector("[data-sprint-id]").lastElementChild === end,
+            lastControl: flat(controls[controls.length - 1].closest("details.sprint-more") === null ? controls[controls.length - 1]
+              : controls[controls.length - 1].closest("details.sprint-more").querySelector("summary")),
+            wrapper: root.querySelectorAll("li.sprint, .sprint").length,
+            lane: root.querySelectorAll(".sp-lane, .lane, .lane-axis, .lane-legend, .pips, .pip-legend, .sp-prog, .sp-head, .timeline").length,
+            words: root.textContent};
+        }"""
+        page = self.opened_view(view, 1440, 900, "/project/p00?sprint=" + "a" * 16)
+        got = page.evaluate(probe)
+        self.assertEqual(got["h1"], ["Import the invoices"])
+        self.assertEqual(got["notes"], [running["status"], "Next: " + running["next"], "Task list: " + running["milestone"]])
+        self.assertTrue(got["notesVisible"])
+        self.assertEqual((got["folds"], got["closed"], got["summary"]), (1, True, "Details"))
+        self.assertEqual(got["inside"], [True, True, True])  # the goal and report, the issues, the runs
+        self.assertEqual((got["order"], got["outside"], got["last"], got["lastControl"]), (True, True, True, "End the sprint"))
+        self.assertEqual((got["wrapper"], got["lane"]), (0, 0))
+        self.assertNotIn("moving on its own", got["words"])
+        self.assertNotIn("a" * 8, got["words"])  # no sprint code
+        self.assertEqual(got["words"].count("nix-config sprint aaaa"), 1)  # its run is named once, in the fold
+        # Tell the manager keeps its place and opens in the detail; End the sprint stays the last thing drawn.
+        page.click("#project-view button.tell-open")
+        self.assertEqual(page.evaluate("document.querySelectorAll('#project-view textarea.tell').length"), 1)
+        self.assertEqual(page.evaluate(probe)["last"], True)
+
+        # A finished sprint opens the same shape, with neither Tell nor End.
+        page = self.opened_view(view, 1440, 900, "/project/p00?sprint=" + "g" * 16)
+        got = page.evaluate(probe)
+        self.assertEqual(got["h1"], ["Fix the empty list"])
+        self.assertEqual(got["notes"][0], STATUS["done"])
+        self.assertEqual((got["folds"], got["closed"], got["summary"]), (1, True, "Details"))
+        self.assertEqual(page.evaluate("document.querySelectorAll('#project-view button.tell-open, #project-view details.sprint-more').length"), 0)
+        self.assertEqual((got["wrapper"], got["lane"]), (0, 0))
+
+    def test_a_home_row_opens_its_view_back_keeps_the_featured_decision_and_unfinished_answer_and_a_reload_shows_the_same_view(self):
+        third = question(0, "Which store keeps the checkpoints?", ["sqlite", "files"], "files",
+                         key="question/hhhhhhhhhhhhhhhh/70/0", project_id="p01", sprint_id="h" * 16,
+                         title="Make the importer resumable", issue=70, waiting_since="2026-11-12T08:00:00+00:00")
+        view = with_cards(reviewed_workload(), [purchase_question(), repeated_look(), third])
+        look = repeated_look()["key"]
+        chosen = view["home"]["decisions"]["order"][-1]
+        self.assertEqual(chosen, third["key"])
+        headline = {item["key"]: item["headline"] for item in view["inbox"]["open"]}
+        page = self.opened_view(view, 1440, 900)
+        path = "location.pathname + location.search"
+        row = "#home-rows .home-row[href='/project/p00']"
+        self.assertEqual(page.get_attribute(row, "href"), "/project/p00")
+        page.get_by_role("button", name=headline[chosen]).click()
+        page.get_by_role("button", name="Something else").click()
+        page.fill("#home-left .home-focal textarea.words-text", "half written")
+
+        # A project row opens that project's view in place, and the back action shows Home as it was left.
+        page.click(row)
+        self.assertEqual(page.evaluate(path), "/project/p00")
+        opened = page.evaluate(SECTIONS)
+        self.assertEqual((opened["view"], opened["home"], opened["name"]), (True, False, ["nix-config"]))
+        self.assertTrue(opened["sections"])
+        def to_home():
+            """The project's back action names the list of every project, whose own names Home."""
+            page.click("#project-view .project-back")
+            page.wait_for_function("() => location.pathname === '/projects'")
+            page.click("#project-view .project-back")
+
+        for back in (to_home, page.go_back):
+            back()
+            page.wait_for_function("() => location.pathname === '/'")
+            self.assertEqual(page.evaluate(FOCAL), [chosen])
+            self.assertEqual(page.evaluate(FIELD)["value"], "half written")
+            self.assertEqual(page.evaluate(SECTIONS)["view"], False)
+            page.click(row)
+            self.assertEqual(page.evaluate(path), "/project/p00")
+
+        # A Needs-an-answer row's question opens that card in the view, and Home's own featured decision and its half-written answer are not taken from it.
+        self.assertNotEqual(page.evaluate(FOCAL), [look])
+        page.click("#project-view .project-row-ask")
+        self.assertEqual(page.evaluate("document.querySelectorAll('#project-view .home-focal').length"), 1)
+        to_home()
+        page.wait_for_function("() => location.pathname === '/'")
+        self.assertEqual(page.evaluate(FOCAL), [chosen])
+        self.assertEqual(page.evaluate(FIELD)["value"], "half written")
+        page.click(row)
+
+        # A reload of the view's address draws the same sections.
+        to_home()  # the opened card closes with the view
+        page.wait_for_function("() => location.pathname === '/'")
+        page.click(row)
+        page.wait_for_function("() => location.pathname === '/project/p00'")
+        before = page.evaluate(SECTIONS)
+        page.reload()
+        page.evaluate(SETTLE)
+        page.evaluate("(view) => window.__step({ frame: view })", json.loads(encode_view(view)))
+        page.evaluate(SETTLE)
+        self.assertEqual(page.evaluate(path), "/project/p00")
+        self.assertEqual(page.evaluate(SECTIONS), before)
+
+        # All opens every project, those with no work too, each opening its own view.
+        to_home()  # a reloaded page has no history of its own to go back to: it shows Home
+        page.wait_for_function("() => location.pathname === '/'")
+        page.click("#home .home-all")
+        self.assertEqual(page.evaluate(path), "/projects")
+        listed = page.evaluate("""() => ({home: document.getElementById("home").checkVisibility(),
+          rows: Array.from(document.querySelectorAll("#project-view .home-row")).map((row) => [row.getAttribute("href"),
+            row.querySelector(".home-row-name").textContent])})""")
+        everything = view["home"]["projects"]["all"]
+        self.assertEqual(len(everything), 5)
+        self.assertEqual(listed, {"home": False, "rows": [[f"/project/{each['project_id']}", each["name"]] for each in everything]})
+        self.assertIn("arcwave", [name for _, name in listed["rows"]])  # a project with no work
+        page.click("#project-view .home-row[href='/project/p03']")
+        self.assertEqual(page.evaluate(path), "/project/p03")
+        self.assertEqual(page.evaluate(SECTIONS)["name"], ["arcwave"])
+
+    def test_ask_and_new_goal_open_with_the_viewed_project_selected_and_opening_ask_posts_nothing(self):
+        view = FIXTURES["project-mixed"]()
+        self.assertEqual(view["recent_projects"][0], "p01")  # the goal box would choose p01 unasked; the chat box would choose All projects
+        # The project's page and one of its sprints' detail alike: the viewed project is selected, whatever the box would choose unasked.
+        for address in ("/project/p00", "/project/p00?sprint=" + "a" * 16):
+            with self.subTest(address):
+                page = self.opened_view(view, 1440, 900, address)
+                page.evaluate(RECORD_CALLS)  # the page's fetch is a stub, so the browser's own request log sees nothing
+                page.click("#home-ask")
+                self.assertTrue(page.evaluate("() => document.getElementById('chat').hasAttribute('data-open')"))
+                self.assertEqual(page.evaluate("() => document.querySelector('#chat .chat-project').value"), "p00")
+                self.assertTrue(page.evaluate("() => document.getElementById('chat').checkVisibility()"))  # the owner sees the box, not only the page's state
+                page.click("#home-goal")
+                self.assertEqual(page.evaluate("""() => Array.from(document.querySelectorAll("#goal .goal-project[aria-pressed='true']")).map((b) => b.textContent)"""),
+                                 ["p00"])
+                self.assertTrue(page.evaluate("() => document.getElementById('goal').checkVisibility()"))  # the goal box is drawn in the project's view, not inside the hidden Home
+                page.evaluate(SETTLE)
+                self.assertEqual([call for call in page.evaluate("window.__calls") if call[0] == "POST"], [])
+
+    def test_a_sprint_row_opened_with_enter_approves_no_brief_hidden_on_home(self):
+        brief = next(item for item in first_screen_view()[0]["inbox"]["open"] if item["reason"] == "brief")
+        view = with_cards(FIXTURES["project-mixed"](), [brief])
+        self.assertEqual(view["home"]["decisions"]["order"], [brief["key"]])
+        page = self.opened_view(view, 1440, 900, "/project/p00")
+        page.evaluate(RECORD_CALLS)
+        page.focus(".project-row")
+        page.keyboard.press("Enter")
+        self.assertIn("?sprint=", page.evaluate("location.search"))  # the row opened the sprint's depth
+        page.clock.install(time=NOW / 1000)
+        page.clock.run_for(6000)  # past the undo window, when an approval would be sent
+        self.assertEqual([call for call in page.evaluate("window.__calls") if call[0] == "POST"], [])
+        self.assertEqual(page.evaluate("document.querySelectorAll('.undo, [data-phase=waiting]').length"), 0)
+
+    def test_back_returns_only_within_the_pages_own_history_and_otherwise_replaces_the_entry_with_the_level_above(self):
+        view = FIXTURES["project-mixed"]()
+        # A project's view opened first, a sprint opened from it: Back goes back through the history to the project, then each action names the level above.
+        page = self.opened_view(view, 1440, 900, "/project/p00")
+        page.click(".project-row")
+        self.assertIn("?sprint=", page.evaluate("location.search"))
+        page.click("#project-view .project-back")
+        page.wait_for_function("() => location.search === ''")
+        page.click("#project-view .project-back")
+        page.wait_for_function("() => location.pathname === '/projects'")
+        page.click("#project-view .project-back")
+        page.wait_for_function("() => location.pathname === '/'")
+        self.assertTrue(page.evaluate("document.getElementById('home').checkVisibility()"))
+        # A sprint's depth opened first: Back shows the project's sections, then every project, then Home, and adds no entry to the history.
+        page = self.opened_view(view, 1440, 900, "/project/p00?sprint=" + "a" * 16)
+        length = page.evaluate("history.length")
+        page.click("#project-view .project-back")
+        self.assertEqual(page.evaluate("location.pathname + location.search"), "/project/p00")
+        page.click("#project-view .project-back")
+        self.assertEqual(page.evaluate("location.pathname"), "/projects")
+        page.click("#project-view .project-back")
+        self.assertEqual(page.evaluate("location.pathname"), "/")
+        self.assertEqual(page.evaluate("history.length"), length)
+        self.assertTrue(page.evaluate("document.getElementById('home').checkVisibility()"))
+
+    def test_a_quiet_project_opened_from_all_lists_its_finished_sprints_and_a_finished_sprint_opens_with_its_whole_status(self):
+        view = FIXTURES["project-mixed"]()
+        done = next(s for s in view["entries"][0]["sprints"] if s["sprint_id"] == "g" * 16)
+        quiet = next(e for e in view["entries"] if e["project_id"] == "p01")
+        quiet["finished_sprints"] = {"label": "Finished sprints", "count": 1, "sprints": [{**done, "sprint_id": "q" * 16, "title": "Old arcwave work"}]}
+        page = self.opened_view(view, 1440, 900, "/projects")
+        page.click("#project-view .home-row[href='/project/p01']")
+        self.assertEqual(page.evaluate(SECTIONS)["name"], ["arcwave"])
+        page.click("#project-view details.project-section > summary")
+        self.assertEqual([s["rows"] for s in page.evaluate(SECTIONS)["sections"]], [["Old arcwave work " + STATUS["done"]]])
+        # Its depth, with no closing report, draws the manager's whole sentence, not behind a second closed disclosure.
+        page.click("#project-view .project-row")
+        self.assertEqual(page.evaluate("[...document.querySelectorAll('#project-view .report-status')].filter((n) => n.checkVisibility()).map((n) => n.textContent)"),
+                         [done["status"]])
+
+    def test_a_question_in_a_project_row_is_the_card_home_draws_and_a_held_check_is_never_one(self):
+        view = with_cards(reviewed_workload(), [*held_checks(), repeated_look()])
+        look = repeated_look()
+        # The daily card of checks asks the sprints it holds open, but it is no Home decision (ADR-console-146): the sprint's row shows the look card's question.
+        self.assertEqual(view["home"]["decisions"]["asked"], {LOOK_SPRINT: look["key"]})
+        page = self.opened_view(view, 1440, 900, "/project/p00")
+        self.assertEqual(page.evaluate("[...document.querySelectorAll('#project-view .project-row-ask')].map((n) => n.textContent)"),
+                         [look["headline"]])
+        self.assertNotIn("manual-check", page.evaluate("document.getElementById('project-view').innerHTML"))
+
+    def test_a_needs_an_answer_row_opens_homes_card_in_place_one_at_a_time_and_its_answer_is_homes_request(self):
+        look = repeated_look()
+        login_sprint = "c" * 16
+        login = question(0, "Which login page keeps the old header?", ["the first", "the second"], "the first",
+                         key=f"question/{login_sprint}/104/0", project_id="p00", sprint_id=login_sprint,
+                         title="Review the new login", issue=104, waiting_since="2026-11-12T08:00:00+00:00")
+        view = with_cards(FIXTURES["project-mixed"](), [look, login])
+        self.assertEqual(view["home"]["decisions"]["asked"], {LOOK_SPRINT: look["key"], login_sprint: login["key"]})
+        page = self.opened_view(view, 1440, 900, "/project/p00")
+        asks = "() => Array.from(document.querySelectorAll('#project-view .project-row-ask')).map((node) => node.textContent.trim())"
+        opened = "() => Array.from(document.querySelectorAll('#project-view .home-focal')).map((node) => ({key: node.dataset.key, row: node.closest('li').querySelector('.project-row-title').textContent, options: Array.from(node.querySelectorAll('.opt .ot')).map((o) => o.textContent.trim())}))"
+        # Each row shows the question of its card, and no card is open until one is selected.
+        self.assertEqual(page.evaluate(asks), [login["headline"], look["headline"]])
+        self.assertEqual(page.evaluate(opened), [])
+        page.click(f"#project-view li[data-sprint-id='{LOOK_SPRINT}'] .project-row-ask")
+        self.assertEqual(page.evaluate("location.pathname + location.search"), "/project/p00")  # opened in place, no navigation
+        self.assertEqual(page.evaluate(opened), [{"key": look["key"], "row": "Redo the settings page", "options": look["questions"][0]["options"]}])
+        # Selecting the second closes the first.
+        page.click(f"#project-view li[data-sprint-id='{login_sprint}'] .project-row-ask")
+        self.assertEqual(page.evaluate(opened), [{"key": login["key"], "row": "Review the new login", "options": login["questions"][0]["options"]}])
+        self.assertEqual(page.evaluate("document.querySelectorAll('#project-view .home-focal').length"), 1)
+        # An answer sent from the view is the request Home sends for the same card and option: the same path and body.
+        record = """() => { window.__sent = []; const real = window.fetch; window.fetch = (url, options, ...rest) => { window.__sent.push([(options && options.method) || "GET", String(url), (options && options.body) || null]); return real(url, options, ...rest); }; }"""
+        posts = "() => window.__sent.filter((call) => call[0] === 'POST')"
+
+        def answered(opened_page, picked: int, scope: str):
+            opened_page.evaluate(record)
+            opened_page.click(f"{scope} .home-focal .opt >> nth={picked}")
+            opened_page.click(f"{scope} .home-focal .send")
+            opened_page.clock.install(time=NOW / 1000)
+            opened_page.clock.run_for(6000)  # past the undo window, when an answer is sent
+            return opened_page.evaluate(posts)
+
+        for card, row in ((login, "the second"), (look, "approve")):
+            with self.subTest(card=card["key"]):
+                index = card["questions"][0]["options"].index(row)
+                home = self.opened_view(view, 1440, 900, "/")
+                if card["key"] != view["home"]["decisions"]["order"][0]:
+                    home.get_by_role("button", name=card["headline"]).click()
+                self.assertEqual(home.evaluate(FOCAL), [card["key"]])
+                from_home = answered(home, index, "#home-left")
+                viewed = self.opened_view(view, 1440, 900, "/project/p00")
+                viewed.click(f"#project-view li[data-sprint-id='{card['sprint_id']}'] .project-row-ask")
+                from_view = answered(viewed, index, "#project-view")
+                self.assertEqual(len(from_home), 1, from_home)
+                self.assertTrue(from_home[0][2])  # the request carries the answer, so equal requests are not two empty ones
+                self.assertEqual(from_view, from_home)
+
+    def test_recent_outcomes_and_conversations_follow_active_work_with_no_unread_count_completed_last_and_empty_ones_absent(self):
+        view = FIXTURES["project-history"]()
+        self.assertEqual(len(view["home"]["outcomes"]["p00"]), 5)  # seven landed issues are held; the view keeps the five newest
+        page = self.opened_view(view, 1440, 900, "/project/p00")
+        lines = """() => Object.fromEntries(Array.from(document.querySelectorAll("#project-view .project-section")).map((section) => [
+          section.querySelector(".project-head").textContent.trim(), {
+            folded: section.tagName === "DETAILS" && !section.open,
+            rows: Array.from(section.querySelectorAll(".home-row")).map((row) => ({
+              parts: Array.from(row.querySelectorAll(".project-line-text, .project-line-where")).map((node) => node.textContent),
+              days: Array.from(row.querySelectorAll("time")).map((node) => [node.dataset.form, Date.parse(node.getAttribute("datetime"))]),
+              text: row.textContent.trim().replace(/\\s+/g, " ")}))}]))"""
+        got = page.evaluate(lines)
+        heads = page.evaluate("Array.from(document.querySelectorAll('#project-view .project-head')).map((node) => node.textContent.trim())")
+        # Active work first, then Recent outcomes and Conversations, and Completed last and folded.
+        self.assertEqual(heads, ["Needs an answer", "May be stuck", "In progress", "Paused", "Recent outcomes", "Conversations", "1 completed"])
+        self.assertTrue(got["1 completed"]["folded"])
+        # Five of the seven outcomes, newest first, each one line with its day.
+        self.assertEqual([row["parts"] for row in got["Recent outcomes"]["rows"]], [[f"Landed Outcome {n}"] for n in range(1, 6)])
+        self.assertEqual([row["days"] for row in got["Recent outcomes"]["rows"]], [[["day", R - n * DAY]] for n in range(1, 6)])
+        # The conversations: three threads and the messages to the managers, newest first, at most five (the 48-hour-old message is the sixth), no count.
+        hour = 60 * MIN
+        self.assertEqual([row["parts"] for row in got["Conversations"]["rows"]], [
+            ["Please check the totals 1", "Import the invoices"], ["What did the import do 1?"], ["What did the import do 2?"],
+            ["Please check the totals 2", "Resume after a crash"], ["What did the import do 3?"]])
+        self.assertEqual([row["days"] for row in got["Conversations"]["rows"]],
+                         [[["day", MIXED_NOW - hours * hour]] for hours in (1, 2, 5, 10, 30)])
+        self.assertEqual(page.evaluate("document.querySelectorAll('#project-view .message-new, #project-view .thread-more').length"), 0)
+        self.assertNotRegex(page.evaluate("document.getElementById('project-view').textContent"), r"urchase|new repl|\(\d")
+        # A thread opens where it opens today, in the Ask box; a message opens in its sprint's detail.
+        page.click("#project-view .home-row:has-text('What did the import do 2?')")
+        self.assertTrue(page.evaluate("() => document.getElementById('chat').hasAttribute('data-open')"))
+        self.assertEqual(page.evaluate("() => document.querySelector('#chat .chat-thread[aria-expanded=true] .chat-thread-first').textContent"),
+                         "What did the import do 2?")
+        page.click("#project-view .home-row:has-text('Please check the totals 2')")
+        self.assertEqual(page.evaluate("location.pathname + location.search"), "/project/p00?sprint=" + "b" * 16)
+        # A project with neither draws neither heading: nix-config with no outcome and no thread, and a project that holds nothing at all.
+        for name, bare, address in (("no outcome and no thread", FIXTURES["project-mixed"](), "/project/p00"), ("nothing", view, "/project/p01")):
+            with self.subTest(name):
+                heads = self.opened_view(bare, 1440, 900, address).evaluate(
+                    "Array.from(document.querySelectorAll('#project-view .project-head')).map((node) => node.textContent.trim())")
+                self.assertNotIn("Recent outcomes", heads)
+                self.assertNotIn("Conversations", heads)
+
+    def test_all_projects_shows_homes_state_words_and_no_active_work_and_a_stalled_page_carries_the_amber_sentence_and_heading(self):
+        view = FIXTURES["project-mixed"]()
+        rows = """(root) => Array.from(document.querySelectorAll(root + " .home-row")).filter((row) => row.checkVisibility()).map((row) => ({
+          text: row.textContent.trim().replace(/\\s+/g, " ").replace(/ \u203a$/, ""), marks: row.querySelectorAll(".home-mark").length}))"""  # the list's chevron is read by the navigation test
+        on_home = self.opened_view(view, 1440, 900).evaluate(rows, "#home-rows")
+        self.assertEqual(len(on_home), 1)
+        self.assertIn("may be stuck", on_home[0]["text"])
+        # Each row of All reads what Home's own row reads, with its mark; a project with no running sprint reads "No active work", unmarked.
+        listed = self.opened_view(view, 1440, 900, "/projects").evaluate(rows, "#project-view")
+        self.assertEqual(listed, [on_home[0], {"text": "arcwave No active work", "marks": 0}])
+        self.assertEqual(on_home[0]["marks"], 1)
+
+        # A stalled project's page shows Home's sentence above its sections, and its May be stuck heading is amber.
+        page = self.opened_view(view, 1440, 900, "/project/p00")
+        got = page.evaluate("""() => {
+          const view = document.getElementById("project-view");
+          const sentences = Array.from(view.querySelectorAll(".project-sentence"));
+          const first = view.querySelector(".project-section");
+          const color = (state) => { const head = view.querySelector('h2.home-head[data-state="' + state + '"]'); return head === null ? null : getComputedStyle(head).color; };
+          return {sentences: sentences.map((node) => node.textContent.trim()),
+                  above: sentences.length === 1 && Boolean(sentences[0].compareDocumentPosition(first) & Node.DOCUMENT_POSITION_FOLLOWING),
+                  stuck: color("may_be_stuck"), calm: color("on_track"),
+                  heads: Array.from(view.querySelectorAll("section > h2")).map((node) => node.className)};
+        }""")
+        self.assertEqual(got["sentences"], [home.STUCK_SENTENCE.format(name="nix-config")])
+        self.assertTrue(got["above"])
+        self.assertEqual(got["stuck"], "rgb(243, 229, 189)")
+        self.assertNotEqual(got["calm"], got["stuck"])
+        self.assertTrue(got["heads"] and all("home-head" in each for each in got["heads"]), got["heads"])
+        # A project that is not stalled has no sentence.
+        steady = self.opened_view(FIXTURES["project-on-track"](), 1440, 900, "/project/p00")
+        self.assertEqual(steady.evaluate("document.querySelectorAll('#project-view .project-sentence').length"), 0)
+
+    def test_the_back_actions_name_their_level_and_each_navigable_row_is_one_full_width_link_ending_in_a_chevron(self):
+        view = FIXTURES["project-history"]()
+        page = self.opened_view(view, 1440, 900, "/project/p00")
+        page.evaluate("window.__same = 'one document'")  # a navigation in place keeps it; a page load drops it
+        path = "location.pathname + location.search"
+        back = "() => Array.from(document.querySelectorAll('#project-view .project-back')).filter((n) => n.checkVisibility()).map((n) => n.textContent.trim())"
+        # Every row that opens something, in the list it is drawn in: one `a[href]` as wide as that list, its text ending in the chevron.
+        rows = """(selector) => Array.from(document.querySelectorAll(selector)).filter((node) => node.checkVisibility()).map((node) => ({
+          kind: node.classList.contains("project-row") ? "sprint" : "other", tag: node.tagName, href: node.getAttribute("href"), role: node.getAttribute("role"), text: node.textContent.trim().replace(/\\s+/g, " "),
+          wide: Math.abs(node.getBoundingClientRect().width - node.closest("ul").getBoundingClientRect().width) <= 1,
+          inner: node.querySelectorAll("button, a").length}))"""
+        self.assertEqual(page.evaluate(back), ["‹ Projects"])
+        page.click("#project-view details.project-section > summary")  # the folded Completed rows are rows too
+        got = page.evaluate(rows, "#project-view .project-row, #project-view .project-conversation")
+        sprints = {s["sprint_id"] for e in view["entries"] if e["project_id"] == "p00" for s in e["sprints"]}
+        self.assertEqual(len(got), 7 + 5)  # seven sprints (one completed) and five conversations
+        for row in got:
+            with self.subTest(row=row["text"]):
+                self.assertEqual((row["tag"], row["role"], row["wide"], row["inner"]), ("A", None, True, 0))
+                self.assertTrue(row["href"].startswith("/project/p00"), row["href"])
+                self.assertTrue(row["text"].endswith("›"), row["text"])
+        self.assertEqual({row["href"].split("sprint=")[1] for row in got if row["kind"] == "sprint"}, sprints)
+        self.assertIn("/project/p00", [row["href"] for row in got])  # a thread row opens the Ask box, at the project's own address
+        # A row that only states something is no link: the outcomes open nothing.
+        outcomes = page.evaluate("Array.from(document.querySelectorAll('#project-view .project-outcome')).map((n) => [n.tagName, n.getAttribute('href'), n.getAttribute('role')])")
+        self.assertEqual(outcomes, [["DIV", None, None]] * 5)
+
+        # A plain click on a sprint row opens its detail in place, and its back action names the project.
+        page.click("#project-view .project-row:has-text('Import the invoices')")
+        self.assertEqual(page.evaluate(path), "/project/p00?sprint=" + "a" * 16)
+        self.assertEqual(page.evaluate("window.__same"), "one document")
+        self.assertEqual(page.evaluate(back), ["‹ nix-config"])
+        page.click("#project-view .project-back")
+        self.assertEqual(page.evaluate(path), "/project/p00")
+        self.assertEqual(page.evaluate(back), ["‹ Projects"])
+        # The project's back action goes to the list of every project, whose own goes Home.
+        page.click("#project-view .project-back")
+        self.assertEqual(page.evaluate(path), "/projects")
+        self.assertEqual(page.evaluate(back), ["‹ Home"])
+        listed = page.evaluate(rows, "#project-view .home-row")
+        self.assertEqual([(row["tag"], row["href"], row["wide"]) for row in listed],
+                         [("A", f"/project/{each['project_id']}", True) for each in view["home"]["projects"]["all"]])
+        self.assertTrue(all(row["text"].endswith("›") and row["role"] is None for row in listed), listed)
+        page.click("#project-view .project-back")
+        self.assertEqual(page.evaluate(path), "/")
+        self.assertEqual(page.evaluate("window.__same"), "one document")
+
+    def test_at_390_px_the_view_the_depth_and_the_list_scroll_no_wider_than_the_screen_and_draw_no_overlay(self):
+        view = FIXTURES["project-history"]()  # outcomes and conversations as well as the sections
+        # A title, a status, an outcome and a conversation with no break in them, as a long identifier is: they wrap inside the column.
+        long = "Reconcile_the_" + "very_long_unbroken_name_" * 4
+        for entry in view["entries"]:
+            if entry["project_id"] == "p00":
+                entry["sprints"][0]["title"] = long
+                entry["sprints"][0]["status"] = "status_" + "unbroken_status_word_" * 5
+                entry["sprints"][0]["messages"][0]["text"] = "message_" + "unbroken_message_word_" * 5
+        view["home"]["outcomes"]["p00"][0]["text"] = "Landed_" + "unbroken_outcome_name_" * 5
+        stacked = """() => Array.from(document.querySelectorAll("#project-view .project-section")).filter((node) =>
+          node.checkVisibility({checkOpacity: true, checkVisibilityCSS: true})).map((node) => ({
+          heading: node.querySelector(".project-head").textContent.trim(), left: node.getBoundingClientRect().left,
+          right: node.getBoundingClientRect().right, top: node.getBoundingClientRect().top, bottom: node.getBoundingClientRect().bottom}))"""
+        reach = """() => Math.max(...Array.from(document.querySelectorAll("#project-view *")).filter((node) =>
+          node.checkVisibility({checkOpacity: true, checkVisibilityCSS: true})).map((node) => node.getBoundingClientRect().right))"""
+        gutter = """() => { const node = document.querySelector("#project-view ul, #project-view .project-detail").getBoundingClientRect(); return [node.left, 390 - node.right]; }"""
+        for label, path in (("view", "/project/p00"), ("card", "/project/p00"), ("depth", "/project/p00?sprint=" + "a" * 16),
+                            ("folds", "/project/p00?sprint=" + "a" * 16), ("list", "/projects")):
+            with self.subTest(label):
+                page = self.opened_view(view, 390, 844, path)
+                if label == "card":
+                    page.click("#project-view .project-row-ask")
+                    self.assertEqual(page.evaluate("document.querySelectorAll('#project-view .home-focal').length"), 1)
+                if label == "folds":  # the fold and End the sprint opened, Tell the manager opened
+                    page.click("#project-view details.sprint-detail > summary")
+                    page.click("#project-view details.sprint-more > summary")
+                    page.click("#project-view button.tell-open")
+                drawn = page.evaluate(PHONE)
+                self.assertEqual((drawn["wide"], drawn["body"]), (False, False))
+                self.assertEqual(drawn["positioned"], [])
+                self.assertTrue(page.evaluate("document.getElementById('project-view').checkVisibility()"))
+                # The phone gives the page its own gutter, not the desktop's 48 px, so the column is not a strip.
+                self.assertLessEqual(max(page.evaluate(gutter)), 24)
+                self.assertLessEqual(page.evaluate(reach), 390)
+                sections = page.evaluate(stacked)
+                if label in ("view", "card"):
+                    self.assertEqual([each["heading"] for each in sections],
+                                     ["Needs an answer", "May be stuck", "In progress", "Paused", "Recent outcomes", "Conversations", "1 completed"])
+                    self.assertIn(long, page.evaluate("document.getElementById('project-view').textContent"))
+                if label == "card":
+                    focal = page.evaluate("""() => { const node = document.querySelector("#project-view .home-focal").getBoundingClientRect();
+                      const list = document.querySelector("#project-view .home-focal").closest("ul").getBoundingClientRect();
+                      return [node.left >= list.left - 1, node.right <= list.right + 1]; }""")
+                    self.assertEqual(focal, [True, True])
+                if label == "list":
+                    self.assertEqual(page.evaluate("document.querySelectorAll('#project-view .home-row').length"), len(view["home"]["projects"]["all"]))
+                for above, below in zip(sections, sections[1:]):
+                    self.assertLessEqual(above["bottom"], below["top"])
+                for each in sections:
+                    self.assertTrue(0 <= each["left"] and each["right"] <= 390, each)
+
+
+class ProjectViewFaultsTest(HomeCase):
+    """Faults the review found in a project's view (issue 2844): a card found by its key alone, a stale frame kept on All projects, a check
+    line that opens nothing, a Tell box that loses its focus, a shortcut that skips the viewed project, a paused project's words."""
+    maxDiff = None
+
+    def test_a_card_is_found_by_its_project_and_key_when_two_projects_share_a_key(self):
+        look = repeated_look()
+        login_sprint = "c" * 16
+        shared = f"question/{login_sprint}/104/0"
+        login = question(0, "Which login page keeps the old header?", ["the first", "the second"], "the first",
+                         key=shared, project_id="p00", sprint_id=login_sprint, title="Review the new login", issue=104,
+                         waiting_since="2026-11-12T08:00:00+00:00")
+        twin = question(0, "Does the other project want a dark theme?", ["dark", "light"], "dark",
+                        key=shared, project_id="p01", sprint_id="z" * 16, title="Theme", issue=900,
+                        waiting_since="2026-11-12T08:00:00+00:00")  # listed after the login card: the last of a key wins a lookup by key alone
+        view = with_cards(FIXTURES["project-mixed"](), [look, login, twin])
+        self.assertEqual(view["home"]["decisions"]["asked"][login_sprint], shared)
+        page = self.opened_view(view, 1440, 900, "/project/p00")
+        row = f"#project-view li[data-sprint-id='{login_sprint}']"
+        self.assertEqual(page.inner_text(f"{row} .project-row-ask").strip(), login["headline"])
+        page.click(f"{row} .project-row-ask")
+        opened = page.evaluate("""() => Array.from(document.querySelectorAll('#project-view .home-focal')).map((node) => ({
+          key: node.dataset.key, options: Array.from(node.querySelectorAll('.opt .ot')).map((o) => o.textContent.trim())}))""")
+        self.assertEqual(opened, [{"key": shared, "options": login["questions"][0]["options"]}])
+
+    def test_all_projects_leaves_no_card_open_so_a_later_frame_reaches_home(self):
+        look, login_sprint = repeated_look(), "c" * 16
+        login = question(0, "Which login page keeps the old header?", ["the first", "the second"], "the first",
+                         key=f"question/{login_sprint}/104/0", project_id="p00", sprint_id=login_sprint,
+                         title="Review the new login", issue=104, waiting_since="2026-11-12T08:00:00+00:00")
+        view = with_cards(FIXTURES["project-mixed"](), [look, login])
+        order = view["home"]["decisions"]["order"]
+        self.assertEqual(len(order), 2)
+        first = next(item for item in view["inbox"]["open"] if item["key"] == order[0])
+        page = self.opened_view(view, 1440, 900, "/project/p00")
+        page.click(f"#project-view li[data-sprint-id='{first['sprint_id']}'] .project-row-ask")
+        self.assertEqual(page.evaluate("document.querySelectorAll('#project-view .home-focal').length"), 1)
+        page.click("#project-view .project-back")
+        page.wait_for_function("() => location.pathname === '/projects'")
+        # The first decision is answered elsewhere while the owner reads All projects; the next frame no longer holds it.
+        page.evaluate("(view) => window.__step({ frame: view })", later_frame(view, order[1:], order[0]))
+        page.evaluate(SETTLE)
+        page.click("#project-view .project-back")
+        page.wait_for_function("() => location.pathname === '/'")
+        self.assertEqual(page.evaluate(FOCAL), [order[1]])
+        self.assertEqual(page.inner_text("#home-for-you"), "For you \u00b7 1")  # the old frame still held both
+
+    def test_a_check_line_in_a_sprints_detail_is_a_plain_line_since_no_card_can_open_there(self):
+        view = FIXTURES["project-mixed"]()
+        sprint = next(s for s in view["entries"][0]["sprints"] if s["sprint_id"] == "a" * 16)
+        sprint["checks"] = [{"project_id": "p00", "key": "p00/manual-check/100", "issue": 100, "question": "Is the list easy to read?",
+                             "text": "Check: is the list easy to read?"}]  # a held check's card is no decision: Home never draws it
+        page = self.opened_view(view, 1440, 900, "/project/p00?sprint=" + "a" * 16)
+        self.assertEqual(page.evaluate("document.querySelectorAll('#project-view .sprint-check').length"), 0)
+        self.assertIn("easy to read", page.inner_text("#project-view .sprint-checks"))
+
+    def test_a_words_box_keeps_its_focus_and_selection_when_a_frame_arrives(self):
+        view = FIXTURES["project-mixed"]()
+        page = self.opened_view(view, 1440, 900, "/project/p00?sprint=" + "a" * 16)
+        page.click("#project-view button.tell-open")
+        page.fill("#project-view textarea.tell", "keep these words")
+        page.evaluate("() => document.querySelector('#project-view textarea.tell').setSelectionRange(5, 10)")
+        page.evaluate("(frame) => window.__step({ frame })", json.loads(encode_view(view)))
+        page.evaluate(SETTLE)
+        self.assertEqual(page.evaluate("""() => { const area = document.querySelector('#project-view textarea.tell');
+          return {focused: document.activeElement === area, value: area.value, start: area.selectionStart, end: area.selectionEnd}; }"""),
+                         {"focused": True, "value": "keep these words", "start": 5, "end": 10})
+
+    def test_the_new_goal_shortcut_selects_the_viewed_project_as_its_button_does(self):
+        view = FIXTURES["project-mixed"]()
+        self.assertEqual(view["recent_projects"][0], "p01")  # unasked, the box would choose p01
+        for address in ("/project/p00", "/project/p00?sprint=" + "a" * 16):
+            with self.subTest(address):
+                page = self.opened_view(view, 1440, 900, address)
+                page.evaluate("() => document.activeElement && document.activeElement.blur()")
+                page.keyboard.press("g")
+                self.assertEqual(page.evaluate("""() => Array.from(document.querySelectorAll("#goal .goal-project[aria-pressed='true']")).map((b) => b.textContent)"""),
+                                 ["p00"])
+
+    def test_a_project_with_only_a_paused_sprint_reads_paused_in_all_as_on_home(self):
+        view = FIXTURES["project-mixed"]()
+        for listing in (view["home"]["projects"]["active"], view["home"]["projects"]["all"]):
+            row = next(each for each in listing if each["project_id"] == "p00")
+            row.update(state="paused", text="1 paused")  # the console's own words for it: Home's page words a lone pause "Paused"
+        row = next(each for each in view["home"]["projects"]["active"] if each["project_id"] == "p00")
+        row["counts"] = {"paused": 1}
+        words = "(root) => document.querySelector(`${root} .home-row[href='/project/p00'] .home-row-state`).textContent.trim()"
+        on_home = self.opened_view(view, 1440, 900).evaluate(words, "#home-rows")
+        listed = self.opened_view(view, 1440, 900, "/projects").evaluate(words, "#project-view")
+        self.assertEqual((on_home, listed), ("Paused", "Paused"))
