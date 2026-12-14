@@ -29,7 +29,7 @@ from unittest import mock
 from agent_tools.delivery import landing, look_marker
 from agent_tools.delivery.engine_core import Done, RunCommand, Stop
 from agent_tools.system import forge_api
-from tests.engine_look_support import (ASKED, HOLDER, PICTURELESS, PLACED, WORKTREE, Replayed, edges_of, ended,
+from tests.engine_look_support import (ASKED, HOLDER, PICTURELESS, PLACED, PUBLISHED, WORKTREE, Replayed, edges_of, ended,
                                        step_argv)
 from tests.engine_plan_fixtures import PLAN_TASK
 from tests.engine_procedure_copies import PROCEDURES
@@ -75,7 +75,7 @@ def published(head: str) -> list[tuple]:
 
 def read_at(head: str) -> list[tuple]:
     """The look's probe of the published `head`, up to its answer: no check is read before it."""
-    return [*published(head), ("published", "pushed"), ("probe", "clean")]
+    return [*published(head), PUBLISHED, ("probe", "clean")]
 
 
 class LookLandTest(LedgerMaker, Replayed):
@@ -199,11 +199,8 @@ class LookLandTest(LedgerMaker, Replayed):
         result = self.walk("look", *needed)
         self.assertEqual(result.action, Stop("awaiting-look", "owner-look", "look-answered"))
         edges = edges_of(result)
-        position = -1
-        for edge in (("looked", "first"), ("prepare", "unverified"), ("reverify", "done"), ("prepare", "ready"),
-                     ("probe", "clean"), ("answer", "needed"), ("keep", "needed"), ("shoot-ready", "none")):
-            self.assertIn(edge, edges[position + 1:], f"{edge} not after position {position} of {edges}")
-            position = edges.index(edge, position + 1)
+        self.in_order(edges, ("looked", "first"), ("prepare", "unverified"), ("reverify", "done"), ("prepare", "ready"),
+                      ("probe", "clean"), ("answer", "needed"), ("keep", "needed"), ("shoot-ready", "none"))
         self.assertEqual(self.sessions("look", *needed), [])
 
         asking = [("renew", "renewed"), LOOKED, ("reread", "needed", {"answer": None, "words": None}),
