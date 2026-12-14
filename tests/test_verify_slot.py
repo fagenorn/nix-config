@@ -702,11 +702,17 @@ class VerifySlotTest(SlotHarness, unittest.TestCase):
         report = Path(self.home) / "report.json"
         self.release("a")
         run = self.start("a", "--build", "--wait-limit", "30", "--report", str(report))
-        time.sleep(1.5)
+        read_until(run, lambda line: line == verify_slot.BUILD_WAITING_LINE.format(count=1))
+        # The run began its wait before it said so, so the interval from here to the slot's release lies inside
+        # the wait it reports: the bound is measured by the test, not a fixed number of seconds.
+        said = time.monotonic()
+        time.sleep(0.3)
+        freed = time.monotonic()
         holder.kill()
         holder.wait()
         self.assertEqual(self.finish(run)[0], 0)
-        self.assertGreaterEqual(json.loads(report.read_text())["waited_seconds"], 1.4)
+        # The report rounds the wait to one decimal, which is at most 0.05 s off.
+        self.assertGreaterEqual(json.loads(report.read_text())["waited_seconds"], freed - said - 0.05)
 
     def test_a_sigterm_during_the_wait_for_a_build_slot_ends_the_run_with_143_and_a_history_entry(self):
         self.declare(build_slots=1)
