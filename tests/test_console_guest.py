@@ -27,9 +27,11 @@ from agent_tools.console.capacity import CapacityState
 from agent_tools.console.sessions import SessionState
 from agent_tools.console.signin import SignIn
 from agent_tools.console.spend import Tokens
+from agent_tools.console import project_question
 from agent_tools.console.sprints import FAILED, STARTED, Manager, Notice
 from agent_tools.console.suite_time import SuiteTime
-from agent_tools.console.view import REGISTERED, derive_view, encode_view
+from agent_tools.console.view import REGISTERED, InboxRecord, derive_view, encode_view
+from . import test_console_view as cv
 from . import test_console_view_coming_up as coming
 from .test_console_view import message_at, message_rows, messaged_row, nudged_row, state as project_state
 from .accounts_sandbox import setUpModule, tearDownModule  # noqa: F401 -- module fixtures (#1027)
@@ -606,6 +608,46 @@ class ScopeTest(unittest.TestCase):
     def test_an_unclassified_input_is_refused(self):
         with self.assertRaisesRegex(ValueError, "new_member"):
             guest.scoped({"now_ms": 1, "new_member": 2}, frozenset())
+
+    def test_a_guests_home_holds_only_his_project_his_cards_and_his_conversations(self):
+        now = cv.T0_MS + 10 * cv.DAY
+        ids = {"owner/p00": ("0" * 16, "1" * 16), "owner/p01": ("2" * 16, "3" * 16)}
+        sprint_states, records, questions, gaps = {}, {}, {}, {}
+        for pid, (mine_id, done_id) in ids.items():
+            tag = pid[-3:]
+            # a sprint the login started, waiting on him with a brief card; a sprint finished three days ago
+            sprint_states[mine_id] = dataclasses.replace(
+                cv.briefed(cv.sprint(mine_id, pid), at=cv.iso(now - cv.DAY)), started_by=COLLEAGUE)
+            finished = cv.closed(cv.reported(cv.started(done_id), now - 4 * cv.DAY), now - 3 * cv.DAY,
+                                 ((12, "landed"),))
+            sprint_states[done_id] = dataclasses.replace(finished, project_id=pid)
+            records[(pid, f"k-{tag}")] = InboxRecord(inbox_item(pid, f"k-{tag}"), "t1", "u1")  # the owner's card
+            questions[pid] = [
+                project_question.AskedQuestion(f"q-own-{tag}", f"Own thread {tag}-zq2?", message_at(1), 1, by=COLLEAGUE),
+                project_question.AskedQuestion(f"q-owner-{tag}", f"Owner thread {tag}-zq3?", message_at(2), 2)]
+            gaps[pid] = {"reason": f"no read command {tag}-zq4", "since": message_at(3)}
+        inputs = {"states": [cv.state(pid, n) for n, pid in enumerate(ids, 1)], "sprints": sprint_states, "records": records,
+                  "health": {pid: view.ReadState(True, "r1") for pid in ids},
+                  "project_questions": questions, "production_gaps": gaps, "now_ms": now}
+        own = frozenset({ids["owner/p01"][0]})
+        kept = guest.scoped(inputs, frozenset({"owner/p01"}), own, COLLEAGUE)
+        shown = guest.mark_steer(guest.scrub(derive_view(**kept)), COLLEAGUE, own)
+        home = shown["home"]
+        self.assertEqual([row["project_id"] for row in home["projects"]["all"]], ["owner/p01"])
+        self.assertEqual(home["projects"]["all"][0]["text"], "1 waiting for you")
+        self.assertEqual(home["decisions"]["order"], ["brief/" + ids["owner/p01"][0]])
+        self.assertEqual({pid: [c["subject"] for c in found] for pid, found in home["conversations"].items()},
+                         {"owner/p01": ["Own thread p01-zq2?"]})
+        self.assertEqual({pid: [o["text"] for o in found] for pid, found in home["outcomes"].items()},
+                         {"owner/p01": ["Ship the importer"]})
+        self.assertEqual(home["production_gaps"], {"owner/p01": {"reason": "no read command p01-zq4", "since": message_at(3)}})
+        encoded = json.dumps(home, sort_keys=True)
+        for marker in ("owner/p00", "p00-zq", ids["owner/p00"][0], ids["owner/p00"][1], "k-p00"):
+            self.assertNotIn(marker, encoded)
+        self.assertIn("p01-zq4", encoded)
+        # a colleague view with no reader still has no home, and the owner's view reads the owner's cards
+        self.assertNotIn("home", derive_view(**{**kept, "viewer": None}))
+        self.assertEqual(sorted(derive_view(**inputs)["home"]["decisions"]["order"]), ["k-p00", "k-p01"])
 
     def test_scrub_removes_the_owner_members(self):
         access = Access(True, MappingProxyType({COLLEAGUE: frozenset({"owner/p01"})}))
