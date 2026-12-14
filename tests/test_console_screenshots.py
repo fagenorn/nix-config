@@ -1201,6 +1201,66 @@ class ProjectLookStatesTest(unittest.TestCase):
                          dict.fromkeys(("project-mixed", "project-sprint-open", "projects-all"), "project-mixed"))
         self.assertEqual(shots.HOME_FIXTURES["project-on-track"][0], "project-on-track")
 
+    def test_a_live_copy_is_one_get_written_outside_the_repository_and_the_project_states_draw_it_at_the_chosen_addresses(self) -> None:
+        from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+        from agent_tools.console import view as console_view
+        from . import console_home_fixtures as fixtures
+        served = fixtures.project_mixed()
+        body = console_view.encode_view(served)
+        gets: list[str] = []
+
+        class Owner(BaseHTTPRequestHandler):
+            def do_GET(self) -> None:
+                gets.append(self.path)
+                self.send_response(200)
+                self.send_header("Content-Length", str(len(body)))
+                self.end_headers()
+                self.wfile.write(body)
+
+            def log_message(self, *args) -> None:
+                pass
+
+        owner = ThreadingHTTPServer(("127.0.0.1", 0), Owner)
+        threading.Thread(target=owner.serve_forever, daemon=True).start()
+        self.addCleanup(owner.server_close)
+        self.addCleanup(owner.shutdown)
+        out = Path(tempfile.mkdtemp(prefix="live-copy-", dir="/tmp"))
+        self.addCleanup(shutil.rmtree, out, True)
+        address = ("127.0.0.1", owner.server_address[1])
+        # A destination inside the repository is refused before any request is made.
+        for inside in (shots.REPO_ROOT / "live.json", shots.REPO_ROOT / "tests" / "live.json"):
+            with self.subTest(inside=inside.name):
+                with self.assertRaises(ValueError):
+                    shots.take_live_copy(address, inside, now=lambda: 1.0)
+                self.assertFalse(inside.exists())
+        self.assertEqual(gets, [])
+        # Only a loopback address is read.
+        with self.assertRaises(ValueError):
+            shots.take_live_copy(("example.com", 27184), out / "live.json", now=lambda: 1.0)
+        self.assertEqual(gets, [])
+        copy = shots.take_live_copy(address, out / "live.json", now=lambda: 1796898000.0)
+        self.assertEqual((copy, gets), (out / "live.json", ["/api/state"]))  # exactly one GET of the state
+        self.assertEqual(oct(copy.stat().st_mode & 0o777), "0o600")
+
+        # `--view` draws the file's view, at the chosen ids, over the stand-in's.
+        live = shots.load_live_view(copy, project="p00", on_track="p01", sprint="a" * 16)
+        self.assertEqual(live.taken_at, 1796898000.0)
+        self.assertEqual(live.view, json.loads(body))
+        listed = shots.shoot_list(shots.PROJECT_STATES, live=live)
+        addresses = {"project-mixed": "/project/p00", "project-on-track": "/project/p01",
+                     "project-sprint-open": f"/project/p00?sprint={'a' * 16}", "projects-all": "/projects"}
+        self.assertEqual(listed, [(state, width, path) for state, path in addresses.items() for width in (1440, 390)])
+        self.assertEqual(shots.shoot_list(shots.PROJECT_STATES)[0], ("project-mixed", 1440, "/project/p00"))  # the stand-in's own addresses are unchanged
+        # An id with a slash is one encoded segment; an id the copy does not hold is refused.
+        for bad in ({"project": "nope"}, {"on_track": "nope"}, {"sprint": "z" * 16}):
+            with self.subTest(bad=bad), self.assertRaises(ValueError):
+                shots.load_live_view(copy, **{"project": "p00", "on_track": "p01", "sprint": "a" * 16, **bad})
+        self.assertEqual(shots.live_path("project-mixed", shots.LiveView({}, 0.0, "owner/app", "o/t", "s")), "/project/owner%2Fapp")
+        # The door serves the file's view as its stream's frame, and the clock stands at the copy's time.
+        self.assertEqual(shots.live_frame(live), body)
+        self.assertEqual(shots.HOME_FIXTURES["project-mixed"][1], "MIXED_NOW")
+        self.assertEqual(shots.live_clock(live), 1796898000.0)
+
 
 class ScreenshotFixtureTest(unittest.TestCase):
     def test_the_set_is_eighty_states_at_two_widths(self) -> None:
