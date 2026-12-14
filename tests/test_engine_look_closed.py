@@ -10,7 +10,8 @@ in `tests/test_landing.py`, the look-reviewed grader in `tests/test_engine_grade
 `tests/test_look_approval.py`, the claim renewal in `dotnet/Claims.Tests`). The verdicts the replays are given
 are the ones those step-level tests show each command answers: `landing fixed` answers `not-done` for a fix that is
 not one commit on the head (`FixedOneCommitTest`), `landing pull` answers `closed` for a pull request that is no
-longer open (`command_verdicts.json`), `landing looked` answers `closed` for a recorded pull request that is not open
+longer open (`command_verdicts.json`), `landing pr-open` answers `closed` for a pull request that is not open
+(`PrOpenTest`), `landing looked` answers `closed` for a recorded pull request that is not open
 (`LookedTest`) and `look-approval status` answers `unmarked` for an issue whose marker is gone
 (`tests/test_look_approval.py`)."""
 
@@ -19,7 +20,6 @@ from __future__ import annotations
 import sys
 import unittest
 
-from agent_tools.delivery import landing
 from agent_tools.delivery.engine_core import Stop
 from agent_tools.system import forge_api
 from tests.engine_look_support import (DELIVERED, FIRST_READ, HEAD, LOOK, PICTURELESS, PLACED, Replayed, edges_of, ended,
@@ -31,7 +31,7 @@ from tests.test_landing import PULL_LIST, SLUG, lock_main
 
 TIER = "fast"  # the shipped procedures are replayed in this process; no repository is built and no child runs
 
-JUDGED = ("renew", "looked", "prepare", "expect", "pushed", "find-pull", "opened", "reread",
+JUDGED = ("renew", "looked", "prepare", "expect", "pushed", "find-pull", "opened", "published", "reread",
           "reasked", "owner-fix", "owner-fixed", "owner-review", "owner-graded")
 
 STEPS = StepCoverage(PROCEDURES, ("look",), only=JUDGED)
@@ -95,6 +95,14 @@ class LookClosedTest(Replayed):
         self.assertEqual(result.action, Stop("look", "owner-decision", "look-answered"))
         edges = edges_of(result)
         self.assertEqual(edges[-2:], [("refresh", "unchanged"), ("opened", "absent")])
+        self.assertNotIn("answer", {step for step, _ in edges})
+
+    def test_a_pull_request_closed_after_it_was_found_with_its_head_unchanged_stops_at_look_approve(self):
+        result = self.walk("look", *FIRST_READ[:-1], ("published", "closed"))
+
+        self.assertEqual(result.action, Stop("look-approve", "owner-decision", "look-answered"))
+        edges = edges_of(result)
+        self.assertEqual(edges[-2:], [("opened", "open"), ("published", "closed")])
         self.assertNotIn("answer", {step for step, _ in edges})
 
     def test_a_marker_removed_while_waiting_stops_at_look_then_a_closed_pull_request_stops_at_look_approve(self):

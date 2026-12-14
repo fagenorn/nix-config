@@ -2364,6 +2364,25 @@ class PrHeadTest(unittest.TestCase):
         self.assertEqual((status, answer["verdict"]), (1, "error"), answer)
 
 
+class PrOpenTest(unittest.TestCase):
+    def test_pr_open_answers_pr_head_for_an_open_pull_request_and_closed_for_any_other(self):
+        forge = ForgeWorld(self)
+        forge.answer_in_process(forge_api)
+        view = ["pr", "view", "7", "--repo", SLUG, "--json", "state,headRefOid"]
+        args = ("pr-open", "--repo", SLUG, "--pr", "7", "--head", SHA)
+        forge.respond_json("gh", view, {"state": "OPEN", "headRefOid": SHA})
+        self.assertEqual(lock_main(self, *args), (0, {"verdict": "pushed", "remote": SHA}))
+        forge.respond_json("gh", view, {"state": "OPEN", "headRefOid": OTHER})
+        self.assertEqual(lock_main(self, *args), (0, {"verdict": "head-moved", "remote": OTHER}))
+        for state in ("CLOSED", "MERGED"):  # the head is the expected one, the pull request is not open
+            forge.respond_json("gh", view, {"state": state, "headRefOid": SHA})
+            self.assertEqual(lock_main(self, *args), (0, {"verdict": "closed", "state": state}))
+        for payload in ({"headRefOid": SHA}, {"state": "OPEN"}, {}):
+            forge.respond_json("gh", view, payload)
+            status, answer = lock_main(self, *args)
+            self.assertEqual((status, answer["verdict"]), (1, "error"), answer)
+
+
 # One forge read costs this long on the fake clock.
 READ_SECONDS = 1
 

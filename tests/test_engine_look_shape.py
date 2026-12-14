@@ -116,9 +116,9 @@ class LookShapeTest(unittest.TestCase):
         self.assertEqual(steps["opened"]["on"]["open"], "published")
         # the pull request is read at the head the look published, with no wait on checks: a moved head stops the look
         self.assertEqual((steps["published"]["subcommand"], steps["published"].get("wait"), steps["published"]["in"]),
-                         ("pr-head", None, ["run.repo", "opened.pr", "expect.head"]))
-        self.assertEqual({key: steps["published"]["on"][key] for key in ("pushed", "head-moved")},
-                         {"pushed": "probe", "head-moved": "head-moved"})
+                         ("pr-open", None, ["run.repo", "opened.pr", "expect.head"]))
+        self.assertEqual({key: steps["published"]["on"][key] for key in ("pushed", "head-moved", "closed")},
+                         {"pushed": "probe", "head-moved": "head-moved", "closed": "look-approve"})
         self.assertEqual(sorted(set(DELETED) & set(steps)), [])
         self.assertIn("looked.worktree_path", steps["owner-fixed"]["in"])
         for name in ("push", "create"):

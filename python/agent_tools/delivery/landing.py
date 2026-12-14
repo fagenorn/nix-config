@@ -247,7 +247,8 @@ push, are its test. Nothing is stored: the reply, or its absence, is re-read fro
 `merge-state --repo <o/n> --pr <n>` reads `mergeStateStatus`: `behind` (`BEHIND`), `blocked` (`BLOCKED`) or `other`,
 with `state` the raw string; a missing or non-string value is `error`. `pr-head --repo <o/n> --pr <n> --head <sha>`
 prints `pushed` (the pull request's `headRefOid` is `<sha>`) or `head-moved`, with `remote`; a missing one is
-`error`.
+`error`. `pr-open` takes the same arguments and reads the pull request's `state` with its head: `closed` (`state`, a
+pull request whose state is not `OPEN`, whatever its head), else what `pr-head` answers; a missing state is `error`.
 
 `LANDING_BOUND_SECONDS`, when a decimal integer from 0 up, replaces the check poll bound and the land lock wait
 bound for the process (0: `checks` answers `pending` after one read and `lock` answers `contended` without
@@ -1409,6 +1410,17 @@ def pr_head(args: argparse.Namespace) -> dict:
     return {"verdict": "pushed" if remote == args.head else "head-moved", "remote": remote}
 
 
+def pr_open(args: argparse.Namespace) -> dict:
+    view = _forge(["pr", "view", str(args.pr), "--repo", args.repo, "--json", "state,headRefOid"])
+    state = view.get("state") if isinstance(view, dict) else None
+    remote = view.get("headRefOid") if isinstance(view, dict) else None
+    if not isinstance(state, str) or not isinstance(remote, str):
+        raise Failure("payload_invalid", "the pull request has no state or head")
+    if state != "OPEN":
+        return {"verdict": "closed", "state": state}
+    return {"verdict": "pushed" if remote == args.head else "head-moved", "remote": remote}
+
+
 def build_parser() -> argparse.ArgumentParser:
     parser = _Parser(prog="landing", description=__doc__)
     commands = parser.add_subparsers(dest="command", required=True, parser_class=_Parser)
@@ -1524,10 +1536,11 @@ def build_parser() -> argparse.ArgumentParser:
     sub = commands.add_parser("merge-state")
     sub.add_argument("--repo", required=True)
     sub.add_argument("--pr", required=True, type=number)
-    sub = commands.add_parser("pr-head")
-    sub.add_argument("--repo", required=True)
-    sub.add_argument("--pr", required=True, type=number)
-    sub.add_argument("--head", required=True)
+    for name in ("pr-head", "pr-open"):
+        sub = commands.add_parser(name)
+        sub.add_argument("--repo", required=True)
+        sub.add_argument("--pr", required=True, type=number)
+        sub.add_argument("--head", required=True)
     sub = commands.add_parser("ready")
     sub.add_argument("--repo", required=True)
     sub.add_argument("--pr", required=True, type=number)
@@ -1554,7 +1567,7 @@ COMMANDS = {"prepare": prepare, "pushed": pushed, "pull": pull, "looked": looked
             "main": main_red, "main-wait": main_wait, "move-budget": move_budget,
             "head": head, "probe": probe, "fresh": fresh, "forced-wait": forced_wait,
             "merge-of": merge_of, "fixed": fixed, "merge-state": merge_state,
-            "pr-head": pr_head, "body": body, "ready": ready}
+            "pr-head": pr_head, "pr-open": pr_open, "body": body, "ready": ready}
 
 
 def _apply_bound() -> None:
