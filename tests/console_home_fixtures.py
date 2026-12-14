@@ -378,8 +378,23 @@ def project_rows() -> dict:
 ON_TRACK_TITLES = (("a" * 16, "Import the invoices"), ("b" * 16, "Send the monthly statements"), ("c" * 16, "Tidy the settings page"))
 
 
+# The owner's question threads of the on-track project (issue 2885): one question asked twice in different letter case, one of 160 characters
+# in one sentence and one of 160 characters in two sentences, so Conversations lists the repeat once and cuts the two long ones (ADR-console-150).
+ON_TRACK_REPEAT = "Is the import still on schedule?"
+ON_TRACK_ONE_SENTENCE = ("Could you go through every open issue in the tracker and tell me which of them are blocked on decisions from me, "
+                         "with the tokens for issues, and why it matters?")
+ON_TRACK_TWO_SENTENCES = ("Does the invoice list keep the customer name and the amount due in view on a phone? "
+                          "Do look at this before the release goes out Friday and tell me how it looks.")
+assert len(ON_TRACK_ONE_SENTENCE) == len(ON_TRACK_TWO_SENTENCES) == 160
+ON_TRACK_QUESTIONS = [
+    project_question.AskedQuestion(f"q{seq}", text, iso(MIXED_NOW - hours * 60 * MIN), seq, state=project_question.ANSWERED, answer="Yes.",
+                                   answered_at=iso(MIXED_NOW - hours * 60 * MIN))
+    for seq, (text, hours) in enumerate(((ON_TRACK_REPEAT, 5), (ON_TRACK_TWO_SENTENCES, 3), (ON_TRACK_REPEAT.upper(), 2), (ON_TRACK_ONE_SENTENCE, 1)), 1)]
+
+
 def project_on_track() -> dict:
-    """nix-config holding three running sprints that are all on track, each titled and each moving a moment ago; arcwave has no work."""
+    """nix-config holding three running sprints that are all on track, each titled and each moving a moment ago, and four owner question threads
+    (`ON_TRACK_QUESTIONS`); arcwave has no work."""
     made = []
     for seq, (sid, title) in enumerate(ON_TRACK_TITLES, 1):
         sprint, held = running_sprint("p00", "nix-config", sid, seq, 100 + seq, "going")
@@ -389,7 +404,7 @@ def project_on_track() -> dict:
     projects = [dataclasses.replace(state("p00", 1, work=len(made)), root="/srv/nix-config"),
                 dataclasses.replace(state("p01", 2), root="/srv/arcwave")]
     view = derive_view(projects, {}, sprints={sid: sprint for sid, sprint, _ in made}, now_ms=MIXED_NOW,
-                       sessions=[held for _, _, held in made], health={"p00": READ, "p01": READ})
+                       sessions=[held for _, _, held in made], health={"p00": READ, "p01": READ}, project_questions={"p00": ON_TRACK_QUESTIONS})
     return with_cards(view, [])
 
 
