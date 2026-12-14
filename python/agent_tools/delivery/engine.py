@@ -78,7 +78,9 @@ one of them is set (issue 2564).
 
 A run that ends at `engine-updated` (an installed file changed under the process) is continued by the active `engine` on
 PATH, which `engine deliver` execs with the caller's `--plan` and `--procedures` when given, never `--answer`; with none
-it stands. The reloaded engine records the continue as `run_reloaded` in the run's ledger, so `engine status` shows the
+it stands. A command step that was running when the installed files changed finishes under the engine that started it and keeps its
+result: the stop comes before the next step, `engine_reloading` names it as `kept` and the stop detail gives its minutes (issue 2729).
+The reloaded engine records the continue as `run_reloaded` in the run's ledger, copying `kept`, so `engine status` shows the
 run at its current step with no stop. It goes on at the step the run stopped in: the reload never rewinds the run to an earlier `live` or `read` result, and a
 call walks its child runs on.
 

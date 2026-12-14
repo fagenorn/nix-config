@@ -44,7 +44,7 @@ continued run re-enters and, when it rewinds, the `visit` it rewinds to; one wit
 run (`engine_carry`), and `grant` `{by}` (issue 2573), `by` one of `GRANTERS` (`lead` or `owner`), when the continue is a self-asserted grant that starts one landing fix round (`engine deliver --answer --grant`): any other shape is refused, and the fold derives `RunState.grants` again on every read, one `{by, stop, at}` per granted continue, `stop` the last `stop_reached` before it (`engine status` prints them; nothing is rewritten or invalidated). `stop_reached` carries `head`, the commit of the worktree the stop's last `again` step ran in (`engine_carry.stop_head`). `process_started` of an agent
 step's first launch carries `answered: true` when the run's standing answer (`engine_rounds.standing_answer`) reached the brief it delivered; that of a step that names a
 worktree carries `cwd`, the worktree's real path (append-only: a run recorded without it has no worktree to scan for strays, `engine_strays`). `answer_unread`
-(`engine_rounds.record_unread`) names the `stop` whose answer no agent step read, and is appended just before the root run's next `stop_reached` or `run_done`. `process_stopped` (`engine_shell`) records that the tree of a step's process was ended (`engine_stop.end_tree`): the `step` and `visit`, the `cause` (`request`, `bound`, `signal`, `exit` or `stray`, one of `STOP_CAUSES`) and `ended`, the list of pids ended. It is appended once the tree is ended and before the visit's `stop_reached` or stored result, is append-only and nothing folds from it, and a resume decision reads past it (`last_decisive`); a ledger written before it has none. `procedure_migrated` (`engine_migrate`) is a swap's intent. `procedure_reentered` (`engine_migrate`) follows it when the migrated ledger no longer replays through the new copy: `from` and `to` are the same digests, `step` the step of the new copy the run re-enters at and `stood` the step it stood in (a different one when the new copy lacks it); every later replay starts at the latest one (`engine_core`). `engine_reloading` records the `from` and `to` fingerprints of the installed files (`engine_shell`): each maps a file name to its sha256, or null for a missing file. `run_reloaded` records, with the same `from` and `to` members, that the reloaded engine continued a run whose last stop was `engine-updated`: `from` is the fingerprint of the `engine_reloading` that led to the stop and `to` the continuing process's; the fold clears the run's `stop` on it as on `run_continued`.
+(`engine_rounds.record_unread`) names the `stop` whose answer no agent step read, and is appended just before the root run's next `stop_reached` or `run_done`. `process_stopped` (`engine_shell`) records that the tree of a step's process was ended (`engine_stop.end_tree`): the `step` and `visit`, the `cause` (`request`, `bound`, `signal`, `exit` or `stray`, one of `STOP_CAUSES`) and `ended`, the list of pids ended. It is appended once the tree is ended and before the visit's `stop_reached` or stored result, is append-only and nothing folds from it, and a resume decision reads past it (`last_decisive`); a ledger written before it has none. `procedure_migrated` (`engine_migrate`) is a swap's intent. `procedure_reentered` (`engine_migrate`) follows it when the migrated ledger no longer replays through the new copy: `from` and `to` are the same digests, `step` the step of the new copy the run re-enters at and `stood` the step it stood in (a different one when the new copy lacks it); every later replay starts at the latest one (`engine_core`). `engine_reloading` records the `from` and `to` fingerprints of the installed files (`engine_shell`): each maps a file name to its sha256, or null for a missing file. `run_reloaded` records, with the same `from` and `to` members, that the reloaded engine continued a run whose last stop was `engine-updated`: `from` is the fingerprint of the `engine_reloading` that led to the stop and `to` the continuing process's; the fold clears the run's `stop` on it as on `run_continued`. Both may carry `kept`, `{step, visit, minutes}` (a step id, a visit of at least 1 and whole minutes of at least 0): the command step that finished under the engine that started it, across the switch-on, and its result is kept (issue 2729); the fold sets `RunState.kept` from the latest of the two events that carries it, and `engine status` shows it as `kept`, null before one.
 `run_started` records the `trials` a run was created under, a map of each trial switch to whether it was on (`engine_trials`); a run created with a record has it as its very first event, ahead of `issue_read`, a child run's included, and a run made before it has none. It is housekeeping (`NOT_DECISIVE`) and the history line's `trials` is read from it (`RunState.trials`).
 `issue_read` records the `state` (open or closed) and the `digest` (16 lowercase hex characters, `engine_housekeeping.issue_digest`) of the issue's title and body as the call
 that created a root run read them; it is that run's first event, appended to the staged directory before the run is published, and a root run created while the issue was
@@ -170,6 +170,8 @@ OPTIONAL_BY_CODE: Mapping[str, frozenset[str]] = {kind: frozenset(written.split(
     "process_started": "answered cwd",
     "stop_reached": "named look head repeated fault answerable echoes retired",
     "run_continued": "visit answer carry grant",
+    "engine_reloading": "kept",
+    "run_reloaded": "kept",
 }.items()}
 
 
@@ -603,6 +605,11 @@ def _check_member(event: Mapping[str, object], key: str) -> None:
         if not (isinstance(value, dict) and all(NAME_RE.fullmatch(name) and type(on) is bool
                                                 for name, on in value.items())):
             raise LedgerError("trials must map each trial switch name to a boolean")
+    elif key == "kept":
+        if not (isinstance(value, dict) and set(value) == {"step", "visit", "minutes"}
+                and isinstance(value["step"], str) and NAME_RE.fullmatch(value["step"])
+                and _is_int(value["visit"]) and value["visit"] >= 1 and _is_int(value["minutes"]) and value["minutes"] >= 0):
+            raise LedgerError("kept must be {step, visit, minutes}: a step id, a visit of at least 1 and whole minutes")
     elif kind in ("engine_reloading", "run_reloaded") and key in ("from", "to"):
         if not (isinstance(value, dict) and all(digest is None or (isinstance(digest, str) and re.fullmatch(
                 r"[0-9a-f]{64}", digest)) for digest in value.values())):
@@ -957,6 +964,7 @@ class RunState:
     sessions: tuple[str, ...] = field(default=(), hash=False)
     answer_unread: str | None = None  # the stop whose answer no agent step read, until the next answered continue
     grants: tuple[dict, ...] = field(default=(), hash=False)  # one {by, stop, at} per granted continue (issue 2573)
+    kept: dict | None = None  # the {step, visit, minutes} of the latest reload event that kept a round (issue 2729)
     starter: str | None = None  # the session that started the run (`run.json`), read by the console; not in `as_json`
     trials: Mapping[str, bool] | None = None  # the trial switches its `run_started` recorded, None before it; not in `as_json`
     delivery_reruns: tuple = field(default=(), hash=False)  # the console's `DeliveryRerun`s of the run; not in `as_json`
@@ -973,7 +981,7 @@ class RunState:
                 "stop": self.stop, "done": self.done, "last_event": self.last_event,
                 "process": self.process, "alive": self.alive, "engine": self.engine,
                 "engine_alive": self.engine_alive, "fanout": self.fanout,
-                "answer_unread": self.answer_unread, "grants": list(self.grants)}
+                "answer_unread": self.answer_unread, "grants": list(self.grants), "kept": self.kept}
 
 
 def fold(run: Mapping[str, object], events: Sequence[Mapping[str, object]],
@@ -996,6 +1004,7 @@ def fold(run: Mapping[str, object], events: Sequence[Mapping[str, object]],
     answer_unread = None
     trials = None
     grants: list[dict] = []
+    kept = None
     last_stop: str | None = None
 
     def close_waits(at: str, kind: str | None) -> None:
@@ -1064,6 +1073,9 @@ def fold(run: Mapping[str, object], events: Sequence[Mapping[str, object]],
             close_waits(event["at"], None)
         elif kind == "run_reloaded":
             stop = None
+            kept = event.get("kept", kept)
+        elif kind == "engine_reloading":
+            kept = event.get("kept", kept)
         elif kind == "run_done":
             done = True
         elif kind == "run_started":
@@ -1090,7 +1102,7 @@ def fold(run: Mapping[str, object], events: Sequence[Mapping[str, object]],
                     last_event=last_event, process=process, alive=running,
                     steps=tuple(entries.values()), engine=engine,
                     engine_alive=engine_running, fanout=fanout,
-                    sessions=tuple(sessions), answer_unread=answer_unread, grants=tuple(grants),
+                    sessions=tuple(sessions), answer_unread=answer_unread, grants=tuple(grants), kept=kept,
                     starter=run.get(STARTER_MEMBER), trials=trials,  # type: ignore[arg-type]
                     started_at=started_at, decided_at=decided_at)
 
