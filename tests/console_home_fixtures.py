@@ -106,6 +106,27 @@ def purchase_question() -> dict:
     return asked
 
 
+LONG_QUESTION = ("Does the new invoice list keep the customer name, the amount due and the date it is due in view when a person on a "
+                 "small phone scrolls down through more than forty invoices in one long sitting, today?")  # 200 characters, one sentence
+SHORT_QUESTION = "Does the empty invoices list tell a new customer what to do?"  # 60 characters
+
+
+def long_question(text: str) -> dict:
+    """A plain question card of Nodo's, asking `text`, with no context of its own: the text's length is what a test varies."""
+    return question(0, text, ["Yes", "No"], "Yes", key=f"question/{NODO_SPRINT}/{NODO_ISSUE}/0", project_id="p02", sprint_id=NODO_SPRINT,
+                    title="Check the invoice list", blocks="the invoice slice", issue=NODO_ISSUE, waiting_since=iso(NOW - 5 * 60 * MIN))
+
+
+def home_long_question() -> dict:
+    """The reviewed workload with one decision, a question of 200 characters."""
+    return with_cards(reviewed_workload(), [long_question(LONG_QUESTION)])
+
+
+def home_short_question() -> dict:
+    """The reviewed workload with one decision, a question of 60 characters."""
+    return with_cards(reviewed_workload(), [long_question(SHORT_QUESTION)])
+
+
 def repeated_look() -> dict:
     options = ["approve", "approve with one fix", "ask for changes"]
     asked = question(0, "Does the settings page look right now?", options, "approve", key=f"question/{LOOK_SPRINT}/{LOOK_ISSUE}/0",
@@ -175,4 +196,5 @@ def home_stuck() -> dict:
 
 
 FIXTURES = {"home-caught-up": home_caught_up, "home-stuck": home_stuck, "home-reviewed": home_reviewed, "home-one": home_one,
-            "home-every-kind": home_every_kind}
+            "home-every-kind": home_every_kind,
+            "home-long-question": home_long_question, "home-short-question": home_short_question}

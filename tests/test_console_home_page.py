@@ -16,7 +16,7 @@ from agent_tools.console.view import encode_view
 from .accounts_sandbox import setUpModule, tearDownModule  # noqa: F401 -- module fixtures
 from .console_browser import LAUNCH_ARGS, chromium_or_skip
 from .console_home_fixtures import (
-    FIXTURES, NOW, held_checks, home_caught_up, home_page_text, home_stuck, purchase_question, repeated_look,
+    FIXTURES, LONG_QUESTION, NOW, SHORT_QUESTION, held_checks, home_caught_up, home_page_text, home_stuck, purchase_question, repeated_look,
     reviewed_workload, with_cards)
 from .test_console_controls import CONSOLE_URL, PAGE_STUBS, SETTLE
 from .test_console_page import question
@@ -764,6 +764,36 @@ class HomeRenewalTest(HomeCase):
         after = page.evaluate(OPTIONS)
         self.assertEqual([url for url in after["asked"] if "/api/answer" in url], [])
         self.assertEqual(after["focal"], [key])  # the card stays featured
+
+
+# The featured card's question line and the paragraph right after it, and every paragraph of the card that says the whole question.
+HEADING = """() => {
+  const card = document.querySelector("#home-left .home-focal");
+  const q = card.querySelector(".q");
+  const next = q.nextElementSibling;
+  return {q: q.textContent.trim(), next: next === null ? null : {tag: next.tagName, classes: Array.from(next.classList), text: next.textContent.trim()},
+          contexts: Array.from(card.querySelectorAll(".context")).map((node) => node.textContent.trim()),
+          folded: Array.from(card.querySelectorAll(".home-details .context, .home-details .q")).length};
+}"""
+
+
+class HomeLongQuestionTest(HomeCase):
+    """A long question is a short heading over its whole text (issue 2837); a short one is drawn as it was."""
+
+    def test_a_200_character_question_is_a_heading_of_at_most_90_with_its_whole_text_in_the_body_and_a_60_character_one_is_unchanged(self):
+        self.assertEqual((len(LONG_QUESTION), len(SHORT_QUESTION)), (200, 60))
+        for width, height in WIDTHS:
+            with self.subTest(width=width):
+                long = self.opened("home-long-question", width, height).evaluate(HEADING)
+                self.assertLessEqual(len(long["q"]), 90)
+                self.assertTrue(long["q"].endswith("\u2026"), long["q"])  # a first sentence over 90 characters is cut at a word
+                self.assertTrue(LONG_QUESTION.startswith(long["q"][:-1].rstrip()))
+                self.assertEqual((long["next"]["tag"], long["next"]["classes"], long["next"]["text"]), ("P", ["context"], LONG_QUESTION))
+                self.assertEqual((long["contexts"], long["folded"]), ([LONG_QUESTION], 0))  # shown, not folded into Details
+                short = self.opened("home-short-question", width, height).evaluate(HEADING)
+                self.assertEqual(short["q"], SHORT_QUESTION)
+                self.assertEqual(short["contexts"], [])  # no paragraph is added
+                self.assertTrue(short["next"] is None or short["next"]["text"] != SHORT_QUESTION)
 
 
 class HomeCardTest(HomeCase):

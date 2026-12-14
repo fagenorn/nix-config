@@ -8288,9 +8288,20 @@ function homeProject(project) {
 }
 // A decision's title in Up next: its own words, never a count of checks and never an id. A daily card of several checks of one project is its first check's own question; how many more it holds is homeMore's, set apart in the queue.
 function homeTitle(item) {
-  if (item.reason === "held_checks" && item.checks.length > 0) return plainText(item.checks[0].headline);
+  if (item.reason === "held_checks" && item.checks.length > 0) return homeHeading(plainText(item.checks[0].headline)).heading;
   const name = homeNames.get(item.project_id);
-  return plainText(item.reason === "held_checks" && name !== undefined ? item.headline + " in " + name : item.headline || item.title);
+  return homeHeading(plainText(item.reason === "held_checks" && name !== undefined ? item.headline + " in " + name : item.headline || item.title)).heading;
+}
+// A long question's short heading (issue 2837): a text of at most HOME_HEADING characters is its own heading with no body; a longer one is headed by its first sentence (up to a ., ? or ! followed by a space or the end) when that fits, else by its first characters cut at a word with an ellipsis, and the whole text is the body.
+const HOME_HEADING = 90;
+function homeHeading(text) {
+  if (text.length <= HOME_HEADING) return { heading: text, body: null };
+  const sentence = text.match(/^[\s\S]*?[.?!](?=\s|$)/);
+  if (sentence !== null && sentence[0].length <= HOME_HEADING) return { heading: sentence[0], body: text };
+  const room = text.slice(0, HOME_HEADING - 1); // one character stays for the ellipsis, so the heading is never over HOME_HEADING
+  const space = room.search(/\s\S*$/);
+  const cut = /\s/.test(text.charAt(HOME_HEADING - 1)) || space <= 0 ? room : room.slice(0, space);
+  return { heading: cut.trimEnd() + "\u2026", body: text };
 }
 // The count of the other checks of a daily card of several, "1 more check" / "N more checks"; null for any other card.
 function homeMore(item) {
@@ -8426,6 +8437,15 @@ function dressHomeCard(card, item) {
     if (q !== undefined) q.textContent = plainText(item.checks[0].headline);
     for (const word of card.querySelectorAll(".held-member .row-head .kind")) word.remove();
     if (item.checks.length === 1) for (const line of card.querySelectorAll(".held-member > .row-head")) line.remove();
+  }
+  // A question over HOME_HEADING characters is a short heading, and its whole text is the first paragraph after it, an existing `p.context` that HOME_KEPT keeps out of Details.
+  const lead = Array.from(card.children).find((node) => node.matches(".q"));
+  if (lead !== undefined) {
+    const { heading, body } = homeHeading(lead.textContent.trim());
+    if (body !== null) {
+      lead.textContent = heading;
+      lead.after(el("p", "context", body));
+    }
   }
   const id = itemId(item);
   const rest = Array.from(card.children).filter((node) => !node.matches(HOME_KEPT) && node.querySelector("button, input, textarea, a, summary") === null);
