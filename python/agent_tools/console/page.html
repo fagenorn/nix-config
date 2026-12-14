@@ -1864,7 +1864,7 @@ async function tell(item, entry, sprint) {
     const response = await fetch("/api/message", {
       method: "POST",
       headers: { "X-Console-Token": token, "Content-Type": "application/json" },
-      body: JSON.stringify({ project_id: entry.project_id, sprint_id: id, text }),
+      body: JSON.stringify({ project_id: entry.project_id, sprint_id: id, text, typed: true }),
     });
     if (response.status !== 204) {
       reason = (await response.text()).trim() || "HTTP " + response.status;
@@ -8704,7 +8704,7 @@ function sprintDepth(entry, sprint) {
   fillSprint(host, entry, sprint);
   return host;
 }
-// Below the active sections a project's view draws what the console holds of its past (issue 2844): Recent outcomes (`home.outcomes`, at most five, each with its day) and Conversations, the project's question threads and its sprints' messages to the manager, newest first, at most five, no unread count. A section with nothing is not drawn. A thread opens where it opens on Today's page, in the Ask box; a message opens in its sprint's detail.
+// Below the active sections a project's view draws what the console holds of its past (issue 2844): Recent outcomes (`home.outcomes`, at most five, each with its day) and Conversations (`home.conversations`, ADR-console-149: the owner's own question threads and the messages typed in a Tell box, each by its subject, newest first, at most five, no unread count). A section with nothing is not drawn. A thread opens where it opens on Today's page, in the Ask box; a message opens in its sprint's detail.
 const PROJECT_LINES = 5;
 function outcomeLines(view, projectId) {
   const held = view.home.outcomes !== undefined && view.home.outcomes !== null ? view.home.outcomes[projectId] : undefined;
@@ -8716,22 +8716,20 @@ function outcomeLines(view, projectId) {
     return item;
   });
 }
-function conversationLines(entry, sprints) {
-  const found = askThreads(entry).map((thread) => ({
-    at: Date.parse(thread.questions[thread.questions.length - 1].asked_at), stamp: thread.questions[thread.questions.length - 1].asked_at,
-    text: thread.questions[0].question, path: projectPath(entry.project_id), open: () => { openChatFor(entry.project_id); openChatThread(entry.project_id, thread); } }));
-  for (const sprint of sprints) {
-    for (const message of sprint.messages || []) {
-      if (typeof message.text !== "string" || message.text === "") continue;
-      found.push({ at: Date.parse(message.at), stamp: message.at, text: message.text, where: sprint.title, path: projectPath(entry.project_id, sprint.sprint_id), open: () => openProject(entry.project_id, sprint.sprint_id) });
-    }
-  }
-  const time = (line) => (Number.isNaN(line.at) ? 0 : line.at);
-  return found.map((line, order) => ({ ...line, order })).sort((a, b) => time(b) - time(a) || a.order - b.order).slice(0, PROJECT_LINES).map((line) => {
-    const row = rowLink("home-row project-conversation project-link", line.path, line.open);
-    row.append(el("span", "project-line-text", cutStatus(line.text)));
-    if (line.where !== undefined) row.append(" ", el("span", "project-line-where", line.where));
-    row.append(" ", timeEl("day", line.stamp, "project-line-day"), " ", chevron());
+function conversationLines(view, entry, sprints) {
+  const held = view.home.conversations !== undefined && view.home.conversations !== null ? view.home.conversations[entry.project_id] : undefined;
+  return (Array.isArray(held) ? held : []).slice(0, PROJECT_LINES).map((conversation) => {
+    const isThread = conversation.kind === "thread";
+    const sprint = isThread ? undefined : sprints.find((one) => one.sprint_id === conversation.sprint_id);
+    const row = rowLink("home-row project-conversation project-link", projectPath(entry.project_id, isThread ? null : conversation.sprint_id), () => {
+      if (!isThread) return openProject(entry.project_id, conversation.sprint_id);
+      openChatFor(entry.project_id);
+      const thread = askThreads(entry).find((one) => one.id === conversation.thread_id);
+      if (thread !== undefined) openChatThread(entry.project_id, thread);
+    });
+    row.append(el("span", "project-line-text", conversation.subject));
+    if (sprint !== undefined) row.append(" ", el("span", "project-line-where", sprint.title));
+    row.append(" ", timeEl("day", conversation.at, "project-line-day"), " ", chevron());
     const item = el("li");
     item.appendChild(row);
     return item;
@@ -8830,7 +8828,7 @@ function renderProject(view) {
       nodes.push(section);
     }
     if (route.sprint === null) {
-      for (const [heading, held] of [["Recent outcomes", outcomeLines(view, route.id)], ["Conversations", conversationLines(entry, sprints)]]) {
+      for (const [heading, held] of [["Recent outcomes", outcomeLines(view, route.id)], ["Conversations", conversationLines(view, entry, sprints)]]) {
         if (held.length === 0) continue;
         const section = el("section", "project-section");
         const list = el("ul", "home-rows");

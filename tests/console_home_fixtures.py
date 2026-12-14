@@ -8,9 +8,8 @@ which a test serves from a route-fulfilled `http://console.test/` (the page the 
 """
 import dataclasses
 
-from agent_tools.console import service
-from agent_tools.console.deliveries import DeliveryState, IssueStage
-from agent_tools.console.sprints import Manager
+from agent_tools.console import project_question, service
+from agent_tools.console.sprints import MESSAGE_RUN_STOPPED, MESSAGE_TEXT, Manager, Message
 from agent_tools.console.view import InboxRecord, ReadState, derive_view
 
 from .test_console_page import ask, look_of, question, thread
@@ -259,14 +258,14 @@ def project_mixed(**extra) -> dict:
 
 
 DAY = 24 * 60 * MIN
-HISTORY_LANDED = {n: f"Landed outcome {n}" for n in range(1, 8)}  # issue n landed n days before the run began, so issue 1 is the newest
+HISTORY_OUTCOMES = {n: f"Outcome {n}" for n in range(1, 8)}  # finished sprint n ended n days before the run began, so sprint 1 is the newest
 
 
 def project_history() -> dict:
-    """`project_mixed` whose nix-config also holds seven landed issues (so `home.outcomes` keeps its five newest), three question threads and
-    three messages to the managers, six conversations in all at 1, 2, 5, 10, 30 and 48 hours before the view; arcwave holds none."""
-    deliveries = {(f"run{n}", "run"): DeliveryState(f"run{n}", "run", R - n * DAY, (IssueStage(n, "landed"),), "p00") for n in HISTORY_LANDED}
-    view = project_mixed(deliveries=deliveries, issue_titles={"p00": {n: f"Outcome {n}" for n in HISTORY_LANDED}})
+    """`project_mixed` whose nix-config also holds seven finished sprints (so `home.outcomes` keeps its five newest), three question threads and
+    three messages to the managers, six conversations in all at 1, 2, 5, 10, 30 and 48 hours before the view, of which `home.conversations`
+    keeps the five newest (the fixture publishes the member as the owner's view does, ADR-console-149); arcwave holds none."""
+    view = project_mixed()
     ago = lambda hours: iso(MIXED_NOW - hours * 60 * MIN)  # noqa: E731
     threads = [thread(ask(id=f"t{n}", question=f"What did the import do {n}?", asked_at=ago(hours), state="answered", state_text="Answered",
                           answered_at=ago(hours), answer="It imported them."))
@@ -279,7 +278,35 @@ def project_history() -> dict:
             entry["questions"] = {"label": "Questions", "count": len(threads), "threads": threads}
             entry["sprints"][0]["messages"] = [message(3, 48), message(1, 1)]
             entry["sprints"][1]["messages"] = [message(2, 10)]
+    view["home"]["outcomes"]["p00"] = [{"kind": "sprint", "text": text, "at": iso(R - n * DAY)} for n, text in list(HISTORY_OUTCOMES.items())[:5]]
+    first, second = view["entries"][0]["sprints"][:2]
+    view["home"]["conversations"]["p00"] = [
+        {"kind": "message", "subject": "Please check the totals 1", "at": ago(1), "sprint_id": first["sprint_id"]},
+        {"kind": "thread", "subject": "What did the import do 1?", "at": ago(2), "thread_id": "t1"},
+        {"kind": "thread", "subject": "What did the import do 2?", "at": ago(5), "thread_id": "t2"},
+        {"kind": "message", "subject": "Please check the totals 2", "at": ago(10), "sprint_id": second["sprint_id"]},
+        {"kind": "thread", "subject": "What did the import do 3?", "at": ago(30), "thread_id": "t3"}]
     return view
+
+
+# The reviewed project (issue 2865, AC5): nix-config holds one owner Ask thread, two messages the lead posted with no typed mark and one
+# console message to the manager (low allowance), and nothing else. The owner-typed case is added by the test that needs it.
+REVIEW_QUESTION = ("Does the invoice list keep the customer name and the amount due in view on a phone? "
+                   "Please look at it before the release goes out.")
+REVIEW_SUBJECT = "Does the invoice list keep the customer name and the amount due in view on a phone?"
+
+
+def project_reviewed() -> dict:
+    """One running sprint of nix-config with the AC5 inputs: `home.conversations` lists the thread alone."""
+    project, running, held = healthy_project("p00", "nix-config", "a" * 16, 1)
+    said = lambda n, kind, text, **extra: Message(n, kind, iso(R + n * MIN), None, text, read_at=iso(R + n * MIN), **extra)  # noqa: E731
+    running = dataclasses.replace(running, messages=(
+        said(1, MESSAGE_TEXT, "Slice one is ready for review"), said(2, MESSAGE_TEXT, "Slice two is building"),
+        said(3, MESSAGE_RUN_STOPPED, "Your allowance is low", low_allowance="k1")))
+    asked = project_question.AskedQuestion("q1", REVIEW_QUESTION, iso(R + 5 * MIN), 1, state=project_question.ANSWERED, answer="Yes.",
+                                           answered_at=iso(R + 6 * MIN))
+    return derive_view([project], sprints={running.sprint_id: running}, now_ms=NOW, sessions=[held], health={"p00": READ},
+                       project_questions={"p00": [asked]})
 
 
 # Three sprints' manager sentences at the edges of a row's cut at 100 characters: 160 with spaces, 160 whose first 100 hold no space, exactly 100.
@@ -355,7 +382,7 @@ def with_desk_parts(view: dict) -> dict:
     return {**view, "entries": entries, "digest": digest, "new_replies_text": "1 new reply"}
 
 
-FIXTURES = {"project-history": project_history, "home-caught-up": home_caught_up, "home-stuck": home_stuck, "home-reviewed": home_reviewed, "home-one": home_one,
+FIXTURES = {"project-history": project_history, "project-reviewed": project_reviewed, "home-caught-up": home_caught_up, "home-stuck": home_stuck, "home-reviewed": home_reviewed, "home-one": home_one,
             "home-every-kind": home_every_kind, "project-mixed": project_mixed, "project-statuses": project_statuses, "project-rows": project_rows,
             "project-on-track": project_on_track,
             "home-long-question": home_long_question, "home-short-question": home_short_question}

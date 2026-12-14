@@ -293,7 +293,7 @@ on `SprintState.messages`. Five rows carry them, the first four kept (`event_log
 `SPRINT_FETCHED`, `SPRINT_READ`, `SPRINT_ANSWERED`, `SPRINT_NUDGED`; each with the project in its project column):
 
     sprint.messaged {"sprint_id", "goal": <str>, "text": <str>, "check"?: <str>, "engine_stop"?: <str>,
-                      "low_allowance"?: <str>}
+                      "low_allowance"?: <str>, "typed"?: true}
     sprint.fetched  {"sprint_id", "through": <int message id>, "covers": [<int message id>], "confirms": <bool>}
     sprint.read     {"sprint_id", "through": <int message id>, "covers"?: [<int message id>]}
     sprint.answered {"sprint_id", "message": <int message id>, "reply": <str>}
@@ -385,7 +385,9 @@ or before its `fetched_at`): one nudge per unconfirmed fetch, whatever the messa
 `STILL_RUNNING_TEXT` is the reason a wake gives up when the manager's session did not stop. `checked_message(text)` refuses
 `EMPTY_MESSAGE` for a blank text and `MESSAGE_TOO_LONG` above `MAX_MESSAGE_CHARS`, and returns the
 text unchanged. `parse_message(body)` reads the owner's write and returns `(project_id, sprint_id,
-text)`; `parse_inbox_request(body)` reads the manager's `{"sprint_id", "secret"}` and returns
+text, typed)`, `typed` the optional boolean the page's Tell box sends as true (false when absent, `ValueError` for a non-boolean);
+`send_message` stores `"typed": true` on the row only when it is given, and a kind-text row folds it into `Message.typed` (an old row
+with no member folds False, ADR-console-149); `parse_inbox_request(body)` reads the manager's `{"sprint_id", "secret"}` and returns
 `(sprint_id, secret)`; `parse_message_reply_request(body)` reads the manager's `{"sprint_id",
 "secret", "message": <int of at least 1>, "reply": <str>}` and returns `(sprint_id, secret,
 message_id, reply)`. All three are as strict as `parse_reply` (`ValueError` otherwise).
@@ -1362,6 +1364,7 @@ class Message:
     retry_ok: bool | None = None
     engine_stop: str | None = None
     low_allowance: str | None = None
+    typed: bool = False  # the owner typed it in the page's Tell box (ADR-console-149); a row with no mark reads False
 
 
 @dataclass(frozen=True)
@@ -1727,11 +1730,16 @@ def parse_stop_copy(body: bytes) -> str:
     return _sprint_id(_object(body, {"sprint_id"}, project=False)["sprint_id"])
 
 
-def parse_message(body: bytes) -> tuple[str, str, str]:
-    value = _object(body, {"project_id", "sprint_id", "text"})
+def parse_message(body: bytes) -> tuple[str, str, str, bool]:
+    """The owner's message: `project_id`, `sprint_id`, `text` and an optional bool `typed` (the page's Tell box sends true, ADR-console-149), false when absent."""
+    decoded = _decoded(body)
+    with_typed = isinstance(decoded, dict) and "typed" in decoded
+    value = _object(body, {"project_id", "sprint_id", "text", "typed"} if with_typed else {"project_id", "sprint_id", "text"})
     if not isinstance(value["text"], str):
         raise ValueError("text must be a string")
-    return value["project_id"], _sprint_id(value["sprint_id"]), value["text"]
+    if with_typed and not isinstance(value["typed"], bool):
+        raise ValueError("typed must be true or false")
+    return value["project_id"], _sprint_id(value["sprint_id"]), value["text"], with_typed and value["typed"]
 
 
 def parse_inbox_request(body: bytes) -> tuple[str, str]:
@@ -3374,7 +3382,8 @@ def _folded_message(state: SprintState, event: Event) -> SprintState:
             return _with_message(state, Message(event.seq, kind, event.at, None, text, by=actor_of(payload),
                                                 check=check if steps else None,
                                                 engine_stop=engine_stop if stopped else None,
-                                                low_allowance=low_allowance if stopped else None))
+                                                low_allowance=low_allowance if stopped else None,
+                                                typed=kind == MESSAGE_TEXT and payload.get("typed") is True))
     elif event.kind == SPRINT_FETCHED:
         through, covers = payload.get("through"), payload.get("covers")
         if _id(through) and isinstance(covers, list) and all(_id(item) for item in covers):

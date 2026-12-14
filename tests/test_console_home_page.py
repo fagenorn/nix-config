@@ -16,7 +16,7 @@ from agent_tools.console.view import encode_view
 from .accounts_sandbox import setUpModule, tearDownModule  # noqa: F401 -- module fixtures
 from .console_browser import LAUNCH_ARGS, chromium_or_skip
 from .console_home_fixtures import (
-    DAY, FIXTURES, LONG_QUESTION, LONG_STATUSES, LOOK_SPRINT, MIXED_NOW, NOW, SHORT_QUESTION, STATUS, held_checks, home_caught_up, home_page_text, home_stuck, purchase_question, repeated_look,
+    DAY, FIXTURES, LONG_QUESTION, LONG_STATUSES, LOOK_SPRINT, MIXED_NOW, NOW, REVIEW_SUBJECT, SHORT_QUESTION, STATUS, held_checks, home_caught_up, home_page_text, home_stuck, purchase_question, repeated_look,
     reviewed_workload, with_cards, with_desk_parts, work_page_text)
 from .test_console_controls import CONSOLE_URL, PAGE_STUBS, SETTLE
 from .test_console_page import question
@@ -1267,7 +1267,7 @@ class ProjectViewTest(HomeCase):
 
     def test_recent_outcomes_and_conversations_follow_active_work_with_no_unread_count_completed_last_and_empty_ones_absent(self):
         view = FIXTURES["project-history"]()
-        self.assertEqual(len(view["home"]["outcomes"]["p00"]), 5)  # seven landed issues are held; the view keeps the five newest
+        self.assertEqual(len(view["home"]["outcomes"]["p00"]), 5)  # seven finished sprints are held; the view keeps the five newest
         page = self.opened_view(view, 1440, 900, "/project/p00")
         lines = """() => Object.fromEntries(Array.from(document.querySelectorAll("#project-view .project-section")).map((section) => [
           section.querySelector(".project-head").textContent.trim(), {
@@ -1282,9 +1282,9 @@ class ProjectViewTest(HomeCase):
         self.assertEqual(heads, ["Needs an answer", "May be stuck", "In progress", "Paused", "Recent outcomes", "Conversations", "1 completed"])
         self.assertTrue(got["1 completed"]["folded"])
         # Five of the seven outcomes, newest first, each one line with its day.
-        self.assertEqual([row["parts"] for row in got["Recent outcomes"]["rows"]], [[f"Landed Outcome {n}"] for n in range(1, 6)])
+        self.assertEqual([row["parts"] for row in got["Recent outcomes"]["rows"]], [[f"Outcome {n}"] for n in range(1, 6)])
         self.assertEqual([row["days"] for row in got["Recent outcomes"]["rows"]], [[["day", R - n * DAY]] for n in range(1, 6)])
-        # The conversations: three threads and the messages to the managers, newest first, at most five (the 48-hour-old message is the sixth), no count.
+        # The conversations (`home.conversations`): three threads and the owner's messages to the managers, newest first, at most five (the 48-hour-old message is the sixth), no count.
         hour = 60 * MIN
         self.assertEqual([row["parts"] for row in got["Conversations"]["rows"]], [
             ["Please check the totals 1", "Import the invoices"], ["What did the import do 1?"], ["What did the import do 2?"],
@@ -1307,6 +1307,23 @@ class ProjectViewTest(HomeCase):
                     "Array.from(document.querySelectorAll('#project-view .project-head')).map((node) => node.textContent.trim())")
                 self.assertNotIn("Recent outcomes", heads)
                 self.assertNotIn("Conversations", heads)
+
+    def test_conversations_draw_one_row_per_owner_conversation_with_its_whole_subject(self):
+        view = FIXTURES["project-reviewed"]()
+        self.assertEqual(len(view["home"]["conversations"]["p00"]), 1)
+        page = self.opened_view(view, 1440, 900, "/project/p00")
+        rows = """() => Array.from(document.querySelectorAll("#project-view .project-conversation")).map((row) => row.querySelector(".project-line-text").textContent)"""
+        # The thread alone: the lead's two posts and the console's low-allowance message are not the owner's, and the subject is its first sentence, whole.
+        self.assertEqual(page.evaluate(rows), [REVIEW_SUBJECT])
+        self.assertNotIn("\u2026", page.evaluate("document.getElementById('project-view').textContent"))
+        # The owner's own typed message is a conversation too, newest first, and opens its sprint.
+        sprint_id = view["entries"][0]["sprints"][0]["sprint_id"]
+        typed = {"kind": "message", "subject": "Hold the release until Friday", "at": view["home"]["conversations"]["p00"][0]["at"], "sprint_id": sprint_id}
+        view["home"]["conversations"]["p00"].insert(0, typed)
+        page = self.opened_view(view, 1440, 900, "/project/p00")
+        self.assertEqual(page.evaluate(rows), ["Hold the release until Friday", REVIEW_SUBJECT])
+        page.click("#project-view .project-conversation:has-text('Hold the release until Friday')")
+        self.assertEqual(page.evaluate("location.pathname + location.search"), "/project/p00?sprint=" + sprint_id)
 
     def test_all_projects_shows_homes_state_words_and_no_active_work_and_a_stalled_page_carries_the_amber_sentence_and_heading(self):
         view = FIXTURES["project-mixed"]()
@@ -1398,6 +1415,7 @@ class ProjectViewTest(HomeCase):
                 entry["sprints"][0]["status"] = "status_" + "unbroken_status_word_" * 5
                 entry["sprints"][0]["messages"][0]["text"] = "message_" + "unbroken_message_word_" * 5
         view["home"]["outcomes"]["p00"][0]["text"] = "Landed_" + "unbroken_outcome_name_" * 5
+        view["home"]["conversations"]["p00"][0]["subject"] = "message_" + "unbroken_message_word_" * 5
         stacked = """() => Array.from(document.querySelectorAll("#project-view .project-section")).filter((node) =>
           node.checkVisibility({checkOpacity: true, checkVisibilityCSS: true})).map((node) => ({
           heading: node.querySelector(".project-head").textContent.trim(), left: node.getBoundingClientRect().left,

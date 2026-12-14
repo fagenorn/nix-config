@@ -1747,7 +1747,16 @@ class MessageFoldTest(unittest.TestCase):
         self.assertEqual(
             sprints.parse_message(
                 ('{"project_id": "owner/p00", ' + secret_id + ', "text": "hi"}').encode()),
-            ("owner/p00", SID, "hi"))
+            ("owner/p00", SID, "hi", False))
+        for typed, expected in (("true", True), ("false", False)):
+            self.assertEqual(
+                sprints.parse_message(
+                    ('{"project_id": "owner/p00", ' + secret_id + ', "text": "hi", "typed": ' + typed + '}').encode()),
+                ("owner/p00", SID, "hi", expected))
+        for typed in ('"yes"', "1", "null"):  # a `typed` that is no boolean is refused
+            with self.subTest(typed=typed), self.assertRaises(ValueError):
+                sprints.parse_message(
+                    ('{"project_id": "owner/p00", ' + secret_id + ', "text": "hi", "typed": ' + typed + '}').encode())
         self.assertEqual(
             sprints.parse_inbox_request(('{' + secret_id + ', "secret": "k"}').encode()),
             (SID, "k"))

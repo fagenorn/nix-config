@@ -1,0 +1,67 @@
+"""A project's recent conversations, the owner's own only (issue 2865, ADR-console-149).
+
+`recent(entries, sprints, project_questions)` gives `{project_id: [conversation, ...]}` for every project of `entries` (a project with none has
+an empty list, so the page draws no heading), each list at most `LIMIT` long, newest first, each conversation one of:
+
+- `{"kind": "thread", "subject", "at", "thread_id"}`: a question thread of the project's Ask box that no guest started (its first question's
+  `by` is None), `at` its last question's `asked_at`, `thread_id` its first question's thread id (its own id when it has none);
+- `{"kind": "message", "subject", "at", "sprint_id"}`: a kind-text message of one of the project's sprints that the owner typed in the page's
+  Tell box (`Message.typed`) and no guest sent (`by` None).
+
+The lead's untyped posts, the console's own words (low allowance, an engine's stop, a held check), answers and a guest's message are none of
+them. A message stored before the `typed` mark folds as untyped, so it is never listed (ADR-console-149). The subject is the first question
+or message whole when it is at most `SUBJECT_LIMIT` characters, else its first sentence, never clipped. The console records no sender of a
+message, so the mark the page's own Tell box sends is the only thing that tells the owner from the lead. Nothing here reads the clock.
+"""
+
+import re
+from collections.abc import Iterable, Mapping, Sequence
+from datetime import datetime, timezone
+
+from agent_tools.console import project_question, sprints as sprints_module
+
+LIMIT = 5
+SUBJECT_LIMIT = 100
+THREAD, MESSAGE = "thread", "message"
+_SENTENCE = re.compile(r"[.?!](?=\s)")
+
+
+def subject(text: str) -> str:
+    """`text` whole when it is at most `SUBJECT_LIMIT` characters (its whitespace collapsed), else its first sentence."""
+    text = " ".join(text.split())
+    if len(text) <= SUBJECT_LIMIT:
+        return text
+    stop = _SENTENCE.search(text)
+    return text if stop is None else text[:stop.end()]
+
+
+def _instant(text: object) -> datetime:
+    try:
+        when = datetime.fromisoformat(text) if isinstance(text, str) else None
+    except ValueError:
+        when = None
+    if when is None:
+        return datetime.min.replace(tzinfo=timezone.utc)
+    return when if when.tzinfo is not None else when.replace(tzinfo=timezone.utc)
+
+
+def recent(entries: Iterable[Mapping], sprints: Mapping[str, sprints_module.SprintState] | None = None,
+           project_questions: Mapping[str, Sequence[project_question.AskedQuestion]] | None = None) -> dict[str, list[dict]]:
+    """The `LIMIT` newest conversations of each project of `entries` (the view's project entries, quiet ones too), newest first."""
+    ids = [p["project_id"] for entry in entries for p in entry.get("projects", (entry,))]
+    found: dict[str, list[tuple[datetime, dict]]] = {pid: [] for pid in ids}
+    for pid in found:
+        for group in project_question.threads((project_questions or {}).get(pid) or ()):
+            if group[0].by is None and group[0].question.strip():
+                at = group[-1].asked_at
+                found[pid].append((_instant(at), {"kind": THREAD, "subject": subject(group[0].question), "at": at,
+                                                  "thread_id": group[0].thread_id or group[0].question_id}))
+    for sprint in (sprints or {}).values():
+        if sprint.project_id not in found:
+            continue
+        for message in sprint.messages:
+            if message.kind == sprints_module.MESSAGE_TEXT and message.typed and message.by is None and (message.text or "").strip():
+                found[sprint.project_id].append((_instant(message.at), {
+                    "kind": MESSAGE, "subject": subject(message.text), "at": message.at, "sprint_id": sprint.sprint_id}))
+    return {pid: [one for _, one in sorted(held, key=lambda held_: (held_[0], held_[1]["subject"]), reverse=True)[:LIMIT]]
+            for pid, held in found.items()}
