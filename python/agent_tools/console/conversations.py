@@ -17,16 +17,15 @@ slot (the Ask box's history keeps every thread). The console records no sender o
 message, so the mark the page's own Tell box sends is the only thing that tells the owner from the lead. Nothing here reads the clock.
 """
 
-import re
 from collections.abc import Iterable, Mapping, Sequence
 from datetime import datetime, timezone
 
 from agent_tools.console import project_question, sprints as sprints_module
+from agent_tools.console.inbox import SENTENCE_END
 
 LIMIT = 5
 SUBJECT_LIMIT = 100
 THREAD, MESSAGE = "thread", "message"
-_SENTENCE = re.compile(r"[.?!](?=\s)")
 
 
 def subject(text: str) -> str:
@@ -35,7 +34,7 @@ def subject(text: str) -> str:
     text = " ".join(text.split())
     if len(text) <= SUBJECT_LIMIT:
         return text
-    stop = _SENTENCE.search(text)
+    stop = SENTENCE_END.search(text)
     if stop is not None and stop.end() <= SUBJECT_LIMIT:
         return text[:stop.end()]
     head = text[:SUBJECT_LIMIT + 1]
@@ -55,8 +54,7 @@ def _instant(text: object) -> datetime:
 
 def _question_key(text: str) -> str:
     """The text trimmed, cut to its first line, trimmed again and casefolded: what makes two conversations the same question."""
-    first = text.strip().split("\n", 1)[0]
-    return first.strip().casefold()
+    return sprints_module.first_line(text).casefold()
 
 
 def _distinct(held: Sequence[tuple[datetime, dict]]) -> list[dict]:

@@ -378,8 +378,7 @@ def project_rows() -> dict:
 ON_TRACK_TITLES = (("a" * 16, "Import the invoices"), ("b" * 16, "Send the monthly statements"), ("c" * 16, "Tidy the settings page"))
 
 
-# The owner's question threads of the on-track project (issue 2885): one question asked twice in different letter case, one of 160 characters
-# in one sentence and one of 160 characters in two sentences, so Conversations lists the repeat once and cuts the two long ones (ADR-console-150).
+# The on-track project's owner threads: a question asked twice in different case, and two 160-character ones (ADR-console-150).
 ON_TRACK_REPEAT = "Is the import still on schedule?"
 ON_TRACK_ONE_SENTENCE = ("Could you go through every open issue in the tracker and tell me which of them are blocked on decisions from me, "
                          "with the tokens for issues, and why it matters?")

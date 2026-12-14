@@ -87,6 +87,13 @@ class ConversationSubjectTest(unittest.TestCase):
         self.assertEqual([entry["subject"] for entry in view["home"]["conversations"]["p00"]], [
             "Could you go through every open issue in the tracker and tell me which of them are blocked on", FIRST])
 
+        # A sentence that ends inside quotation marks or brackets ends after them, not at the next sentence.
+        quoted = 'Did she say "ready?" Please investigate every open issue in the tracker and tell me which of them are blocked on me.'
+        bracketed = "Is the import done (the invoices, too?) Please investigate every open issue in the tracker and tell me which are blocked."
+        view, _ = conversations([], [asked("q1", quoted, 3), asked("q2", bracketed, 4)])
+        self.assertEqual([entry["subject"] for entry in view["home"]["conversations"]["p00"]],
+                         ["Is the import done (the invoices, too?)", 'Did she say "ready?"'])
+
         # A word longer than 100 characters is cut hard at 100; a text of exactly 100 characters is whole.
         view, _ = conversations([], [asked("q1", "x" * 150, 3), asked("q2", "y" * 100, 4)])
         self.assertEqual([entry["subject"] for entry in view["home"]["conversations"]["p00"]], ["y" * 100, "x" * 100])
