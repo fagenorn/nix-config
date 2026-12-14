@@ -11,6 +11,11 @@ delivery's end: its latest history line (the root run's end, the instant the rep
 A switch arm holds the issue by that line's `trials` reading of the switch, a window arm by whether that line's date is in
 the window; then every line of the issue counts in that arm, so an issue is in exactly one of any set of windows that do not
 overlap, and in exactly one of a switch's on and off arms.
+For the ended `review-calibration` switch (#2484, read from the history of runs made while it ran) the line's reading is off
+when the issue's runs store independent results and none says the switch reached its review (`calibrated`: an outline-build
+review was given no switches), so such an issue is a control issue, not a calibrated one; an issue with no stored independent
+result keeps the line's reading. A run's results are swept with its directory, so a line written while the switch ran also
+carries `calibrated` (`engine_housekeeping`) and stands for a run whose results are gone.
 
 Recorded arm. A history line may carry `trial_arm`, `{"switch": <an engine_trials.SWITCHES or ENDED name>, "arm": "trial" or "control"}`
 (the concurrent control of a trial records it; this report only reads it). An issue whose lines record it is placed by the
@@ -332,6 +337,20 @@ def _held_findings(held: list[dict], runs: Path) -> dict:
             "rules": [[rule, count] for rule, count in sorted(rules.items(), key=lambda item: (-item[1], item[0]))]}
 
 
+def _applied(group: list[dict], runs: Path) -> bool:
+    """Whether the ended `review-calibration` switch reached a review of an issue's runs (`held_findings.calibrated`): true
+    when a run's stored independent result says so, or, for a run whose results are gone (swept), its history line's
+    `calibrated`; also true when no run says anything (the record stands)."""
+    said = []
+    for line in group:
+        results = _independent_results(line, runs)
+        if results:
+            said.append(any(held_findings.calibrated(result) for _, result in results))
+        elif isinstance(line.get("calibrated"), bool):
+            said.append(line["calibrated"])
+    return not said or any(said)
+
+
 def _statistics(values: list[float]) -> dict:
     if not values:
         return {"median": None, "mean": None}
@@ -355,6 +374,14 @@ def _loosened(path: Path) -> bool:
         raise ReportError(f"the diff {path} is not readable: {error.strerror or error}") from None
 
 
+def _read_as_applied(arm: Arm, line: dict, group: list[dict], runs: Path) -> dict:
+    """`line`, with the arm's ended `review-calibration` switch read off when the issue's reviews were given none, so the
+    issue counts as a control issue, not as a calibrated one."""
+    if arm.switch != "review-calibration" or _applied(group, runs):
+        return line
+    return {**line, "trials": {**(line.get("trials") if isinstance(line.get("trials"), dict) else {}), arm.switch: False}}
+
+
 def _recorded_arm(group: list[dict]) -> tuple[str, str] | None:
     """The `(switch, arm)` the latest line of an issue that records `trial_arm` holds, or `None` when none does."""
     recording = [line for line in group if "trial_arm" in line]
@@ -375,7 +402,7 @@ def _arm_report(arm: Arm, lines: list[dict], faults: list[tuple[int, datetime]] 
         if recorded is not None and recorded[0] == arm.switch:  # placed by the record, never re-placed
             if (recorded[1] == "trial") == arm.on:
                 held += group
-        elif arm.holds(_last_line(group)):  # the last run
+        elif arm.holds(_read_as_applied(arm, _last_line(group), group, runs)):  # the last run
             held += group
             placed += any(not arm.holds(line) for line in group)
     totals = _issue_totals(held, stops)

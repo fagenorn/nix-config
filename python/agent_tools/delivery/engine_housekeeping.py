@@ -8,8 +8,8 @@ Layout, under `~/.agents/state/engine/` (mode 0700):
 A line has exactly `format`, `run`, `project`, `issue`, `end`, `need`, `ended` and `steps`, and `trials` when the run recorded
 which trial switches were on (`engine_trials`; every run created since the record has it, a line of an older run has none and the
 trial report reads it as every switch off): `trials` maps each switch to whether it was on. A line written before #2848
-may also carry `calibrated`, which nothing reads or writes now. The trial report also reads an
-optional member `trial_arm`, `{"switch": <a switch of engine_trials.SWITCHES>, "arm": "trial" or "control"}`, which a run of
+may also carry `calibrated`, which nothing writes now; the trial report reads it for an arm of the ended
+`review-calibration` switch. The trial report also reads an optional member `trial_arm`, `{"switch": <a switch of engine_trials.SWITCHES>, "arm": "trial" or "control"}`, which a run of
 a trial's concurrent control would record (nothing here writes it yet, issue 2485): an issue whose lines record it is placed
 by the record, whatever its `trials` say, and a line with another shape refuses the report. `end` is `done`, `fault` (the
 run's walk raised a fault; `need` null) or the name of the stop the run reached, `need` the stop's need (null for done),
