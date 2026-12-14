@@ -197,7 +197,7 @@ import threading
 import time
 import uuid
 from concurrent.futures import ThreadPoolExecutor, wait as wait_for_futures
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from datetime import datetime, timezone
 from pathlib import Path
 from typing import Callable, ContextManager, Mapping
@@ -776,6 +776,7 @@ class _Scope:
     standards: tuple[str, ...] = ()  # the contract's `paths.standards`, as the run resolved it
     repo: str | None = None  # the tracker's `repo_slug`
     reloaded: bool = False  # this process is the exec of `engine._reload`: a child's `engine-updated` stop goes on in place
+    kept: list = field(default_factory=list)  # command steps (`{step, visit, minutes}`) that finished after an installed file changed, in any walk of the process
 
     def stop(self) -> bool:
         return engine_stop.requested(self.root, self.holder)
@@ -834,7 +835,6 @@ def _walk(run_dir: Path, table: CommandTable, scope: _Scope,
     computed = engine_core.group_ids(procedure)
     ran = 0
     first = True  # the answered-continue check below is made for the first step and for each call over no item
-    kept = None  # the command step that finished after an installed file changed: {step, visit, minutes}
     while True:
         ledger = engine_ledger.replay(run_dir / "events.jsonl")
         inputs = engine_rounds.run_inputs(run_dir, procedure, run["inputs"])
@@ -885,7 +885,7 @@ def _walk(run_dir: Path, table: CommandTable, scope: _Scope,
         first = False
         _refuse_when_ending(run_dir, action.step)
         if (now := installed_fingerprint()) != scope.installed:
-            return _engine_updated(run_dir, action.step, scope, now, kept)
+            return _engine_updated(run_dir, action.step, scope, now)
         action = engine_resume.forced(action, steps, recheck)
         mutable = ([member["step"] for member in steps[action.step]["members"]]
                    if isinstance(action, engine_core.RunGroup)
@@ -905,10 +905,7 @@ def _walk(run_dir: Path, table: CommandTable, scope: _Scope,
                     return stopped
                 ran += 1
             elif isinstance(action, engine_core.RunCommand):
-                began = time.monotonic()
-                _visit(run_dir, table, steps[action.step], action, stop, root=scope.root, repository=scope.repo)
-                if installed_fingerprint() != scope.installed:  # it finished under this engine: its result stands
-                    kept = {"step": action.step, "visit": action.visit, "minutes": int((time.monotonic() - began) // 60)}
+                _visit_kept(run_dir, table, steps[action.step], action, scope)
                 ran += 1
             elif isinstance(action, engine_core.RunGroup):
                 _group(run_dir, table, steps, action, scope)
@@ -927,11 +924,21 @@ def _walk(run_dir: Path, table: CommandTable, scope: _Scope,
             return _stop(run_dir, ended.step or action.step, ended.name, ended.need, ended.detail, stop)
 
 
-def _engine_updated(run_dir: Path, step: str, scope: _Scope, now: Mapping[str, str | None],
-                    kept: Mapping[str, object] | None = None) -> tuple[int, dict]:
-    """The stop before `step` when an installed file changed since the process started: `step` is not entered. A
-    command step that finished under this engine across the change (`kept`, `{step, visit, minutes}`) keeps its result
-    (issue 2729): `engine_reloading` carries `kept` and the detail names the step and its minutes."""
+def _visit_kept(run_dir: Path, table: CommandTable, step: dict, action: engine_core.RunCommand, scope: _Scope,
+                member: bool = False) -> None:
+    """`_visit` the command step; one that finished after an installed file changed keeps its result (issue 2729) and
+    is noted in `scope.kept` for `_engine_updated`, whichever walk (a group member's, a child run's) ran it."""
+    began = time.monotonic()
+    _visit(run_dir, table, step, action, scope.stop, member=member, root=scope.root, repository=scope.repo)
+    if installed_fingerprint() != scope.installed:
+        scope.kept.append({"step": action.step, "visit": action.visit, "minutes": int((time.monotonic() - began) // 60)})
+
+
+def _engine_updated(run_dir: Path, step: str, scope: _Scope, now: Mapping[str, str | None]) -> tuple[int, dict]:
+    """The stop before `step` when an installed file changed since the process started: `step` is not entered. The
+    last command step that finished under this engine across the change (`scope.kept`) keeps its result (issue 2729):
+    `engine_reloading` carries it as `kept` and the detail names the step and its minutes."""
+    kept = scope.kept[-1] if scope.kept else None
     engine_ledger.append_event(run_dir, {"event": "engine_reloading", "at": _now(),
                                          "from": dict(scope.installed), "to": dict(now), **({"kept": dict(kept)} if kept else {})})
     done = "" if kept is None else (f" Step {kept['step']} finished under this engine in {kept['minutes']} "
@@ -1170,7 +1177,7 @@ def _member(run_dir: Path, table: CommandTable, step: dict,
                 line = stopped[1]
                 raise engine_session.EngineStop(line["end"], line["need"], line["detail"], step["id"])
         else:
-            _visit(run_dir, table, step, action, scope.stop, member=True, root=scope.root, repository=scope.repo)
+            _visit_kept(run_dir, table, step, action, scope, member=True)
     except Exception as error:
         error.fault_at = (run_dir, step["id"])  # `record_fault` names this member, not the sibling that entered last
         raise

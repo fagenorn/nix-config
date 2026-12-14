@@ -584,8 +584,10 @@ class InPlaceContinueTest(unittest.TestCase):
         events = project.events(root)
         updated = next(i for i, e in enumerate(events) if e["event"] == "stop_reached" and e["stop"] == "engine-updated")
         after = events[updated + 1:]
-        self.assertEqual(events[updated]["step"], "b")
-        self.assertEqual([(e["step"], e["visit"]) for e in run_continued(after)], [("b", 1)])
+        kept_b = {"step": "b", "visit": 1}
+        self.assertEqual(events[updated]["step"], "c")  # b finished under the engine that started it: its result is kept
+        self.assertEqual([e["kept"] for e in after if e["event"] == "run_reloaded"], [dict(kept_b, minutes=0)])
+        self.assertEqual([e["step"] for e in events if e["event"] == "step_entered"], ["a", "b", "c"])
         self.assertEqual([e["event"] for e in after if e["event"] == "run_reloaded"], ["run_reloaded"])
         self.assertEqual([project.calls(n) for n in ("a", "c")], [1, 1])
 

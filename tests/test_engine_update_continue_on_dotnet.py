@@ -551,6 +551,34 @@ class EngineChangedDuringStepTest(unittest.TestCase):
         self.assertEqual(engine_ledger.fold(run, events, lambda *_: False).as_json()["kept"], kept)
         self.assertEqual(engine_resume.reload_origin(self.run_dir)["kept"], kept)
 
+    def test_a_member_of_a_group_that_finishes_under_the_engine_that_started_it_is_named_in_kept(self):
+        step = json.loads((PROCEDURES / "close-out.json").read_text(encoding="utf-8"))["steps"][0]
+        action = engine_core.RunCommand(step["id"], 1, step["command"], step["subcommand"], ())
+        now = [100.0]
+
+        def run(table, command, subcommand, args, **options):
+            now[0] += 3 * 60
+            return engine_commands.Ran("merged", {"integration_branch": "main", "merge_commit": "c0ffee"}, 0, 0.0)
+
+        scope = engine_shell._Scope(self.run_dir, {"pid": 1, "started": "x"}, 1, self.OLD, self.run_dir)
+        with (mock.patch.object(engine_commands, "run", side_effect=run),
+              mock.patch.object(engine_shell, "installed_fingerprint", return_value=self.NEW),
+              mock.patch.object(engine_shell, "time", mock.Mock(monotonic=lambda: now[0]))):
+            engine_shell._member(self.run_dir, mock.Mock(), step, action, scope)
+
+        self.assertEqual(scope.kept, [{"step": step["id"], "visit": 1, "minutes": 3}])
+
+    def test_a_step_a_child_run_finished_under_the_engine_that_started_it_is_named_when_the_parent_stops(self):
+        kept = {"step": "read", "visit": 1, "minutes": 5}  # a child's walk ended `done` after it: only the scope remembers it
+        scope = engine_shell._Scope(self.run_dir, {"pid": 1, "started": "x"}, 1, self.OLD, self.run_dir, kept=[kept])
+        with mock.patch.object(engine_shell, "installed_fingerprint", return_value=self.NEW):
+            code, line = engine_shell._walk(self.run_dir, mock.Mock(), scope)
+
+        self.assertEqual((code, line["end"]), (engine_shell.EXIT_STOP, "engine-updated"))
+        self.assertIn("5 minutes", line["detail"])
+        events = engine_ledger.replay(self.run_dir / "events.jsonl")
+        self.assertEqual([e["kept"] for e in events if e["event"] == "engine_reloading"], [kept])
+
 
 class InstalledFingerprintTest(unittest.TestCase):
     def setUp(self):
