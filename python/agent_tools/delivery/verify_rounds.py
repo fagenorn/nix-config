@@ -152,7 +152,11 @@ WS_CHECK = "ws-check"
 RETEST = "retest"
 RETESTED = "retested"
 REVIEWS = ("fix-review", "fix-review-again")
-NARROWINGS = ("narrowing", "narrowing-again")
+# `lint-narrowing`, `fix-lint` and their finding id are only in a ledger an ended trial wrote
+NARROWINGS = ("narrowing", "narrowing-again", "lint-narrowing")
+LINT = "fix-lint"
+LINT_NARROWING = "lint-narrowing"
+LINT_ID = "skipped-test-lint"
 DIRTY = "the worktree has uncommitted changes, so the verified tree is not the pushed head"
 MOVED = "the head moved while the verification ran, so no result speaks for one commit"
 UNTESTED = "the fix report records no test command, so its commit is not pushed"
@@ -293,20 +297,33 @@ def _problems(read: Mapping) -> list[dict]:
 
 def _findings(run: Path) -> list[dict] | None:
     """The blocking findings of the fix review that a narrowing took to `round` and no later review has
-    graded: a continue's preflight and checks between them never hide the finding. None when there are none."""
+    graded: a continue's preflight and checks between them never hide the finding. None when there are none.
+
+    A ledger an ended trial wrote may hold a `lint-narrowing` that graded `findings` with no later `fix-lint` or review
+    graded: its outstanding findings are the round's, each `{id: skipped-test-lint, status: finding, ...}` of the lint's
+    own findings, keyed per file and input as a review finding is."""
     outstanding: str | None = None
     for event in _events(run):
         if event["event"] == "transition_taken" and event["step"] in NARROWINGS:
             outstanding = event["step"] if event["outcome"] == "findings" else None
-        elif event["event"] == "outcome_graded" and event["step"] in REVIEWS:
+        elif event["event"] == "outcome_graded" and event["step"] in (*REVIEWS, LINT):
             outstanding = None
     if outstanding is None:
         return None
+    if outstanding == LINT_NARROWING:
+        return _lint_findings(land_tally.latest_result(run, (LINT,)) or {})
     review = land_tally.latest_result(run, REVIEWS) or {}
     found = review.get("findings")
     return [{"id": "review", "status": "finding", "summary": f.get("summary", ""), "file": f.get("file", ""),
              "failing_input": f.get("failing_input", ""), "kind": f.get("kind", ""), "reran": False}
             for f in found if isinstance(f, dict) and f.get("severity") != "minor"] if isinstance(found, list) else []
+
+
+def _lint_findings(lint: Mapping) -> list[dict]:
+    found = lint.get("findings")
+    return [{"id": LINT_ID, "status": "finding", "summary": f.get("summary", ""), "file": f.get("file", ""),
+             "failing_input": f.get("failing_input", ""), "kind": f.get("kind", ""), "reran": False}
+            for f in found if isinstance(f, dict)] if isinstance(found, list) else []
 
 
 def _keys(results: Sequence, problems: Sequence) -> list[tuple[str, ...]]:

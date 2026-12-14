@@ -121,7 +121,8 @@ EXPECT = "expect"
 # The `(step, outcome)` of a graded step that leads straight to an `expect` of a head the landing itself made and a review
 # passed (or no commit of its own is on): `synced_head` takes that `expect`'s head.
 SYNCED_BY = frozenset({(MERGE_OF, "clean"), ("merge-review", "pass"), ("merge-rereview", "pass"),
-                       ("ci-review", "pass")})
+                       ("ci-review", "pass"), ("ci-mechanical", "held"),
+                       ("merge-mechanical", "held")})  # the held pair: a ledger an ended trial wrote
 RERUN_FROM = "ci-fixed"
 UNRELATED = "unrelated"
 CI_RERUN = "ci-rerun"
@@ -141,7 +142,8 @@ INDEPENDENT_STEPS = ("lite-independent", "full-independent")
 # pass is graded again by `answer-graded` before the look run takes the commit. An answer fix whose check failed
 # (`error`, `refused`) or never ran (`exhausted`) may still have committed, so it raises the flag too: only its
 # `unchanged` does not.
-FIX_STOPS = ("committed", "untested", "not-done", "silent")
+# `mechanical` is only in a ledger an ended trial wrote
+FIX_STOPS = ("committed", "untested", "not-done", "silent", "mechanical")
 COMMITS = frozenset([(proc, "merge-of", "review") for proc in COUNTING]
                     + [(proc, step, outcome) for proc in COUNTING
                        for step in ("ci-fixed", "owner-fixed", "merge-fixed", "answer-fixed")
@@ -151,7 +153,8 @@ COMMITS = frozenset([(proc, "merge-of", "review") for proc in COUNTING]
 REVIEWED = frozenset((proc, step, outcome) for proc in COUNTING
                      for step, outcome in (("ci-review", "pass"), ("owner-graded", "clear"),
                                            ("answer-graded", "clear"),
-                                           ("merge-review", "pass"), ("merge-rereview", "pass")))
+                                           ("merge-review", "pass"), ("merge-rereview", "pass"),
+                                           ("ci-mechanical", "held"), ("merge-mechanical", "held")))
 # a `moved` merge-of may leave a resolved conflict no review passed (a flag of its own); a `clean` one grades every
 # merge since the published head, so it settles that flag and no other, and a review pass settles the merge it covers
 MOVES = frozenset((proc, "merge-of", "moved") for proc in COUNTING)
@@ -161,6 +164,8 @@ VERIFY_REVIEWED = frozenset({(VERIFY, "round", "passed"), (VERIFY, "retested", "
 STALE = "stale"
 COUNTED_STEPS = (ATTEMPT, *CHECK_STEPS, *LOCK_WAIT_STEPS, CI_FIX, SYNC_FIX, RERUN_FROM, STALE)
 HOLDS = ("held", "retaken")
+# a ledger an ended trial wrote holds these: their `held` verdict is the lint's, not the lock's
+LINTS = ("ci-mechanical", "merge-mechanical")
 FREES = ("released", "contended")
 PENDING_WAITS = 3
 MAIN = "main-wait"
@@ -270,7 +275,7 @@ def held(trans: Sequence[tuple[str, str]]) -> bool:
     """Whether the transitions leave the land lock held."""
     holding = False
     for step, outcome in trans:
-        if outcome in HOLDS:
+        if outcome in HOLDS and step not in LINTS:
             holding = True
         elif outcome in FREES:
             holding = False
@@ -293,7 +298,7 @@ def pending_spent(trans: Sequence[tuple[str, str]]) -> bool:
                     spent = pends >= PENDING_WAITS
             elif not holding:
                 pends = 0
-        if outcome in HOLDS:
+        if outcome in HOLDS and step not in LINTS:
             holding = True
         elif outcome in FREES:
             holding = False
@@ -446,7 +451,7 @@ def locked_shas(run_dir: Path) -> set[str]:
     """The `lock.lock_sha` of every result of the run graded in `HOLDS`."""
     shas: set[str] = set()
     for step, visit, outcome in _graded(run_dir):
-        if outcome in HOLDS:
+        if outcome in HOLDS and step not in LINTS:
             lock = stored(run_dir, step, visit).get("lock")
             sha = lock.get("lock_sha") if isinstance(lock, dict) else None
             if isinstance(sha, str):
@@ -593,7 +598,8 @@ def unpassed_merges(holder: str, root: Path | None = None) -> list[str]:
                     raise TallyError("ledger_unreadable", f"the {MERGE_OF} result {visit} of {run.name} names no merge commit")
                 if read not in pending:
                     pending.append(read)
-            elif (step, outcome) in (("merge-review", "pass"), ("merge-rereview", "pass")) and read in pending:
+            elif (step, outcome) in (("merge-review", "pass"), ("merge-rereview", "pass"),
+                                     ("merge-mechanical", "held")) and read in pending:
                 pending.remove(read)
             elif (step, outcome) == ("answer-placed", "placed") and answering:
                 placed, covered = stored(run, step, visit).get("merge"), False

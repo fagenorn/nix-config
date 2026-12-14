@@ -482,6 +482,21 @@ class RoundTest(LedgerCase):
         answer = self.round()
         self.assertEqual((answer["verdict"], answer["repeated"]), ("fix", []))
 
+    def test_a_stored_lint_narrowing_with_findings_is_the_rounds_finding_until_a_later_lint_grades(self):
+        """An ended trial's ledger: the skipped-test finding is not lost, nor the check failure called a repeat."""
+        run = self.verified(FAILED)
+        self.graded(run, 1, FAILED)
+        self.fix(run, 1, tests=["just test"])
+        skip = {"summary": "adds a skip", "file": "t.py:3", "failing_input": "t", "kind": "skip"}
+        self.visit(run, "fix-lint", 1, "findings", {"verdict": "findings", "findings": [skip]})
+        self.visit(run, "lint-narrowing", 1, "findings", {})
+        answer = self.round()
+        self.assertEqual(answer["verdict"], "fix")
+        self.assertIn({"id": "skipped-test-lint", "status": "finding", "summary": "adds a skip", "file": "t.py:3",
+                       "failing_input": "t", "kind": "skip", "reran": False}, answer["problems"])
+        self.visit(run, "fix-lint", 2, "held", {"verdict": "held"})
+        self.assertNotIn("skipped-test-lint", [p["id"] for p in self.round()["problems"]])
+
     def test_findings_of_the_second_ask_of_the_review_carry_that_replys_findings(self):
         run = self.verified(FAILED)
         self.fix(run, 1)
