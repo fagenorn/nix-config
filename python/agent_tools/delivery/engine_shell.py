@@ -783,11 +783,11 @@ _WALK_ERRORS = (Fault, engine_ledger.LedgerError, engine_core.CoreError, Unknown
 def _walk_recorded(run_dir: Path, table: CommandTable, scope: _Scope, clock: Callable[[], datetime], recheck: bool = False,
                    renew_first: bool = False, retry_unrelated: bool = False) -> tuple[int, dict]:
     """`_walk` the run, then append its history line: done or a stop, or the fault (any other error: the run ends at
-    the stop `engine-fault`, unless the engine is ending). A stop the parent records is re-raised untouched. A root run (`retry_unrelated`) ending at `verify-unrelated` is continued once (`engine_rounds.unrelated_retry_due`)."""
+    the stop `engine-fault`, unless the engine is ending). A stop the parent records is re-raised untouched. A root run (`retry_unrelated`) ending at `verify-unrelated` is continued once (`engine_ledger.unrelated_retry_due`)."""
     try:
         code, line = _walk(run_dir, table, scope, recheck, renew_first)
         if (retry_unrelated and code == EXIT_STOP and line.get("end") == procedure_terms.VERIFY_UNRELATED
-                and engine_rounds.unrelated_retry_due(engine_ledger.replay(run_dir / "events.jsonl"))):
+                and engine_ledger.unrelated_retry_due(engine_ledger.replay(run_dir / "events.jsonl"))):
             _continue(run_dir, table, engine_ledger.read_run(run_dir)["inputs"])
             code, line = _walk(run_dir, table, scope)
     except (engine_session.EngineStop, engine_stop.Stopped):
@@ -999,14 +999,14 @@ def request_stop(run_dir: Path) -> dict | None:
     """Publish a stop request for the holder of `run_dir`'s lock; its `{"pid", "started"}`, or None.
 
     None when no process holds the lock or the run ended (`stop_reached` or `run_done`). A stop in `WALKED_ON` (`engine-updated`, `engine-fault`) is no end while a process holds the
-    lock: the old engine before its exec or the reloaded one; at `engine-fault` only a holder that `started` after the stop (a retry), never the faulting process exiting."""
+    lock: the old engine before its exec or the reloaded one; at `engine-fault` only a holder that `started` after the stop (a retry), never the faulting process exiting; nor is a first `verify-unrelated` stop its engine is about to continue (`engine_ledger.unrelated_retry_due`)."""
     with engine_stop.publication(run_dir):
         holder = lock_holder(run_dir)
         if holder is None:
             return None
         events = engine_ledger.replay(run_dir / "events.jsonl")
         last = engine_ledger.last_decisive(events) or {}
-        if last.get("event") == "run_done" or (last.get("event") == "stop_reached" and not build_slot.waiting_after(events, last) and (
+        if last.get("event") == "run_done" or (last.get("event") == "stop_reached" and not build_slot.waiting_after(events, last) and not engine_ledger.unrelated_retry_due(events) and (
                 last["stop"] not in procedure_terms.WALKED_ON  # the holder that reached the stop is still exiting
                 or (last["stop"] == procedure_terms.ENGINE_FAULT and holder["started"] <= last["at"]))):  # an `engine-fault` the holder began before is its own exit
             return None

@@ -87,7 +87,7 @@ from typing import Mapping, Sequence
 
 from agent_tools.delivery import engine_core, engine_ledger, engine_runs, engine_stop, engine_trials
 from agent_tools.delivery.engine_ledger import now as _now
-from agent_tools.delivery.procedure_terms import PLACEHOLDER_RE, VERIFY_UNRELATED, WALKED_ON
+from agent_tools.delivery.procedure_terms import PLACEHOLDER_RE, WALKED_ON
 
 LEDGER_INPUTS = ("accepted", "answered", "answers", "documents", "root_dir", "rounds", "stopped", "trials")
 ANSWER_STEP = "prove-answer"
@@ -162,19 +162,6 @@ def _stopped(ledger: Sequence[Mapping]) -> str | None:
     """The stop of the last `stop_reached` of `ledger` not walked on (`WALKED_ON`), `None` when there is none."""
     stops = [event["stop"] for event in ledger if event["event"] == "stop_reached" and event["stop"] not in WALKED_ON]
     return stops[-1] if stops else None
-
-
-def unrelated_retry_due(ledger: Sequence[Mapping]) -> bool:
-    """Whether the root run with ledger `ledger`, whose walk just ended at `verify-unrelated`, has its one retry left.
-
-    The retry is spent when the stop before that one (`WALKED_ON` aside) is `verify-unrelated` too and no answered
-    `run_continued` came between them: any other stop in between, or an answer, starts a fresh retry."""
-    stops = [i for i, e in enumerate(ledger) if e["event"] == "stop_reached" and e["stop"] not in WALKED_ON]
-    if not stops or ledger[stops[-1]]["stop"] != VERIFY_UNRELATED:
-        return False
-    if len(stops) < 2 or ledger[stops[-2]]["stop"] != VERIFY_UNRELATED:
-        return True
-    return any(e["event"] == "run_continued" and e.get("answer") is not None for e in ledger[stops[-2]:stops[-1]])
 
 
 def _lineage(run_dir: Path) -> list[Path]:
