@@ -987,6 +987,60 @@ class OnlineOnlyTest(FixtureRepoCase):
             {"name": "tests/test_delta.py", "seconds": 40, "reason": "runs online only"}])
         self.assertEqual(written["tests"], [])
 
+    def online_suite_world(self):
+        """A plain member, a member with a darwin skip and a guard whose pair target is no member, all touched."""
+        self.write("justfile", "agent-workflow-tests *args:\n  runner {{args}} \\\n    tests/test_alpha.py \\\n"
+                               "    tests/test_beta.py \\\n    tests/test_gamma.py\n")
+        self.write("tests/test_gamma.py", "import sys\nimport unittest\nfrom pkg import alpha\n\n\n"
+                   "class T(unittest.TestCase):\n    @unittest.skipUnless(sys.platform == 'darwin', 'darwin only')\n"
+                   "    def test_it(self):\n        pass\n")
+        self.write("tests/test_beta.py", "from pkg import alpha\n")
+        self.write("python/guard.py", "VALUE = 1\n")
+        self.commit("members and a guard")
+        self.write("python/pkg/alpha.py", "VALUE = 3\n")
+        self.write("python/guard.py", "VALUE = 2\n")
+        self.commit("edit a module and a guard")
+        return ("--base", "HEAD~1", "--source-root", "python", "--pair", "python/guard.py=tests/test_guard.py",
+                "--online-suite", "--results", "out/results.json")
+
+    def test_online_suite_runs_a_member_with_a_platform_skip_and_a_pair_target_and_leaves_out_a_plain_member(self):
+        flags = self.online_suite_world()
+        out = self.root / "selection.json"
+        with mock.patch.dict(os.environ, {SELECTION_ENV: str(out)}):
+            code, _, err = self.run_main(*flags)
+        self.assertEqual((code, [argv for argv, _ in self.calls]),
+                         (0, [[*RUNNER, "--results", mock.ANY, "tests/test_gamma.py", "tests/test_guard.py"]]))
+        self.assertIn("test-touched: left out 2 that run online: tests/test_alpha.py, tests/test_beta.py", err)
+        self.assertEqual(json.loads(out.read_text())["selected"], ["tests/test_gamma.py", "tests/test_guard.py"])
+        written = json.loads((self.root / "out/results.json").read_text(encoding="utf-8"))
+        self.assertEqual([(row["name"], row["reason"]) for row in written["left_out"]],
+                         [("tests/test_alpha.py", "runs online"), ("tests/test_beta.py", "runs online")])
+
+    def test_online_suite_leaves_out_a_plain_member_a_retry_carries_and_a_full_selection_runs_only_the_guards(self):
+        flags = self.online_suite_world()
+        with mock.patch.dict(os.environ, {MEMBERS_ENV: json.dumps(["tests/test_beta.py"])}):
+            code, _, err = self.run_main(*flags)
+        self.assertEqual((code, [argv for argv, _ in self.calls]),
+                         (0, [[*RUNNER, "--results", mock.ANY, "tests/test_gamma.py", "tests/test_guard.py"]]))
+        self.assertIn("left out 2 that run online: tests/test_alpha.py, tests/test_beta.py", err)
+        self.calls.clear()
+        self.write("hosts/m.nix", "{ b = 1; }\n")
+        self.commit("a build input")
+        code, _, err = self.run_main(*flags, "--build-command", "just build", "--build-when", "*.nix",
+                                     "--pair", "hosts/m.nix=tests/test_guard.py")
+        self.assertEqual((code, [argv for argv, _ in self.calls]),
+                         (0, [["just", "build"], [*RUNNER, "--results", mock.ANY, "tests/test_gamma.py", "tests/test_guard.py"]]))
+        self.assertIn("left out 2 that run online: tests/test_alpha.py, tests/test_beta.py", err)
+
+    def test_online_suite_with_no_local_guard_selected_runs_nothing_after_the_build(self):
+        self.write("hosts/m.nix", "{ b = 1; }\n")
+        self.commit("a build input")
+        code, out, err = self.run_main("--base", "HEAD~1", "--online-suite", "--build-command", "just build",
+                                       "--build-when", "*.nix")
+        self.assertEqual((code, [argv for argv, _ in self.calls]), (0, [["just", "build"]]))
+        self.assertIn("no suite member is touched", out)
+        self.assertIn("left out 2 that run online: tests/test_alpha.py, tests/test_beta.py", err)
+
     def test_main_runs_the_online_only_member_that_reads_a_changed_function_before_a_faster_importer(self):
         self.write("justfile", "agent-workflow-tests *args:\n  runner {{args}} \\\n    tests/test_alpha.py \\\n"
                                "    tests/test_beta.py \\\n    tests/test_gamma.py \\\n    tests/test_delta.py\n")
@@ -2021,8 +2075,12 @@ class RecipeTest(unittest.TestCase):
         end = self.justfile.find("\n\n", start + 1)
         self.recipe = self.justfile[start:end]
 
-    def test_the_recipe_runs_the_dotnet_tests_a_change_touches(self):
-        self.assertIn("--dotnet-tests", shlex.split(self.recipe.splitlines()[-1]))
+    def test_the_recipe_leaves_the_suite_and_the_dotnet_projects_to_the_online_checks(self):
+        words = shlex.split(self.recipe.splitlines()[-1])
+        self.assertIn("--online-suite", words)
+        for flag in ("--dotnet-tests", "--dotnet-input"):
+            self.assertNotIn(flag, words)
+        self.assertEqual([w for i, w in enumerate(words) if words[i - 1] == "--member-env" and "on_dotnet" in w], [])
 
     def test_the_testing_standard_names_the_online_only_list_file_the_recipe_passes(self):
         words = shlex.split(self.recipe.splitlines()[-1])
@@ -2037,14 +2095,6 @@ class RecipeTest(unittest.TestCase):
         self.assertIn("Agent Workflow Tests", section)
         for file in files:
             self.assertIn(file, section)
-
-    def test_the_recipe_selects_the_claims_tests_for_their_fixture(self):
-        fixture = "tests/fixtures/forge-issue-dependencies.json"
-        project = "dotnet/Claims.Tests/Claims.Tests.csproj"
-        words = shlex.split(self.recipe.splitlines()[-1])
-        self.assertEqual(words[words.index("--dotnet-input") + 1], f"{fixture}={project}")
-        self.assertTrue((REPO_ROOT / fixture).is_file())
-        self.assertTrue((REPO_ROOT / project).is_file())
 
     def test_the_recipe_pairs_the_lifecycle_guard_with_its_adversarial_table(self):
         guard = "home/common/claude-code/lifecycle_guard.py"
@@ -2066,14 +2116,6 @@ class RecipeTest(unittest.TestCase):
         self.assertIn("--build-when '*.nix'", self.recipe)
         self.assertIn("--build-when flake.lock", self.recipe)
         self.assertIn("build target_host=hostname", self.justfile)
-
-    def test_the_recipe_gives_a_fresh_dotnet_build_to_the_on_dotnet_members(self):
-        words = shlex.split(self.recipe.splitlines()[-1])
-        self.assertEqual(words[words.index("--member-env") + 1],
-                         "tests/test_*_on_dotnet.py=AGENT_TOOLS_DOTNET={{dotnet_build}}")
-        self.assertNotIn("--env-after-build", words)
-        self.assertRegex(self.justfile, r"\ndotnet_build := .* ' agent-tools-dotnet-build'\n")
-        self.assertNotIn("{{dotnet_env}}", self.recipe)
 
     def test_the_recipe_runs_the_guard_test_with_the_variables_a_fresh_build_gives(self):
         guard_test = "tests/test_claude_permission_guard.py"
@@ -2269,17 +2311,6 @@ class RecipeTest(unittest.TestCase):
     def test_a_change_to_the_shared_scenario_selects_the_test_of_the_run_helper_guard(self):
         self.assertIn("tests/test_stubbed_run_guard.py",
                       self.selected_by_the_recipe(["tests/engine_stubbed_scenario.py"]))
-
-    def test_a_change_under_the_dotnet_solution_runs_the_online_only_tools_path_test_within_the_budget_and_a_build_input_leaves_it_out(self):
-        member = "tests/test_dotnet_tools_path.py"
-        changed = [f"{SOLUTION_ROOT}/AgentTools.slnx"]
-        members = suite_members(self.justfile, REPO_ROOT)
-        def read(path):
-            return (REPO_ROOT / path).read_text(encoding="utf-8")
-        self.assertIn(member, members)
-        self.assertIn(member, selection(changed, members, read, source_roots=["python"])["selected"])
-        self.assertIn(member, self.selected_by_the_recipe(changed))
-        self.assertNotIn(member, self.selected_by_the_recipe(["flake.lock"]))
 
     def test_a_change_to_the_solution_copy_helper_selects_the_fast_copy_tests(self):
         helper = "tests/dotnet_solution_copy.py"

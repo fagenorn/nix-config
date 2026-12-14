@@ -12,10 +12,18 @@ slot and reports its slot seconds and the selection the command wrote; the selec
 
 from __future__ import annotations
 
+import fnmatch
+import functools
+import json
+import shlex
 import sys
 import unittest
+from pathlib import Path
 
 from agent_tools.delivery.engine_core import Done
+from agent_tools.delivery.local_suite import holds_platform_skip, parse
+from agent_tools.delivery.suite_runner import suite_members
+from agent_tools.delivery.touched_tests import online_suite_split, selection
 from tests.engine_look_support import edges_of
 from tests.engine_procedure_copies import PROCEDURES
 from tests.engine_step_coverage import StepCoverage
@@ -60,6 +68,56 @@ class VerifyTest(Verification, Replayed):
         self.assertEqual(result.action, Done())
         self.assertEqual(edges_of(result), [("preflight", "clear"), ("early", "none"), ("checks", "passed"), ("round", "passed")])
         self.assertEqual(self.sessions(*self.walked), [])
+
+
+REPO_ROOT = Path(__file__).resolve().parents[1]
+
+
+class LocalRoundTest(unittest.TestCase):
+    """The real `test-touched` recipe's rules over the real suite: what the local round runs once the online checks run the rest."""
+
+    def setUp(self):
+        self.justfile = (REPO_ROOT / "justfile").read_text(encoding="utf-8")
+        start = self.justfile.index("\ntest-touched:\n")
+        self.words = shlex.split(self.justfile[start:self.justfile.find("\n\n", start + 1)].splitlines()[-1])
+
+    def values(self, flag):
+        return [self.words[i + 1] for i, word in enumerate(self.words) if word == flag]
+
+    @staticmethod
+    @functools.cache
+    def skips(member):
+        tree = parse(REPO_ROOT / member)
+        return tree is not None and holds_platform_skip(REPO_ROOT, tree)
+
+    def test_a_procedure_edit_or_a_host_build_input_runs_no_member_the_online_checks_run(self):
+        self.assertIn("--online-suite", self.words)
+        pairs, covers = {}, {}
+        for flag, table in (("--pair", pairs), ("--cover", covers)):
+            for value in self.values(flag):
+                source, target = value.split("=", 1)
+                table.setdefault(source, []).append(target)
+        cover_table = json.loads((REPO_ROOT / self.values("--cover-table")[0]).read_text(encoding="utf-8"))
+        members = suite_members(self.justfile, REPO_ROOT)
+        engine_tests = {m for m in members if fnmatch.fnmatchcase(m, "tests/test_engine_*.py")}
+        for changed in ("python/agent_tools/delivery/procedures/brand-new-step.json", "flake.lock"):
+            with self.subTest(changed=changed):
+                chosen = selection([changed], members, lambda path: (REPO_ROOT / path).read_text(encoding="utf-8"),
+                                   source_roots=self.values("--source-root"), pairs=pairs, covers=covers,
+                                   cover_table=cover_table, build_globs=self.values("--build-when"))
+                run, left_out = online_suite_split(chosen["selected"], members, REPO_ROOT)
+                skipping = [m for m in run if m in members and not self.skips(m)]
+                self.assertEqual(skipping, [], "a member without a platform skip runs locally")
+                selected_engine = engine_tests & set(chosen["selected"])
+                self.assertTrue(selected_engine, "the change selects no engine test")
+                reasons = dict(left_out)
+                for member in selected_engine - set(run):
+                    self.assertEqual(reasons[member], "runs online")
+                self.assertEqual({m for m in selected_engine if m in run},
+                                 {m for m in selected_engine if self.skips(m)})
+                if changed == "flake.lock":
+                    self.assertTrue(chosen["full"])
+                    self.assertLess(len(run), len(members))
 
 
 if __name__ == "__main__":

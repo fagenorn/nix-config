@@ -2,7 +2,7 @@
 
 Usage: `python -m agent_tools.delivery.touched_tests --base REF [--root DIR]
 [--source-root DIR]... [--pair SOURCE=TEST]... [--cover SOURCE_GLOB=MEMBER_GLOB]...
-[--cover-table PATH] [--new-test-judges PATH] [--suite-file PATH] [--recipes PATH]... [--rows PATH]... [--build-when GLOB]... [--online-only GLOB]... [--online-only-file PATH]... [--build-command CMD] [--env-from MEMBER=CMD]... [--results PATH]
+[--cover-table PATH] [--new-test-judges PATH] [--suite-file PATH] [--recipes PATH]... [--rows PATH]... [--build-when GLOB]... [--online-suite] [--online-only GLOB]... [--online-only-file PATH]... [--build-command CMD] [--env-from MEMBER=CMD]... [--results PATH]
 [--env-after-build NAME=CMD]... [--member-env GLOB=NAME=CMD]... [--dotnet-tests [--dotnet-input SOURCE_GLOB=TEST_PROJECT]...]`
 
 A project's `test-touched` recipe runs this module (it has no command-table row, after
@@ -74,6 +74,18 @@ root, a usage error, exit 2, when it is missing or not a JSON object); a member 
 input or the whole tier) keeps leaving every online-only member out but the ones the change edits. The budget is applied once, after every
 merge, a retry's too, and the selection file's `selected` lists what runs. `rules` does not carry the globs.
 
+Online suite: `--online-suite` is what the project's recipe passes, because the required online checks run the suite
+(`Agent Workflow Tests` and `Agent Workflow Tests .NET`) and the .NET projects (`.NET Solution`). Once every merge is done
+(a retry's `VERIFIED_TREE_MEMBERS` included) the run keeps two kinds of target, and the online-only budget above is not
+applied. The first is a selected suite member whose source `local_suite.holds_platform_skip` finds a platform-conditioned
+skip in, which the single-platform online CI cannot run. The second is a pair target that is not a suite member (the guard
+table, with its `--env-from` variables). Every other selected member is left out: one stderr line,
+`test-touched: left out <n> that run online: <paths>`, names them, and the results file's `left_out` carries each with the
+reason `runs online`. The selection file's `selected` lists what runs. A full selection with a `full_because` still builds
+first and then runs only those targets, never the whole suite; with none selected the run prints the `no suite member is
+touched` line and returns 0 after any build. The recipe passes no `--dotnet-tests`, `--dotnet-input` or on-dotnet
+`--member-env`: the online checks run the .NET tests and the on-dotnet members.
+
 Table scope: `--recipes PATH` and `--rows PATH` select by the recipes and rows a diff changes, as `agent_tools.delivery.recipe_changes` reads them.
 
 Environment member: `--env-from MEMBER=CMD` names a test file that needs variables only a
@@ -95,8 +107,8 @@ Results file (issue 2140): `--results PATH` writes the common results form, `{"t
 selection writes its own `--results` form to a temporary file and the runs' tests are merged, in run order, into
 one form, as the `SUITE_RUNNER_REPORT` merge does; a run that wrote none adds no rows. A selection that runs
 no suite member writes `{"tests": []}`. The form also carries `left_out: [{"name", "seconds", "reason"}]` beside
-`tests`: the online-only members the budget leaves out (reason `runs online only`), also when nothing runs, rewritten
-whole by each run; they never change the exit status. A results file that cannot be written is named on stderr and never changes
+`tests`: the members the budget leaves out (reason `runs online only`) or `--online-suite` leaves out (reason `runs online`),
+also when nothing runs, rewritten whole by each run; they never change the exit status. A results file that cannot be written is named on stderr and never changes
 the exit status of the selection.
 
 Variable after the build: `--env-after-build NAME=CMD` gives every run NAME, set to what CMD prints
@@ -199,7 +211,7 @@ from typing import NamedTuple
 from agent_tools.delivery.dotnet_format_lint import (
     Refusal, child_env, listed_projects, solution, sources, tools_directory)
 from agent_tools.delivery.dotnet_solution import SOLUTION_ROOT
-from agent_tools.delivery.local_suite import load_online_only
+from agent_tools.delivery.local_suite import holds_platform_skip, load_online_only, parse
 from agent_tools.delivery.member_reads import changed_names, listing_readers, name_readers
 from agent_tools.delivery.new_test_judges import added_files, judges, nightly_files
 from agent_tools.delivery.new_test_judges import parse as parse_judges
@@ -214,6 +226,8 @@ BASE_ENV = "VERIFIED_TREE_BASE"
 MEMBERS_ENV = "VERIFIED_TREE_MEMBERS"
 OVERRIDE_ENVS = (SELECTION_ENV, BASE_ENV, MEMBERS_ENV)
 ONLINE_ONLY_BUDGET_SECONDS = 600
+ONLINE_REASON = "runs online"
+ONLINE_ONLY_REASON = "runs online only"
 SHARED_BUILD_FILES = ("Directory.Build.props", "Directory.Packages.props",
                       "packages.lock.json", "deps.json", "BannedSymbols.txt",
                       ".editorconfig")
@@ -565,6 +579,26 @@ def budgeted_selection(chosen: Mapping[str, object], members: Sequence[str], onl
     return budgeted_split(chosen, members, online_only, edited, timings)[0]
 
 
+def online_suite_split(selected: Sequence[str], members: Sequence[str],
+                      root: Path) -> tuple[list[str], list[tuple[str, str]]]:
+    """Split `selected` into what runs locally, in selection order, and the members the online checks run.
+
+    A target outside the suite `members` (a `--pair` target) runs. A suite member runs only when its source holds a
+    platform skip (`local_suite.holds_platform_skip`): the single-platform online CI cannot run that case. Every other
+    member is left out as `(path, reason)` with the reason `ONLINE_REASON`, in selection order.
+    """
+    suite = set(members)
+    run: list[str] = []
+    left_out: list[tuple[str, str]] = []
+    for member in dict.fromkeys(selected):
+        tree = parse(root / member) if member in suite and member.endswith(".py") else None
+        if member not in suite or (tree is not None and holds_platform_skip(root, tree)):
+            run.append(member)
+        else:
+            left_out.append((member, ONLINE_REASON))
+    return run, left_out
+
+
 def dotnet_target_list(root: Path, exact: Sequence[str],
                        inputs: Mapping[str, Sequence[str]] | None = None) -> list[str]:
     """The .NET test targets the exact changed paths select; `OSError` or `Refusal` when they cannot be read."""
@@ -699,15 +733,15 @@ def _say(stream, line: str) -> None:
     print(line, file=stream, flush=True)
 
 
-def _write_results(path: Path, parts: Sequence[Path], left_out: Sequence[tuple[str, float]] = ()) -> None:
-    """Write the common results form of the runs' `parts` at `path`, with the `left_out` online-only members as
+def _write_results(path: Path, parts: Sequence[Path], left_out: Sequence[tuple[str, float, str]] = ()) -> None:
+    """Write the common results form of the runs' `parts` at `path`, with the `left_out` members as
     `left_out: [{name, seconds, reason}]` beside `tests`; the file is written whole each run. A failure is said on stderr and never changes the
     checks' exit status, the missing timings being the only loss."""
     try:
         tests = [row for part in parts if part.is_file()
                  for row in json.loads(part.read_text(encoding="utf-8"))["tests"]]
         write_report(path, {"tests": tests, "left_out": [
-            {"name": name, "seconds": seconds, "reason": "runs online only"} for name, seconds in left_out]})
+            {"name": name, "seconds": seconds, "reason": reason} for name, seconds, reason in left_out]})
     except (OSError, ValueError, KeyError, TypeError) as error:
         _say(sys.stderr, f"test-touched: cannot write the results {path}: {error}")
 
@@ -728,6 +762,7 @@ def main(argv: Sequence[str] | None = None, *,
     parser.add_argument("--recipes", action="append", default=[])
     parser.add_argument("--rows", action="append", default=[])
     parser.add_argument("--build-when", action="append", default=[])
+    parser.add_argument("--online-suite", action="store_true")
     parser.add_argument("--online-only", action="append", default=[])
     parser.add_argument("--online-only-file", action="append", default=[])
     parser.add_argument("--timings", default=None)
@@ -832,7 +867,12 @@ def main(argv: Sequence[str] | None = None, *,
         chosen["selected"] = [m for m in members if m in wanted] + [
             t for t in dict.fromkeys([*chosen["selected"], *added]) if t not in members and t in wanted]
     edited = (set(exact) & set(members)) | set(added or [])  # a retry's carried members are its failures
-    chosen["selected"], left_out = budgeted_split(chosen, members, online_only, edited, timings)  # once, after every merge
+    if args.online_suite:  # once, after every merge: the online checks run the rest, so no budget applies
+        chosen["selected"], online = online_suite_split(chosen["selected"], members, root)
+        left_out = [(name, timings.get(name, 0.0), reason) for name, reason in online]
+    else:
+        chosen["selected"], over_budget = budgeted_split(chosen, members, online_only, edited, timings)  # once, after every merge
+        left_out = [(name, seconds, ONLINE_ONLY_REASON) for name, seconds in over_budget]
     dotnet_targets: list[str] = []
     if args.dotnet_tests:
         try:
@@ -865,9 +905,12 @@ def main(argv: Sequence[str] | None = None, *,
 
     for line in report_scope(chosen):
         _say(sys.stderr, line)
-    if left_out:
+    if left_out and args.online_suite:
+        _say(sys.stderr, f"test-touched: left out {len(left_out)} that run online: "
+                         + ", ".join(name for name, _, _ in left_out))
+    elif left_out:
         _say(sys.stderr, f"test-touched: left out {len(left_out)} online-only over the {ONLINE_ONLY_BUDGET_SECONDS} s "
-                         "budget: " + ", ".join(f"{name} ({seconds:g} s, runs online only)" for name, seconds in left_out))
+                         "budget: " + ", ".join(f"{name} ({seconds:g} s, runs online only)" for name, seconds, _ in left_out))
     built = bool(chosen["full_because"])
     if built:
         _say(sys.stderr, f"test-touched: building with {args.build_command}: "
