@@ -39,7 +39,7 @@ quiet projects by name, each `on_track` with no work. `derive_view` publishes it
 
 `decision_order(items, entries)` is the view's `home.decisions`, the one set of the owner's decisions behind "For you" and behind each
 project's "waiting for you" (ADR-console-144): `{"order": [<key>, ...], "waiting": [{"project_id", "sprint_id"}, ...], "count": <n>,
-"projects": {<project id>: <n>}, "shown": {<key>: {...}}}`. It holds each of the `items` (`inbox.open`, every kind of card) addressed to the owner (`to` null,
+"projects": {<project id>: <n>}, "asked": {<sprint id>: <key>}, "shown": {<key>: {...}}}`. `asked` holds, for each owner-reading sprint with a card, the first card of `order` that is for it (issue 2844: the project view shows that card's question and links to it); a wait is in `waiting` and not in `asked`. It holds each of the `items` (`inbox.open`, every kind of card) addressed to the owner (`to` null,
 ADR-console-118; a card addressed to a colleague is not counted) and each running sprint whose turn reads the owner's (`turn` owner,
 `turn_to` null) that no such card is for (the card's `sprint_id` is the sprint's, or one of its issues is the sprint's in the
 project): that is `waiting`, a wait with no question asked yet. Counts are of questions the owner can answer (issue 2837): `count` is
@@ -270,13 +270,15 @@ def decision_order(items: Iterable[Mapping], entries: Iterable[Mapping]) -> dict
 
     mine = sorted((item for item in items if item.get("to") is None and _on_home(item)), key=rank)
 
-    def asked(project: str, sprint: Mapping) -> bool:
+    def asked(project: str, sprint: Mapping) -> str | None:
+        """The key of the first card of `mine` (so the first of `order`) that is for the sprint, None for a wait with no card."""
         issues = {i["issue"] for i in sprint["issues"]}
-        return any(item.get("sprint_id") == sprint["sprint_id"]
-                   or (item.get("project_id") == project and issues.intersection(_issues(item))) for item in mine)
+        return next((item["key"] for item in mine if item.get("sprint_id") == sprint["sprint_id"]
+                     or (item.get("project_id") == project and issues.intersection(_issues(item)))), None)
 
-    waiting = [{"project_id": project, "sprint_id": s["sprint_id"]} for project, s in owners if not asked(project, s)]
+    firsts = {s["sprint_id"]: key for project, s in owners if (key := asked(project, s)) is not None}
+    waiting = [{"project_id": project, "sprint_id": s["sprint_id"]} for project, s in owners if s["sprint_id"] not in firsts]
     counts = [item.get("project_id") for item in mine]
-    return {"order": [item["key"] for item in mine], "waiting": waiting, "count": len(counts),
+    return {"order": [item["key"] for item in mine], "waiting": waiting, "count": len(counts), "asked": firsts,
             "projects": {project: counts.count(project) for project in dict.fromkeys(counts) if project is not None},
             "shown": {item["key"]: narrowed for item in mine if (narrowed := _shown(item)) is not None}}

@@ -81,6 +81,7 @@ Wire format, one object:
                            "all": [{"project_id", "name", "state"}, ...]},
               "decisions": {"order": [<key>, ...], "waiting": [{"project_id", "sprint_id"}, ...],
                            "count": <int>, "projects": {"<project id>": <int>, ...},
+                           "asked": {"<sprint id>": <key>, ...},
                            "shown": {"<card key>": {"checks": [<key>, ...], "accept_all": {"members", "count"}}}}},
      "activation": <activation line> | null,
      "spend": <spend view> | null,
@@ -98,7 +99,7 @@ Wire format, one object:
 the number of quiet projects, which Home counts for All. Each project health carries `sprints` (`{sprint_id: state}`, every sprint of the project once: a running sprint in the state its row counts it in, an ended one `completed`, issue 2844)
 and `home.projects.all` lists every project, the quiet ones too, as `{project_id, name, state}` (a quiet one `on_track`). `home.decisions` is `home.decision_order` over `inbox.open` and the entries, the one set of the owner's decisions: the keys (`order`) of the
 cards addressed to the owner (a colleague's are not counted, ADR-console-118), blocked work first, then a stated deadline, then age, and
-`waiting`, each running sprint that reads the owner's turn with no card (a wait with no question asked yet, counted in neither number); `count` is the number of cards and `projects`
+`waiting`, each running sprint that reads the owner's turn with no card (a wait with no question asked yet, counted in neither number), and `asked`, each owner-reading sprint's first card of `order` (issue 2844); `count` is the number of cards and `projects`
 each project's number of them. A project's row in `home.projects` counts sprints only (issue 2837): each running sprint once, in the state
 of its own reading, so a sprint on the owner's turn is one `waiting_for_you` with a card or without, and a run stopped with its manager
 marks its on-track sprint. A held check that is a command (`home.is_command_check`, ADR-console-146) is the manager's, not a Home decision:

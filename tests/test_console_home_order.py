@@ -105,6 +105,26 @@ class OneSetTest(unittest.TestCase):
         self.assertEqual(rows(after)["p00"], 1)  # the sprint with no card is still on the owner's turn
 
 
+    def test_each_owner_sprint_with_a_card_names_its_first_ordered_card_and_a_wait_names_none(self):
+        """The project view links a sprint to the card Home shows for it (issue 2844): the first of `order` that is for the sprint."""
+        def owner_sprint(sid, issue):
+            return {"sprint_id": sid, "turn": "owner", "turn_text": "waits", "turn_to": None, "issues": [{"issue": issue}]}
+
+        def card(key, minutes, **members):
+            return {"type": "inbox_item", "reason": "question", "key": key, "project_id": "p00", "to": None,
+                    "waiting_since": iso(NOW - minutes * MIN), **members}
+
+        entry = {"type": "project", "project_id": "p00", "engine_runs": [],
+                 "sprints": [owner_sprint("busy", 4), owner_sprint("silent", 7)]}
+        # "later" is matched by the sprint's issue 4, "earlier" by its sprint_id; the older one is the earlier of `order`.
+        items = [card("later", 1, issue=4), card("earlier", 9, sprint_id="busy")]
+        got = home.decision_order(items, [entry])
+        self.assertEqual(got["asked"], {"busy": "earlier"})
+        self.assertEqual(got["order"], ["earlier", "later"])
+        self.assertEqual(got["waiting"], [{"project_id": "p00", "sprint_id": "silent"}])
+        self.assertEqual((got["count"], got["projects"]), (2, {"p00": 2}))
+
+
 class ReviewedFixtureTest(unittest.TestCase):
     def test_the_reviewed_workloads_three_checks_are_two_cards_of_two_projects_as_the_console_groups_them(self):
         """The console draws one daily card for each project's checks (`held_checks.daily_cards`) and never a single check as a
