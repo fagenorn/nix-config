@@ -5341,7 +5341,7 @@ class PageMessageTest(unittest.TestCase):
         self.assertEqual(post["method"], "POST")
         self.assertEqual(post["headers"], GOAL_HEADERS)
         self.assertEqual(json.loads(post["body"]), {
-            "project_id": "owner/p00", "sprint_id": "a" * 16, "text": TELL_TEXT})
+            "project_id": "owner/p00", "sprint_id": "a" * 16, "text": TELL_TEXT, "typed": True})
         self.assertEqual([full(n) for n in nodes(line) if has_class(n, "fail")],
                          ["Could not send: this sprint is not open"])
         self.assertEqual(tell_field(refused)["value"], TELL_TEXT)
@@ -5371,7 +5371,7 @@ class PageMessageTest(unittest.TestCase):
         )
         (post,) = [p for p in snap["posts"] if p["url"] == "/api/message"]
         self.assertEqual(json.loads(post["body"]), {
-            "project_id": "owner/p00", "sprint_id": "a" * 16, "text": TELL_TEXT})
+            "project_id": "owner/p00", "sprint_id": "a" * 16, "text": TELL_TEXT, "typed": True})
         self.assertEqual([n for n in nodes(line) if has_class(n, "fail")], [])
 
     def test_a_typed_message_keeps_its_focus_and_selection_across_frames(self) -> None:
