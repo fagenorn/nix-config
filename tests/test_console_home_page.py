@@ -16,10 +16,11 @@ from agent_tools.console.view import encode_view
 from .accounts_sandbox import setUpModule, tearDownModule  # noqa: F401 -- module fixtures
 from .console_browser import LAUNCH_ARGS, chromium_or_skip
 from .console_home_fixtures import (
-    FIXTURES, LONG_QUESTION, LONG_STATUSES, NOW, SHORT_QUESTION, STATUS, home_caught_up, home_page_text, home_stuck, purchase_question, repeated_look,
+    FIXTURES, LONG_QUESTION, LONG_STATUSES, LOOK_SPRINT, NOW, SHORT_QUESTION, STATUS, home_caught_up, home_page_text, home_stuck, purchase_question, repeated_look,
     reviewed_workload, with_cards, with_desk_parts, work_page_text)
 from .test_console_controls import CONSOLE_URL, PAGE_STUBS, SETTLE
 from .test_console_page import question
+from .test_console_view import first_screen_view
 
 TIER = "integration"  # it drives Chromium
 
@@ -679,6 +680,7 @@ OPTIONS = """() => ({
     recommended: node.querySelector(".rec") !== null})),
   focal: Array.from(document.querySelectorAll("#home-left .home-focal")).map((node) => node.dataset.key),
   asked: window.__asked})"""
+RECORD_CALLS = """() => { window.__calls = []; const real = window.fetch; window.fetch = (url, options, ...rest) => { window.__calls.push([(options && options.method) || "GET", String(url)]); return real(url, options, ...rest); }; }"""
 RECORD = """() => { window.__asked = []; const real = window.fetch; window.fetch = (url, ...rest) => { window.__asked.push(String(url)); return real(url, ...rest); }; }"""
 
 
@@ -1033,16 +1035,77 @@ class ProjectViewTest(HomeCase):
         view = FIXTURES["project-mixed"]()
         self.assertEqual(view["recent_projects"][0], "p01")  # the goal box would choose p01 unasked; the chat box would choose All projects
         page = self.opened_view(view, 1440, 900, "/project/p00")
-        sent = []
-        page.on("request", lambda request: sent.append((request.method, request.url)))
+        page.evaluate(RECORD_CALLS)  # the page's fetch is a stub, so the browser's own request log sees nothing
         page.click("#home-ask")
         self.assertTrue(page.evaluate("() => document.getElementById('chat').hasAttribute('data-open')"))
         self.assertEqual(page.evaluate("() => document.querySelector('#chat .chat-project').value"), "p00")
+        self.assertTrue(page.evaluate("() => document.getElementById('chat').checkVisibility()"))  # the owner sees the box, not only the page's state
         page.click("#home-goal")
         self.assertEqual(page.evaluate("""() => Array.from(document.querySelectorAll("#goal .goal-project[aria-pressed='true']")).map((b) => b.textContent)"""),
                          ["p00"])
+        self.assertTrue(page.evaluate("() => document.getElementById('goal').checkVisibility()"))  # the goal box is drawn in the project's view, not inside the hidden Home
         page.evaluate(SETTLE)
-        self.assertEqual([each for each in sent if each[0] == "POST"], [], sent)
+        self.assertEqual([call for call in page.evaluate("window.__calls") if call[0] == "POST"], [])
+
+    def test_a_sprint_row_opened_with_enter_approves_no_brief_hidden_on_home(self):
+        brief = next(item for item in first_screen_view()[0]["inbox"]["open"] if item["reason"] == "brief")
+        view = with_cards(FIXTURES["project-mixed"](), [brief])
+        self.assertEqual(view["home"]["decisions"]["order"], [brief["key"]])
+        page = self.opened_view(view, 1440, 900, "/project/p00")
+        page.evaluate(RECORD_CALLS)
+        page.focus(".project-row")
+        page.keyboard.press("Enter")
+        self.assertIn("?sprint=", page.evaluate("location.search"))  # the row opened the sprint's depth
+        page.clock.install(time=NOW / 1000)
+        page.clock.run_for(6000)  # past the undo window, when an approval would be sent
+        self.assertEqual([call for call in page.evaluate("window.__calls") if call[0] == "POST"], [])
+        self.assertEqual(page.evaluate("document.querySelectorAll('.undo, [data-phase=waiting]').length"), 0)
+
+    def test_back_returns_only_within_the_pages_own_history_and_otherwise_replaces_the_entry_with_the_level_above(self):
+        view = FIXTURES["project-mixed"]()
+        # A project's view opened first, a sprint opened from it: Back, then Back again, shows Home.
+        page = self.opened_view(view, 1440, 900, "/project/p00")
+        page.click(".project-row")
+        self.assertIn("?sprint=", page.evaluate("location.search"))
+        page.click("#project-view .project-back")
+        page.wait_for_function("() => location.search === ''")
+        page.click("#project-view .project-back")
+        page.wait_for_function("() => location.pathname === '/'")
+        self.assertTrue(page.evaluate("document.getElementById('home').checkVisibility()"))
+        # A sprint's depth opened first: Back shows the project's sections, then Home, and adds no entry to the history.
+        page = self.opened_view(view, 1440, 900, "/project/p00?sprint=" + "a" * 16)
+        length = page.evaluate("history.length")
+        page.click("#project-view .project-back")
+        self.assertEqual(page.evaluate("location.pathname + location.search"), "/project/p00")
+        page.click("#project-view .project-back")
+        self.assertEqual(page.evaluate("location.pathname"), "/")
+        self.assertEqual(page.evaluate("history.length"), length)
+        self.assertTrue(page.evaluate("document.getElementById('home').checkVisibility()"))
+
+    def test_a_quiet_project_opened_from_all_lists_its_finished_sprints_and_a_finished_sprint_opens_with_its_whole_status(self):
+        view = FIXTURES["project-mixed"]()
+        done = next(s for s in view["entries"][0]["sprints"] if s["sprint_id"] == "g" * 16)
+        quiet = next(e for e in view["entries"] if e["project_id"] == "p01")
+        quiet["finished_sprints"] = {"label": "Finished sprints", "count": 1, "sprints": [{**done, "sprint_id": "q" * 16, "title": "Old arcwave work"}]}
+        page = self.opened_view(view, 1440, 900, "/projects")
+        page.click("#project-view .home-row[href='/project/p01']")
+        self.assertEqual(page.evaluate(SECTIONS)["name"], ["arcwave"])
+        page.click("#project-view details.project-section > summary")
+        self.assertEqual([s["rows"] for s in page.evaluate(SECTIONS)["sections"]], [["Old arcwave work " + STATUS["done"]]])
+        # Its depth, with no closing report, draws the manager's whole sentence, not behind a second closed disclosure.
+        page.click("#project-view .project-row")
+        self.assertEqual(page.evaluate("[...document.querySelectorAll('#project-view .report-status')].filter((n) => n.checkVisibility()).map((n) => n.textContent)"),
+                         [done["status"]])
+
+    def test_a_question_in_a_project_row_is_the_card_home_draws_not_a_command_home_leaves_out(self):
+        view = with_cards(reviewed_workload(), held_checks())
+        card = view["inbox"]["open"][0]
+        self.assertEqual([c["key"] for c in card["checks"]], ["p00/manual-check/102", "p00/manual-check/103"])
+        # The console narrows this daily card for Home to its second check; the sprint waiting for the owner is asked by it.
+        view["home"]["decisions"]["asked"] = {LOOK_SPRINT: card["key"]}
+        view["home"]["decisions"]["shown"] = {card["key"]: {"checks": ["p00/manual-check/103"], "accept_all": card["accept_all"]}}
+        page = self.opened_view(view, 1440, 900, "/project/p00")
+        self.assertEqual(page.evaluate("[...document.querySelectorAll('#project-view .project-row-ask')].map((n) => n.textContent)"), [SECOND_CHECK])
 
     def test_at_390_px_the_view_the_depth_and_the_list_scroll_no_wider_than_the_screen_and_draw_no_overlay(self):
         view = FIXTURES["project-mixed"]()
