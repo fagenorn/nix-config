@@ -44,7 +44,7 @@ session reads it whole and first. It is `{"gathered_at", "releases", "production
 with its output or `failed` with its reason, at>], "omitted"}`; `building` holds the `deliveries` that are live
 (run id, times, issues with their stages) and the `sprints` not ended (with their latest report); `waiting` holds
 the asker's open `cards` and the `held_checks` not answered, each with its date (`wait_until` for a check that waits
-on a time). Each of those lists is `{"items", "omitted"}`, cut to `STATUS_COUNTS` and every string to a byte cap
+on a time). Each of those lists is `{"items", "omitted"}`, cut to `STATUS_COUNTS` and every string to a byte cap (its size as JSON writes it, an escape counted)
 with `CUT_MARK` at its end, so the encoded part stays under `STATUS_MAX_BYTES` and `STATUS_MAX_LINES`, well below
 what one Read returns whole. `status_part` is pure: it reads no clock, file or environment, and a `guest`'s part
 passes the same scrub as the rest of a guest's file (a sprint's `stop_reason` is `GUEST_STOP_REASON`, no `dollars`).
@@ -540,12 +540,25 @@ _RELEASE_FIELDS = ("tag", "name", "published_at", "url")
 _CARD_FIELDS = ("reason", "headline", "waiting_since", "waits_on")
 
 
+def _json_size(text: str) -> int:
+    """The UTF-8 bytes `text` takes inside a JSON string as `encode` writes it (a quote is two, a control character two to six)."""
+    return len(json.dumps(text, ensure_ascii=False).encode("utf-8")) - 2
+
+
 def _clip(value, limit: int = STATUS_TEXT_BYTES):
-    """`value` as is when it is not text or fits `limit` UTF-8 bytes, else cut at a character with `CUT_MARK` after it."""
-    if not isinstance(value, str) or len(value.encode("utf-8")) <= limit:
+    """`value` as is when it is not text or its JSON form fits `limit` UTF-8 bytes, else cut at a character with `CUT_MARK` after it.
+
+    The size is the escaped one, so the encoded part holds to its cap whatever the text holds (#2784 review)."""
+    if not isinstance(value, str) or _json_size(value) <= limit:
         return value
-    room = limit - len(CUT_MARK.encode("utf-8"))
-    return value.encode("utf-8")[:room].decode("utf-8", errors="ignore") + CUT_MARK
+    room = limit - _json_size(CUT_MARK)
+    kept = []
+    for character in value:
+        room -= _json_size(character)
+        if room < 0:
+            break
+        kept.append(character)
+    return "".join(kept) + CUT_MARK
 
 
 def _listed(items: Sequence, limit: int, shape) -> dict:

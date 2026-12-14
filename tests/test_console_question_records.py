@@ -433,6 +433,25 @@ class StatusPartTest(unittest.TestCase):
         self.assertNotIn("no profile work-account", guest_text)
         self.assertEqual(guest_document["status"]["production"], document["status"]["production"])
 
+    def test_the_part_stays_under_its_byte_cap_when_the_text_grows_in_escaping(self):
+        """Quotes and control characters take two to six bytes each in the JSON the session reads (#2784 review)."""
+        for name, fill in (("quote", '"'), ("nul", "\x00"), ("escape", "\x1b"), ("newline", "\n")):
+            with self.subTest(name):
+                status = question_records.status_part(
+                    "2026-12-14T09:15:00+00:00",
+                    releases=[{"tag": fill * 400, "name": fill * 400, "published_at": fill * 400, "url": fill * 400}
+                              for _ in range(80)],
+                    production=[{"id": fill * 400, "state": "ok", "output": fill * 4000, "at": at(5)} for _ in range(6)],
+                    deliveries=[], sprints=[],
+                    cards=[{"reason": fill * 400, "headline": fill * 400, "waiting_since": fill * 400, "waits_on": fill * 400}
+                           for _ in range(40)],
+                    held_checks=[{"issue": 1, "reason": fill * 400, "question": fill * 400, "waiting_since": at(3),
+                                  "answered": False} for _ in range(60)])
+                text = question_records.encode({"status": status})
+                self.assertLessEqual(len(text.encode("utf-8")), question_records.STATUS_MAX_BYTES)
+                self.assertLessEqual(question_records.section_lines(text)["status"][1], question_records.STATUS_MAX_LINES)
+                self.assertEqual(json.loads(text)["status"]["production"]["items"][0]["output"][:1], fill[:1])
+
     def test_no_production_declared_and_an_unreadable_release_read_are_said_as_they_are(self):
         status = question_records.status_part(
             at(1), releases="GitHub answered 502", production="not_declared", deliveries=[], sprints=[],
