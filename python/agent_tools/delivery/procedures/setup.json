@@ -7,7 +7,7 @@
     "review-blocked": {"need": "owner-decision", "reenter": "contract", "answerable": false},
     "claimed": {"need": "owner-decision", "reenter": "contract", "answerable": false},
     "claim": {"need": "retry", "reenter": "acquire"},
-    "claim-lost": {"need": "owner-decision", "reenter": "contract", "answerable": false},
+    "claim-lost": {"need": "nothing", "reenter": "contract"},
     "dirty": {"need": "owner-decision", "reenter": "worktree", "answerable": false}
   },
   "steps": [

@@ -45,11 +45,12 @@ STOPS = ["land", "claim-lost", "claim", "head-moved", "checks", "checks-fix", "c
          "unreleased-lock", "awaiting-look", "main-red"]
 
 RETRY = ("claim", "land-contended", "sync-contention", "checks-pending", "main-red")
-NOT_ANSWERABLE = ("land", "claim-lost", "head-moved", "merge", "unreleased-lock")
+ENDED = ("claim-lost",)  # a lost claim ends the run and asks no one
+NOT_ANSWERABLE = ("land", "head-moved", "merge", "unreleased-lock")
 
 
 def need_of(stop: str) -> str:
-    return "retry" if stop in RETRY else "owner-look" if stop == "awaiting-look" else "owner-decision"
+    return "nothing" if stop in ENDED else "retry" if stop in RETRY else "owner-look" if stop == "awaiting-look" else "owner-decision"
 
 
 PROMPTS = ("land-sync", "land-resolve", "land-sync-review", "land-sync-fix", "land-sync-rereview",

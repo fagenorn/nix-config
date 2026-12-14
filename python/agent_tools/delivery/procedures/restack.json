@@ -4,7 +4,7 @@
   "inputs": ["holder", "issue", "repo", "repo_root"],
   "stops": {
     "setup": {"need": "owner-decision", "reenter": "preflight", "answerable": false},
-    "claim-lost": {"need": "owner-decision", "reenter": "preflight", "answerable": false},
+    "claim-lost": {"need": "nothing", "reenter": "preflight"},
     "restack": {"need": "owner-decision", "reenter": "preflight", "answerable": false},
     "blocker-dropped": {"need": "owner-decision", "reenter": "preflight", "answerable": false}
   },

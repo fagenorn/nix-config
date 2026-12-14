@@ -14,7 +14,7 @@
     "review-blocked": {"need": "owner-decision", "reenter": "start", "answerable": false},
     "claimed": {"need": "owner-decision", "reenter": "start", "answerable": false},
     "claim": {"need": "retry", "reenter": "start"},
-    "claim-lost": {"need": "owner-decision", "reenter": "start", "answerable": false},
+    "claim-lost": {"need": "nothing", "reenter": "start"},
     "dirty": {"need": "owner-decision", "reenter": "start", "answerable": false},
     "plan-blocked": {"need": "owner-decision", "reenter": "plan-preflight"},
     "gone": {"need": "owner-decision", "reenter": "outline"},

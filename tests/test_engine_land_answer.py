@@ -162,7 +162,7 @@ class DeliverAnswerRoundTest(Replaying):
                 stopped = self.replay(("answer-round", outcome, ended(outcome))).action
                 self.assertEqual(stopped, Stop("land-answer", "owner-decision", "answer-round"))
         self.assertEqual(self.replay(("answer-round", "claim-lost", ended("claim-lost"))).action,
-                         Stop("claim-lost", "owner-decision", "start"))
+                         Stop("claim-lost", "nothing", "start"))
 
 
 if __name__ == "__main__":

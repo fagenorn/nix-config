@@ -749,7 +749,7 @@ class ChildKeepAliveTest(unittest.TestCase):
                 "in": ["run.item"], "mutates": True, "check": {"command": "standin-stamp"},
                 "on": {"ok": "done", "failed": "child-stop", "refused": "child-stop"}}
         document = child([work])
-        document["stops"]["claim-lost"] = {"need": "retry", "reenter": "work"}
+        document["stops"]["claim-lost"] = {"need": "nothing", "reenter": "work"}
         done = project.deliver(
             project.procedures(steps, keep_alive={"command": "standin-keep-alive",
                                                   "in": ["run.issue"]},

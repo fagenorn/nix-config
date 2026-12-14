@@ -4,7 +4,7 @@
   "inputs": ["holder", "issue", "repo", "repo_root", "root_dir", "documents", "accepted", "stopped", "answered", "rounds", "answers"],
   "stops": {
     "setup": {"need": "owner-decision", "reenter": "preflight", "answerable": false},
-    "claim-lost": {"need": "owner-decision", "reenter": "preflight", "answerable": false},
+    "claim-lost": {"need": "nothing", "reenter": "preflight"},
     "ineligible": {"need": "owner-decision", "reenter": "preflight", "answerable": false},
     "task": {"need": "owner-decision", "reenter": "preflight"},
     "test-passes": {"need": "owner-decision", "reenter": "prove-answer"},

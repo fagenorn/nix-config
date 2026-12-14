@@ -3,7 +3,7 @@
   "inputs": ["holder", "issue", "repo", "repo_root"],
   "stops": {
     "land": {"need": "owner-decision", "reenter": "attempt", "answerable": false},
-    "claim-lost": {"need": "owner-decision", "reenter": "attempt", "answerable": false},
+    "claim-lost": {"need": "nothing", "reenter": "attempt"},
     "claim": {"need": "retry", "reenter": "attempt"},
     "head-moved": {"need": "owner-decision", "reenter": "attempt", "answerable": false},
     "checks": {"need": "owner-decision", "reenter": "attempt"},

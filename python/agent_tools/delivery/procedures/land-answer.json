@@ -3,7 +3,7 @@
   "keep_alive": {"command": "forge-claim", "subcommand": "renew", "in": ["run.repo", "run.issue", "run.holder"]},
   "inputs": ["holder", "issue", "repo", "repo_root"],
   "stops": {
-    "claim-lost": {"need": "owner-decision", "reenter": "answer-placed", "answerable": false},
+    "claim-lost": {"need": "nothing", "reenter": "answer-placed"},
     "pull-stopped": {"need": "owner-decision", "reenter": "answer-placed", "answerable": false},
     "unreleased-lock": {"need": "owner-decision", "reenter": "answer-placed", "answerable": false},
     "fix-stopped": {"need": "owner-decision", "reenter": "answer-placed", "answerable": false},

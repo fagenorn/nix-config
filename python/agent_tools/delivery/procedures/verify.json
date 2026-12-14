@@ -4,7 +4,7 @@
   "inputs": ["answered", "holder", "issue", "repo", "repo_root", "rounds"],
   "stops": {
     "setup": {"need": "owner-decision", "reenter": "preflight", "answerable": false},
-    "claim-lost": {"need": "owner-decision", "reenter": "preflight", "answerable": false},
+    "claim-lost": {"need": "nothing", "reenter": "preflight"},
     "verify": {"need": "owner-decision", "reenter": "checks", "answerable": false},
     "verify-unrelated": {"need": "owner-decision", "reenter": "checks", "answerable": false},
     "verify-fix": {"need": "owner-decision", "reenter": "checks", "answerable": false},
