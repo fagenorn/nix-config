@@ -41,9 +41,6 @@ class MovedMain(Scenario):
         return [child for child in run.children(land)
                 if json.loads((child / "run.json").read_text("utf-8"))["procedure"] == "land-attempt"][-1]
 
-    def rollup_heads(self, run: StubbedRun) -> list[str]:
-        return json.loads(run.pulls_state.read_text("utf-8"))["rollup_heads"]
-
     def stamped(self, run: StubbedRun, attempt: Path, step: str, outcome: str) -> list[str]:
         """The `at` of every `result_stored` event of `step` in the run whose graded outcome is `outcome`."""
         events = run.events(attempt)
