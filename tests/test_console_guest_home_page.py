@@ -104,6 +104,47 @@ class GuestDoorHomeTest(guest_service.GuestCase):
         self.assertNotIn("Nothing waits", drawn["words"])
         self.assertNotIn("p00", drawn["words"])
 
+    def test_a_scoped_project_and_its_sprint_draw_through_the_guest_socket_and_another_project_is_refused(self):
+        svc, sid = self.seeded()
+        errors = []
+        page = self.through_the_socket(svc, errors)
+        project = """() => ({
+          view: document.getElementById("project-view") !== null && document.getElementById("project-view").checkVisibility(),
+          home: document.getElementById("home").checkVisibility(),
+          names: Array.from(document.querySelectorAll("#project-view .project-name")).map((n) => n.textContent.trim()),
+          rows: Array.from(document.querySelectorAll("#project-view .project-row")).map((row) => ({
+            title: row.querySelector(".project-row-title").textContent.trim(), href: row.getAttribute("href")})),
+          list: Array.from(document.querySelectorAll("#project-view .home-row:not(.project-row)")).map((row) => row.getAttribute("href")),
+          text: document.getElementById("project-view").textContent})"""
+        title = PARTS["title"]
+        for address in ("/project/owner%2Fp01", f"/project/owner%2Fp01?sprint={sid}", "/projects"):
+            with self.subTest(address=address):
+                response = page.goto(CONSOLE_URL + address)
+                self.assertEqual(response.status, 200)
+                page.evaluate(SETTLE)
+                page.evaluate(SETTLE)
+                got = page.evaluate(project)
+                self.assertEqual(errors, [])
+                self.assertTrue(got["view"])
+                self.assertFalse(got["home"])
+                self.assertNotIn("p00", got["text"])
+                if address == "/projects":
+                    self.assertEqual(got["names"], ["All projects"])
+                    self.assertEqual(got["list"], ["/project/owner%2Fp01"])
+                elif "?" in address:
+                    self.assertEqual(got["names"], [title])  # the sprint's title heads its page
+                    self.assertEqual(got["rows"], [])
+                else:
+                    self.assertEqual([row["href"] for row in got["rows"]], [f"/project/owner%2Fp01?sprint={sid}"])
+                    self.assertEqual([row["title"] for row in got["rows"]], [title])
+        for address in ("/project/owner%2Fp00", f"/project/owner%2Fp00?sprint={sid}"):
+            with self.subTest(address=address):
+                response = page.goto(CONSOLE_URL + address)
+                self.assertEqual(response.status, 403)
+                self.assertEqual(response.text(), guest.OWNER_ONLY_TEXT + "\n")
+                self.assertEqual(page.evaluate('() => document.getElementById("project-view") === null && document.getElementById("home") === null'), True)
+                self.assertEqual(page.evaluate("document.body.innerText.trim()"), guest.OWNER_ONLY_TEXT)
+
 
 if __name__ == "__main__":
     unittest.main()
