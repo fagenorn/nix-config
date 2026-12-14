@@ -19,6 +19,7 @@ import unittest
 
 from agent_tools.delivery import engine_core, engine_ledger, verify_rounds
 from agent_tools.delivery.engine_core import RunCall, RunCommand
+from agent_tools.verification import verified_tree
 from tests.engine_look_support import edges_of, ended, events_of, step_argv
 from tests.engine_outline_fixtures import DESIGN_PASS, OUTLINE
 from tests.engine_plan_fixtures import PLAN_TASK
@@ -72,9 +73,11 @@ class ChecksContinueTest(RoundCase):
         return super().run(result)
 
     def verified_at_head(self) -> None:
-        """The delivery's verify run passed at the worktree's HEAD and reached done."""
+        """The delivery's verify run passed at the worktree's HEAD and reached done, leaving the record that covers its tree (issue 2675)."""
         run = self.verified(document("passed", head=self.git("rev-parse", "HEAD")))
         engine_ledger.append_event(run, {"event": "run_done", "at": "2026-11-24T09:00:00Z"})
+        verified_tree._write_atomically(verified_tree.record_path(self.repo), {
+            "schema": verified_tree.SCHEMA, "tree": verified_tree.current_tree(self.repo), "verification": ["lint", "test"]})
 
     def continued_to(self, name: str, marked: bool, look: str | None, outcome: str | None = None) -> engine_core.Replay:
         """The replay after a continue of the checks stop of `name`:

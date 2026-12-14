@@ -7,7 +7,7 @@ error is exit 2 with `error` `usage`.
 
 `prepare --repo-root <path> --issue <n> --repo <owner/name> [--holder <h>]` prints `{verdict, branch,
 worktree_path, integration_branch, head, title, body, closes, detail}`. The branch and the
-worktree are `issue-branch`'s. The verdict is `ready` exactly when the worktree is clean
+worktree are `issue-branch`'s. The verdict is `ready` exactly when `verified_tree.covers` holds, the predicate `verify-rounds early` also reads: the worktree is clean
 (`git status --porcelain --untracked-files=no` prints nothing: an untracked file is no edit of the
 task, and the verified tree leaves it out) and its current tree equals the tree in its
 `verified-tree.json` record, so `ready` is never said for a tree that was not verified or for
@@ -34,8 +34,11 @@ the findings that fit, then `and <n> more; the conformance ci job log lists ever
 nothing is added, and when they cannot be read it ends `Size findings unavailable: <reason>`. When the contract declares
 `bindings.workflow.tests.record` (issue 2140), `Suite time: ...` follows (`suite_record.suite_line` of the declared timings file
 at the merge base with `refs/remotes/origin/<integration>`, read by `git show`, and in the worktree, the changed paths being
-those of `git diff` between them, made guard-safe; `Suite time unavailable: <reason>` when it cannot be read). The body ends in ` Accepted head: <head>`, the worktree's `HEAD`. Findings and the
-suite line inform and never gate: the verdict is that of the worktree and the tree alone (a `Review calibration` sentence, `calibration_body`, follows the fallback sentence).
+those of `git diff` between them, made guard-safe; `Suite time unavailable: <reason>` when it cannot be read). A flaky line follows the suite line
+(issue 2675): `Flaky: <id> passed only on its retry in <members>; ... Steady it.` for each result of the worktree's `verified-tree-last.json`
+that carries `flaky_members`, a same-tree skip of such a pass too (the members only when they are not the id itself), made guard-safe, and empty when none does or the file cannot be read.
+The body ends in ` Accepted head: <head>`, the worktree's `HEAD`. Findings, the
+suite line and the flaky line inform and never gate: the verdict is that of the worktree and the tree alone (a `Review calibration` sentence, `calibration_body`, follows the fallback sentence).
 
 `body --repo <o/n> --pr <n> --body <text> [--head <sha>]` refreshes the findings and the head of a pull request already
 open for a pushed head: with `--head`, `<text>` is first made to end in `Accepted head: <sha>` (an earlier such closing
@@ -484,6 +487,24 @@ def suite_text(repo_root: str, worktree: str) -> str:
         return guard_safe(f"Suite time unavailable: {' '.join((str(reason) or type(error).__name__).split())}")
 
 
+def flaky_text(path: str) -> str:
+    """The body sentence naming each result of the worktree's last verification that passed only on its retry,
+    with its members, and asking for it to be steadied; empty when none did or the file cannot be read."""
+    try:
+        with _own_repository():
+            last = verified_tree._read_last(Path(path))
+    except Exception:
+        return ""
+    named = [f"{entry['id']} passed only on its retry" + ("" if members == [entry["id"]] else f" in {', '.join(members)}")
+             for entry in (last or {}).get("results", [])
+             for members in [entry.get("flaky_members")]
+             if entry["status"] in ("pass", "skipped") and isinstance(members, list) and members
+             and all(isinstance(name, str) for name in members)]
+    if not named:
+        return ""
+    return guard_safe(f"Flaky: {'; '.join(named)}. Steady {'it' if len(named) == 1 else 'them'}.")
+
+
 def fallback_text(holder: str | None) -> str:
     """The body sentence naming an independent review that ran on Claude; empty with no holder, no run or no fallback."""
     if not holder:
@@ -515,11 +536,11 @@ def prepare(args: argparse.Namespace) -> dict:
     try:
         with _own_repository():
             recorded = verified_tree.read_record(verified_tree.record_path(Path(path)))
-            tree = verified_tree.current_tree(Path(path))
+            covered = verified_tree.covers(Path(path))
     except verified_tree.VerifiedTreeError as error:
         raise Failure("verified_tree_failed", str(error)) from None
     merge = _refused_merge(args.holder, path)
-    ready = clean and recorded is not None and recorded["tree"] == tree
+    ready = covered
     synced = (not ready and clean and recorded is not None and args.holder is not None
               and not _tally(land_tally.unreviewed, args.holder)
               and _tally(land_tally.synced_head, args.holder) == head)
@@ -538,7 +559,8 @@ def prepare(args: argparse.Namespace) -> dict:
                 fallback_text(getattr(args, "holder", None)),
                 calibration_body.sentence(getattr(args, "holder", None), FINDINGS_BYTES, guard_safe),
                 findings_text(args.repo_root, path),
-                suite_text(args.repo_root, path)))), head),
+                suite_text(args.repo_root, path),
+                flaky_text(path)))), head),
             "detail": detail}
 
 
