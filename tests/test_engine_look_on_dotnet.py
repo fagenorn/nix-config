@@ -6,9 +6,9 @@ the `look` steps it judges (`JUDGED`) from its own run, and its run takes its fi
 
 Every other branch of the look is a test of the step that decides it, in this process: the first stop, the look gate
 and the bound of the look and land loop in `tests/test_engine_look_moves.py`, the stops of the owner's fix and of the
-pull request in `tests/test_engine_look_closed.py`, the recovery from a red check in `tests/test_engine_look_red_check.py`,
-the owner's first answers in `tests/test_engine_look_stops.py` and `tests/test_engine_look_land_on_dotnet.py`, and the syncs in
-`tests/test_engine_look_sync.py`."""
+pull request in `tests/test_engine_look_closed.py`, the owner's first answers in `tests/test_engine_look_stops.py` and
+`tests/test_engine_look_land_on_dotnet.py`, and the syncs and the walk to the look with no check wait in
+`tests/test_engine_look_sync.py`. The initial look reads no check (ADR-delivery-056): the landing's gate does; a resumed look's mergeability reads request the rollup."""
 
 from __future__ import annotations
 
@@ -21,6 +21,7 @@ from tests.engine_look_support import FIXING, LookRun
 from tests.engine_procedure_copies import PROCEDURES
 from tests.engine_step_coverage import StepCoverage
 from tests.engine_stubbed_scenario import LOOK_BODY, Scenario
+from tests.engine_stubbed_world import GREEN
 from tests.guard_policy_world import REAL_GIT, install_platform_manifest_in_environ
 
 TIER = "integration"  # every run case builds a repository and runs the engine as a child process
@@ -28,7 +29,7 @@ TIER = "integration"  # every run case builds a repository and runs the engine a
 FIXTURES = AdoptedFixtures()
 
 JUDGED = ("renew", "looked", "prepare", "expect", "push", "pushed", "find-pull", "refresh", "opened",
-          "gate", "required", "probe", "answer", "reread", "reasked", "owner-fix", "owner-fixed", "owner-review",
+          "probe", "answer", "reread", "reasked", "owner-fix", "owner-fixed", "owner-review",
           "owner-graded", "reverify")
 
 STEPS = StepCoverage(PROCEDURES, ("look",), only=JUDGED)
@@ -52,8 +53,10 @@ class LookTest(LookRun):
         """The one delivery of the owner-fix scenario: the helper's verdict decides the moved head. The answer
         `changes` takes the same route as a replay of the shipped `look` procedure in `test_engine_look_land_on_dotnet` (for the
         head land moved), and as a replay of the shipped `look` procedure in `test_engine_look_sync`."""
-        run = self.stubbed(body=LOOK_BODY, replies=FIXING)
+        run = self.stubbed(body=LOOK_BODY, replies=FIXING, rollups=[GREEN])
         procedures, pr, h1 = self.asked(run)
+        # the first look read no check
+        self.assertEqual(run.rollup_heads(), [])
         self.assertEqual(run.lock_refs(), {})  # a look takes no lock, so the first stop leaves none on the forge
         self.changes(run, pr, h1, answer="fix", words="make it bold")
 

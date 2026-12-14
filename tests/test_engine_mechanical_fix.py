@@ -33,7 +33,7 @@ TIER = "integration"  # the lint compares two committed revisions, so the case b
 
 STEPS = StepCoverage(PROCEDURES, ("verify", "land-attempt", "look"),
                      only=("fix-lint", "lint-narrowing", "land-attempt.ci-mechanical", "land-attempt.merge-mechanical",
-                           "look.ci-mechanical", "look.merge-mechanical"))
+                           "look.merge-mechanical"))
 Replayed = replayed_case(STEPS)
 ON = {**engine_trials.read({}), "mechanical-fix": True}
 OFF = engine_trials.read({})
@@ -354,15 +354,11 @@ class MergeRouteOffTest(LandWalk):
 
 
 STOPPED = "look-answered"
-MECHANICAL = {**CI_FIXED, "start_head": HEAD, "verdict": "mechanical"}
 MERGE_MECHANICAL = {"verdict": "mechanical"}
 MERGE_FINDING = {"severity": "important", "file": "a.py:1", "failing_input": "f('')", "summary": "s", "kind": "other"}
-LOOK_CI_FIX = ("ci-fix", "done", land_fix_reply(HEAD, H3))
-# a red required check read in a look run and the fix session that committed on it
-LOOK_RED = [*FIRST_READ, ("gate", "red", {"verdict": "red", "failing": ["Fixture Checks"]}),
-            ("red", "fix", {"verdict": "fix", "failing": ["Fixture Checks"]}), LOOK_CI_FIX]
 # a conflict the look resolved, whose merge a review found findings in, and the merge fix that committed on it
-LOOK_MERGE = [FIRST_READ[0], FIRST_READ[1], *FIRST_READ[2:], ("gate", "green"), ("required", "green"),
+# (the look reads no required check: only the land attempt has a check-fix route)
+LOOK_MERGE = [*FIRST_READ,
               ("probe", "conflicted"), ("presync", "conflicted"), ("resolve", "done"),
               ("merge-of", "review", {"merge_commit": "d" * 40, "head": HEAD}),
               ("merge-review", "findings", {"verdict": "findings", "findings": [MERGE_FINDING]}),
@@ -372,18 +368,14 @@ LOOK_MERGE = [FIRST_READ[0], FIRST_READ[1], *FIRST_READ[2:], ("gate", "green"), 
 class LookRouteTest(LookReplayed):
     steps = STEPS
 
-    def test_with_the_switch_on_the_look_routes_ci_and_merge_fixes_through_the_lint_back_to_prepare(self):
-        ci = self.walk("look", *LOOK_RED, ("ci-fixed", "mechanical", MECHANICAL), ("ci-mechanical", "held", HELD))
+    def test_with_the_switch_on_the_look_routes_a_merge_fix_through_the_lint_back_to_prepare(self):
         merge = self.walk("look", *LOOK_MERGE, ("merge-fixed", "mechanical", MERGE_MECHANICAL), ("merge-mechanical", "held", HELD))
 
-        self.assertEqual((ci.action.step, merge.action.step), ("prepare", "prepare"))
-        self.in_order(edges_of(ci), ("ci-fixed", "mechanical"), ("ci-mechanical", "held"))
+        self.assertEqual(merge.action.step, "prepare")
         self.in_order(edges_of(merge), ("merge-fixed", "mechanical"), ("merge-mechanical", "held"))
-        self.assertEqual(self.sessions("look", *LOOK_RED, ("ci-fixed", "mechanical", MECHANICAL), ("ci-mechanical", "held", HELD))[-1:],
-                         [("ci-fix", 1)])
         self.assertEqual(self.sessions("look", *LOOK_MERGE, ("merge-fixed", "mechanical", MERGE_MECHANICAL),
                                        ("merge-mechanical", "held", HELD))[-1:], [("merge-fix", 1)])
-        steps = {step for step, _ in edges_of(ci) + edges_of(merge)}
+        steps = {step for step, _ in edges_of(merge)}
         self.assertFalse(steps & {"ci-review", "merge-rereview"})
         # an unchanged merge fix is re-reviewed as ever
         unchanged = self.walk("look", *LOOK_MERGE, ("merge-fixed", "unchanged"))
@@ -391,10 +383,8 @@ class LookRouteTest(LookReplayed):
 
     def test_with_the_switch_on_a_rise_in_the_look_stops_at_the_fix_stop_of_its_kind(self):
         rose = ("rose", ROSE)
-        ci = self.walk("look", *LOOK_RED, ("ci-fixed", "mechanical", MECHANICAL), ("ci-mechanical", rose[0], rose[1]))
         merge = self.walk("look", *LOOK_MERGE, ("merge-fixed", "mechanical", MERGE_MECHANICAL), ("merge-mechanical", rose[0], rose[1]))
 
-        self.assertEqual(ci.action, Stop("checks-fix", "owner-decision", STOPPED))
         self.assertEqual(merge.action, Stop("sync-fix", "owner-decision", STOPPED))
 
     def test_the_look_procedure_stays_within_its_step_cap_and_asks_the_holder_of_a_merge_fix(self):
@@ -404,8 +394,7 @@ class LookRouteTest(LookReplayed):
 
         self.assertLessEqual(len(LOOK["steps"]), 60)
         self.assertEqual(argv[argv.index("--holder") + 1], "h")
-        self.assertEqual([steps[name]["on"]["held"] for name in ("ci-mechanical", "merge-mechanical")],
-                         ["prepare", "prepare"])
+        self.assertEqual(steps["merge-mechanical"]["on"]["held"], "prepare")
 
 
 class LintVerdictIsNotALockTest(unittest.TestCase):

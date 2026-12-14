@@ -39,11 +39,13 @@ HEAD = "a" * 40
 WORKTREE = {"worktree_path": "/w", "branch": "b", "integration_branch": "main", "title": "t", "body": "b"}
 PLACED = {"worktree_path": "/w", "branch": "b", "integration_branch": "main"}  # what `landing looked` returns first
 OPENED = ("opened", "open", {"pr": 7})
-# a look run's steps up to its first checks read
+PUBLISHED = ("published", "pushed")  # the pull request's head is the one the look published
+# a look run's steps up to the pull request it opened and found at the published head:
+# the next step is the `probe` of the branch against its base
 FIRST_READ = [("renew", "renewed"), ("looked", "first", PLACED),
               ("prepare", "ready", WORKTREE), ("expect", "clean", {"head": HEAD}), ("push", "ok"),
               ("pushed", "pushed"), ("find-pull", "open", {"pr": 7}),
-              ("refresh", "unchanged"), OPENED]
+              ("refresh", "unchanged"), OPENED, PUBLISHED]
 
 
 HOLDER = {"answered": None, "holder": "h", "issue": "1", "repo": "o/r", "repo_root": "/r", "root_dir": "/run"}

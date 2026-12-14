@@ -619,6 +619,10 @@ class StubbedRun:
         """The fake forge's pull requests now."""
         return json.loads(self.pulls_state.read_text(encoding="utf-8"))["pulls"]
 
+    def rollup_heads(self) -> list[str]:
+        """The head each check-rollup read of the fake forge was made at, in order."""
+        return json.loads(self.pulls_state.read_text(encoding="utf-8"))["rollup_heads"]
+
     def post_comment(self, body: str) -> int:
         """Append a trusted (`OWNER`) comment with a fresh id to the issue, between two runs; its id."""
         path = self.forge.state / "store.json"

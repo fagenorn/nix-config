@@ -43,16 +43,14 @@ a path matching no step but a `catch_all` source glob selects the members matchi
 member globs; any other path gets nothing from the table. Like a cover, the table never selects a
 non-member. A missing file, JSON that does not parse or a table of another shape is a usage error
 (exit 2), as is a bad `--cover`. The selection file's `rules` gains `cover_table`, the parsed table,
-only when the flag is given, and `compare` replays it (`rules.get`, so a record without it replays
-with no table).
+only when the flag is given.
 
 New test judges: `--new-test-judges PATH` reads the JSON list `agent_tools.delivery.new_test_judges` parses (a missing
 file, JSON that does not parse or a list that is not non-empty strings is a usage error, exit 2). When
 `git diff --no-renames --diff-filter=A <base>...HEAD` adds a test file (a `.py` path that is a member or is named
 `test_*.py`), every listed judge that is a member is selected, so a new test file with no tier line or no timing
 row fails there; a branch that adds none selects none. The selection file's `rules` gains `new_test_judges`, the
-parsed list, only when the flag is given, and `compare` replays it (`rules.get`, so a record without it replays with
-no judges).
+parsed list, only when the flag is given.
 
 Full rule: `full_because` is every changed path, in diff order, matching a `--build-when` glob
 (`fnmatch`, so `*` also matches `/`), and the selection is full when it is not empty (a
@@ -74,9 +72,7 @@ pattern matching it, or reading a name the change edits, as `agent_tools.deliver
 timings in `--timings PATH` (default `suite_runner.TIMINGS_FILE`, read by `suite_runner.load_timings`; `PATH` resolved against the
 root, a usage error, exit 2, when it is missing or not a JSON object); a member with no row counts 0 s. A full selection (a build
 input or the whole tier) keeps leaving every online-only member out but the ones the change edits. The budget is applied once, after every
-merge, a retry's too, and the selection file's `selected` lists what runs. `rules` does not carry the globs: `compare` keeps
-an online-only member in what each side picks, because the landing freshness decision needs the combination of a
-branch and a moved base that meet only in that member to be seen as overlapping (CI runs it).
+merge, a retry's too, and the selection file's `selected` lists what runs. `rules` does not carry the globs.
 
 Table scope: `--recipes PATH` and `--rows PATH` select by the recipes and rows a diff changes, as `agent_tools.delivery.recipe_changes` reads them.
 
@@ -175,23 +171,6 @@ prints `test-touched: .NET tools unavailable (<reason>)` and counts as exit 2), 
 is the first non-zero of all runs. Nothing is "touched" only when no suite member and no
 target is selected.
 
-Comparison: `compare(root, base, rules)` selects `base...HEAD` (the branch) and `HEAD...base`
-(what `base` moved) with the same recorded `rules`. The suite file, the members and every text read
-are those of the tree `git merge-tree --write-tree HEAD <base>` writes, so a test `base` added or
-rewrote is selected as it would run after the merge, and each side also selects on the suite members and
-member texts of its own tip (HEAD, or `base`), so a rewrite that drops an import, or a test that is deleted
-and unregistered, does not drop a test. Each side's
-`dependents` are the members importing, however indirectly, a module the side changed, deleted or
-moved: a source root's module by its name there, any other `.py` by its path from the root; a relative
-import is resolved against the importing module's package. With `dotnet_tests`, a .NET target also covers the
-projects its `.csproj` files reference through `ProjectReference`, however indirectly.
-It returns `branch`, `moved`, `overlap` and `full`. `overlap` lists the paths both sides changed, the
-members and .NET projects both select (a solution stands for the projects it lists and keeps its own path, so a solution
-and one of its test projects overlap, as do a solution and an edit to it), the paths one side changed that the other selects, the source
-paths one side changed that a module the other changed reaches through imports, and the paths that made
-either side full; either side being full is an overlap, and an empty `overlap` means the two sides
-share nothing the rules see.
-
 Output: when nothing is selected, on stdout `test-touched: no suite member is touched by
 <base>...HEAD`, and the result is 0 (or the build's 0). Otherwise, on stderr, when the budget leaves online-only
 members out, one `test-touched: left out <n> online-only over the 600 s budget:` line lists each as
@@ -208,7 +187,6 @@ import io
 import json
 import os
 import posixpath
-import re
 import shlex
 import subprocess
 import sys
@@ -222,7 +200,7 @@ from agent_tools.delivery.dotnet_format_lint import (
     Refusal, child_env, listed_projects, solution, sources, tools_directory)
 from agent_tools.delivery.dotnet_solution import SOLUTION_ROOT
 from agent_tools.delivery.local_suite import load_online_only
-from agent_tools.delivery.member_reads import HELPER_ROOT, changed_names, listing_readers, name_readers
+from agent_tools.delivery.member_reads import changed_names, listing_readers, name_readers
 from agent_tools.delivery.new_test_judges import added_files, judges, nightly_files
 from agent_tools.delivery.new_test_judges import parse as parse_judges
 from agent_tools.delivery.recipe_changes import TableChange, recipe_change, row_change, table_members
@@ -231,7 +209,6 @@ from agent_tools.delivery.suite_runner import (
 from agent_tools.hosts import build_slot
 
 
-PROJECT_REFERENCE = re.compile(r'<ProjectReference\b[^>]*?\bInclude\s*=\s*"([^"]+)"', re.IGNORECASE)
 SELECTION_ENV = "VERIFIED_TREE_SELECTION"
 BASE_ENV = "VERIFIED_TREE_BASE"
 MEMBERS_ENV = "VERIFIED_TREE_MEMBERS"
@@ -316,23 +293,19 @@ class GitError(RuntimeError):
     pass
 
 
-def _range(base: str, moved: bool) -> str:
-    return f"HEAD...{base}" if moved else f"{base}...HEAD"
-
-
-def changed_paths(root: Path, base: str, *, moved: bool = False) -> list[str]:
+def changed_paths(root: Path, base: str) -> list[str]:
     result = subprocess.run(
-        ["git", "-C", str(root), "diff", "--no-renames", "--name-only", _range(base, moved)],
+        ["git", "-C", str(root), "diff", "--no-renames", "--name-only", f"{base}...HEAD"],
         capture_output=True, text=True)
     if result.returncode != 0:
         raise GitError(result.stderr.rstrip("\n"))
     return result.stdout.splitlines()
 
 
-def exact_changed_paths(root: Path, base: str, *, moved: bool = False) -> list[str]:
+def exact_changed_paths(root: Path, base: str) -> list[str]:
     """The changed paths, NUL-delimited, so a non-ASCII name arrives unquoted."""
     result = subprocess.run(
-        ["git", "-C", str(root), "diff", "--no-renames", "--name-only", "-z", _range(base, moved)],
+        ["git", "-C", str(root), "diff", "--no-renames", "--name-only", "-z", f"{base}...HEAD"],
         capture_output=True)
     if result.returncode != 0:
         raise GitError(result.stderr.decode("utf-8", errors="replace").rstrip("\n"))
@@ -407,6 +380,19 @@ def imports_module(text: str, module: str) -> bool:
             if any(f"{node.module}.{alias.name}" == module for alias in node.names):
                 return True
     return False
+
+
+def import_base(node: ast.ImportFrom, package: str) -> str | None:
+    """The module a `from` statement names, a relative one resolved against `package`.
+
+    None when it climbs to or past the top of the package: Python raises ImportError there."""
+    if node.level == 0:
+        return node.module
+    parts = package.split(".") if package else []
+    if node.level - 1 >= len(parts):
+        return None
+    parts = parts[:len(parts) - (node.level - 1)] + (node.module.split(".") if node.module else [])
+    return ".".join(parts)
 
 
 def _table_globs(changed: Sequence[str], table: Mapping | None) -> list[str]:
@@ -595,217 +581,6 @@ def dotnet_target_list(root: Path, exact: Sequence[str],
             return [whole.relative_to(root).as_posix()]
         return tests
     return list(picked.test_projects) if projects else []
-
-
-def merged_tree(root: Path, base: str) -> str:
-    """The tree `git merge-tree` writes for merging `base` into HEAD, the tree a landing would produce."""
-    result = subprocess.run(
-        ["git", "-C", str(root), "merge-tree", "--write-tree", "--no-messages", "HEAD", base],
-        capture_output=True, text=True)
-    lines = result.stdout.splitlines()
-    if result.returncode not in (0, 1) or not lines:
-        raise GitError((result.stderr or result.stdout).rstrip("\n"))
-    return lines[0]
-
-
-def tree_paths(root: Path, tree: str) -> list[str]:
-    result = subprocess.run(["git", "-C", str(root), "ls-tree", "-r", "--name-only", "-z", tree],
-                            capture_output=True)
-    if result.returncode != 0:
-        raise GitError(result.stderr.decode("utf-8", errors="replace").rstrip("\n"))
-    return [name.decode("utf-8", errors="replace") for name in result.stdout.split(b"\0") if name]
-
-
-def tree_texts(root: Path, tree: str, paths: Sequence[str]) -> dict[str, str]:
-    """The text of each path in `tree`; a missing, non-text or undecodable one reads as an empty string."""
-    wanted = [p for p in dict.fromkeys(paths) if "\n" not in p]
-    result = subprocess.run(["git", "-C", str(root), "cat-file", "--batch"],
-                            input="".join(f"{tree}:{p}\n" for p in wanted).encode(),
-                            capture_output=True)
-    if result.returncode != 0:
-        raise GitError(result.stderr.decode("utf-8", errors="replace").rstrip("\n"))
-    out, at, texts = result.stdout, 0, {}
-    for path in wanted:
-        end = out.index(b"\n", at)
-        header = out[at:end].split()
-        at = end + 1
-        if header[-1] == b"missing":
-            texts[path] = ""
-            continue
-        size = int(header[-1])
-        body = out[at:at + size]
-        at += size + 1
-        try:
-            texts[path] = body.decode("utf-8") if header[1] == b"blob" else ""
-        except UnicodeDecodeError:
-            texts[path] = ""
-    return texts
-
-
-def package_of(path: str, source_roots: Sequence[str]) -> str:
-    """The package a `.py` path's relative imports start from (its own module for an `__init__.py`)."""
-    names = module_names(path, source_roots)
-    if not names:
-        return ""
-    return names[0] if posixpath.basename(path) == "__init__.py" else names[0].rpartition(".")[0]
-
-
-def import_base(node: ast.ImportFrom, package: str) -> str | None:
-    """The module a `from` statement names, a relative one resolved against `package`.
-
-    None when it climbs to or past the top of the package: Python raises ImportError there."""
-    if node.level == 0:
-        return node.module
-    parts = package.split(".") if package else []
-    if node.level - 1 >= len(parts):
-        return None
-    parts = parts[:len(parts) - (node.level - 1)] + (node.module.split(".") if node.module else [])
-    return ".".join(parts)
-
-
-def _imported(text: str, package: str = "") -> set[str]:
-    """The absolute module names a source imports, with `P.name` for each `from P import name`.
-
-    A relative import is resolved against `package`, the importing module's package."""
-    try:
-        tree = ast.parse(text)
-    except (SyntaxError, ValueError):
-        return set()
-    names: set[str] = set()
-    for node in ast.walk(tree):
-        if isinstance(node, ast.Import):
-            names.update(alias.name for alias in node.names)
-        elif isinstance(node, ast.ImportFrom):
-            base = import_base(node, package)
-            if base is None:
-                continue
-            if base:
-                names.add(base)
-            names.update(f"{base}.{alias.name}" if base else alias.name for alias in node.names)
-    return names
-
-
-def reaching(changed: Sequence[str], source_texts: Mapping[str, str],
-             source_roots: Sequence[str], packages: Mapping[str, str] = {}) -> set[str]:
-    """The modules that are changed (even deleted ones), or import, however indirectly, a changed one."""
-    affected = {m for p in changed for m in module_names(p, source_roots)}
-    graph = {module: _imported(text, packages.get(module, "")) for module, text in source_texts.items()}
-    growing = True
-    while growing:
-        growing = False
-        for module, imports in graph.items():
-            if module not in affected and imports & affected:
-                affected.add(module)
-                growing = True
-    return affected
-
-
-def project_references(path: str, text: str) -> set[str]:
-    """The `.csproj` paths, relative to the repository root, that the project at `path` references."""
-    return {posixpath.normpath(posixpath.join(posixpath.dirname(path), reference.replace("\\", "/")))
-            for reference in PROJECT_REFERENCE.findall(text)}
-
-
-def covered_projects(root: Path, targets: Sequence[str],
-                     references: Mapping[str, set[str]] = {}) -> list[str]:
-    """The `.csproj` paths, relative to `root`, that the .NET targets build, with the projects they reference.
-
-    A solution stands for its projects; `references` maps a project to the ones it references."""
-    found: list[str] = []
-    for target in targets:
-        if target.endswith(".csproj"):
-            found.append(target)
-            continue
-        for project in sorted(listed_projects(root / target)):
-            try:
-                found.append(project.relative_to(root).as_posix())
-            except ValueError:
-                continue
-    for project in found:
-        found.extend(r for r in sorted(references.get(project, ())) if r not in found)
-    return list(dict.fromkeys(found))
-
-
-def compare(root: Path, base: str, rules: Mapping) -> dict:
-    """What the branch changed against what `base` moved, both selected with the same `rules`.
-
-    Each side is selected on the merged tree and on its own tip; `overlap` lists what both sides touch.
-    Raises `GitError`, `OSError` or `Refusal` when a side cannot be read."""
-    tree = merged_tree(root, base)
-    texts = tree_texts(root, tree, [rules["suite_file"]])
-    tree_files = tree_paths(root, tree)
-    members = suite_members(texts[rules["suite_file"]], tree_files)
-    nightly = nightly_files(texts[rules["suite_file"]])
-    roots = rules["source_roots"]
-    module_paths = {p: names[0] for p in tree_files if (names := module_names(p, roots))}
-    texts.update(tree_texts(root, tree, [*members, *module_paths]))
-    tips = {}
-    for name, ref in (("branch", "HEAD"), ("moved", base)):
-        own_paths = tree_paths(root, ref)
-        try:
-            own_members = suite_members(tree_texts(root, ref, [rules["suite_file"]])[rules["suite_file"]], own_paths)
-        except ValueError:  # a tip that has no suite registers no member
-            own_members = []
-        helpers = [p for p in own_paths if p.startswith(f"{HELPER_ROOT}/") and p.endswith(".py")]
-        tips[name] = (own_members, tree_texts(root, ref, [*own_members, *helpers]))  # a member reads helpers too
-    references: dict[str, set[str]] = {}
-    if rules["dotnet_tests"]:
-        projects = [p for p in tree_files if p.endswith(".csproj")]
-        for ref in (tree, "HEAD", base):
-            for path, text in tree_texts(root, ref, projects).items():
-                references.setdefault(path, set()).update(project_references(path, text))
-
-    def merged(path: str) -> str:
-        return texts.get(path, "")
-
-    modules_text = {module: merged(path) for path, module in module_paths.items()}
-    packages = {module: package_of(path, roots) for path, module in module_paths.items()}
-    path_of = {module: path for path, module in module_paths.items()}
-    sides = {}
-    reach: dict[str, list[str]] = {}
-    for name, moved in (("branch", False), ("moved", True)):
-        changed = exact_changed_paths(root, base, moved=moved)
-        own_members, own = tips[name]
-        listed, new_files = rules.get("new_test_judges") or [], added_files(root, base, moved=moved)
-        chosen = selection(changed, members, merged, source_roots=roots,
-                           pairs=rules["pairs"], covers=rules["covers"],
-                           cover_table=rules.get("cover_table"), build_globs=rules["build_when"],
-                           judges=judges(new_files, members, listed, nightly))
-        tip_chosen = selection(changed, own_members, lambda path: own.get(path, ""),
-                               source_roots=roots, pairs=rules["pairs"],
-                               covers=rules["covers"], cover_table=rules.get("cover_table"),
-                               build_globs=rules["build_when"],
-                               judges=judges(new_files, own_members, listed, nightly))
-        chosen = {**chosen, "selected": [*chosen["selected"],
-                                         *(m for m in tip_chosen["selected"] if m not in chosen["selected"])]}
-        reached = reaching(changed, modules_text, roots, packages)
-        reach[name] = [path_of[module] for module in reached if module in path_of]
-        through = [m for m in dict.fromkeys([*members, *own_members]) if m not in chosen["selected"]
-                   and (_imported(merged(m), package_of(m, roots))
-                        | _imported(own.get(m, ""), package_of(m, roots))) & reached]
-        chosen = {**chosen, "dependents": through}
-        if rules["dotnet_tests"]:
-            targets = dotnet_target_list(root, exact_changed_paths(root, base, moved=moved),
-                                         rules.get("dotnet_inputs") or {})
-            if targets:
-                chosen = {**chosen, "dotnet": targets}
-        sides[name] = chosen
-    branch, moved = sides["branch"], sides["moved"]
-    picked = {side: [*s["selected"], *s["dependents"], *s.get("dotnet", []),
-                     *covered_projects(root, s.get("dotnet", []), references)]
-              for side, s in sides.items()}
-    overlap: list[str] = []
-    for path in (*(p for p in branch["changed"] if p in moved["changed"]),
-                 *(m for m in picked["branch"] if m in picked["moved"]),
-                 *(p for p in branch["changed"] if p in picked["moved"]),
-                 *(p for p in moved["changed"] if p in picked["branch"]),
-                 *(p for p in branch["changed"] if p in reach["moved"]),
-                 *(p for p in moved["changed"] if p in reach["branch"]),
-                 *branch["full_because"], *moved["full_because"]):
-        if path not in overlap:
-            overlap.append(path)
-    return {"branch": branch, "moved": moved, "overlap": overlap,
-            "full": bool(branch["full"] or moved["full"])}
 
 
 def _parse_mapping(parser: argparse.ArgumentParser, flag: str, shape: str,
