@@ -75,15 +75,9 @@ class DecisionOrderTest(unittest.TestCase):
 
 
 class OneSetTest(unittest.TestCase):
-    """The inbox total and each project's "waiting for you" are one set, derived here (issue 2801, ADR-console-144)."""
+    """The inbox total counts questions and a project's row counts its sprints, so the two differ by design (issues 2801 and 2837, ADR-console-144)."""
 
-    @staticmethod
-    def both_ways(shown: dict) -> tuple:
-        """The total Home's "For you" shows, and the sum of the projects' "waiting for you" counts."""
-        waiting = sum(p["counts"].get("waiting_for_you", 0) for p in shown["home"]["projects"]["active"])
-        return shown["home"]["decisions"]["count"], waiting
-
-    def test_a_wait_with_no_card_counts_once_in_the_total_and_in_its_project_and_an_answer_leaves_both(self):
+    def test_a_wait_with_no_card_is_a_waiting_for_you_sprint_in_its_row_and_in_neither_the_total_and_an_answer_changes_only_the_total(self):
         # Sprint A (p00) has a manager that cannot hear the console: its turn reads the owner's and no card is for it.
         # Sprint B (p01) holds the one card, on its issue 9.
         deaf, asking = reported(with_manager(started(A)), R), reported(with_manager(started(THEIRS)), R, issues=((9, "building"),))
@@ -96,15 +90,19 @@ class OneSetTest(unittest.TestCase):
                 sessions=[session("s1", "idle", name=NAME), session("s2", "idle", name=NAME)], movement=held,
                 health={"p00": READ, "p01": READ})
 
+        def rows(frame):
+            return {p["project_id"]: p["counts"].get("waiting_for_you") for p in frame["home"]["projects"]["active"]}
+
         before = shown({("p01", "k1"): open_item("p01", "k1", 9)})
-        self.assertEqual(self.both_ways(before), (2, 2))  # the card and the wait, each once on both sides
+        self.assertEqual(before["home"]["decisions"]["count"], 1)  # the one card; the wait counts in no total
         self.assertEqual(before["home"]["decisions"]["order"], ["k1"])
-        self.assertEqual(before["home"]["decisions"]["waiting"], [{"project_id": "p00", "sprint_id": A}])
-        self.assertEqual({p["project_id"]: p["counts"] for p in before["home"]["projects"]["active"]},
-                         {"p00": {"waiting_for_you": 1}, "p01": {"waiting_for_you": 1}})
+        self.assertEqual(before["home"]["decisions"]["waiting"], [{"project_id": "p00", "sprint_id": A}])  # still listed
+        self.assertEqual(rows(before), {"p00": 1, "p01": 1})  # each sprint on the owner's turn is one, card or no card
         after = shown({})  # the card is answered: the next frame has none
-        self.assertEqual(self.both_ways(after), (1, 1))  # only the wait with no card stays, on both sides
+        self.assertEqual(after["home"]["decisions"]["count"], 0)
         self.assertEqual(after["home"]["decisions"]["order"], [])
+        self.assertEqual(after["home"]["decisions"]["waiting"], [{"project_id": "p00", "sprint_id": A}])
+        self.assertEqual(rows(after)["p00"], 1)  # the sprint with no card is still on the owner's turn
 
 
 class ReviewedFixtureTest(unittest.TestCase):

@@ -87,20 +87,44 @@ def reviewed_workload(checks: dict | None = None) -> dict:
 
 def with_cards(view: dict, cards: list) -> dict:
     """`view` holding `cards` as its open decisions, with the one set of decisions the console publishes for them and the projects'
-    states counted from it."""
+    states, which count sprints and read nothing of it."""
     from agent_tools.console import home  # imported here: a tree with no `home` module fails the test that draws Home, not the collection
     decisions = home.decision_order(cards, view["entries"])
     return {**view, "inbox": {**view["inbox"], "open": cards},
-            "home": {"projects": home.projects(view["entries"], (), None, decisions["projects"]), "decisions": decisions}}
+            "home": {"projects": home.projects(view["entries"], ()), "decisions": decisions}}
 
 
 def purchase_question() -> dict:
-    return question(0, "Renew nodo.example for $48 a year?", ["Renew for $48", "Not this month"],
-                    "Renew for $48", key=f"question/{NODO_SPRINT}/{NODO_ISSUE}/0", project_id="p02", sprint_id=NODO_SPRINT,
-                    title="Renew the Nodo domain", blocks="the renewal slice", issue=NODO_ISSUE,
-                    context="The registration ends on 3 January. If you choose Not this month, nodo.example stops loading that day "
-                            "and the registrar keeps the name for 30 days before it can be taken.",
-                    waiting_since=iso(NOW - 5 * 60 * MIN))
+    """The renewal is a consequential card (issue 2837): it opens with nothing chosen and names its recommendation only by the badge."""
+    asked = question(0, "Renew nodo.example for $48 a year?", ["Renew for $48", "Not this month"],
+                     "Renew for $48", key=f"question/{NODO_SPRINT}/{NODO_ISSUE}/0", project_id="p02", sprint_id=NODO_SPRINT,
+                     title="Renew the Nodo domain", blocks="the renewal slice", issue=NODO_ISSUE, consequential=True,
+                     context="The registration ends on 3 January. If you choose Not this month, nodo.example stops loading that day "
+                             "and the registrar keeps the name for 30 days before it can be taken.",
+                     waiting_since=iso(NOW - 5 * 60 * MIN))
+    asked["questions"] = [{**asked["questions"][0], "badge_index": 0, "recommended": None, "recommended_index": None}]
+    return asked
+
+
+LONG_QUESTION = ("Does the new invoice list keep the customer name, the amount due and the date it is due in view when a person on a "
+                 "small phone scrolls down through more than forty invoices in one long sitting, today?")  # 200 characters, one sentence
+SHORT_QUESTION = "Does the empty invoices list tell a new customer what to do?"  # 60 characters
+
+
+def long_question(text: str) -> dict:
+    """A plain question card of Nodo's, asking `text`, with no context of its own: the text's length is what a test varies."""
+    return question(0, text, ["Yes", "No"], "Yes", key=f"question/{NODO_SPRINT}/{NODO_ISSUE}/0", project_id="p02", sprint_id=NODO_SPRINT,
+                    title="Check the invoice list", blocks="the invoice slice", issue=NODO_ISSUE, waiting_since=iso(NOW - 5 * 60 * MIN))
+
+
+def home_long_question() -> dict:
+    """The reviewed workload with one decision, a question of 200 characters."""
+    return with_cards(reviewed_workload(), [long_question(LONG_QUESTION)])
+
+
+def home_short_question() -> dict:
+    """The reviewed workload with one decision, a question of 60 characters."""
+    return with_cards(reviewed_workload(), [long_question(SHORT_QUESTION)])
 
 
 def repeated_look() -> dict:
@@ -172,4 +196,5 @@ def home_stuck() -> dict:
 
 
 FIXTURES = {"home-caught-up": home_caught_up, "home-stuck": home_stuck, "home-reviewed": home_reviewed, "home-one": home_one,
-            "home-every-kind": home_every_kind}
+            "home-every-kind": home_every_kind,
+            "home-long-question": home_long_question, "home-short-question": home_short_question}

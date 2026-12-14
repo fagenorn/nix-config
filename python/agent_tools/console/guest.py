@@ -282,7 +282,7 @@ OWNER_ONLY_INPUTS: Mapping[str, object] = MappingProxyType({
     "sharing": None, "engine_lines": False,
     "moves": None, "room": (), "no_room": (), "unmoved": (), "host_alerts": None, "past_records": None,
     "console_faults": ()})
-PASSED_INPUTS = frozenset({"now_ms", "managers", "nudges", "looked"})
+PASSED_INPUTS = frozenset({"now_ms", "managers", "nudges", "looked", "settled"})
 FILTERED_INPUTS = frozenset({"states", "records", "health", "sessions", "deliveries", "sprints",
                              "pending", "movement", "owner_notices", "engine_runs", "issue_titles",
                              "issue_repos", "prompted_sprints", "gone_sprints", "suite_time",
