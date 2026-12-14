@@ -422,6 +422,7 @@ class ShippedTreeTest(unittest.TestCase):
 
     def test_the_shipped_engine_package_is_within_its_caps(self):
         self.assertEqual(size_caps.breaches(DELIVERY, DELIVERY / "procedures", GRADERS), ())
+        self.assertEqual(size_caps.GRADER_COUNT, len(GRADERS))
 
     def test_the_package_measure_leaves_out_the_check_process(self):
         names = {p.name for p in size_caps.engine_modules(DELIVERY)}
