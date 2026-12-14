@@ -39,6 +39,12 @@ def quiet(now_ms):
     return line(reported(with_manager(started(A)), R + OFFSET), now_ms)
 
 
+def drafting(now_ms):
+    """A brief being drafted: the line has no quiet of its own, so only the turn reads may be stuck, from the hour of its last
+    movement (the goal was stated earlier, off that minute, so no age text of it flips there)."""
+    return line(dataclasses.replace(with_manager(sprint(A)), stated_at=iso(R), moved_ms=R + OFFSET), now_ms, sessions=[idle_session])
+
+
 def finished(now_ms):
     ended = R + 5 * MIN + OFFSET
     return line(closed(reported(started(A), R), ended, ((12, "landed"),)), now_ms)
@@ -69,6 +75,7 @@ def reset(now_ms):
 # name: (build, the instant its threshold flips, whether the reading has flipped in the view)
 FIXTURES = {
     "quiet": (quiet, R + OFFSET + STUCK_AFTER_MS, lambda shown: entry(shown)["state"] == "quiet"),
+    "drafting": (drafting, R + OFFSET + STUCK_AFTER_MS, lambda shown: entry(shown)["turn_text"] == "may be stuck"),
     "finished": (finished, R + 5 * MIN + OFFSET + FINISHED_AFTER_MS,
                  lambda shown: shown["entries"][0]["finished_sprints"] is not None),
     "handed over": (handed_over, R + OFFSET + TO_OWNER_AFTER_MS, lambda shown: len(cards(shown)) == 1),

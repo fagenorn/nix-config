@@ -120,7 +120,7 @@ class ProjectHealthTest(unittest.TestCase):
         for label, fixture in (("a stated wait between two steps", STATED), ("a stated pause", PAUSED)):
             with self.subTest(label):  # the line reads on track, the turn reads paused until or paused
                 got = home_of(fixture, EARLY)
-                self.assertEqual((got["state"], got["text"]), ("on_track", "On track"))
+                self.assertEqual((got["state"], got["text"], got["counts"]), ("on_track", "On track", {"on_track": 1}))
         drafting = home_of(with_manager(sprint(A)), LATE)  # the line says drafting, which has no quiet of its own: only its turn can say stuck
         self.assertEqual((drafting["state"], drafting["text"]), ("may_be_stuck", "1 may be stuck"))
         soon = home_of(with_manager(sprint(A)), R + 30 * MIN)  # the same brief nobody runs, quiet 31 minutes: not yet an hour (issue 2855)
@@ -194,7 +194,7 @@ class HeldCheckRowTest(unittest.TestCase):
 
         project, entry = shown(check_only)
         self.assertEqual((entry["state"], entry["state_text"], entry["turn"]), ("waiting", "waiting on you (1)", "owner"))  # the entry's own line is unchanged
-        self.assertEqual((project["state"], project["text"]), ("on_track", "On track"))
+        self.assertEqual((project["state"], project["text"], project["counts"]), ("on_track", "On track", {"on_track": 1}))
         project, entry = shown(asked)
         self.assertEqual((entry["state"], entry["turn"]), ("waiting", "owner"))
         self.assertEqual((project["state"], project["text"]), ("waiting_for_you", "1 waiting for you"))

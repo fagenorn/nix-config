@@ -957,13 +957,16 @@ BALL_TEXT = {BALL_MANAGER: "manager working", BALL_OWNER: "waiting on you",
              BALL_NOBODY: "nothing running, may be stuck",
              BALL_WAITING: "waiting", BALL_PAUSED: "paused"}
 BALL_MOVING_TEXT = "moving on its own"
+BALL_NOBODY_CALM_TEXT = "nothing running"  # the nobody ball of a sprint quiet for under the hour, not yet stuck
 
 
-def ball_words(ball: str, manager_working: bool, wait: str | None) -> str:
+def ball_words(ball: str, manager_working: bool, wait: str | None, stuck: bool = True) -> str:
     """The words of a sprint's ball (#1799). `BALL_TEXT[ball]` for every ball but the manager's. The manager's reads
     "manager working" only when `manager_working` (one of the sprint's own manager sessions is listed working), else
     the wait sentence when one is given, else `BALL_MOVING_TEXT`: a sprint moved by a release step or CI is not
-    a manager at work."""
+    a manager at work. The nobody ball reads `BALL_NOBODY_CALM_TEXT`, not "may be stuck", when `stuck` is false."""
+    if ball == BALL_NOBODY and not stuck:
+        return BALL_NOBODY_CALM_TEXT
     if ball != BALL_MANAGER or manager_working:
         return BALL_TEXT[ball]
     return wait if wait else BALL_MOVING_TEXT

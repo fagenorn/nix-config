@@ -100,6 +100,7 @@ DESK_MILESTONES = {"Speed up the nightly build": "the cached build",
                    **{title: f"part {n}" for n, title in enumerate(MANY_TITLES, 1)}}
 _REFUSED = "merge refused: the checks failed"
 _QUIET = 45 * MINUTE
+_STUCK = 65 * MINUTE  # past the hour a quiet sprint reads may be stuck
 LONG_AGO = 10 * 3600.0  # past the digest's eight hours
 
 # Each running row's top and bottom in the page, how many folds are open and where the last owner card ends.
@@ -293,7 +294,7 @@ def seed_desk_rows(seed: _Seed, web: str) -> None:
                 issues=[{"issue": 31, "stage": "building"}, {"issue": 32, "stage": "queued"}])
     seed.sprint(web, "Retire the old exporter", started=LONG_AGO, report=_QUIET,
                 issues=[{"issue": 12, "stage": "building"}, {"issue": 13, "stage": "queued"}])
-    seed.sprint(web, "Try a new cache", started=LONG_AGO, report=_QUIET, issues=[{"issue": 51, "stage": "building"}])
+    seed.sprint(web, "Try a new cache", started=LONG_AGO, report=_STUCK, issues=[{"issue": 51, "stage": "building"}])
     seed.sprint(web, "Speed up the nightly build", started=LONG_AGO, report=LONG_AGO - 3600,
                 report_extra={"paused": "the lead freed its account for a release"},
                 issues=[{"issue": 61, "stage": "building"}])

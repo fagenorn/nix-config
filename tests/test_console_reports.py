@@ -498,7 +498,7 @@ class SprintBallViewTest(unittest.TestCase):
         s = reported(with_manager(started(A)), T0_MS)
         shown = self.shown(s, PAST, manager_session("idle"))
         self.assertEqual((shown["ball"], shown["ball_text"]),
-                         ("nobody", "nothing running, may be stuck"))
+                         ("nobody", "nothing running"))
         self.assertNotEqual(shown["state_text"], "on track")
         self.assertEqual(shown["now_text"], "nothing is running")
 
@@ -509,7 +509,7 @@ class SprintBallViewTest(unittest.TestCase):
 
     def test_a_delivery_run_that_moved_recently_reads_moving_on_its_own(self):
         for moved_ms, ball, words in ((PAST - MIN, "manager", "moving on its own"),
-                                      (T0_MS, "nobody", "nothing running, may be stuck")):
+                                      (T0_MS, "nobody", "nothing running")):
             with self.subTest(moved_ms=moved_ms):
                 s = observed(reported(started(A), T0_MS), moved_ms, BUILDING)
                 shown = self.shown(s, PAST, manager_session("idle"))

@@ -879,7 +879,7 @@ be stuck"), except that a stated pause (`paused`, "paused") or a stated wait who
 `sprints.stated_hold`, #1380) holds it, after the owner's rules and before the movement reading, until the stated time has
 passed. `ball_text` is `sprints.ball_words(ball, manager_working, wait)` (#1799): `BALL_TEXT[ball]`, except that the manager's
 reads "manager working" only when a listed session of the sprint's managers is working, else the wait sentence
-(`sprint_wait`), else `BALL_MOVING_TEXT`. `now_text` (`sprint_now`) is the first that holds: a stop requested,
+(`sprint_wait`), else `BALL_MOVING_TEXT`; the nobody ball reads "nothing running" (`BALL_NOBODY_CALM_TEXT`) until the sprint has been quiet for `STUCK_AFTER_MS`, and the desk's turn reads moving until then. `now_text` (`sprint_now`) is the first that holds: a stop requested,
 `NOW_STOPPING_TEXT`; a manager that cannot hear the console (#1229: the sprint's manager session has `SessionMovement.held`, its
 transcript's last peer message being one the client held and did not deliver), `NOW_DEAF_TEXT`; an open permission card of the
 sprint, `NOW_PERMISSION_TEXT`; a manager that failed to start, `NOW_FAILED_START_TEXT` (`state` stays `drafting`); no brief while its first manager waits for an account with room (a recorded `manager.waiting`), `manager.account_out_text` of the wait (`its account has no allowance left until`, or `, reset time unknown`; `now_until` is its `until`, and the turn is paused until it); no brief or
@@ -2968,6 +2968,11 @@ def _sprint_entry(state: SprintState, now_ms: int | None, managers: bool, sessio
                 if engine.moving_issues else None)
     reset = (quota.until if quota is not None else state.manager.until) if reset_wait and not self_moved else None
 
+    # The quiet minutes of a sprint quiet for under the hour (None otherwise): its ball is nobody, yet it reads moving. An ended
+    # helper's wait nobody picked up (#2753) is quiet from its own moment and reads stuck at once.
+    calm = (q if waits.unnoticed_ms is None and (q := sprint_quiet_for(state, now_ms, own_sessions, waits)) is not None
+            and q < STUCK_AFTER_MS else None)
+
     def read(waiting: int) -> tuple:
         """The ball, the reading and the turn of the sprint with `waiting` items waiting on it: (ball, now_text, until, turn)."""
         ball = sprint_ball(state, now_ms, waiting, own_sessions, waits, failed_start=failed, deaf=deaf,
@@ -2987,12 +2992,11 @@ def _sprint_entry(state: SprintState, now_ms: int | None, managers: bool, sessio
         theirs = (colleague if rule == RULE_OWNER and not deaf
                   and waiting - len(open_questions(state)) - len(pending_looks(state)) == 0 else None)
         moved = self_moved and rule == RULE_QUOTA
-        # The turn says may be stuck only from the hour the line says it (issue 2855), a brief being drafted included; an ended
-        # helper's wait nobody picked up (#2753) says it at once, as its own moment reads.
-        stuck_ball = ball
-        if (ball == BALL_NOBODY and waits.unnoticed_ms is None
-                and (quiet_for := sprint_quiet_for(state, now_ms, own_sessions, waits)) is not None and quiet_for < STUCK_AFTER_MS):
-            stuck_ball = BALL_MANAGER
+        # A quiet sprint reads moving until it has been quiet for an hour, a brief being drafted included, and the line's
+        # deadline for that is noted here too, as drafting returns before the state notes it.
+        stuck_ball = BALL_MANAGER if ball == BALL_NOBODY and calm is not None else ball
+        if stuck_ball != ball:
+            clock_due.flips_at(now_ms, now_ms - calm + STUCK_AFTER_MS)
         return ball, now_text, until, sprint_turn(None if ended is not None else RULE_LATER if limit else RULE_MOVED if moved else rule,
                                                   stuck_ball, until, theirs, waiting)
 
@@ -3034,7 +3038,7 @@ def _sprint_entry(state: SprintState, now_ms: int | None, managers: bool, sessio
         "state": name,
         "state_text": text,
         "ball": ball,
-        "ball_text": None if ball is None else ball_words(ball, manager_working, wait),
+        "ball_text": None if ball is None else ball_words(ball, manager_working, wait, stuck=not (ball == BALL_NOBODY and calm is not None)),
         "held_since": None if held is None else _utc(held),
         "now_text": now_text,
         "now_until": (hold[1] if stated else until if now_text == ACCOUNT_OUT_TEXT

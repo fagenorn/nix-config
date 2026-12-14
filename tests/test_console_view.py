@@ -2275,8 +2275,11 @@ class SprintMovementViewTest(unittest.TestCase):
         self.assertEqual((shown["state"], shown["state_text"]),
                          ("on_track", "quiet for 20 min"))
         self.assertEqual((shown["ball"], shown["ball_text"]),
-                         ("nobody", "nothing running, may be stuck"))
+                         ("nobody", "nothing running"))
         self.assertEqual(shown["now_text"], "nothing is running")
+        shown = entry(line(self.base, R + 61 * MIN, sessions=[idle_session]))  # the ball's words say may be stuck as the line does
+        self.assertEqual((shown["state"], shown["ball"], shown["ball_text"]),
+                         ("quiet", "nobody", "nothing running, may be stuck"))
 
     def test_a_failed_launch_drops_only_the_goals_freshness(self):
         now = R + 20 * MIN
@@ -2487,7 +2490,7 @@ class SprintWaitViewTest(unittest.TestCase):
                 if quiet_min == 20:
                     self.assertEqual((shown["state"], shown["state_text"]),
                                      ("on_track", "quiet for 20 min"))
-                    self.assertEqual(shown["ball_text"], "nothing running, may be stuck")
+                    self.assertEqual(shown["ball_text"], "nothing running")
                     self.assertEqual(shown["now_text"], "nothing is running")
 
     def test_the_wait_sentence_follows_ci_then_committing_then_release_then_the_land_lock(self):
@@ -4440,7 +4443,7 @@ class ViewTest(unittest.TestCase):
             ("a stated pause and a working manager", paused, {"sessions": working}, ("paused", "paused")),
             ("a manager out of quota and a working manager", base, {"sessions": working, "capacity": out()},
              ("paused", "paused")),
-            ("a quiet sprint", base, {"sessions": idle}, ("moving", "nobody")),
+            ("a sprint quiet for twenty minutes", base, {"sessions": idle}, ("moving", "moving")),
             ("a working manager and nothing else", base, {"sessions": working}, ("moving", "moving")),
         )
         for label, sprint_state, inputs, (turn, sign) in table:
@@ -4448,6 +4451,8 @@ class ViewTest(unittest.TestCase):
                 got = entry(derive_view([state("p00", 1)], sprints={A: sprint_state}, now_ms=R + 20 * MIN,
                                         managers=True, **inputs))
                 self.assertEqual((got["turn"], got["sign"]), (turn, sign))
+        quiet = entry(derive_view([state("p00", 1)], sprints={A: base}, now_ms=R + 61 * MIN, managers=True, sessions=idle))
+        self.assertEqual((quiet["turn"], quiet["turn_text"], quiet["sign"]), ("moving", "may be stuck", "nobody"))
         lead = reported(with_manager(started(A)), R, status="merge refused: the checks failed on the pull request")
         self.assertEqual(entry(derive_view([state("p00", 1)], sprints={A: lead}, now_ms=R + 20 * MIN, managers=True,
                                            sessions=idle))["sign"], "lead")
