@@ -41,6 +41,12 @@ def part_finished() -> None:
 BROKEN = ("import unittest\n\n\nclass BrokenTest(unittest.TestCase):\n    def test_broken(self):\n"
           "        self.fail('always')\n")
 
+# A check that fails its first two runs (the direct lane's early checks run it twice) and passes after, as a transient failure does.
+FLAKY = ("import pathlib\nimport subprocess\nimport unittest\n\n\nclass FlakyTest(unittest.TestCase):\n    def test_flaky(self):\n"
+         "        git = subprocess.check_output(['git', 'rev-parse', '--absolute-git-dir'], text=True).strip()\n"
+         "        seen = pathlib.Path(git, 'flaky-seen')\n        runs = int(seen.read_text()) if seen.exists() else 0\n"
+         "        seen.write_text(str(runs + 1))\n        self.assertGreater(runs, 1, 'fails its first two runs')\n")
+
 UNRELATED = {"reply": {"status": "blocked", "notes": "n", "tests": [], "outside_diff": [],
                        "unrelated": {"test": "checks/check_broken.py", "evidence": "fails at origin/main too"}},
              "same_head": {}}
@@ -61,9 +67,20 @@ class RoundsTest(RoundsCase):
 
         self.finish(run, "verify-unrelated", "owner-decision")
 
+        self.assertEqual(self.count(run, "fix"), 2)  # the first stop is retried once (issue 2829), the second stands
+        self.assertEqual([claim.fields["stopped"] for claim in run.claims()], ["verify-unrelated"])
         test = next(r for r in self.stored(self.verify(run), "early")["results"] if r["id"] == "test")
         self.assertIs(test["reran"], True)
         self.nothing_shipped(run)
+
+    def test_a_failure_that_passes_when_the_unrelated_stop_is_retried_goes_on_to_merge_on_fresh_checks(self):
+        """Issue 2829: the retry runs the checks again though HEAD is unchanged, so a failure that was transient is gone."""
+        run = self.stubbed(extra_files={"checks/check_flaky.py": FLAKY}, replies={"fix": UNRELATED})
+
+        self.finish(run, "done")
+
+        self.assertEqual(self.count(run, "fix"), 1)
+        self.merged(run)
 
 
 if __name__ == "__main__":

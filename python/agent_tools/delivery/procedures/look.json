@@ -4,7 +4,8 @@
   "inputs": ["answered", "holder", "issue", "repo", "repo_root", "root_dir"],
   "stops": {
     "setup": {"need": "owner-decision", "reenter": "look-answered", "answerable": false},
-    "claim-lost": {"need": "owner-decision", "reenter": "look-answered", "answerable": false},
+    "merged-already": {"need": "nothing", "reenter": "look-answered"},
+    "claim-lost": {"need": "nothing", "reenter": "look-answered"},
     "verify": {"need": "owner-decision", "reenter": "look-answered"},
     "verify-unrelated": {"need": "owner-decision", "reenter": "look-answered"},
     "verify-fix": {"need": "owner-decision", "reenter": "look-answered"},
@@ -45,7 +46,7 @@
     {"id": "owner-review", "stage": "awaiting look", "kind": "agent", "role": "reviewer", "prompt": "look-review.md", "reply": "direct-rereview.reply.json", "outcome_from": "verdict", "holds": "run", "max_visits": 1, "in": ["looked.worktree_path", "reread.words", "owner-fix.start_head", "owner-fix.commit", "owner-fix.notes"], "on": {"pass": "owner-graded", "findings": "look-fix-review", "no-reply": "look-fix-review", "out-of-bounds": "look-fix-review", "exhausted": "look-fix-review"}},
     {"id": "owner-graded", "stage": "awaiting look", "kind": "decide", "grader": "look-reviewed", "holds": "run", "max_visits": 1, "in": ["owner-review.verdict", "owner-review.findings"], "on": {"clear": "prepare", "findings": "look-fix-review", "exhausted": "look-fix-review"}},
     {"id": "prepare", "stage": "awaiting look", "kind": "command", "command": "landing", "subcommand": "prepare", "holds": "live", "max_visits": 12, "in": ["run.repo_root", "run.issue", "run.repo", "run.holder"], "on": {"ready": "expect", "synced": "reverify", "unreviewed": "sync-review", "unverified": "reverify", "error": "look", "refused": "look", "exhausted": "look"}},
-    {"id": "reverify", "stage": "awaiting look", "kind": "call", "procedure": "verify", "holds": "live", "max_visits": 4, "on": {"done": "prepare", "setup": "setup", "claim-lost": "claim-lost", "verify": "verify", "verify-unrelated": "verify-unrelated", "verify-fix": "verify-fix", "verify-fix-review": "verify-fix-review", "exhausted": "look"}},
+    {"id": "reverify", "stage": "awaiting look", "kind": "call", "procedure": "verify", "holds": "live", "max_visits": 4, "on": {"done": "prepare", "merged-already": "merged-already", "setup": "setup", "claim-lost": "claim-lost", "verify": "verify", "verify-unrelated": "verify-unrelated", "verify-fix": "verify-fix", "verify-fix-review": "verify-fix-review", "exhausted": "look"}},
     {"id": "expect", "stage": "awaiting look", "kind": "command", "command": "landing", "subcommand": "head", "holds": "live", "max_visits": 12, "in": ["prepare.worktree_path", "run.holder"], "on": {"clean": "push", "dirty": "look", "unreviewed": "sync-review", "error": "look", "refused": "look", "exhausted": "look"}},
     {"id": "push", "stage": "awaiting look", "kind": "command", "command": "git-push", "holds": "run", "max_visits": 12, "in": ["run.repo_root", "prepare.branch"], "on": {"ok": "pushed", "failed": "pushed", "refused": "look", "exhausted": "look"}},
     {"id": "pushed", "stage": "awaiting look", "kind": "command", "command": "landing", "subcommand": "pushed", "holds": "live", "max_visits": 12, "in": ["run.repo_root", "prepare.branch", "expect.head"], "on": {"pushed": "find-pull", "head-moved": "head-moved", "absent": "look", "error": "look", "refused": "look", "exhausted": "look"}},

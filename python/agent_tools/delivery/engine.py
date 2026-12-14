@@ -79,7 +79,8 @@ one of them is set (issue 2564).
 A run that ends at `engine-updated` (an installed file changed under the process) is continued by the active `engine` on
 PATH, which `engine deliver` execs with the caller's `--plan` and `--procedures` when given, never `--answer`; with none
 it stands. The reloaded engine records the continue as `run_reloaded` in the run's ledger, so `engine status` shows the
-run at its current step with no stop.
+run at its current step with no stop. It goes on at the step the run stopped in: the reload never rewinds the run to an earlier `live` or `read` result, and a
+call walks its child runs on.
 
 `--batch <dir>` (internal, the flag of a batch's child) makes every agent session of the run, child runs included, hold
 one of the declared engine slots in `<dir>/slots/` instead of the root run's directory, so the runs of one batch share

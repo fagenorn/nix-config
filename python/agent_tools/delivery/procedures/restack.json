@@ -4,14 +4,15 @@
   "inputs": ["holder", "issue", "repo", "repo_root"],
   "stops": {
     "setup": {"need": "owner-decision", "reenter": "preflight", "answerable": false},
-    "claim-lost": {"need": "owner-decision", "reenter": "preflight", "answerable": false},
+    "merged-already": {"need": "nothing", "reenter": "preflight"},
+    "claim-lost": {"need": "nothing", "reenter": "preflight"},
     "restack": {"need": "owner-decision", "reenter": "preflight", "answerable": false},
     "blocker-dropped": {"need": "owner-decision", "reenter": "preflight", "answerable": false}
   },
   "steps": [
     {"id": "preflight", "stage": "building", "kind": "command", "command": "issue-setup", "subcommand": "preflight", "holds": "live",
      "in": ["run.repo_root", "run.issue"],
-     "on": {"clear": "sync", "closed": "setup", "parked": "setup", "duplicate": "setup", "open-pr": "setup", "error": "setup", "refused": "setup"}},
+     "on": {"clear": "sync", "closed": "setup", "parked": "setup", "duplicate": "merged-already", "open-pr": "setup", "error": "setup", "refused": "setup"}},
     {"id": "sync", "stage": "building", "kind": "command", "command": "issue-setup", "subcommand": "stack-sync", "holds": "live",
      "in": ["run.holder", "run.issue", "preflight.worktree_path"],
      "on": {"free": "done", "current": "done", "merged": "done", "conflict": "restack-resolve", "dropped": "blocker-dropped", "error": "restack", "refused": "restack"}},

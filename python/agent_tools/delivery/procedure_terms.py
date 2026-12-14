@@ -27,6 +27,7 @@ OUT_OF_BOUNDS = "out-of-bounds"
 REFUSAL_MEMBERS = ("reason", "verdict")  # all a refused command step stores (`engine_commands._refused`)
 NO_REPLY = "no-reply"
 CLAIM_LOST = "claim-lost"
+VERIFY_UNRELATED = "verify-unrelated"
 QUOTA_WAIT = "quota-wait"
 TOOL_DENIED = "tool-denied"
 TOOL_DENIED_NEED = "owner-decision"
