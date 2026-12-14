@@ -101,7 +101,10 @@ class EngineDeliveryContractTest(unittest.TestCase):
         self.assertIn("the only one in `needs_words`", card)
         self.assertNotIn("the last two in `needs_words`", card)
         give = _flat(look.partition("\n4. ")[2].partition("\n\n")[0])
-        for needle in ("`fix` or `changes`", "records it itself", "never post it again", "only for a card without them"):
+        for needle in ("`fix` or `changes`", "records it itself", "never post it again", "only for a card without them",
+                       "`approve`, `fix` and `changes`",
+                       "that carries no words is recorded by you with the lead's own words through `look-approval post` "
+                       "before the run continues"):
             with self.subTest(give=needle):
                 self.assertIn(needle, give)
 
