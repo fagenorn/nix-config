@@ -1124,7 +1124,10 @@ class ProjectViewTest(HomeCase):
         self.assertIsInstance(view["home"]["projects"]["active"][0]["sentence"], str)  # the project may be stuck
         lines = "() => Array.from(document.querySelectorAll('#project-view .project-sentence')).map((node) => node.textContent.trim())"
         self.assertEqual(self.opened_view(view, 1440, 900, "/project/p00?sprint=" + "a" * 16).evaluate(lines), [])
-        self.assertEqual(self.opened_view(view, 1440, 900, "/project/p00?sprint=" + "s" * 16).evaluate(lines), ["Speed up the export may be stuck."])
+        stuck = self.opened_view(view, 1440, 900, "/project/p00?sprint=" + "s" * 16)
+        self.assertEqual(stuck.evaluate(lines), ["May be stuck"])
+        # The heading already names the sprint, so its title is drawn once (issue 2878).
+        self.assertEqual(stuck.evaluate("document.querySelector('#project-view').textContent.split('Speed up the export').length - 1"), 1)
 
     def test_a_home_row_opens_its_view_back_keeps_the_featured_decision_and_unfinished_answer_and_a_reload_shows_the_same_view(self):
         third = question(0, "Which store keeps the checkpoints?", ["sqlite", "files"], "files",
