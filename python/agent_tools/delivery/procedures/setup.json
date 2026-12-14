@@ -4,10 +4,11 @@
   "inputs": ["holder", "issue", "repo", "repo_root"],
   "stops": {
     "setup": {"need": "owner-decision", "reenter": "contract", "answerable": false},
+    "merged-already": {"need": "nothing", "reenter": "contract"},
     "review-blocked": {"need": "owner-decision", "reenter": "contract", "answerable": false},
     "claimed": {"need": "owner-decision", "reenter": "contract", "answerable": false},
     "claim": {"need": "retry", "reenter": "acquire"},
-    "claim-lost": {"need": "owner-decision", "reenter": "contract", "answerable": false},
+    "claim-lost": {"need": "nothing", "reenter": "contract"},
     "dirty": {"need": "owner-decision", "reenter": "worktree", "answerable": false}
   },
   "steps": [
@@ -17,7 +18,7 @@
      "in": ["contract.capabilities"], "on": {"clear": "preflight", "blocked": "review-blocked"}},
     {"id": "preflight", "stage": "setup", "kind": "command", "command": "issue-setup", "subcommand": "preflight",
      "holds": "live", "in": ["run.repo_root", "run.issue", "run.holder"],
-     "on": {"clear": "existing", "closed": "setup", "parked": "setup", "duplicate": "setup", "open-pr": "setup",
+     "on": {"clear": "existing", "closed": "setup", "parked": "setup", "duplicate": "merged-already", "open-pr": "setup",
             "error": "setup", "refused": "setup"}},
     {"id": "existing", "stage": "setup", "kind": "command", "command": "issue-setup", "subcommand": "worktree-check",
      "holds": "run", "in": ["run.repo_root", "preflight.branch", "preflight.worktree_path"],

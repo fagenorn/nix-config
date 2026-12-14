@@ -17,7 +17,8 @@ entered visit is rewound.
 A call visit with `call` events naming child runs and no recorded stop after its entry gets no `run_continued`, no new visit and no new child run, also when earlier stale
 steps are `read` commands that answer as they did (`unchanged`): a parallel build's lanes step is one, so a cut inside the lanes' child runs leaves no lane built twice.
 Each named child that is not done or at a stop of its own procedure is continued as a run of its own (with its own procedure copy) and walked again under the same name; one
-that ended keeps its end. A walked-again child owes the first-visit checks of a rewound call as its first walk did. A call visit whose result file a killed engine published
+that ended keeps its end. A walked-again child owes the first-visit checks of a rewound call as its first walk did. A reload (`reload_stop`, in the exec of `engine._reload` only, never an owner's continue: the run's last stop is `engine-updated`, which the continuing process's pid alone tells apart, so installed files that went back to their first bytes lose nothing) leaves the pending action in place
+whatever the stale results before it, with no `read` run again: only its own entered visit is rewound. A call visit whose result file a killed engine published
 before it appended `result_stored` records that file as its result and runs no child. A call's result also carries the members its `returns` names, read from its done child
 run's final replay state (`returned`), so a rewound child never yields a discarded visit's value."""
 
@@ -26,7 +27,7 @@ from __future__ import annotations
 import json
 import re
 from collections.abc import Callable, Mapping, Sequence
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from pathlib import Path
 
 from agent_tools.claims import forge_markers
@@ -310,6 +311,12 @@ def reload_origin(run_dir: Path) -> dict | None:
     return _reloading_from(run_dir, set())
 
 
+def reload_stop(run_dir: Path) -> bool:
+    """Whether the run's last stop is `engine-updated` with an `engine_reloading` behind it (`reload_origin`): the exec of `engine._reload`
+    continues it (`engine_shell._adopt_started`), not an owner. The installed files are not compared: ones back to their `from` bytes still reload."""
+    return reload_origin(run_dir) is not None
+
+
 def _reloading_from(run_dir: Path, seen: set[str]) -> dict | None:
     seen.add(run_dir.name)
     for event in reversed(engine_ledger.replay(run_dir / "events.jsonl")):
@@ -320,3 +327,18 @@ def _reloading_from(run_dir: Path, seen: set[str]) -> dict | None:
             if found is not None:
                 return found
     return None
+
+
+def forced(action, steps: dict[str, dict], first: bool):
+    """`action` with the check owed to a child run of a rewound call: its first visit of each mutating command."""
+    if not first:
+        return action
+    if isinstance(action, engine_core.RunGroup):
+        return replace(action, members=tuple(forced(member, steps, first) for member in action.members))
+    if action.visit != 1:
+        return action
+    if isinstance(action, engine_core.RunCommand):
+        return replace(action, recheck=action.recheck or steps[action.step].get("mutates") is True)
+    if isinstance(action, engine_core.RunCall):
+        return replace(action, recheck=True)
+    return action

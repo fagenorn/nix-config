@@ -262,6 +262,13 @@ class RefusalTest(SetupWalk):
                 self.assertEqual(self.walked(replay)[-1], "preflight")
                 self.assertFalse({"existing", "acquire", "worktree"} & set(self.walked(replay)))
 
+    def test_setup_ends_a_change_already_merged_at_merged_already_asking_no_one_and_makes_no_worktree(self):
+        replay = self.setup(reported("contract", "ok", {"capabilities": {}}),
+                            reported("preflight", "duplicate", {"verdict": "duplicate", "pr": 7}))
+
+        self.assertEqual(replay.action, Stop("merged-already", "nothing", "contract"))
+        self.assertFalse({"existing", "acquire", "worktree"} & set(self.walked(replay)))
+
     def test_the_direct_implementer_answering_no_longer_applies_comments_the_facts_and_stops_the_run_for_the_owner(self):
         facts = "greet() already returns the greeting."
         gone = {"status": "no-longer-applies", "obsolete_facts": facts}

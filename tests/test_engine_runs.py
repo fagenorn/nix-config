@@ -63,5 +63,31 @@ class ReplacedRunTest(unittest.TestCase):
         self.assertEqual(project.events(new)[-1]["event"], "run_done")
 
 
+class MergedAlreadyClaimTest(unittest.TestCase):
+    def ended(self, verdict: str):
+        project = EngineProject(self)
+        procedures = project.procedures(
+            [step("a", "standin-fail", "done", failed="merged-already", refused="merged-already")],
+            inputs=("issue", "holder", "repo"), stops={"merged-already": {"need": "nothing", "reenter": "a"}})
+        log = recording_tool(project, verdict)
+        done = project.deliver(procedures)
+        calls = log.read_text(encoding="utf-8").splitlines() if log.exists() else []
+        (run,) = project.runs()
+        return done, calls, json.loads((run / "run.json").read_text(encoding="utf-8"))["inputs"]["holder"]
+
+    def test_a_run_that_ends_at_merged_already_releases_the_claim_it_holds_and_parks_none(self):
+        done, calls, holder = self.ended("released")
+
+        self.assertEqual((done.returncode, json.loads(done.stdout)["end"]), (3, "merged-already"), done.stdout + done.stderr)
+        self.assertEqual(calls, [f"forge-claim release --repo example/engine --issue 1512 --holder {holder}"])
+
+    def test_a_release_the_tracker_refuses_is_logged_and_the_end_stands(self):
+        done, calls, holder = self.ended("error")
+
+        self.assertEqual((done.returncode, json.loads(done.stdout)["end"]), (3, "merged-already"), done.stdout + done.stderr)
+        self.assertEqual(len(calls), 1, calls)
+        self.assertIn("was not released at merged-already", done.stderr)
+
+
 if __name__ == "__main__":
     unittest.main()

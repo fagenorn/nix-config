@@ -526,6 +526,12 @@ CASES = [
          [("toy", None, "invalid_field")]),
     Case("unknown_need", editing("toy", _unknown_need),
          [("toy", None, "invalid_field")]),
+    Case("claim_lost_stop_that_waits_on_someone",
+         editing("toy", lambda toy: toy["stops"]["claim-lost"].update(need="owner-decision")),
+         [("toy", None, "invalid_field")]),
+    Case("claim_lost_stop_that_is_a_round_stop",
+         editing("toy", lambda toy: toy["stops"]["claim-lost"].update(round="draft.keys")),
+         [("toy", None, "invalid_field")]),
     Case("group_member_with_on",
          editing("toy", _set(lambda toy: step(toy, "review-a"), "on", {"approve": "tally"})),
          [("toy", "review-a", "invalid_field")]),
@@ -1803,8 +1809,25 @@ class ShippedProcedureTest(unittest.TestCase):
 
     def test_each_setup_outcome_reaches_the_programs_stop(self):
         setup = load(PROCEDURES, "setup")
-        for outcome in ("closed", "parked", "duplicate", "open-pr"):
+        for outcome in ("closed", "parked", "open-pr"):
             self.assertEqual(step(setup, "preflight")["on"][outcome], "setup")
+        # a change already merged ends the run at `merged-already`, which asks no one, and every call of such a child maps it on by name
+        preflights = {"setup": "preflight", "verify": "preflight", "restack": "preflight", "direct": "preflight",
+                      "default": "plan-preflight", "deliver": "plan-preflight", "outline": "plan-preflight"}
+        for name, preflight in preflights.items():
+            procedure = load(PROCEDURES, name)
+            self.assertEqual(step(procedure, preflight)["on"]["duplicate"], "merged-already", name)
+            self.assertEqual(procedure["stops"]["merged-already"]["need"], "nothing", name)
+            for outcome in ("closed", "parked", "open-pr"):
+                self.assertEqual(step(procedure, preflight)["on"][outcome], "setup", (name, outcome))
+        declaring = {path.stem for path in PROCEDURES.glob("*.json") if "merged-already" in load(PROCEDURES, path.stem).get("stops", {})}
+        self.assertEqual(declaring, {"setup", "verify", "restack", "direct", "look", "default", "deliver", "outline"})
+        for path in sorted(PROCEDURES.glob("*.json")):
+            procedure = load(PROCEDURES, path.stem)
+            for each in procedure.get("steps", []):
+                if each.get("kind") == "call" and each["procedure"] in declaring:
+                    self.assertEqual(each["on"].get("merged-already"), "merged-already", (path.stem, each["id"]))
+                    self.assertEqual(procedure["stops"]["merged-already"]["need"], "nothing", (path.stem, each["id"]))
         self.assertEqual(step(setup, "existing")["on"]["mismatch"], "setup")
         self.assertEqual([step(setup, "existing")["on"][o] for o in ("absent", "adopted", "dirty")], ["acquire"] * 3)
         for name, first in FIRST_AGENTS.items():  # the route's first agent answers an issue that no longer applies

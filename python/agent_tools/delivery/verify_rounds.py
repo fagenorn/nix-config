@@ -47,7 +47,8 @@ run is the last. Each command prints one compact JSON line; a failure prints `{"
 No count ends the fix rounds; a repeated failure does, as a review's restated finding does. A failure is keyed
 `(id, member)` for each member of its `fail` result's `failed` list, else `(id,)`; a review finding
 `(review, file, failing_input)`; a dirty or moved tree `(?, summary)`. The keys a `fix` addressed are those of the
-`round` result graded just before that `fix` was entered, read from the stored result of each verify run of the
+`round` result graded just before that `fix` was entered (none for a fix whose reply called the failure `unrelated`, which
+addressed no failure, so the retry after a `verify-unrelated` stop fixes it again), read from the stored result of each verify run of the
 delivery, so the keys are re-derived on every call. A current problem whose key an earlier fix addressed is repeated.
 The answer adds `repeated`, the repeated keys, each a list, and `named`, one `{finding: <id[: member]>, restates:
 round <k>}` per repeated failure, `k` being the 1-based number of the earliest fix that addressed it over the
@@ -116,7 +117,7 @@ run begun before the early checks existed) are `none`:
   (the early one), `commit` (HEAD) and `digest` (of the early results) for the narrowed run, which carries a pass only
   when its id is conditional and no path the fix changed matches its globs, and reruns every other check. An early
   result that failed is never `moved`, so its fix gets the plain checks.
-- `none`: anything else, so the plain checks run.
+- `none`: anything else, so the plain checks run; also whenever the delivery's latest verify run to reach a stop or done ended at `verify-unrelated`, so its retry runs the checks again (issue 2829).
 Nothing is stored: the ledger and the worktree are read on every call. `round`, `untested_start` and the
 unreviewed-head rule read an `early` result that is `current` as a verification (its `reading` as the verdict), and
 read a `moved` or `none` one as no verification.
@@ -146,6 +147,7 @@ from pathlib import Path
 
 from agent_tools.delivery import engine_ledger, land_tally, mechanical_fix
 from agent_tools.delivery.land_tally import TallyError
+from agent_tools.delivery.procedure_terms import VERIFY_UNRELATED, WALKED_ON
 from agent_tools.verification import verified_tree
 
 VERIFY = "verify"
@@ -160,6 +162,7 @@ CURRENT, MOVED_HEAD, NONE = "current", "moved", "none"
 ROUND = "round"
 ROUND_REVIEWED = "round-reviewed"
 FIX = "fix"
+FIXED = "fixed"
 WS_CHECK = "ws-check"
 RETEST = "retest"
 RETESTED = "retested"
@@ -370,6 +373,8 @@ def _addressed(runs: Sequence[Path]) -> list[list[tuple[str, ...]]]:
                                [p for p in problems if isinstance(p, dict)] if isinstance(problems, list) else [])
             elif event["event"] == "step_entered" and event["step"] == FIX:
                 addressed.append(latest)
+            elif event["event"] == "transition_taken" and event["step"] == FIXED and event["outcome"] == "unrelated" and addressed:
+                addressed[-1] = []  # a fix that called the failure unrelated addressed none, and still numbers its round
     return addressed
 
 
@@ -581,8 +586,24 @@ def _early_checks(holder: str, root: Path | None) -> dict | None:
     return None
 
 
+def _unrelated_stopped(holder: str, root: Path | None) -> bool:
+    """Whether the delivery's latest verify run that reached a stop (`WALKED_ON` aside) or done ended at `verify-unrelated`."""
+    try:
+        runs = verify_runs(holder, root)
+    except TallyError:
+        return False
+    for run in reversed(runs):
+        ended = [e for e in _events(run) if e["event"] == "run_done"
+                 or (e["event"] == "stop_reached" and e["stop"] not in WALKED_ON)]  # as `unrelated_retry_due` reads
+        if ended:
+            return ended[-1]["event"] == "stop_reached" and ended[-1]["stop"] == VERIFY_UNRELATED
+    return False
+
+
 def early(holder: str, worktree: str, root: Path | None = None) -> dict:
     """`current`, `moved` or `none` for the delivery's early checks against the worktree's HEAD."""
+    if _unrelated_stopped(holder, root):
+        return {"verdict": NONE}  # a verify run that stopped `verify-unrelated` is retried on fresh checks (issue 2829)
     checks = _early_checks(holder, root)
     head, results = (checks or {}).get("head"), (checks or {}).get("results")
     verdicts = ("passed", "failed")

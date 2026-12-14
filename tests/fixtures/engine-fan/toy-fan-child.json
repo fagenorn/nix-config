@@ -3,7 +3,7 @@
   "keep_alive": {"command": "forge-claim", "subcommand": "renew", "in": ["run.repo", "run.issue", "run.holder"]},
   "inputs": ["holder", "issue", "repo"],
   "stops": {"child-stop": {"need": "retry", "reenter": "claim"},
-            "claim-lost": {"need": "retry", "reenter": "claim"}},
+            "claim-lost": {"need": "nothing", "reenter": "claim"}},
   "steps": [
     {"id": "claim", "stage": "building", "kind": "command", "holds": "live", "command": "forge-claim", "subcommand": "status",
      "in": ["run.repo", "run.issue", "run.holder"], "mutates": true,

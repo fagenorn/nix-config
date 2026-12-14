@@ -6,7 +6,7 @@
     "setup": {"need": "owner-decision", "reenter": "read", "answerable": false},
     "task": {"need": "owner-decision", "reenter": "build-all"},
     "split-slice": {"need": "owner-decision", "reenter": "build-all"},
-    "claim-lost": {"need": "owner-decision", "reenter": "read", "answerable": false}
+    "claim-lost": {"need": "nothing", "reenter": "read"}
   },
   "steps": [
     {"id": "read", "stage": "building", "kind": "command", "command": "issue-setup", "subcommand": "outline-together", "holds": "run", "max_visits": 3,

@@ -79,14 +79,13 @@ class KeepAliveTest(unittest.TestCase):
             step("a", "standin-record", "b", mutates=True),
             step("b", "standin-record", "done", mutates=True)], keep_alive=KEEP_ALIVE,
             stops={"needs-owner": {"need": "owner-decision", "reenter": "a"},
-                   "claim-lost": {"need": "owner-decision", "reenter": "a", "answerable": False}})
+                   "claim-lost": {"need": "nothing", "reenter": "a"}})
         done = project.deliver(procedures)
         self.assertEqual(done.returncode, 3, done.stdout + done.stderr)
         run = project.runs()[0]
         line = json.loads(done.stdout)
         detail = line.pop("detail")
-        self.assertEqual(line, {"end": "claim-lost", "need": "owner-decision", "answerable": False,
-                                "run": run.name})
+        self.assertEqual(line, {"end": "claim-lost", "need": "nothing", "run": run.name})
         ANY_SENTENCE(self, detail)
         for word in ("not_held", "other/holder", "b"):
             self.assertIn(word, detail)
@@ -97,11 +96,11 @@ class KeepAliveTest(unittest.TestCase):
                          ["renewed", "not_held"])
         last = events[-1]
         self.assertEqual((last["event"], last["step"], last["stop"], last["need"]),
-                         ("stop_reached", "b", "claim-lost", "owner-decision"))
-        self.assertIs(last["answerable"], False)
+                         ("stop_reached", "b", "claim-lost", "nothing"))
+        self.assertNotIn("answerable", last)
         self.assertEqual(len(project.record.read_text(encoding="utf-8").splitlines()), 1)
         state = json.loads(project.status(1512).stdout)
-        self.assertEqual(state["stop"], {"name": "claim-lost", "need": "owner-decision", "answerable": False})
+        self.assertEqual(state["stop"], {"name": "claim-lost", "need": "nothing"})
         before = (run / "events.jsonl").read_bytes()
         (project.tmp / "answer.txt").write_text("Keep going.\n", encoding="utf-8")
         argv, options = project.command("deliver", "1512", "--procedures", str(procedures), "--plan", "blueprint",
@@ -110,7 +109,7 @@ class KeepAliveTest(unittest.TestCase):
         refused = subprocess.run(argv, capture_output=True, timeout=120, **options)
 
         self.assertEqual(refused.returncode, 2, refused.stdout + refused.stderr)
-        self.assertIn("takes no answer", refused.stderr)
+        self.assertIn("needs your decision", refused.stderr)
         self.assertEqual((run / "events.jsonl").read_bytes(), before)
 
     def test_each_failure_of_the_keep_alive_ends_in_claim_lost_before_the_step_starts(self):
@@ -308,7 +307,7 @@ class MutatingAgentStepTest(unittest.TestCase):
             [draft], keep_alive=KEEP_ALIVE,
             stops={"needs-owner": {"need": "owner-decision", "reenter": "draft"},
                    "step-failed": {"need": "retry", "reenter": "draft"},
-                   "claim-lost": {"need": "owner-decision", "reenter": "draft"}})
+                   "claim-lost": {"need": "nothing", "reenter": "draft"}})
         (directory / "draft.md").write_text("Draft issue {{run.issue}}.\n", encoding="utf-8")
         (directory / "draft.reply.json").write_text(json.dumps(DRAFT_REPLY), encoding="utf-8")
         done = project.deliver(directory)
