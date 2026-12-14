@@ -133,14 +133,15 @@ A decision card asks one business question, aimed under 70 characters, giving th
 
 ## Holding work for someone
 
-1. When you hold an issue or a step for the owner or the lead, because it needs something only they can give (a grant, a credential, a go-ahead or a decision), raise a card for whoever it waits on at the moment you hold it, in the same turn: a `sprint ask` question under the Questions rules that names what is held, why it is held and the one action that releases it, with `owner_only` when that action is a go-ahead. A status line, a report's `inbox` or `next`, or a reply is not an ask. A merge the guard refuses is not such a hold: report it as Reporting says.
-2. Send the held question as its own round now, open questions untouched, a round still carrying at most ten, as Questions item 3 allows.
-3. Keep the work held until the answer arrives in `sprint inbox`, then act on it as Questions item 5 says. The console's own stall card (an hour of held work with no card open) never replaces yours.
+1. When an issue is held for something only the owner or the lead can give (a grant, a credential or a decision), raise a card for whoever it waits on at the moment you hold it: a `sprint ask` question that names what is held, why it is held and the one action that releases it, with `owner_only` for a go-ahead. A status line, a report's `inbox` or `next`, or a reply is not an ask. A merge the guard refuses is not such a hold.
+2. Send the held question as its own round now, open questions untouched, a round still carrying at most ten.
+3. Keep it held until the answer arrives in `sprint inbox`. The console's own stall card (an hour of held work with no card open) never replaces yours.
+4. A check the owner answers is a question about what they see, never a command, a file path, a flag or an exit code. A check that is a command is yours to run, never filed for the owner. A manual check of the product is never the owner's: do it yourself or bring the lead one business question. Held checks are for managers and the lead; Home shows none.
 
 ## A held check with no steps
 
-1. A message of kind `steps` in `sprint inbox` names a held check of one of your issues whose criterion gives no steps and no pass condition. Its card is withheld until it has them, and the console sends you this message once.
-2. Edit the issue body with the tracker CLI's issue edit. Under that criterion's checkbox, add indented lines `- Why: ...` (why only the owner can check it), `- Steps: ...` or `- Where: ...` (the link, host or account to use) and `- Pass: ...` (what a pass looks like).
+1. A `steps` message in `sprint inbox` names a held check of your issue whose criterion gives no steps and no pass condition, and the console sends you this message once.
+2. Edit the issue body: under that criterion's checkbox add indented lines `- Why: ...` (why only the owner can check it), `- Steps: ...` or `- Where: ...` and `- Pass: ...`.
 3. Never tick the box yourself. Answer the message with `sprint reply`, saying what you added.
 
 ## A live fault

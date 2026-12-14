@@ -39,6 +39,23 @@ class HeldContractTest(unittest.TestCase):
             with self.subTest(skill=skill):
                 self.assertIn(rule, " ".join(path.read_text(encoding="utf-8").split()))
 
+    def test_a_command_or_a_manual_product_test_is_never_the_owners_check(self) -> None:
+        text = CONTRACT.read_text(encoding="utf-8")
+        section = text[text.index("## Holding work for someone") : text.index("## A live fault")]
+        flat = " ".join(section.split())
+        for rule, needle in (
+            ("an owner's check is never a command, a path, a flag or an exit code",
+             "never a command, a file path, a flag or an exit code"),
+            ("a command check is the manager's to run and is not filed for the owner",
+             "A check that is a command is yours to run, never filed for the owner"),
+            ("a manual test of the product is never asked of the owner",
+             "A manual check of the product is never the owner's: "
+             "do it yourself or bring the lead one business question"),
+            ("Home shows no held check", "Home shows none"),
+        ):
+            with self.subTest(rule=rule):
+                self.assertIn(needle, flat)
+
     def test_the_contract_resumes_a_pictures_stop_before_any_card(self) -> None:
         text = CONTRACT.read_text(encoding="utf-8")
         section = text[text.index("## A look before merge") : text.index("## Questions")]
