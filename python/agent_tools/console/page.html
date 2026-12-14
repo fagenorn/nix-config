@@ -6473,10 +6473,11 @@ function pageSignins(view, named) {
 }
 // `guest` is null on the owner's door; on the guest's it is { fresh }, the guest's own cards only: renderGuest alone assigns lastView, to the whole frame.
 // `only` is the key of the one item Home seats (issue 2801; "" seats none): every item still holds its state, but nothing else is drawn but the words of a question that left before they were sent, and the key hint, the answered lines and the Coming up lines are left out. An item is matched by its key, as the sign-ins `pageSignins` makes anew on each call have no identity to match.
-function drawInbox(view, guest = null, only = null) {
-  const fresh = guest === null ? view !== lastView : guest.fresh;
+// `whole` is the real frame when `view` is a copy of it (Home's narrowed cards): lastView and the newness of the frame are the real frame's.
+function drawInbox(view, guest = null, only = null, whole = view) {
+  const fresh = guest === null ? whole !== lastView : guest.fresh;
   const seated = (items) => only === null ? items : items.filter((item) => item.key === only);
-  if (guest === null) lastView = view;
+  if (guest === null) lastView = whole;
   const section = document.getElementById("inbox");
   const active = document.activeElement;
   const held = active && active.dataset && active.dataset.draft !== undefined
@@ -8304,6 +8305,20 @@ function homeMark(open) {
 }
 // A permission prompt keeps its reason, its command and the console's reading of the command (`.words`, `pre.cmd`, `.cmd-summary`) beside Allow once: the owner authorizes what they read there (ADR-console-105).
 const HOME_KEPT = ".head, .q, .context, .pics, .abox, .act, .keys, .guest-wait, .held-members, .words, pre.cmd, .cmd-summary";
+// Home draws a daily card of some checks that are commands as its answerable checks alone, with their Accept all (`home.decisions.shown`, ADR-console-146): the copy of the frame that holds the narrowed cards, made once for each frame. The frame itself is never changed, so today's page and the answer state see the whole card.
+let homeNarrowed = { view: null, copy: null };
+function homeFrame(view) {
+  const shown = view.home.decisions.shown || {};
+  if (Object.keys(shown).length === 0) return view;
+  if (homeNarrowed.view === view) return homeNarrowed.copy;
+  const open = view.inbox.open.map((item) => {
+    const narrow = shown[item.key];
+    if (narrow === undefined || item.reason !== "held_checks") return item;
+    return { ...item, checks: item.checks.filter((check) => narrow.checks.includes(check.key)), accept_all: narrow.accept_all };
+  });
+  homeNarrowed = { view, copy: { ...view, inbox: { ...view.inbox, open } } };
+  return homeNarrowed.copy;
+}
 function homeDecisions(view, order) {
   const byKey = new Map(view.inbox.open.map((item) => [item.key, item]));
   const items = order.map((key) => byKey.get(key)).filter((item) => item !== undefined);
@@ -8463,7 +8478,8 @@ function renderHome(view) {
   }
   if (fresh) homeTaken.clear();
   homeNames = new Map(home.projects.active.map((project) => [project.project_id, project.name]));
-  const published = homeDecisions(view, home.decisions.order);
+  const drawn = homeFrame(view);
+  const published = homeDecisions(drawn, home.decisions.order);
   const items = published.filter((item) => !homeAnswered(item, fresh));
   // A sprint whose turn reads the owner's with no card is a plain line of the queue, counted in no number: it is never featured (there is nothing to answer) and it keeps Home from reading caught up.
   const waits = home.decisions.waiting;
@@ -8472,7 +8488,7 @@ function renderHome(view) {
   homeSelected = featured === undefined ? null : featured.key;
   homeFeatured = featured === undefined ? null : featured;
   // Every item keeps its state; the card of the featured one alone is seated.
-  holdPictures(() => drawInbox(view, null, featured === undefined ? "" : featured.key));
+  holdPictures(() => drawInbox(drawn, null, featured === undefined ? "" : featured.key, view));
   // Words a question left unsent stay on Home, whole, until the owner dismisses them: they are not a card of the order, and Home is not caught up while they are there.
   const kept = Array.from(inbox.children).some((node) => node.classList.contains("kept-words"));
   inbox.hidden = featured === undefined && !kept;

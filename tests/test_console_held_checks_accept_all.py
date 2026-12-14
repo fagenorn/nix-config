@@ -16,12 +16,14 @@ from .accounts_sandbox import setUpModule, tearDownModule  # noqa: F401 -- modul
 from .test_console_answer import C, P, SLUG, dropped, items, review_item, FakeClock
 from .test_console_guest_actions import ACTOR, SECOND, GuestWriteCase, inbox_item
 from .test_console_guest_service import COLLEAGUE, JSON
-from .test_console_inbox import ask, comment_node, issue_node
+from .test_console_inbox import ASK_BOXES, ask, comment_node, issue_node
 from .test_console_tracker import Scripted
 
 TIER = "integration"  # in-process HTTP services over a sqlite log
 
 PATH = "/api/check-accept-all"
+MEMORY_FLOOR = ("On eleven-m5, does home/common/verify-pending/checks/memory-floor week --activated d1a0559 exit 0 with panics [] "
+                "and jetsam_exits 0, the 7 days after the activation on eleven-m5?")
 
 
 def check(number):
@@ -110,6 +112,21 @@ class AcceptAllTest(unittest.TestCase):
              {"version": m["version"], "note": None, "paid": False}) for m in card["checks"]])
         self.assertEqual(len(self.calls), 51)
         self.assertTrue(all(self.answered(svc, c["key"]) for c in tracked))
+
+    def test_homes_digest_of_a_card_with_a_command_check_accepts_only_the_answerable_check(self):
+        command = items(101, C + 101, ask(f"{MEMORY_FLOOR}\n\n{ASK_BOXES}"))[0]
+        plain = check(102)
+        svc = self.serve([command, plain])
+        view = view_of(svc)
+        card = held_card(view)
+        self.assertEqual([c["key"] for c in card["checks"]], [command["key"], plain["key"]])
+        shown = view["home"]["decisions"]["shown"][card["key"]]
+        self.assertEqual(shown["checks"], [plain["key"]])
+        self.assertNotEqual(shown["accept_all"]["members"], card["accept_all"]["members"])
+        self.assertEqual(self.post(svc, body(card, members=shown["accept_all"]["members"])), (204, b""))
+        self.assertEqual([args[1:3] for args, _ in self.calls], [(plain["issue"], plain["comment_id"])])
+        self.assertTrue(self.answered(svc, plain["key"]))
+        self.assertFalse(self.answered(svc, command["key"]))  # the command check stays open
 
     def test_a_member_blocked_after_display_refuses_the_whole_write(self):
         tracked = [check(n) for n in (101, 102, 103)]

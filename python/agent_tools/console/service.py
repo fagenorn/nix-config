@@ -2328,7 +2328,7 @@ from urllib.parse import parse_qsl
 
 from agent_tools.console import (
     action_permit, card_entries, project_question, question_limits, account_add, account_remove, activation, card_parts, checkout_remote, clock_due, activation_run, answer, approve, capacity, contract_draft, deliveries, digest, engine_runs, exclusion, held_checks, helper_wait, idle, inbox, look_card, low_allowance,
-    folder_trust, cpu_parts, guest, hours_keep, manager, movement, nudge, peer, permission, permit, pin, plan_questions, presence, probe, problems, question_records, prompt_card, register, release_card, request_timing, revive, pictures, sessions, signin, signin_run, spend, sprints, start_cost, suite_time, transcript_digest, write_guard)
+    folder_trust, cpu_parts, guest, home, hours_keep, manager, movement, nudge, peer, permission, permit, pin, plan_questions, presence, probe, problems, question_records, prompt_card, register, release_card, request_timing, revive, pictures, sessions, signin, signin_run, spend, sprints, start_cost, suite_time, transcript_digest, write_guard)
 from agent_tools.console import activity as worked_activity  # `ConsoleService` takes an `activity` reader: the module needs another name
 from agent_tools.hosts import host_alerts_panel
 from agent_tools.system import github_remote
@@ -2348,7 +2348,7 @@ from agent_tools.console.event_log import (
     EventLog, utc_now)
 from agent_tools.console.view import (
     HOST_WEEK_DAYS, INBOX_CHANGED, InboxRecord, ReadState, derive_view, encode_view, fresh_wait, health_change, inbox_changes,
-    inbox_past, inbox_records, is_waiting, offers_activate, project_for, project_states, read_states,
+    inbox_past, item_headline, inbox_records, is_waiting, offers_activate, project_for, project_states, read_states,
     QuestionProgress, question_member, registry_changes, no_progress_shown, sprint_absent_managers, sprint_issue_numbers, sprint_nudge_replies, sprint_progress,
     sprint_sessions_of,
     sprint_waiting, tracker_sprint, wait_signals)
@@ -7465,7 +7465,8 @@ class ConsoleService(ActionPermit):
 
         Under the ingest lock the card is derived again for the viewer from the current records, sprints and clock; it is
         refused `answer.CARD_CHANGED`, with nothing written, when the card is gone, none of its members is the viewer's
-        or their digest is not `shown_digest`. Each member is then answered in card order through `answer_check`, which
+        or their digest is not `shown_digest` (for the owner, the digest of the members that are no command, `home.is_command_check`, which Home
+        shows, is taken too and answers only those). Each member is then answered in card order through `answer_check`, which
         judges it again when it reserves the slot (still that version, eligible and addressed to the viewer); the tracker
         writes run outside the lock. The first refusal or failure stops the rest, and earlier answers stay."""
         viewer = None if by is None else by.login
@@ -7487,6 +7488,11 @@ class ConsoleService(ActionPermit):
                 for member in members:
                     self._tracker_steered(by, project_id, member.record.item)
             current_digest = held_checks.membership(held_checks.pairs(members))
+            if by is None and members and current_digest != shown_digest:
+                # Home draws the card without the owner's checks that are commands (issue 2837, ADR-console-146): its digest covers the rest.
+                answerable = [m for m in members if not home.is_command_check(item_headline(m.record.item)[0])]
+                if answerable and held_checks.membership(held_checks.pairs(answerable)) == shown_digest:
+                    members, current_digest = answerable, shown_digest
             if not members or current_digest != shown_digest:
                 raise answer.Refused(answer.CARD_CHANGED)
             plan = held_checks.pairs(members)
