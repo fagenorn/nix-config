@@ -48,7 +48,8 @@ DESK_READINGS: dict[str, tuple[str, str, str]] = {
     "Fix the settings page": ("lead", "waits on the lead", "merge refused: the checks failed"),
     "Keep the importer fast": ("moving", "moving on its own", "Working on 1 issue."),
     "Retire the old exporter": ("moving", "moving on its own", "waiting its turn to merge, position 1"),
-    "Try a new cache": ("moving", "may be stuck", "nothing is running"),
+    # Its one issue is held (so its hour of quiet raises no held-work card), which leaves no queued work for "nothing is running" to speak of.
+    "Try a new cache": ("moving", "may be stuck", "last seen nothing is being worked on right now."),
     "Speed up the nightly build": ("paused", "paused", "paused: the lead freed its account for a release"),
     "Tidy the release notes": ("paused", "paused until", "waiting until"),
 }
