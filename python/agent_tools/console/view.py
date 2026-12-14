@@ -98,7 +98,7 @@ cards addressed to the owner (a colleague's are not counted, ADR-console-118; no
 `waiting`, each running sprint that reads the owner's turn with no card (a wait with no question asked yet, counted in neither number); `count` is the number of cards and `projects`
 each project's number of them. A project's row in `home.projects` counts sprints only (issue 2837): each running sprint once, in the state
 of its own line (`state` quiet is may be stuck, waiting is waiting for you or for the colleague `turn_to` names, any other state its turn), so a sprint on the owner's turn is one `waiting_for_you` with a card or without; a run stopped with its manager is no state of a sprint (ADR-console-144). No held check is a Home decision (ADR-console-146): `inbox.open` keeps every daily card whole, and a sprint entry keeps its own `state` and `turn` on the
-desk. On the owner's view only, a sprint those cards' owner members hold up carries `home_line` (`state`, `turn`, `turn_text`, `turn_to`, `ball`: its line read again without them, set only when it differs, issue 2855), which `home.sprint_state` reads in their place. The row does not read `home.decisions`: "For you" counts questions, a row counts sprints, and the two differ by design.
+desk. On the owner's view only, a sprint those cards' owner members hold up carries `home_line` (`state`, `turn`, `turn_text`, `turn_to`: its line read again without them, set only when it differs, issue 2855), which `home.sprint_state` reads in their place. The row does not read `home.decisions`: "For you" counts questions, a row counts sprints, and the two differ by design.
 `home.settled` is `derive_view`'s `settled` (default True, so a caller that passes none is unchanged): the service passes `ConsoleService._home_settled`, False from a start until
 one `_poll_round` has returned and every served project's tracker and movement have been read since (the console's own first complete read, per-project marks held in memory and never logged; a failed read counts as read).
 While it is False no project is `may_be_stuck`: a sprint that reads may be stuck counts as on track.
@@ -866,7 +866,7 @@ The state is the first that holds: `stopped_at` is set, `stopped` ("stopped by y
 set, `stopping` ("stopping"); the sprint has a closing, `done`; the brief is not approved,
 `drafting` ("drafting the brief");
 the report's phase is `done` and no question is open and no look approval is still to be recorded, `done`; `waiting` is above 0, `waiting` ("waiting on you (<n>)");
-the movement reading is quiet, `quiet` ("quiet for <n> min \u2014 may be stuck"); the
+the movement reading is quiet for `STUCK_AFTER_MS` (sixty minutes, ADR-console-042), `quiet` ("quiet for <n> min \u2014 may be stuck"), and from `QUIET_AFTER_MS` up to it `on_track` ("quiet for <n> min"); the
 phase is `closing`, `closing`; no report, `starting`; else `on_track` ("on track").
 `status_at` is the report's own time, which the page words against its own clock.
 `ball`, `ball_text` and `now_text` (#1086) are null for an ended sprint (`ended_at` set); a running sprint has exactly one ball
@@ -2242,7 +2242,7 @@ def sprint_ball(state: SprintState, now_ms: int | None, waiting: int,
     open item (`waiting`), a brief awaiting a decision, a stall, no progress, an open permission
     card of its manager (`prompted`, #1424; a session's own waiting state is never read here), or a
     manager that failed to start with no brief (`failed_start`, the owner's retry card). Else the manager while `sprint_quiet_for` reads the sprint moving, else
-    nobody; a `failed` manager with no listed session drops only the goal's stated time from the
+    nobody (`listed` also holds the sessions `sprint_sessions_of` associates, as the line's reading counts them); a `failed` manager with no listed session drops only the goal's stated time from the
     signals, so the ball reads nobody at once only when no approval, report or run has moved, and a
     run, report, approval or wait signal inside the window keeps it manager whatever its order
     against the failure. A stated pause or a stated wait whose time is ahead
@@ -2970,7 +2970,7 @@ def _sprint_entry(state: SprintState, now_ms: int | None, managers: bool, sessio
 
     def read(waiting: int) -> tuple:
         """The ball, the reading and the turn of the sprint with `waiting` items waiting on it: (ball, now_text, until, turn)."""
-        ball = sprint_ball(state, now_ms, waiting, listed, waits, failed_start=failed, deaf=deaf,
+        ball = sprint_ball(state, now_ms, waiting, own_sessions, waits, failed_start=failed, deaf=deaf,
                            prompted=prompted, account_out=reset_wait, signals=signals, helper_gone=helper_gone)
         rule, now_text = ((RULE_QUOTA, with_refusal(state, building) if building and shows_moving(state) else move.text)
                           if move is not None else sprint_reading(
@@ -2998,9 +2998,9 @@ def _sprint_entry(state: SprintState, now_ms: int | None, managers: bool, sessio
         home_waiting = sprint_waiting(state, [r for r in mine if (r.item["project_id"], r.item["key"]) not in home_away])
         if home_waiting != waiting:
             home_name, _ = sprint_state(state, now_ms, home_waiting, quota, listed=own_sessions, waits=waits)
-            home_ball, _, _, home_turn = read(home_waiting)
-            reread = {"state": home_name, "turn": home_turn.turn, "turn_text": home_turn.text, "turn_to": home_turn.to, "ball": home_ball}
-            if reread != {"state": name, "turn": turn.turn, "turn_text": turn.text, "turn_to": turn.to, "ball": ball}:
+            home_turn = read(home_waiting)[3]
+            reread = {"state": home_name, "turn": home_turn.turn, "turn_text": home_turn.text, "turn_to": home_turn.to}
+            if reread != {"state": name, "turn": turn.turn, "turn_text": turn.text, "turn_to": turn.to}:
                 home_line = reread
     blocked = (ball != BALL_NOBODY or permission_held or state.stop_at is not None or quota is not None or asked
                or engine.stopped or not sprint_open_issues(state)

@@ -14,7 +14,7 @@ from .accounts_sandbox import setUpModule, tearDownModule  # noqa: F401 -- modul
 from .console_home_fixtures import live_reading
 from .test_console_engine_runs import LAST_AT, LAST_MS, bare_state
 from .test_console_view import (
-    A, MIN, NAME, R, U, idle_session, iso, open_item, out, reported, session, started, state, with_manager)
+    A, MIN, NAME, R, U, idle_session, iso, open_item, out, reported, session, sprint, started, state, with_manager)
 from .test_console_view_held_checks import by_key, check
 from .test_console_view_turns import BASE, LOGIN, NOW, PAUSED, REFUSED, STATED, DAY, asked_at
 
@@ -85,9 +85,8 @@ class ProjectHealthTest(unittest.TestCase):
         everything = home.project_health(project_row([
             moving, sprint_row("moving", "moving to another account"), owner, sprint_row("owner", "waits on " + LOGIN, LOGIN),
             sprint_row("lead", "waits on the lead"), sprint_row("paused", "2 cards open"),
-            sprint_row("paused", "paused until"), sprint_row("paused", "paused"),
-            sprint_row("moving", "may be stuck"), {**sprint_row("moving", "moving on its own"), "state": "quiet"}]))  # the turn's own "may be stuck" is no state (issue 2855)
-        self.assertEqual(everything["text"], "3 on track · 1 waiting for you · 3 waiting for someone else · 2 paused · 1 may be stuck")
+            sprint_row("paused", "paused until"), sprint_row("paused", "paused"), sprint_row("moving", "may be stuck")]))
+        self.assertEqual(everything["text"], "2 on track · 1 waiting for you · 3 waiting for someone else · 2 paused · 1 may be stuck")
         self.assertEqual((everything["state"], everything["sentence"] is not None), ("may_be_stuck", True))
 
     def test_an_unreadable_listing_counts_on_the_account_the_manager_runs_under_now_not_the_one_it_started_under(self):
@@ -113,17 +112,17 @@ class ProjectHealthTest(unittest.TestCase):
         (got,) = shown["home"]["projects"]["active"]
         self.assertEqual((got["state"], got["text"], got["counts"], got["sentence"]), ("on_track", "On track", {"on_track": 1}, None))
 
-    def test_a_quiet_sprint_whose_turn_reads_paused_is_may_be_stuck_and_a_stated_pause_is_paused(self):
+    def test_a_quiet_sprint_whose_turn_reads_paused_is_may_be_stuck(self):
         quiet = home_of(PAUSED, LATE)  # its line reads "quiet for 61 min \u2014 may be stuck" while its turn reads paused
         self.assertEqual((quiet["state"], quiet["text"]), ("may_be_stuck", "1 may be stuck"))
-        stated = home_of(PAUSED, EARLY)  # moved a moment ago: the pause the lead stated is the reading
-        self.assertEqual((stated["state"], stated["text"]), ("paused", "1 paused"))
 
-    def test_an_on_track_line_whose_turn_reads_paused_until_counts_on_track_and_a_stated_pause_counts_paused(self):
-        stated = home_of(STATED, EARLY)  # a stated wait between two steps: the line reads on track, the turn reads paused until
-        self.assertEqual((stated["state"], stated["text"]), ("on_track", "On track"))
-        paused = home_of(PAUSED, EARLY)  # the one planned pause: its ball is `paused`
-        self.assertEqual((paused["state"], paused["text"]), ("paused", "1 paused"))
+    def test_an_on_track_line_counts_on_track_whatever_pause_its_turn_reads_and_a_drafting_sprint_nobody_runs_is_may_be_stuck(self):
+        for label, fixture in (("a stated wait between two steps", STATED), ("a stated pause", PAUSED)):
+            with self.subTest(label):  # the line reads on track, the turn reads paused until or paused
+                got = home_of(fixture, EARLY)
+                self.assertEqual((got["state"], got["text"]), ("on_track", "On track"))
+        drafting = home_of(with_manager(sprint(A)), LATE)  # the line says drafting, which has no quiet of its own: only its turn can say stuck
+        self.assertEqual((drafting["state"], drafting["text"]), ("may_be_stuck", "1 may be stuck"))
 
     def test_a_project_of_six_sprints_with_many_runs_and_cards_counts_each_sprint_once_and_adds_up_to_six(self):
         def sprint(sid, turn, text, issue):

@@ -1873,8 +1873,10 @@ class SprintReportViewTest(unittest.TestCase):
         view = line(it, R + 61 * MIN, health={"p00": ReadState(True, "2026-11-12T10:19:00.000000+00:00")},
                     sessions=[idle_session, worker], deliveries=run("w1", "wf_w", R, IssueStage(4, "building")))
         (project,) = view["home"]["projects"]["active"]
-        self.assertNotIn("may be stuck", entry(view)["state_text"])
-        self.assertEqual((entry(view)["state"], project["state"]), ("on_track", "on_track"))
+        shown = entry(view)
+        self.assertNotIn("may be stuck", shown["state_text"])
+        self.assertEqual((shown["state"], project["state"]), ("on_track", "on_track"))
+        self.assertEqual((shown["ball"], shown["turn_text"]), ("manager", "moving on its own"))  # the desk label reads the worker too
 
     def test_between_reports_an_issue_follows_its_delivery_run(self):
         it = reported(started(A), R, issues=((12, "queued"), (13, "building"), (14, "landing")))
@@ -2786,10 +2788,10 @@ class SessionSignalViewTest(unittest.TestCase):
         self.assertEqual((shown["state"], shown["state_text"]),
                          ("on_track", "quiet for 20 min"))
         self.assertEqual(shown["ball"], "nobody")
-        self.assertEqual(self.shown(reply)["state"], "on_track")
-        self.assertEqual(self.shown(reply, sprint_state=nudged_at(9 * MIN))["state"], "on_track")
+        self.assertEqual(self.shown(reply)["ball"], "manager")  # a state of on track alone holds for quiet minutes too
+        self.assertEqual(self.shown(reply, sprint_state=nudged_at(9 * MIN))["ball"], "manager")
         delivery = moving(sessions=(SessionMovement("d1", A, now - 3 * MIN, None, None),))
-        self.assertEqual(self.shown(delivery, sprint_state=nudged_at(4 * MIN))["state"], "on_track")
+        self.assertEqual(self.shown(delivery, sprint_state=nudged_at(4 * MIN))["ball"], "manager")
         known = moving(sessions=(SessionMovement("m2", A, now - 3 * MIN, None, None),))
         self.assertEqual(
             self.shown(known, sprint_state=nudged_at(4 * MIN, manager_session="m2"))["state_text"], "quiet for 20 min")

@@ -1,6 +1,6 @@
 """A project's state on Home (issue 2801, ADR-console-144): what the console already shows on each running sprint's own line, regrouped
 into six states. Home has no threshold, wait or limit of its own; it reads the ones already decided, and a sprint has ONE state
-(issue 2845), `sprint_state`, taken from the members the view publishes for its line (`state`, `turn`, `turn_text`, `turn_to`, `ball`; the owner's `home_line` in their place when held checks alone make the sprint wait):
+(issue 2845), `sprint_state`, taken from the members the view publishes for its line (`state`, `turn`, `turn_text`, `turn_to`; the owner's `home_line` in their place when held checks alone make the sprint wait):
 
 | the sprint's own line                                     | Home state                | decided in                                                       |
 |-----------------------------------------------------------|---------------------------|------------------------------------------------------------------|
@@ -13,8 +13,8 @@ into six states. Home has no threshold, wait or limit of its own; it reads the o
 | `owner`                                                   | `waiting_for_you`         | ADR-console-118                                                  |
 | `colleague`, `lead`, `cards`                              | `waiting_for_someone_else`| ADR-console-118, the merge refusal, #2401 (a stated wait beside its cards) |
 | `paused`, `paused_until`                                  | `paused`                  | `turns.sprint_turn`: a stated pause or wait, a quota wait until its reset, a usage limit |
-| on track line, `paused`, `paused_until`                   | `on_track`, or `paused` when `ball` is `paused` | ADR-console-144 (issue 2855: only a stated pause is planned)   |
-| `stuck`                                                   | `on_track`                | ADR-console-042: only the line's quiet is may be stuck (issue 2855) |
+| on track line, `paused`, `paused_until`, `stuck`          | `on_track`                | ADR-console-144 (issue 2855: an on track line is on track whatever its turn's word is) |
+| `stuck`, on any other line                                | `may_be_stuck`            | ADR-console-042 (a brief being drafted, a closing: the line has no quiet of its own) |
 | a missing or failed tracker read, a failed movement read (`movement_failed`), or a `listing_unreadable` fault on the account of a running sprint | `unable_to_confirm` | ADR-console-111 (the readable tracker), ADR-console-144, the console fault (#2528) |
 
 A run reading `since` (ADR-console-129) is no state of a sprint: the run exception is withdrawn (ADR-console-144). Every key of `turns.READINGS`
@@ -82,7 +82,7 @@ READING_STATE = {
     "owner": WAITING_FOR_YOU,
     "colleague": WAITING_FOR_SOMEONE_ELSE, "lead": WAITING_FOR_SOMEONE_ELSE, "cards": WAITING_FOR_SOMEONE_ELSE,
     "paused": PAUSED, "paused_until": PAUSED,
-    "stuck": ON_TRACK,  # the turn's own "may be stuck" is no state of a sprint: only its line reads quiet (issue 2855)
+    "stuck": MAY_BE_STUCK,  # a line that is not on track (a brief being drafted, a closing) has no quiet of its own: its turn says it
 }
 
 
@@ -107,8 +107,8 @@ def sprint_state(sprint: Mapping) -> str | None:
     when the owner's view published one (the line read again without the owner's held checks, issue 2855); None for an ended
     sprint (no `turn`). In order: the line reads quiet (`sprints.QUIET`, "may be stuck"), so `MAY_BE_STUCK`; it reads waiting (`sprints.WAITING`),
     so `WAITING_FOR_SOMEONE_ELSE` when `turn_to` names a colleague (ADR-console-118), else `WAITING_FOR_YOU`; any other state takes
-    the line's turn reading (`READING_STATE`, whose `stuck` is `ON_TRACK`: only the line's quiet is `MAY_BE_STUCK`), except that an on track line whose turn reads paused or paused until is `ON_TRACK`, and
-    `PAUSED` only when its `ball` is `sprints.BALL_PAUSED` (a stated pause, the one planned pause). A run, a card or a manager's sentence is no state of a sprint."""
+    the line's turn reading (`READING_STATE`), except that an on track line whose turn reads paused, paused until or may be stuck is `ON_TRACK` (its own quiet is `sprints.QUIET`).
+    A run, a card or a manager's sentence is no state of a sprint."""
     sprint = sprint.get("home_line") or sprint
     if sprint.get("turn") is None:
         return None
@@ -118,9 +118,7 @@ def sprint_state(sprint: Mapping) -> str | None:
     if line == sprints.WAITING:
         return WAITING_FOR_SOMEONE_ELSE if sprint.get("turn_to") is not None else WAITING_FOR_YOU
     reading = READING_STATE[_reading_of(sprint)]
-    if line == sprints.ON_TRACK and reading == PAUSED:
-        return PAUSED if sprint.get("ball") == sprints.BALL_PAUSED else ON_TRACK
-    return reading
+    return ON_TRACK if line == sprints.ON_TRACK and reading in (PAUSED, MAY_BE_STUCK) else reading
 
 
 def _on_account(fault: Mapping, profile: str | None) -> bool:
