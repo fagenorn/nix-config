@@ -4,6 +4,7 @@ import contextlib
 import inspect as introspect
 import os
 import plistlib
+import time
 import unittest
 from pathlib import Path
 from unittest import mock
@@ -249,7 +250,12 @@ class InvokeTest(Case):
         def sign_times_out(stack):
             old_release()
             self.world.fail("codesign", "sign", exit=0, sleep=3)
-            stack.enter_context(mock.patch.object(adapter, "INVOKE_BUDGET_SECONDS", 1))
+            # Only the sign call gets a 1 s deadline, so the earlier steps cannot spend it.
+            spawn = adapter._spawn
+
+            def sign_short_of_time(argv, deadline):
+                return spawn(argv, time.monotonic() + 1 if "--sign" in argv else deadline)
+            stack.enter_context(mock.patch.object(adapter, "_spawn", sign_short_of_time))
 
         def swap_fails(stack):
             stack.enter_context(mock.patch.object(adapter.os, "rename", refuse_install))
