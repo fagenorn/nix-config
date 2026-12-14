@@ -114,6 +114,24 @@ class CreateTest(unittest.TestCase):
         with mock.patch.dict(os.environ, {engine_trials.ENV: ""}):
             self.assertEqual(engine_shell._trials_of(run), {**ALL_OFF, "one-builder": True})
 
+    def test_review_calibration_is_no_trial_switch_and_a_run_that_recorded_it_still_loads_and_continues(self):
+        self.assertNotIn("review-calibration", engine_trials.SWITCHES)
+        with self.assertRaises(engine_trials.TrialError):
+            engine_trials.read({engine_trials.ENV: "review-calibration"})
+        old = {**ALL_OFF, "review-calibration": True}
+        run = create(self.root, trials=old)
+
+        events = engine_ledger.replay(run / "events.jsonl")
+        self.assertEqual(engine_trials.recorded(events), old)
+        state = engine_ledger.fold(engine_ledger.read_run(run), events, lambda pid, started: False)
+        self.assertEqual(state.trials, old)
+        with mock.patch.dict(os.environ, {engine_trials.ENV: ""}):
+            self.assertEqual(engine_shell._trials_of(run), old)   # a child of the run records it, and runs
+        engine_ledger.append_event(run, {"event": "run_done", "at": "2026-12-09T11:00:00Z"})
+        self.assertEqual(engine_housekeeping.history_line(
+            engine_ledger.fold(engine_ledger.read_run(run), engine_ledger.replay(run / "events.jsonl"),
+                               lambda pid, started: False), NOW)["trials"], old)
+
     def test_the_issue_read_baseline_is_still_found_behind_the_trial_record(self):
         run = create(self.root, trials=ALL_OFF)
         engine_ledger.append_event(run, {"event": "issue_read", "at": "2026-12-09T10:00:00Z",

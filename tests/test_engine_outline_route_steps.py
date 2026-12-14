@@ -68,7 +68,7 @@ STEPS = StepCoverage(PROCEDURES, ("outline", "outline-build"), only=JUDGED)
 
 OUTLINE_PROCEDURE = load(PROCEDURES, "outline")
 SLICE_PROCEDURE = load(PROCEDURES, "outline-slice")
-TRIALS = {"one-builder": False, "review-calibration": False, "plan-review": False}
+TRIALS = {"one-builder": False, "plan-review": False}
 INPUTS = {"holder": "h", "issue": "41", "repo": "o/r", "repo_root": "/r", "answers": [], "trials": TRIALS}
 BODY = "title\n\nAdd greet().\n\n## Acceptance criteria\n\n- [ ] [code] greet() returns the greeting\n"
 START = {"items": [{"end": "done"}], "merged_refs": [], "branch": "b", "worktree_path": "/w"}

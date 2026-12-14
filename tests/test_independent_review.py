@@ -211,7 +211,7 @@ class FallbackTest(ReviewCase):
         self.assertEqual(code, 0)
         self.assertNotIn("fallback", reply)
         self.assertEqual(self.launches(), [])
-        self.assertEqual(sorted(reply), ["detail", "findings", "held", "raw_summary", "verdict"])
+        self.assertEqual(sorted(reply), ["calibrated", "detail", "findings", "held", "raw_summary", "verdict"])
 
     def test_the_session_does_not_outlive_a_sigkill_of_the_commands_group(self):
         """The engine ends a command by SIGKILL to its group; the session, in a group of its own, must go too."""
@@ -259,7 +259,7 @@ class FallbackTest(ReviewCase):
     def test_a_fallback_with_no_time_left_keeps_the_codex_answer_and_starts_no_session(self):
         self.arrange([LIMIT, LIMIT], claude={"independent-fallback": {"review": CLEAN}})
         args = argparse.Namespace(repo_root=str(self.root), issue=7, worktree_path=str(self.root), branch="topic",
-                                  integration_branch="main", base=None, acceptance=json.loads(ACCEPTANCE), trials={})
+                                  integration_branch="main", base=None, acceptance=json.loads(ACCEPTANCE))
 
         with mock.patch.dict(os.environ, self.world.env), \
                 mock.patch.object(independent_review, "COMMAND_SECONDS", independent_review.FALLBACK_RESERVE):
@@ -419,7 +419,6 @@ class SliceTest(ReviewCase):
 STYLE = "I2 src/b.py:4 the name is vague. confidence: high; unknowns: none; class: style"
 FAULT = "I3 src/c.py:5 add() drops the carry. confidence: high; unknowns: none; class: fault"
 MINOR_STYLE = "I4 src/d.py:6 a nit. confidence: low; unknowns: none; class: style"
-ON = ["--trials", '{"review-calibration": true}']
 
 
 def answer(important=(), minor=()):
@@ -434,10 +433,10 @@ def finding(text, klass, severity="important"):
 
 
 class CalibrationTest(ReviewCase):
-    def test_with_the_switch_on_codex_non_faults_are_held_and_the_verdict_reads_only_the_rest(self):
+    def test_codex_non_faults_are_held_and_the_verdict_reads_only_the_rest(self):
         self.arrange([answer([STYLE, FAULT])])
 
-        code, reply = self.run_review(*ON)
+        code, reply = self.run_review()
 
         self.assertEqual((code, reply["verdict"]), (0, "findings"), reply)
         self.assertEqual(reply["findings"], [finding(FAULT, "fault")])
@@ -447,62 +446,49 @@ class CalibrationTest(ReviewCase):
     def test_a_style_finding_alone_is_held_and_the_verdict_is_pass_but_a_minor_one_stays(self):
         self.arrange([answer([STYLE], [MINOR_STYLE])])
 
-        code, reply = self.run_review(*ON)
+        code, reply = self.run_review()
 
         self.assertEqual((code, reply["verdict"]), (0, "pass"), reply)
         self.assertEqual(reply["findings"], [finding(MINOR_STYLE, "style", "minor")])
         self.assertEqual(reply["held"], [finding(STYLE, "style")])
         self.assertEqual(reply["detail"], "1 findings, 1 held as not a fault")
 
-    def test_a_reply_says_whether_the_switch_reached_the_review_even_when_it_held_nothing(self):
-        for extra, expected in ((ON, True), (["--trials", '{"review-calibration": false}'], False), ([], False)):
-            with self.subTest(extra=extra):
-                self.arrange([answer([FAULT])])
+    def test_a_reply_says_the_review_was_calibrated_even_when_it_held_nothing(self):
+        self.arrange([answer([FAULT])])
 
-                code, reply = self.run_review(*extra)
+        code, reply = self.run_review()
 
-                self.assertEqual((code, reply.get("calibrated", False)), (0, expected), reply)
+        self.assertEqual((code, reply.get("calibrated", False)), (0, True), reply)
 
-    def test_a_claude_fallback_reply_says_the_switch_reached_it(self):
+    def test_a_claude_fallback_reply_says_it_was_calibrated(self):
         self.arrange([LIMIT, LIMIT], claude={"independent-fallback": {
             "review": f"## Critical\nNone.\n## Important\nNone.\n## Minor\nNone.\n"}})
 
-        code, reply = self.run_review(*ON)
+        code, reply = self.run_review()
 
         self.assertEqual((code, reply["calibrated"]), (0, True), reply)
 
-    def test_a_review_that_ran_no_process_says_the_switch_did_not_reach_it(self):
+    def test_a_review_that_ran_no_process_says_it_was_not_calibrated(self):
         self.arrange([], supported=False)
 
-        code, reply = self.run_review(*ON)
+        code, reply = self.run_review()
 
         self.assertEqual((code, reply["verdict"], reply.get("calibrated", False)), (0, "none", False), reply)
 
     def test_a_held_finding_is_named_in_the_detail_even_when_nothing_blocks(self):
         self.arrange([answer([STYLE])])
 
-        code, reply = self.run_review(*ON)
+        code, reply = self.run_review()
 
         self.assertEqual((code, reply["verdict"], reply["findings"]), (0, "pass", []), reply)
         self.assertEqual(reply["detail"], "no findings, 1 held as not a fault")
 
-    def test_with_the_switch_false_or_no_flag_both_findings_are_kept_and_nothing_is_held(self):
-        for extra in (["--trials", '{"review-calibration": false}'], ["--trials", "{}"], []):
-            with self.subTest(extra=extra):
-                self.arrange([answer([STYLE, FAULT])])
-
-                code, reply = self.run_review(*extra)
-
-                self.assertEqual((code, reply["verdict"]), (0, "findings"), reply)
-                self.assertEqual(reply["findings"], [finding(STYLE, "style"), finding(FAULT, "fault")])
-                self.assertEqual(reply["held"], [])
-
-    def test_a_mixed_format_review_with_the_switch_on_never_passes_with_its_unread_fault_dropped(self):
+    def test_a_mixed_format_review_never_passes_with_its_unread_fault_dropped(self):
         mixed = {"stdout": payload("## Critical\nNone.\n## Important\n1. I1 src/a.py:3 drops the carry. class: fault\n"
                                    f"- {STYLE}\n## Minor\nNone.\n"), "exit": 0}
         self.arrange([mixed, mixed])
 
-        code, reply = self.run_review(*ON)
+        code, reply = self.run_review()
 
         self.assertEqual((code, reply["verdict"]), (0, "unavailable"), reply)
         self.assertEqual((reply["findings"], reply["held"]), ([], []))
@@ -511,62 +497,59 @@ class CalibrationTest(ReviewCase):
         limit = {"when": "scoped to 1 of 21", "stdout": json.dumps({"status": 1, "error": "boom"}), "exit": 1}
         self.arrange([limit, answer([STYLE, FAULT])], files=[f"src/f{n:02d}.py" for n in range(1, 22)])
 
-        code, reply = self.run_review(*ON)
+        code, reply = self.run_review()
 
         self.assertEqual((code, reply["verdict"]), (0, "unavailable"), reply)
         self.assertEqual(reply["findings"], [finding(FAULT, "fault")])
         self.assertEqual(reply["held"], [finding(STYLE, "style")])
         self.assertEqual(reply["detail"], "runtime: boom; 1 held as not a fault")
 
-    def test_a_review_no_reviewer_answered_says_the_switch_did_not_reach_it_and_a_clean_answer_says_it_did(self):
+    def test_a_review_no_reviewer_answered_says_it_was_not_calibrated_and_a_clean_answer_says_it_was(self):
         broken = {"stdout": "not json", "exit": 0}
         for answers, claude, calibrated in (([broken, broken], None, False), ([LIMIT, LIMIT], {}, False),
                                             ([CLEAN_ANSWER], None, True)):
             with self.subTest(answers=len(answers), claude=claude):
                 self.arrange(answers, claude=claude)
 
-                code, reply = self.run_review(*ON)
+                code, reply = self.run_review()
 
                 self.assertEqual((code, reply.get("calibrated", False)), (0, calibrated), reply)
 
     def test_a_failed_fallback_returns_the_codex_reply_split(self):
         self.arrange([answer([STYLE, FAULT]), LIMIT], files=[f"src/f{n:02d}.py" for n in range(1, 22)])
 
-        code, reply = self.run_review(*ON)
+        code, reply = self.run_review()
 
         self.assertEqual((code, reply["verdict"]), (0, "unavailable"), reply)
         self.assertNotIn("fallback", reply)
         self.assertEqual(reply["findings"], [finding(FAULT, "fault")])
         self.assertEqual(reply["held"], [finding(STYLE, "style")])
 
-    def test_a_claude_fallbacks_findings_are_split_like_codex_s_with_the_switch_on_and_kept_with_it_off(self):
+    def test_a_claude_fallbacks_findings_are_split_like_codex_s(self):
         review = {"independent-fallback": {
             "review": f"## Critical\nNone.\n## Important\n- {STYLE}\n## Minor\nNone.\n"}}
-        for extra, verdict, kept, held in ((ON, "pass", [], [finding(STYLE, "style")]),
-                                           ([], "findings", [finding(STYLE, "style")], [])):
-            with self.subTest(extra=extra):
-                self.arrange([LIMIT, LIMIT], claude=review)
+        self.arrange([LIMIT, LIMIT], claude=review)
 
-                code, reply = self.run_review(*extra)
+        code, reply = self.run_review()
 
-                self.assertEqual((code, reply["verdict"]), (0, verdict), reply)
-                self.assertEqual((reply["findings"], reply["held"]), (kept, held))
-                self.assertEqual(reply["detail"], "no findings, 1 held as not a fault" if held else "1 findings")
-                self.assertIn("fallback", reply)
+        self.assertEqual((code, reply["verdict"]), (0, "pass"), reply)
+        self.assertEqual((reply["findings"], reply["held"]), ([], [finding(STYLE, "style")]))
+        self.assertEqual(reply["detail"], "no findings, 1 held as not a fault")
+        self.assertIn("fallback", reply)
 
     def test_the_fallback_is_asked_to_end_each_finding_with_its_class(self):
         self.arrange([LIMIT, LIMIT], claude={"independent-fallback": {"review": CLEAN}})
 
-        self.run_review(*ON)
+        self.run_review()
 
         self.assertIn("class: style", json.dumps(self.launches()))
 
-    def test_a_trials_value_that_is_not_a_json_map_of_bools_is_a_usage_error(self):
+    def test_a_trials_flag_is_a_usage_error_because_no_switch_reaches_the_review(self):
         self.arrange([CLEAN_ANSWER])
 
-        for bad in ("not json", "[true]", '{"review-calibration": "yes"}'):
-            with self.subTest(bad=bad):
-                code, reply = self.run_review("--trials", bad)
+        for value in ('{"review-calibration": true}', "{}"):
+            with self.subTest(value=value):
+                code, reply = self.run_review("--trials", value)
 
                 self.assertEqual((code, reply["verdict"]), (2, "error"), reply)
 
