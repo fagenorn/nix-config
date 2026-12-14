@@ -1,6 +1,6 @@
 """A project's state on Home (issue 2801, ADR-console-144): what the console already shows on each running sprint's own line, regrouped
 into six states. Home has no threshold, wait or limit of its own; it reads the ones already decided, and a sprint has ONE state
-(issue 2845), `sprint_state`, taken from the members the view publishes for its line (`state`, `turn`, `turn_text`, `turn_to`):
+(issue 2845), `sprint_state`, taken from the members the view publishes for its line (`state`, `turn`, `turn_text`, `turn_to`, `ball`):
 
 | the sprint's own line                                     | Home state                | decided in                                                       |
 |-----------------------------------------------------------|---------------------------|------------------------------------------------------------------|
@@ -13,6 +13,7 @@ into six states. Home has no threshold, wait or limit of its own; it reads the o
 | `owner`                                                   | `waiting_for_you`         | ADR-console-118                                                  |
 | `colleague`, `lead`, `cards`                              | `waiting_for_someone_else`| ADR-console-118, the merge refusal, #2401 (a stated wait beside its cards) |
 | `paused`, `paused_until`                                  | `paused`                  | `turns.sprint_turn`: a stated pause or wait, a quota wait until its reset, a usage limit |
+| on track line, `paused`, `paused_until`                   | `on_track`, or `paused` when `ball` is `paused` | ADR-console-144 (issue 2855: only a stated pause is planned)   |
 | `stuck`                                                   | `may_be_stuck`            | ADR-console-042                                                  |
 | a missing or failed tracker read, a failed movement read (`movement_failed`), or a `listing_unreadable` fault on the account of a running sprint | `unable_to_confirm` | ADR-console-111 (the readable tracker), ADR-console-144, the console fault (#2528) |
 
@@ -105,7 +106,8 @@ def sprint_state(sprint: Mapping) -> str | None:
     """The one Home state of a sprint entry, taken from what its own line publishes (issue 2845, ADR-console-144); None for an ended
     sprint (no `turn`). In order: the line reads quiet (`sprints.QUIET`, "may be stuck"), so `MAY_BE_STUCK`; it reads waiting (`sprints.WAITING`),
     so `WAITING_FOR_SOMEONE_ELSE` when `turn_to` names a colleague (ADR-console-118), else `WAITING_FOR_YOU`; any other state takes
-    the line's turn reading (`READING_STATE`). A run, a card or a manager's sentence is no state of a sprint."""
+    the line's turn reading (`READING_STATE`), except that an on track line whose turn reads paused or paused until is `ON_TRACK`, and
+    `PAUSED` only when its `ball` is `sprints.BALL_PAUSED` (a stated pause, the one planned pause). A run, a card or a manager's sentence is no state of a sprint."""
     if sprint.get("turn") is None:
         return None
     line = sprint.get("state")
@@ -113,7 +115,10 @@ def sprint_state(sprint: Mapping) -> str | None:
         return MAY_BE_STUCK
     if line == sprints.WAITING:
         return WAITING_FOR_SOMEONE_ELSE if sprint.get("turn_to") is not None else WAITING_FOR_YOU
-    return READING_STATE[_reading_of(sprint)]
+    reading = READING_STATE[_reading_of(sprint)]
+    if line == sprints.ON_TRACK and reading == PAUSED:
+        return PAUSED if sprint.get("ball") == sprints.BALL_PAUSED else ON_TRACK
+    return reading
 
 
 def _on_account(fault: Mapping, profile: str | None) -> bool:

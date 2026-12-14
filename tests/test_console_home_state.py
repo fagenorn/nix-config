@@ -15,7 +15,7 @@ from .console_home_fixtures import live_reading
 from .test_console_engine_runs import LAST_AT, LAST_MS, bare_state
 from .test_console_view import (
     A, MIN, R, U, idle_session, open_item, out, reported, started, state, with_manager)
-from .test_console_view_turns import BASE, LOGIN, NOW, PAUSED, REFUSED, DAY, asked_at
+from .test_console_view_turns import BASE, LOGIN, NOW, PAUSED, REFUSED, STATED, DAY, asked_at
 
 TIER = "fast"
 
@@ -115,6 +115,12 @@ class ProjectHealthTest(unittest.TestCase):
         stated = home_of(PAUSED, EARLY)  # moved a moment ago: the pause the lead stated is the reading
         self.assertEqual((stated["state"], stated["text"]), ("paused", "1 paused"))
 
+    def test_an_on_track_line_whose_turn_reads_paused_until_counts_on_track_and_a_stated_pause_counts_paused(self):
+        stated = home_of(STATED, EARLY)  # a stated wait between two steps: the line reads on track, the turn reads paused until
+        self.assertEqual((stated["state"], stated["text"]), ("on_track", "On track"))
+        paused = home_of(PAUSED, EARLY)  # the one planned pause: its ball is `paused`
+        self.assertEqual((paused["state"], paused["text"]), ("paused", "1 paused"))
+
     def test_a_project_of_six_sprints_with_many_runs_and_cards_counts_each_sprint_once_and_adds_up_to_six(self):
         def sprint(sid, turn, text, issue):
             return {**sprint_row(turn, text), "sprint_id": sid, "issues": [{"issue": issue}]}
@@ -176,7 +182,7 @@ class LiveReadingTest(unittest.TestCase):
         self.assertEqual((rows["jarbird"]["counts"], rows["nodocom"]["counts"]), ({"may_be_stuck": 1}, {"waiting_for_you": 1}))
 
 
-STATE_KEYS = {"state", "state_text", "turn", "turn_text", "turn_to", "home_turn"}
+STATE_KEYS = {"state", "state_text", "turn", "turn_text", "turn_to", "ball"}
 HOME = Path(home.__file__)
 ALLOWED = {"sprint_state", "_reading_of"}  # the one function and its private helper
 READING_HELPERS = {"_reading_of", "READING_STATE"}  # used by `sprint_state` alone: any other use skips the line's precedence
