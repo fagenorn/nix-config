@@ -1379,12 +1379,15 @@ class ProjectViewTest(HomeCase):
         self.assertEqual(page.evaluate("window.__same"), "one document")
 
     def test_at_390_px_the_view_the_depth_and_the_list_scroll_no_wider_than_the_screen_and_draw_no_overlay(self):
-        view = FIXTURES["project-mixed"]()
-        # A title and a project name with no break in them, as a long identifier is: they wrap inside the column.
+        view = FIXTURES["project-history"]()  # outcomes and conversations as well as the sections
+        # A title, a status, an outcome and a conversation with no break in them, as a long identifier is: they wrap inside the column.
         long = "Reconcile_the_" + "very_long_unbroken_name_" * 4
         for entry in view["entries"]:
             if entry["project_id"] == "p00":
                 entry["sprints"][0]["title"] = long
+                entry["sprints"][0]["status"] = "status_" + "unbroken_status_word_" * 5
+                entry["sprints"][0]["messages"][0]["text"] = "message_" + "unbroken_message_word_" * 5
+        view["home"]["outcomes"]["p00"][0]["text"] = "Landed_" + "unbroken_outcome_name_" * 5
         stacked = """() => Array.from(document.querySelectorAll("#project-view .project-section")).filter((node) =>
           node.checkVisibility({checkOpacity: true, checkVisibilityCSS: true})).map((node) => ({
           heading: node.querySelector(".project-head").textContent.trim(), left: node.getBoundingClientRect().left,
@@ -1392,9 +1395,17 @@ class ProjectViewTest(HomeCase):
         reach = """() => Math.max(...Array.from(document.querySelectorAll("#project-view *")).filter((node) =>
           node.checkVisibility({checkOpacity: true, checkVisibilityCSS: true})).map((node) => node.getBoundingClientRect().right))"""
         gutter = """() => { const node = document.querySelector("#project-view ul, #project-view .project-detail").getBoundingClientRect(); return [node.left, 390 - node.right]; }"""
-        for label, path in (("view", "/project/p00"), ("depth", "/project/p00?sprint=" + "a" * 16), ("list", "/projects")):
+        for label, path in (("view", "/project/p00"), ("card", "/project/p00"), ("depth", "/project/p00?sprint=" + "a" * 16),
+                            ("folds", "/project/p00?sprint=" + "a" * 16), ("list", "/projects")):
             with self.subTest(label):
                 page = self.opened_view(view, 390, 844, path)
+                if label == "card":
+                    page.click("#project-view .project-row-ask")
+                    self.assertEqual(page.evaluate("document.querySelectorAll('#project-view .home-focal').length"), 1)
+                if label == "folds":  # the fold and End the sprint opened, Tell the manager opened
+                    page.click("#project-view details.sprint-detail > summary")
+                    page.click("#project-view details.sprint-more > summary")
+                    page.click("#project-view button.tell-open")
                 drawn = page.evaluate(PHONE)
                 self.assertEqual((drawn["wide"], drawn["body"]), (False, False))
                 self.assertEqual(drawn["positioned"], [])
@@ -1403,10 +1414,17 @@ class ProjectViewTest(HomeCase):
                 self.assertLessEqual(max(page.evaluate(gutter)), 24)
                 self.assertLessEqual(page.evaluate(reach), 390)
                 sections = page.evaluate(stacked)
-                if label == "view":
+                if label in ("view", "card"):
                     self.assertEqual([each["heading"] for each in sections],
-                                     ["Needs an answer", "May be stuck", "In progress", "Paused", "1 completed"])
+                                     ["Needs an answer", "May be stuck", "In progress", "Paused", "Recent outcomes", "Conversations", "1 completed"])
                     self.assertIn(long, page.evaluate("document.getElementById('project-view').textContent"))
+                if label == "card":
+                    focal = page.evaluate("""() => { const node = document.querySelector("#project-view .home-focal").getBoundingClientRect();
+                      const list = document.querySelector("#project-view .home-focal").closest("ul").getBoundingClientRect();
+                      return [node.left >= list.left - 1, node.right <= list.right + 1]; }""")
+                    self.assertEqual(focal, [True, True])
+                if label == "list":
+                    self.assertEqual(page.evaluate("document.querySelectorAll('#project-view .home-row').length"), len(view["home"]["projects"]["all"]))
                 for above, below in zip(sections, sections[1:]):
                     self.assertLessEqual(above["bottom"], below["top"])
                 for each in sections:
