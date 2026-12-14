@@ -3416,7 +3416,9 @@ def load_live_view(path: Path, *, project: str, on_track: str, sprint: str, answ
     answer_project = None
     if answer_sprint is not None:
         key = view_["home"]["decisions"]["asked"].get(answer_sprint)
-        card = next((each for each in view_["inbox"]["open"] if each["key"] == key), None) if key is not None else None
+        owner = next((each["project_id"] for each in active.values() if answer_sprint in each.get("sprints", {})), None)
+        # Two projects can share a card's key: the card is the one of the sprint's own project.
+        card = next((each for each in view_["inbox"]["open"] if each["key"] == key and each["project_id"] == owner), None) if key is not None else None
         if card is None:
             raise ValueError(f"--answer-sprint names {answer_sprint!r}, which has no question waiting for an answer in the copy")
         answer_project = card["project_id"]

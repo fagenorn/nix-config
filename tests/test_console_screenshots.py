@@ -1246,6 +1246,22 @@ class ProjectLookStatesTest(unittest.TestCase):
         self.assertIn("a" * 16, view["home"]["projects"]["active"][0]["sprints"])  # a real sprint of the project, which asks nothing
         self.assertNotIn("a" * 16, view["home"]["decisions"]["asked"])
 
+    def test_the_answer_sprints_project_is_the_one_that_holds_the_sprint_when_two_projects_share_a_card_key(self) -> None:
+        from . import console_home_fixtures as fixtures
+        waiting, shared = "c" * 16, f"question/{'c' * 16}/104/0"
+        login = fixtures.question(0, "Which login page keeps the old header?", ["the first", "the second"], "the first", key=shared,
+                                  project_id="p00", sprint_id=waiting, title="Review the new login", issue=104, waiting_since="2026-11-12T08:00:00+00:00")
+        twin = fixtures.question(0, "Does the other project want a dark theme?", ["dark", "light"], "dark", key=shared,
+                                 project_id="p01", sprint_id="z" * 16, title="Theme", issue=900, waiting_since="2026-11-12T08:00:00+00:00")
+        view = fixtures.with_cards(fixtures.FIXTURES["project-mixed"](), [twin, login])  # the other project's card is listed first
+        self.assertEqual(view["home"]["decisions"]["asked"].get(waiting), shared)
+        copy = Path(tempfile.mkdtemp(prefix="live-answer-twin-", dir="/tmp"))
+        self.addCleanup(shutil.rmtree, copy, True)
+        held = copy / "live.json"
+        held.write_text(json.dumps({"taken_at": 1796898000.0, "view": view}), encoding="utf-8")
+        live = shots.load_live_view(held, project="p00", on_track="p01", sprint=waiting, answer_sprint=waiting)
+        self.assertEqual(live.answer_project, "p00")
+
     def test_a_live_copy_is_one_get_written_outside_the_repository_and_the_project_states_draw_it_at_the_chosen_addresses(self) -> None:
         from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
         from agent_tools.console import view as console_view
