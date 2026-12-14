@@ -587,6 +587,8 @@ class InPlaceContinueTest(unittest.TestCase):
         self.assertEqual([project.calls(n) for n in ("a", "c")], [1, 1])
 
     def test_an_owners_continue_of_an_engine_updated_stop_that_stood_rewinds_to_the_stale_live_result(self):
+        """Pins engine-core behaviour main already has, so it passes without issue 2829's change, which is in the
+        shipped procedure declarations: the tests over the shipped procedure files are what fail without it."""
         project = EngineProject(self)
         procedures = self.abc(project)
         (stdout, stderr), code = self.engine_updated_at_b(project, procedures, active=False)

@@ -741,6 +741,8 @@ class PassThroughTest(unittest.TestCase):
 
 class NeedNothingChildStopTest(unittest.TestCase):
     def test_a_child_that_stops_merged_already_ends_the_root_at_it_asking_no_one_and_parking_no_claim(self):
+        """Pins engine-core behaviour main already has, so it passes without issue 2829's change, which is in the
+        shipped procedure declarations: the tests over the shipped procedure files are what fail without it."""
         project = EngineProject(self)
         call = {"id": "merge", "stage": "landing", "kind": "call", "holds": "run", "procedure": "merged-child",
                 "on": {"done": "done", "merged-already": "merged-already"}}
