@@ -584,6 +584,9 @@ class TableScopeTest(unittest.TestCase):
         "a reached recipe named in a default, beside an unchanged one named on another line": (
             "target:\n  echo one\n\nother:\n  echo two\n\ncaller what=\"target\":\n  just {{what}}\n  other\n",
             "a recipe named in a parameter default is not followed"),
+        "a recipe named in a header parameter default beside a colon inside an earlier quoted default": (
+            "target:\n  echo one\n\ncaller url=\"https://example\" what=\"target\":\n  just {{what}}\n",
+            "a recipe named in a parameter default is not followed"),
         "a required parameter named like the reached recipe, and the recipe held by a variable on another line": (
             "target:\n  echo one\n\nlint:\n  echo lint\n\ncaller target other=\"x\":\n"
             "  #!/usr/bin/env bash\n  r=target\n  just lint && just \"$r\"\n",
@@ -607,6 +610,15 @@ class TableScopeTest(unittest.TestCase):
         self.assertEqual(len(change.whole), 1)
         self.assertIn("caller runs just where no recipe name follows it, and a recipe named "
                       "in a parameter default (target) and on another line (other) is not followed", change.whole[0])
+
+    def test_the_reason_ends_with_the_recipe_a_change_reaches_not_the_caller_and_names_one_reached_through_a_call(self):
+        direct = "target:\n  echo one\n\ncaller what=\"target\":\n  just {{what}}\n"
+        through = "target:\n  echo one\n\nmiddle: target\n  echo two\n\ncaller what=\"middle\":\n  just {{what}}\n"
+        start = "caller runs just where no recipe name follows it, and a recipe named in a parameter default is not followed"
+        for justfile, reached in ((direct, "target"), (through, "middle")):
+            with self.subTest(reached=reached):
+                change = recipe_change("justfile", justfile, edited(justfile, "echo one", "echo changed"))
+                self.assertEqual(change.whole, (f"justfile: {start}, and {reached} changed or is reached by a change",))
 
     def test_a_runner_variable_that_reads_a_recipe_name_at_run_time_selects_the_whole_tier_and_one_that_only_copies_a_runner_stays_narrow(self):
         resolved = {

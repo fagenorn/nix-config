@@ -73,12 +73,13 @@ class TableChange(NamedTuple):
 SUITE_NAME = SUITE_RECIPE.split()[0]
 SHARED_JUST = "a shared part changed (a variable, an import or a setting)"
 _JUST_ASSIGNMENT = re.compile(r"^(?:export\s+)?[\w-]+\s*:?=")
-_JUST_HEADER = re.compile(r"^@?([A-Za-z_][\w-]*)(?:\s[^:]*?)?\s*:(?!=)")
 _JUST_KEYWORDS = ("set", "import", "mod", "alias", "export")
 _JUST_VARIABLE = re.compile(r"^(?:export\s+)?([\w-]+)\s*:?=\s*(.*)")
 _JUST_ALIAS = re.compile(r"^alias\s+([\w-]+)\s*:?=\s*([\w-]+)")
 _RUNS_JUST = re.compile(r"(?<![\w-])just(?![\w-])|just_executable\s*\(\s*\)")
 _JUST_STRING = re.compile(r"""'[^']*'|"(?:[^"\\]|\\.)*"|`[^`]*`""")
+_JUST_HEADER = re.compile(  # the first colon outside a quoted string ends the header
+    rf"""^@?([A-Za-z_][\w-]*)(?:\s(?:{_JUST_STRING.pattern}|[^:'"`])*?)?\s*:(?!=)""")
 _JUST_KNOWN_CALLS = frozenset({"just_executable", "quote", "justfile", "justfile_directory"})
 _NIX_COMMANDS = re.compile(r"^\s*commands\s*=\s*\{\s*$")
 _NIX_END = re.compile(r"^\s*\};\s*$")
@@ -201,7 +202,7 @@ class _Unfollowed(NamedTuple):
 
 
 _PARAMETER_TOKEN = re.compile(
-    r"(?P<string>\"(?:[^\"\\]|\\.)*\"|'[^']*'|`[^`]*`)|(?P<prefix>(?<=\s)[*+$](?=[A-Za-z_]))|(?P<name>[A-Za-z_][\w-]*)|\S")
+    rf"(?P<string>{_JUST_STRING.pattern})|(?P<prefix>(?<=\s)[*+$](?=[A-Za-z_]))|(?P<name>[A-Za-z_][\w-]*)|\S")
 
 
 def _parameter_defaults(parameters: str) -> str:
@@ -223,7 +224,9 @@ def _parameter_defaults(parameters: str) -> str:
     return " ".join(kept)
 
 
-_PLACES = ("in a parameter default", "on another line")
+_DEFAULT_PLACE = "in a parameter default"
+_LINE_PLACE = "on another line"
+_PLACES = (_DEFAULT_PLACE, _LINE_PLACE)
 
 
 def _places_phrase(named_in: Mapping[str, Sequence[str]], say_which: bool) -> str:
@@ -283,8 +286,8 @@ def _recipe_calls(name: str, definitions: Sequence[Sequence[str]], recipes: Sequ
         if any(_runs_just_without_recipe(line, recipes) for line in logical):
             others = [line for line in logical if not _RUNS_JUST.search(line)]
             where = {r: frozenset(place for place, found in (
-                ("in a parameter default", _mentions(r, defaults)),
-                ("on another line", any(_mentions(r, line) for line in others))) if found) for r in named}
+                (_DEFAULT_PLACE, _mentions(r, defaults)),
+                (_LINE_PLACE, any(_mentions(r, line) for line in others))) if found) for r in named}
             unfollowed.append(_Unfollowed(
                 name, named, f"{name} runs just where no recipe name follows it, and a recipe named", where))
     return calls, unfollowed
