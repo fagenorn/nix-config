@@ -294,7 +294,9 @@ def seed_desk_rows(seed: _Seed, web: str) -> None:
                 issues=[{"issue": 31, "stage": "building"}, {"issue": 32, "stage": "queued"}])
     seed.sprint(web, "Retire the old exporter", started=LONG_AGO, report=_QUIET,
                 issues=[{"issue": 12, "stage": "building"}, {"issue": 13, "stage": "queued"}])
-    seed.sprint(web, "Try a new cache", started=LONG_AGO, report=_STUCK, issues=[{"issue": 51, "stage": "building"}])
+    # Its one issue is held, no open one: a sprint quiet for the hour with open work also raises the held-work owner card (`card_entries.HELD_AFTER_MS`),
+    # a second card above the rows that pushes the first row past the 900 px of the phone's first screen.
+    seed.sprint(web, "Try a new cache", started=LONG_AGO, report=_STUCK, issues=[{"issue": 51, "stage": "held"}])
     seed.sprint(web, "Speed up the nightly build", started=LONG_AGO, report=LONG_AGO - 3600,
                 report_extra={"paused": "the lead freed its account for a release"},
                 issues=[{"issue": 61, "stage": "building"}])
