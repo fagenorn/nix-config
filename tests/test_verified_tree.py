@@ -23,7 +23,7 @@ from io import StringIO
 from unittest import mock
 
 from agent_tools.delivery import touched_tests
-from agent_tools.verification import suite_record, verified_tree
+from agent_tools.verification import suite_output, suite_record, verified_tree
 from .process_liveness import process_alive
 
 REPO_ROOT = Path(__file__).resolve().parents[1]
@@ -954,7 +954,7 @@ class RunTest(RunCase):
                   "signal.signal(signal.SIGTERM,signal.SIG_IGN);print('',flush=True);time.sleep(30)")
         emitted = [line for line in lines if line]
         self.assertIn("", lines[1:-1])
-        self.assertGreater(len(emitted), verified_tree.SUMMARY_LINES)
+        self.assertGreater(len(emitted), suite_output.SUMMARY_LINES)
         self.declare({"lint": ignore, "test": ""})
         real = os.killpg
 
@@ -975,8 +975,8 @@ class RunTest(RunCase):
             self.assertIn("timed out", first)
             self.assertIn(f"{result['elapsed_seconds']} s", first)
             self.assertIn("1 s", first)
-            self.assertEqual(tail, emitted[-verified_tree.SUMMARY_LINES:])
-            self.assertEqual(len(tail), verified_tree.SUMMARY_LINES)
+            self.assertEqual(tail, emitted[-suite_output.SUMMARY_LINES:])
+            self.assertEqual(len(tail), suite_output.SUMMARY_LINES)
             self.assertEqual(tail[0], "marker 5")
         self.assertEqual(test["status"], "pass")
         self.assertLess(seconds, 20)
