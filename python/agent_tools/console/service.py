@@ -2245,7 +2245,14 @@ model, flags, settings and cap are a first question's (ADR-console-062). Its job
 `failed` answer naming why, never "no routes", and starts no session; one stderr line `console:
 project_question_contract_failed <question_id> <Type>: <message>`), then gathers the project's own
 records (`question_records.project_records`, ADR-console-089, first reading spend when no poll has yet) after the reach and before the
-session, under the ingest lock and only while the project still holds the root the question was asked in (a deeper question then reads its project's transcript aggregates outside the lock, `transcript_digest.project_runs`, and after its answer is recorded its job reads spend once, so the session's own spend shows without waiting for the next poll); a gathering that raises (a root taken by another project included) is a `failed` answer with one stderr line `console:
+session, which open with the `status` part (#2784, ADR-console-151): outside the ingest lock the job shows
+`project_question.PRODUCTION_DOING` and runs `production_read.read_production` of the reach's routes through the `production_runner` seam
+(default `project_question.run_route`; the console's environment less the repository variables and the reach's `unset`), reads the
+releases through the `release_reader` seam (default `project_question.read_releases`; a failure is an unreadable entry with its
+reason, one stderr line `console: project_question_releases_failed <question_id> <Type>: <message>`), and `_question_records` builds the
+part from those two reads, the live deliveries and sprints, the held checks, the asker's own view cards (`_view_cards_and_notices`) and
+`_now()`, a guest's scrubbed as the rest of their file. The session is given no route (`new_ask(routes=())`, `production_declared` true
+when the reach has one), so its settings, hook and prompt hold none. Nothing is cached: each question reads again. The records are gathered under the ingest lock and only while the project still holds the root the question was asked in (a deeper question then reads its project's transcript aggregates outside the lock, `transcript_digest.project_runs`, and after its answer is recorded its job reads spend once, so the session's own spend shows without waiting for the next poll); a gathering that raises (a root taken by another project included) is a `failed` answer with one stderr line `console:
 project_question_records_failed <question_id> <Type>: <message>` and starts no session; then runs the asker under the
 chosen profile's client-run count (`_client_run`), so an account removal waits for a running
 question and a question whose profile is being removed or already removed fails without starting a
@@ -2331,7 +2338,7 @@ from urllib.parse import parse_qsl
 
 from agent_tools.console import (
     action_permit, card_entries, project_question, question_limits, account_add, account_remove, activation, card_parts, checkout_remote, clock_due, activation_run, answer, approve, capacity, contract_draft, deliveries, digest, engine_runs, exclusion, held_checks, helper_wait, idle, inbox, look_card, low_allowance,
-    folder_trust, cpu_parts, first_read, guest, hours_keep, manager, movement, nudge, peer, permission, permit, pin, plan_questions, presence, probe, problems, question_records, prompt_card, register, release_card, request_timing, revive, pictures, sessions, signin, signin_run, spend, sprints, start_cost, suite_time, transcript_digest, write_guard)
+    folder_trust, cpu_parts, first_read, guest, hours_keep, manager, movement, nudge, peer, permission, permit, pin, plan_questions, presence, probe, problems, production_read, question_records, prompt_card, register, release_card, request_timing, revive, pictures, sessions, signin, signin_run, spend, sprints, start_cost, suite_time, transcript_digest, write_guard)
 from agent_tools.console import activity as worked_activity  # `ConsoleService` takes an `activity` reader: the module needs another name
 from agent_tools.hosts import host_alerts_panel
 from agent_tools.system import github_remote
@@ -5513,6 +5520,8 @@ class ConsoleService(ActionPermit):
                  project_asker: Callable[[project_question.Ask, threading.Event | None],
                                          project_question.Outcome] | None = None,
                  project_reach: Callable[[str], project_question.Reach] = project_question.reach_of,
+                 production_runner: Callable[..., object] = project_question.run_route,
+                 release_reader: Callable[[str, str | None], Sequence[Mapping]] = project_question.read_releases,
                  project_question_dispatch: Callable[[Callable[[], None]], None] | None = None,
                  question_zone: tzinfo | None = None,
                  probe_tick_seconds: float = PROBE_TICK_SECONDS,
@@ -5596,6 +5605,8 @@ class ConsoleService(ActionPermit):
         self._probe_workers: list[threading.Thread] = []
         self._project_asker = project_asker
         self._project_reach = project_reach
+        self._production_runner = production_runner
+        self._release_reader = release_reader
         self._question_zone = question_zone
         self._project_question_dispatch = (
             self._on_project_question_thread if project_question_dispatch is None
@@ -7835,8 +7846,12 @@ class ConsoleService(ActionPermit):
                             detail=f"{type(error).__name__}: {error}"))
                 else:
                     try:
-                        records = (self._console_records(guest_login) if console else
-                                   self._question_records(project_id, root, deep, guest_login is not None))
+                        if console:
+                            records = self._console_records(guest_login)
+                        else:
+                            production, releases = self._status_reads(question_id, root, reach)
+                            records = self._question_records(
+                                project_id, root, deep, guest_login, production=production, releases=releases)
                     except Exception as error:
                         print(f"console: project_question_records_failed {question_id} "
                               f"{type(error).__name__}: {error}", file=sys.stderr)
@@ -7860,14 +7875,14 @@ class ConsoleService(ActionPermit):
                                         project_question.FAILED, reason=guest.REVOKED_TEXT)
                                 else:
                                     ask = project_question.new_ask(
-                                        question_id, project_id, root, text, profile, reach.routes,
+                                        question_id, project_id, root, text, profile, (),
                                         Path(self._store).with_name(project_question.SETTINGS_DIR),
                                         session_id=session_id, thread=thread, repo=reach.repo,
                                         unset=reach.unset, records=records, deep=deep,
                                         roots=self._question_roots(guest_login),
                                         unlisted=(self._every_checkout() if console
                                                   else self._question_unlisted(guest_login)),
-                                        console=console)
+                                        console=console, production_declared=bool(reach.routes))
                                     ask = dataclasses.replace(ask, report=lambda progress: self._report_question(question_id, progress))
                                     try:
                                         outcome = self._project_asker(ask, self._stop)
@@ -7891,6 +7906,30 @@ class ConsoleService(ActionPermit):
             self._record_project_answer(question_id, project_id, outcome)
             if deep or self._spend_read_at is not None or self._spend_partial:
                 self._spend_step(wait=False)  # the session's own spend shows now, not at the next poll; skipped while a read runs (ADR-console-128)
+
+    def _status_reads(self, question_id: str, root: str, reach: "project_question.Reach") -> tuple[list[dict] | str, list[dict] | str]:
+        """The console's own reads for a project question's `status` part, outside the ingest lock: (production, releases).
+
+        Production is `production_read.read_production` of the reach's routes through `production_runner` (the session's
+        repository variables and the reach's `unset` removed from the console's environment), `PRODUCTION_DOING` shown while it
+        runs (then `START_DOING` again), or `NOT_DECLARED` when the reach has none. Releases are `release_reader(root, repo)`, or, when it fails, the
+        failure's reason as text (an unreadable entry). A failed route is a result of its own, never an exception.
+        """
+        if not reach.routes:
+            production: list[dict] | str = question_records.NOT_DECLARED
+        else:
+            self._report_question(question_id, project_question.Progress(doing=project_question.PRODUCTION_DOING))
+            production = production_read.read_production(
+                reach.routes, run=self._production_runner,
+                env=project_question.production_environment(os.environ, reach.unset),
+                clock=lambda: self._now().isoformat(timespec="seconds"))
+            self._report_question(question_id, project_question.Progress())
+        try:
+            releases: list[dict] | str = list(self._release_reader(root, reach.repo))
+        except Exception as error:
+            print(f"console: project_question_releases_failed {question_id} {type(error).__name__}: {error}", file=sys.stderr)
+            releases = project_question.shown_text(f"{type(error).__name__}: {error}")
+        return production, releases
 
     def _report_question(self, question_id: str, progress: "project_question.Progress") -> None:
         """Keep what a running question has shown so far and publish, guests included, when its doing-line or shown text changed."""
@@ -8036,7 +8075,9 @@ class ConsoleService(ActionPermit):
             held = self._states.get(project_id)
             return held is not None and held.root == root
 
-    def _question_records(self, project_id: str, root: str, deep: bool = False, guest: bool = False) -> str:
+    def _question_records(self, project_id: str, root: str, deep: bool = False, guest_login: str | None = None, *,
+                          production: Sequence[Mapping] | str = question_records.NOT_DECLARED,
+                          releases: Sequence[Mapping] | str = ()) -> str:
         """The encoded document of the console's own records of one project (ADR-console-089).
 
         The events and the folded state are read in one section under the ingest lock, so a delivery
@@ -8056,7 +8097,14 @@ class ConsoleService(ActionPermit):
         answer of an earlier one. `_run_project_question` checks once more, just before the session starts,
         that the project still holds `root` (`project_question.CHECKOUT_MOVED`). A `guest`'s records are `question_records.project_records(guest=True)`: no
         spend, which stays the owner's (ADR-console-086), and no account or profile name.
+
+        The document opens with the `status` part (#2784, ADR-console-151): `question_records.status_part` of the two reads the
+        caller made (`production`, `releases`; `_status_reads`), the project's live deliveries, sprints not ended and held checks
+        as this gathering reads them, the asker's own open cards from the view their page shows (`_view_cards_and_notices`, the
+        owner's last published view or the guest's own; none while it is not built) and `_now()`. A guest's part passes the same
+        scrub as the rest of their file. Nothing is kept between questions.
         """
+        guest = guest_login is not None
         with self._ingest:
             held_state = self._states.get(project_id)
             if held_state is None or held_state.root != root:
@@ -8083,10 +8131,19 @@ class ConsoleService(ActionPermit):
                         pid: state.root for pid, state in states.items()}:
                     raise RuntimeError(
                         "the projects' checkouts changed while the transcripts were read")
-        return question_records.encode(question_records.project_records(
+        written_at = self._now().isoformat(timespec="seconds")
+        document = question_records.project_records(
             project_id, root=root, events=events, spend=spend_view, spend_state=spend_state, live_runs=live_runs,
-            sprint_states=sprint_states, inbox=inbox, transcripts=runs, guest=guest,
-            written_at=self._now().isoformat(timespec="seconds")))
+            sprint_states=sprint_states, inbox=inbox, transcripts=runs, guest=guest, written_at=written_at)
+        with self._published:
+            shown = self._view if guest_login is None else self._guest.views.get(guest_login)
+            built = self._view_at if guest_login is None else self._guest_view_at
+        cards = (_view_cards_and_notices(shown, {project_id})[0] or {}) if shown and built is not None else {}
+        status = question_records.status_part(
+            written_at, releases=releases if isinstance(releases, str) else list(releases), production=production,
+            deliveries=document["deliveries"], sprints=document["sprints"], cards=cards.get(project_id, []),
+            held_checks=document["held_checks"], guest=guest)
+        return question_records.encode({**document, question_records.STATUS: status})
 
     def _record_project_answer(self, question_id: str, project_id: str,
                                outcome: "project_question.Outcome") -> None:

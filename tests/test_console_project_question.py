@@ -48,6 +48,7 @@ ROUTES = (project_question.Route("nix-build", ("just", "build"), "/srv/p01"),)
 GITHUB = {"kind": "github", "cli": "gh", "repo_slug": "owner/p01",
           "credential_env": {"unset_before_invocation": []}}
 REACH = project_question.Reach(ROUTES, "owner/p01")
+NO_ROUTES = project_question.Reach((), "owner/p01")
 ENVIRON = {"HOME": "/home/u", "PATH": "/bin"}
 SESSION_ID = "0b5c8f9e-1d2a-4c3b-9e8f-7a6b5c4d3e2f"
 SUCCESS = (
@@ -3067,6 +3068,8 @@ class QuestionCase(Case):
             "profile_dirs": [support.profile_dir(self.store, "work")],
             "session_poll_seconds": 3600, "project_asker": self.asker,
             "project_reach": lambda root: REACH,
+            "production_runner": lambda argv, **kwargs: subprocess.CompletedProcess(argv, 0, "", ""),
+            "release_reader": lambda root, repo: [],
             "project_question_dispatch": lambda job: job()}
         for name, value in defaults.items():
             kwargs.setdefault(name, value)
@@ -3129,7 +3132,8 @@ class QuestionServiceTest(QuestionCase):
         svc.ask_project_question(WHY, "why?")
         (ask, cancel), = self.asked
         self.assertEqual((ask.profile, ask.root, ask.routes, ask.question),
-                         ("work", "/srv/p01", ROUTES, "why?"))
+                         ("work", "/srv/p01", (), "why?"))
+        self.assertTrue(ask.production_declared)
         self.assertEqual(ask.repo, "owner/p01")
         self.assertEqual(ask.unset, ())
         self.assertEqual(ask.settings.parent, self.store.with_name("project-question-settings"))
@@ -3478,10 +3482,10 @@ class QuestionStreamServiceTest(QuestionCase):
 
     def test_the_thread_shows_a_doing_line_at_once_and_changes_it_as_the_session_reads_on(self):
         now, held = [1000.0], []
-        self.svc = svc = self.start(project_question_dispatch=held.append, **_clocks(now))
+        self.svc = svc = self.start(project_question_dispatch=held.append, project_reach=lambda root: NO_ROUTES, **_clocks(now))
         svc._project_asker = self.session([
             lambda records: _stream_tool("Read", file_path=str(records)),
-            _stream_tool("Bash", command="just build"),
+            _stream_tool("Bash", command="git diff --stat"),
             _stream_text("First line\n"), _stream_text("Second line\n"), _stream_text("Third line\n")],
             project_question.Outcome("answered", answer="Answer: x"))
         try:
@@ -3497,7 +3501,7 @@ class QuestionStreamServiceTest(QuestionCase):
                 held.pop()()
         self.assertEqual(now, [1000.0])
         self.assertEqual([q["doing_text"] for q in self.noted], [
-            project_question.RECORDS_DOING, project_question.PRODUCTION_DOING, project_question.WRITING_DOING,
+            project_question.RECORDS_DOING, project_question.HISTORY_DOING, project_question.WRITING_DOING,
             project_question.WRITING_DOING, project_question.WRITING_DOING])
         # between two emitted lines the thread holds the first and not the second; the last waits for its pair
         self.assertEqual([q["shown_answer"] for q in self.noted],
@@ -3513,7 +3517,7 @@ class QuestionStreamServiceTest(QuestionCase):
         ana = visitor("ana")
         with contextlib.redirect_stderr(errors):
             self.svc = svc = self.start(
-                share=("ana",), state_wait=0.5, rebuild_dispatch=passes.append,
+                share=("ana",), state_wait=0.5, rebuild_dispatch=passes.append, project_reach=lambda root: NO_ROUTES,
                 guest_socket=support.guest_socket_path(self),
                 project_question_dispatch=jobs.append, **_clocks(now))
 
@@ -3963,7 +3967,7 @@ class QuestionReplayServiceTest(QuestionCase):
             question_id = svc.ask_project_question(WHY, "what does the build check?")
             jobs.pop()()
         result = json.loads(filled(project_question.records_path(asks[0]), raw[-1]))["result"]
-        outcome = project_question.Outcome("answered", answer=project_question.answer_text(result, asks[0].routes))
+        outcome = project_question.Outcome("answered", answer=project_question.answer_text(result, asks[0].production_declared))
         self.assertEqual(outcomes, [outcome])
         self.assertEqual(len(reads), len(raw) + 1)
         self.assertNotIn("view_wait_expired", errors.getvalue())
@@ -4125,6 +4129,79 @@ class QuestionRecordsServiceTest(QuestionCase):
             self.assertNotIn(other, ask.records)
         self.assertEqual([r[0] for r in self.question_rows()][rows_before:], [ASKED, ANSWERED_KIND])
         self.assertEqual(len(self.question_rows()), rows_before + 2)
+
+    def test_the_console_reads_production_itself_and_hands_the_session_a_status_part_and_no_command(self):
+        ran, seen = [], []
+
+        doing = []
+
+        def runner(argv, **kwargs):
+            ran.append((tuple(argv), kwargs["cwd"]))
+            doing.extend(held.progress.doing for held in svc._question_progress.values())
+            return subprocess.CompletedProcess(argv, 0, "version 1.79.0\n", "")
+
+        def releases(root, repo):
+            seen.append((root, repo))
+            return [{"tag": "v1.79.0", "name": "Release 1.79", "published_at": "2026-12-12T20:00:00Z",
+                     "url": "https://example.test/r/1.79"}]
+
+        svc = self.arrange(share=("ana",), production_runner=runner, release_reader=releases)
+        svc._sessions = {"s-1": sessions.SessionState(
+            "s-1", "/srv/p01", "/srv/p01", sessions.WORKING, None, 1, "2026-11-17T08:00:01+00:00", None)}
+        svc._inbox[(WHY, "owner/p01#7/1")] = view.InboxRecord(
+            {"key": "owner/p01#7/1", "issue": 7, "reason": "verify-wait", "kind": "owner-check", "question": "q",
+             "detail": "", "wait": {"reason": "usage-limit", "until": "2026-12-20T09:00:00+00:00"}},
+            "2026-11-17T08:00:00+00:00", "2026-11-17T08:00:00+00:00")
+        svc._inbox[(WHY, "owner/p01#5/1")] = view.InboxRecord(
+            {"key": "owner/p01#5/1", "project_id": WHY, "repo": WHY, "issue": 5, "comment_id": 11,
+             "url": "https://example.test/x", "reason": "question", "question": "Which one?", "questions": [],
+             "items": [], "answered": False, "held_work": 1},
+            "2026-11-18T08:00:00+00:00", "2026-11-18T08:00:00+00:00")
+        svc._publish()
+
+        asked = {}
+        for who, by in (("owner", None), ("guest", visitor("ana"))):
+            before = len(self.asked)
+            svc.ask_project_question(WHY, "what is live?", by=by)
+            ask, _cancel = self.asked[before]
+            asked[who] = ask, json.loads(ask.records)
+
+        self.assertEqual(ran, [(("just", "build"), "/srv/p01")] * 2)
+        self.assertEqual(doing, [project_question.PRODUCTION_DOING] * 2)
+        self.assertEqual(seen, [("/srv/p01", "owner/p01")] * 2)
+        for who, (ask, records) in asked.items():
+            with self.subTest(who):
+                self.assertTrue(ask.records.startswith('{\n "status": {\n'))
+                index = question_records.section_lines(ask.records)
+                self.assertEqual(list(index)[0], "status")
+                self.assertLessEqual(len(ask.records.encode("utf-8")), question_records.STATUS_MAX_BYTES * 4)
+                self.assertLessEqual(index["status"][1], question_records.STATUS_MAX_LINES)
+                status = records["status"]
+                self.assertRegex(status["gathered_at"], r"^\d{4}-\d\d-\d\dT")
+                self.assertEqual([r["tag"] for r in status["releases"]["items"]], ["v1.79.0"])
+                (read,) = status["production"]["items"]
+                self.assertEqual((read["id"], read["state"], read["output"]), ("nix-build", "ok", "version 1.79.0\n"))
+                self.assertEqual([d["run_id"] for d in status["building"]["deliveries"]["items"]], ["wf_a"])
+                self.assertEqual(status["building"]["deliveries"]["items"][0]["issues"]["items"],
+                                 [{"issue": 7, "stage": "building task 2 of 3"}])
+                self.assertEqual([s["sprint_id"] for s in status["building"]["sprints"]["items"]], ["1111111111111111"])
+                (check,) = status["waiting"]["held_checks"]["items"]
+                self.assertEqual((check["issue"], check["wait_until"]), (7, "2026-12-20T09:00:00+00:00"))
+                self.assertEqual([c["waiting_since"] for c in status["waiting"]["cards"]["items"]]
+                                 if who == "owner" else [], ["2026-11-18T08:00:00+00:00"] if who == "owner" else [])
+                self.assertEqual((ask.routes, ask.production_declared), ((), True))
+                project_question._write_settings(ask)
+                document = json.loads(ask.settings.read_text())
+                self.assertFalse([rule for rule in document["permissions"]["allow"] if "just build" in rule])
+                command = shlex.split(document["hooks"]["PreToolUse"][0]["hooks"][0]["command"])
+                self.assertEqual(command[len(siblings.sibling_argv(project_question.HOOK_MODULE))], "[]")
+                prompt = project_question.launch_command(ask, "linux")[-1]
+                self.assertIn(project_question.STATUS_TEXT.strip(), prompt)
+                self.assertNotIn("just build", prompt)
+                self.assertNotIn("Commands you may run", prompt)
+        self.assertNotIn("dollars", asked["guest"][0].records)
+        self.assertEqual(asked["guest"][1]["status"]["production"], asked["owner"][1]["status"]["production"])
+        self.assertEqual(asked["guest"][1]["status"]["releases"], asked["owner"][1]["status"]["releases"])
 
     def test_an_all_projects_question_reads_every_projects_records_and_stores_no_work(self):
         svc = self.arrange()
@@ -4827,7 +4904,7 @@ class QuestionThreadServiceTest(QuestionCase):
         self.assertEqual(first_ask.thread, ())
         self.assertIs(cancel, svc._stop)
         self.assertEqual((follow_ask.profile, follow_ask.root, follow_ask.routes),
-                         ("work", "/srv/p01", ROUTES))
+                         ("work", "/srv/p01", ()))
         self.assertEqual(project_question.settings_document(follow_ask.routes),
                          project_question.settings_document(first_ask.routes))
 
@@ -4844,11 +4921,13 @@ class QuestionThreadServiceTest(QuestionCase):
                             ("--setting-sources", "")):
             self.assertEqual(follow_argv[follow_argv.index(flag) + 1], value)
         self.assertEqual(follow_argv[-1], project_question.prompt(
-            "and which host is deployed?", ROUTES, follow_ask.thread, repo="owner/p01",
+            "and which host is deployed?", (), follow_ask.thread, repo="owner/p01",
             records=str(project_question.records_path(follow_ask)),
             sections=question_records.section_lines(follow_ask.records)))
         self.assertIn("Earlier question: what does the build check?\n"
                       "Earlier answer: Answer: it builds.\n", follow_argv[-1])
+        self.assertIn(project_question.STATUS_TEXT.strip(), follow_argv[-1])
+        self.assertNotIn("just build", follow_argv[-1])
         self.assertEqual(_thread_ids(svc), [[first, follow]])
 
     def test_a_follow_up_to_an_unknown_unanswered_or_too_long_thread_is_refused_and_appends_nothing(self):
