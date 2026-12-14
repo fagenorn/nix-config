@@ -158,6 +158,9 @@ and a new revision replaces that project's keys; the result file is `<state dir>
 (`--state-file` and `--result-file` override both), and stdout is the same one JSON line. A question whose project is not in the
 view is `refused` ("project not registered"); none of the set's projects in the view is `not_registered`, 75. A key whose
 question the view no longer holds is posted again with the same key and never rotated: a new revision is the way to a new question.
+The questions are asked one at a time, in the set's order, because the console admits one running question a person: the next is
+posted once the last is shown and not `working`, and a post the console refused with 409 (`ASKED_AGAIN`: a question still running,
+a spend read still to land) is posted again after each wait until `--wait` ends; any other refusal is final for the run.
 
 Each shown answer is judged against the `status` part of its own kept records file (`records(question id)`, parsed JSON; a file
 that is unreadable or holds no `status` object fails every kind, naming it) by `judge_status(shown, records_text, requires)`,
@@ -206,6 +209,7 @@ DEEP_QUESTION = "Where do agents spend time and tokens on issues, which parts of
 TRANSCRIPTS_PART = "transcripts"
 WAIT_SECONDS = 480
 POLL_SECONDS = 5
+ASKED_AGAIN = "refused: 409:"  # the console's refusal that a later try can clear (a question still running, a spend read still to land)
 NOT_YET = manager_check.NOT_YET
 REVISION_TIMEOUT = 10
 _REVISION = re.compile(r"[0-9a-f]{40}")
@@ -782,32 +786,33 @@ def _status_set(finish, args, items, token_file, state_file, result_file, rev, s
     keys = {(item["project"], item["text"]): projects[item["project"]]["keys"][item["text"]]
             for item in items if item["project"] in present}
     posts: dict[tuple[str, str], str] = {}
-    stale = False
     no_token = False
-    for item in items:
+    wait = timedelta(seconds=args.wait)
+    for item in items:  # one question at a time: the console admits one running question a person (ADR-console-136)
         which = (item["project"], item["text"])
-        if which in keys and _shown(entries[item["project"]], keys[which]) is None:
-            try:
-                token = Path(token_file).read_text(encoding="utf-8").strip()
-            except OSError:
-                no_token = True
+        while which in keys and not no_token:
+            shown = _shown(entries[item["project"]], keys[which])
+            if shown is not None and shown.get("state") != "working":
                 break
-            status, detail = post(args.url, token, {
-                "project_id": item["project"], "question": item["text"], "request_key": keys[which]})
-            posts[which] = "posted" if status == 204 else f"refused: {status}: {detail}"
-            stale = True
-
-    def settled() -> bool:
-        return not stale and all((shown := _shown(entries[w[0]], key)) is not None and shown.get("state") != "working"
-                                 for w, key in keys.items())
-
-    while not no_token and not settled() and now() - started < timedelta(seconds=args.wait):
-        sleep(POLL_SECONDS)
-        fresh = state(args.url)
-        if fresh is not None:
-            for project in present:
-                if (entry := _project_entry(fresh, project)) is not None:
-                    entries[project], stale = entry, False
+            if shown is None and posts.get(which) != "posted":
+                if which in posts and not posts[which].startswith(ASKED_AGAIN):
+                    break
+                try:
+                    token = Path(token_file).read_text(encoding="utf-8").strip()
+                except OSError:
+                    no_token = True
+                    break
+                status, detail = post(args.url, token, {
+                    "project_id": item["project"], "question": item["text"], "request_key": keys[which]})
+                posts[which] = "posted" if status == 204 else f"refused: {status}: {detail}"
+            if now() - started >= wait:
+                break
+            sleep(POLL_SECONDS)
+            fresh = state(args.url)
+            if fresh is not None:
+                for project in present:
+                    if (entry := _project_entry(fresh, project)) is not None:
+                        entries[project] = entry
 
     judged = []
     for item in items:

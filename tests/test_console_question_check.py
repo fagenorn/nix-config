@@ -965,6 +965,42 @@ class StatusSetTest(unittest.TestCase):
             question_check.main(["--project", "x", "--set", "other"])
         self.assertEqual(raised.exception.code, 2)
 
+    def test_a_status_set_asks_one_question_at_a_time_and_asks_a_refused_one_again(self):
+        """The console admits one running question a person (ADR-console-136): the next is asked once the last has settled (#2784 review)."""
+        second = {**STATUS_SET[0], "question_id": "2", "text": "What is waiting on me?", "requires": ["as_of"]}
+        h = Harness(self)
+        pending, answered, refused, seen = [], set(), [], [0]
+
+        def after_post(document):
+            self.assertEqual([q for q in pending if q not in answered], [], "a question is still running")
+            if document["question"] == second["text"] and not refused:
+                refused.append(document)
+                return 409, "a question of yours is still running"
+            qid = f"q{len(h.posts)}"
+            pending.append(qid)
+            h.add(h.asked(qid, document["question"], document["request_key"]))
+            return 204, ""
+
+        def view_hook():  # the running question is answered at the first view read after each wait
+            if len(h.sleeps) > seen[0] and [q for q in pending if q not in answered]:
+                qid = next(q for q in pending if q not in answered)
+                seen[0] = len(h.sleeps)
+                answered.add(qid)
+                h.add(h.answered(qid, "Answer: x\nCould not find out: none\nQuestion for you: none"))
+
+        h.after_post, h.view_hook = after_post, view_hook
+        code, line = h.run("--set", "status", status_set=lambda: [STATUS_SET[0], second])
+        self.assertEqual([d["question"] for d in h.documents()], [STATUS_TEXT_Q, second["text"], second["text"]])
+        self.assertEqual(len(answered), 2)
+        self.assertEqual([r["post"] for r in h.result()["questions"]], ["posted", "posted"])
+        self.assertNotIn("refused", line["verdicts"])
+        self.assertNotIn("pending", line["verdicts"])
+
+        h = Harness(self)
+        h.after_post = lambda document: (400, "bad question")
+        code, line = h.run("--set", "status", status_set=lambda: [STATUS_SET[0], second])
+        self.assertEqual((code, line["verdicts"], len(h.posts)), (75, ["refused", "refused"], 2), "a refusal that cannot clear is asked once")
+
     def test_a_status_retry_finds_its_keys_and_a_new_revision_replaces_them(self):
         h = Harness(self)
         directory = Path(self.enterContext(tempfile.TemporaryDirectory()))
