@@ -41,7 +41,9 @@ Per arm (`as_json`):
   the mean over the issues of the arm, rounded to 2 decimals, `null` when the arm holds no issue): the implementer build sessions
   (a step with a role whose procedure and step are `BUILD_STEPS`, `outline-slice/build` or `outline-together/build-all`), their
   spend in USD, and those of them whose outcome is `out-of-bounds` (cut at a cap);
-- `fix_round_spend_usd`: the spend of the steps named `*-fix` and `*-fix-review`, over the issues of the arm (mean per issue);
+- `fix_round_spend_usd`: the spend of the steps named `*-fix` and `*-fix-review`, and of the verify and landing fix rounds' own
+  steps (`FIX_ROUND_STEPS`: `fix`, `fix-review`, `fix-review-again`, `retest`, `ci-review`, `merge-rereview`), over the issues of
+  the arm (mean per issue): the review sessions the mechanical-fix trial removes count, so its saving reads here;
 - `owner_stops`: `{median, mean, total}` over the issues of the arm of each issue's owner-decision stops, read with the
   `owner_stops` reader (#2529) from the ledgers of the runs the issue's lines name: a stop counts in the run that reached
   it, so a child's stop counts in the child run and the parent's echo of it counts nowhere (`null` median and mean, total
@@ -92,6 +94,7 @@ PLACEMENT_RULE = ("An issue is placed whole in one arm by its last run, its late
                   "switch in that line's trials, a window arm holds it when that line ended inside the window, and every "
                   "run of the issue then counts there.")
 BUILD_STEPS = (("outline-slice", "build"), ("outline-together", "build-all"))
+FIX_ROUND_STEPS = frozenset(("fix", "fix-review", "fix-review-again", "retest", "ci-review", "merge-rereview"))
 FAULT_KINDS = ("revert", "follow-up")
 TRIAL_ARMS = ("trial", "control")
 # The files whose entries are the rules a lint or layout check enforces: the layout test's import table, the
@@ -282,7 +285,7 @@ def _issue_totals(lines: list[dict], stops: Mapping[str, int]) -> dict[int, dict
                 each["build_spend"] += spend
                 each["build_cuts"] += step.get("outcome") == OUT_OF_BOUNDS
             name = str(step.get("step"))
-            if name.endswith("-fix") or name.endswith("-fix-review"):
+            if name.endswith("-fix") or name.endswith("-fix-review") or name in FIX_ROUND_STEPS:
                 each["fix"] += spend
     for issue, group in groups.items():
         last = _last_line(group)
