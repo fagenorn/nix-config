@@ -5721,6 +5721,7 @@ class ConsoleService(ActionPermit):
         # changed in place (so `VIEW_INPUTS` sees it), set under `_ingest`, dropped when the answer is recorded or the thread is deleted.
         self._question_progress: dict[str, QuestionProgress] = {}
         self._spend_lock = threading.Lock()
+        self._spend_owed = False  # a session's end found a read holding the spend lock: that read runs once more before it lets go; in memory only, under `_ingest` (#2889)
         self._spend_profiles: dict[str, str] = {}
         self._spend_questions: dict[str, str] = {}
         self._spend_scopes: dict[str, str] = {}  # session id -> the project column of its asked row (`spend.question_scopes`)
@@ -7909,7 +7910,9 @@ class ConsoleService(ActionPermit):
                     project_question.FAILED, reason=project_question.STOPPED_TEXT)
             self._record_project_answer(question_id, project_id, outcome)
             if deep or self._spend_read_at is not None or self._spend_partial:
-                self._spend_step(wait=False)  # the session's own spend shows now, not at the next poll; skipped while a read runs (ADR-console-128)
+                self._spend_step(wait=False)  # the session's own spend shows now, not at the next poll; a read that runs is owed one more (ADR-console-128)
+            else:
+                self._spend_owe()  # before a first read lands none starts here, but the one that runs does not cover this end
 
     def _queued_refusal(self, project_id: str, root: str, console: bool, by: "guest.GuestActor | None") -> str | None:
         """Why a question that waited must not run anything now, else None (#2784 review): the project no longer holds `root`
@@ -14045,8 +14048,30 @@ class ConsoleService(ActionPermit):
 
     def poll_spend(self) -> None:
         """Read the transcripts, rebuild the spend view and publish it; see the module docstring."""
-        with self._spend_lock:
-            self._poll_spend()
+        self._spend_lock.acquire()
+        self._spend_locked()
+
+    def _spend_locked(self) -> None:
+        """With the spend lock held: one read, one more while a session's end that found the lock held is owed a read, then let the lock go (#2889).
+
+        The flag is cleared as each read begins (the ends before it are covered), so an end that finds the lock held during
+        that read is owed another. The last look at the flag and the release are one step under the ingest lock, and an end
+        asks for the lock under it too, so an end finds the lock held, with its flag seen, or free, and never between.
+        """
+        released = False
+        try:
+            while True:
+                with self._ingest:
+                    self._spend_owed = False
+                self._poll_spend()
+                with self._ingest:
+                    if not self._spend_owed or self._stop.is_set():
+                        self._spend_lock.release()
+                        released = True
+                        return
+        finally:
+            if not released:
+                self._spend_lock.release()
 
     def _poll_spend(self) -> None:
         projects_dirs: list[Path] = []
@@ -14092,17 +14117,29 @@ class ConsoleService(ActionPermit):
         return self._stop.is_set()
 
     def _spend_step(self, *, wait: bool = True) -> None:
-        """One spend read under the spend lock; with `wait` false it is skipped when a read already holds the lock."""
-        if not self._spend_lock.acquire(blocking=wait):
-            return
+        """One spend read under the spend lock; with `wait` false and a read holding the lock, that read is owed one more (#2889).
+
+        A lock not waited for is asked for under the ingest lock, where the holder looks at the flag and lets the lock go.
+        """
+        if wait:
+            self._spend_lock.acquire()
+        else:
+            with self._ingest:
+                if not self._spend_lock.acquire(blocking=False):
+                    self._spend_owed = True
+                    return
         try:
             with self._outside("spend"):
-                self._poll_spend()
+                self._spend_locked()
         except Exception as error:
             print(f"console: spend_poll_failed {type(error).__name__}: {error}",
                   file=sys.stderr)
-        finally:
-            self._spend_lock.release()
+
+    def _spend_owe(self) -> None:
+        """A read holding the spend lock is owed one more; no read starts (#2889)."""
+        with self._ingest:
+            if self._spend_lock.locked():
+                self._spend_owed = True
 
     def _spend_loop(self) -> None:
         wait = self._spend_first_seconds

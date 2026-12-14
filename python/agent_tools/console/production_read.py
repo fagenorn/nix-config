@@ -3,8 +3,8 @@
 A status or what-is-live question is answered from what the console gathers before the session starts, so the session
 runs no production command. `read_production(routes, *, run, env, clock, timeout=READ_TIMEOUT_SECONDS)` runs each
 `project_question.Route` in turn through `run`, a `subprocess.run`-shaped callable the caller injects: the route's argv
-(already wrapped in `devenv shell --` by `project_question.read_only_routes` where the root holds `devenv.nix`) in the
-route's cwd, with `env`, stdin closed and `timeout` seconds to answer. `clock()` gives the ISO time each result carries.
+(already wrapped in `devenv shell --` by `project_question.read_only_routes` where the root holds `devenv.nix`, and then
+started behind `START_MARK`, so devenv's start-up lines are cut from the output and the reason) in the route's cwd, with `env`, stdin closed and `timeout` seconds to answer. `clock()` gives the ISO time each result carries.
 
 It returns one result per route, in the routes' order, and nothing for no routes:
 
@@ -30,6 +30,22 @@ from agent_tools.console import project_question
 READ_TIMEOUT_SECONDS = 60
 MAX_OUTPUT_CHARS = 4000
 STOPPING_REASON = "the console is stopping"
+START_MARK = "agent-tools console: the declared program starts here"
+START_SCRIPT = 'echo "$0"; echo "$0" >&2; exec "$@"'
+
+
+def launch_argv(argv: Sequence[str]) -> list[str]:
+    """`argv`, started behind `START_MARK` printed on both streams when it runs in `devenv shell --`: devenv's own start-up lines
+    (tasks, hints, what the shell prints as it is entered) come first and are not the program's, so what follows the mark is."""
+    if len(argv) > 3 and tuple(argv[:3]) == ("devenv", "shell", "--"):
+        return [*argv[:3], "sh", "-c", START_SCRIPT, START_MARK, *argv[3:]]
+    return list(argv)
+
+
+def _after_mark(text: str) -> str:
+    """`text` after the first line that is `START_MARK`; all of it when there is none (devenv failed before the program)."""
+    head, found, tail = ("\n" + text).partition("\n" + START_MARK + "\n")
+    return tail if found else text
 
 
 def _cut(output: str) -> str:
@@ -59,12 +75,12 @@ def read_production(
             if cancel is not None and cancel.is_set():
                 result = {"state": "failed", "reason": STOPPING_REASON}
             else:
-                done = run(list(route.argv), cwd=route.cwd, env=dict(env), stdin=subprocess.DEVNULL, capture_output=True,
+                done = run(launch_argv(route.argv), cwd=route.cwd, env=dict(env), stdin=subprocess.DEVNULL, capture_output=True,
                            text=True, timeout=timeout, **extra)
                 if done.returncode == 0:
-                    result = {"state": "ok", "output": _cut(done.stdout or "")}
+                    result = {"state": "ok", "output": _cut(_after_mark(done.stdout or ""))}
                 else:
-                    result = {"state": "failed", "reason": _exit_reason(done.returncode, done.stderr)}
+                    result = {"state": "failed", "reason": _exit_reason(done.returncode, _after_mark(done.stderr or ""))}
         except FileNotFoundError:
             result = {"state": "failed", "reason": f"{route.argv[0]} is not installed here"}
         except subprocess.TimeoutExpired:

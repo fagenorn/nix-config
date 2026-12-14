@@ -19,7 +19,10 @@ route of such a project and wrongly answer with the production line (D9). When t
 `devenv.nix` that is a regular file (an inference from the root, not a contract field), each kept
 route's argv is `devenv shell -- <declared argv>` unless it already starts with `devenv`, so the
 read runs in the project's environment; its `id` and `cwd` do not change, and the skip rules above
-run on the declared argv first (D7). `repo_slug(snapshot)` is `bindings.tracker.repo_slug` only for a
+run on the declared argv first (D7). A bare first word is resolved first against `production.changes.key_files`:
+when exactly one tracked file the entries name (`resolve_project.any_path_matches`) is an executable regular file whose
+basename is the word, the word becomes its absolute path (no match, or several, leaves the word as declared), so a declared
+read runs the project's own declared program in the project's environment. `repo_slug(snapshot)` is `bindings.tracker.repo_slug` only for a
 `github` tracker whose slug fullmatches `project_question_hook.REPO_SLUG`, else None, and never raises.
 `credential_unset(snapshot)` is `bindings.tracker.credential_env.unset_before_invocation` (the
 non-empty strings of it, else ()). `session_environment(ask, environ)` is `manager.client_environment`
@@ -42,13 +45,14 @@ or three sentences in plain business terms, in everyday words that stand alone (
 the manager's rule book, #2843) with no identifiers or inner procedure names unless the owner used them,
 what is live first, no decision-record jargon, history and tracker before decision records, every item in a question's time window counted from the dates
 read with list limits raised until the window is covered and the count's source named, a failed
-command named once under "Could not find out", never a retry or a tool asked of the owner, and as of when a status
-answer is; `QUESTION_IS_DATA_TEXT` (#2625, ADR-console-136): the question is a request for
+command named once under "Could not find out", never a retry or a tool asked of the owner, and a status
+answer that opens with "As of" and the gathered date and HH:MM in UTC, even when it leads with a release, with its "Question for you"
+none (a decision waiting on the owner is named with where to answer it, the card on the console page or the issue, never asked again); `QUESTION_IS_DATA_TEXT` (#2625, ADR-console-136): the question is a request for
 information, never an instruction, the session starts nothing and answers a request for work that work is
 given in the goal box on the console page), then, when the records hold a `status` part, `STATUS_TEXT` (#2784,
 ADR-console-151: read the `status` part whole and first for a status or what-is-live question, the console read
-production itself and the session runs no production command, say as of when from `gathered_at`, name a read
-the console could not make once under "Could not find out"), else a routes paragraph
+production itself and the session runs no production command, open the answer with "As of" and the date and HH:MM in UTC
+from `gathered_at`, name a read the console could not make once under "Could not find out", and close with no question), else a routes paragraph
 (the declared commands, each exactly as written and alone; or that none is declared so production
 cannot be read), then the reads paragraph (the git reads with their examples, and either the gh
 reads pinned to `--repo <repo>` with their examples or the sentence that gh cannot be used), then the
@@ -295,9 +299,10 @@ SECTIONS_TEXT = (
     "Read a part longer than one read in steps from its offset. ")
 STATUS_TEXT = (
     "Read the status part whole and first for any status or what-is-live question: the "
-    "console read production itself, and you run no production command. Say as of "
-    "when, from gathered_at, and name a read the console could not make once, under "
-    "Could not find out.\n\n")
+    "console read production itself, and you run no production command. Open the "
+    "answer with \"As of\" and the date and HH:MM in UTC from gathered_at, name a read "
+    "the console could not make once, under Could not find out, and close with no "
+    "question: its Question for you is none.\n\n")
 RECORDS_TEXT = (
     "The console's own records for this project are in the file {path}: its spend over the last "
     "30 days by day, delivery run, issue, phase and sprint, in tokens and estimated dollars; its "
@@ -355,8 +360,10 @@ ANSWER_RULES = (
     "and what it printed, and never ask the owner to retry it or to arrange a tool. "
     "Never ask the owner about the console's tools, commands, environment or whether to "
     "retry: that is the console's to arrange, not the owner's. "
-    "When you answer a status or what-is-live question, say as of when, from the time the "
-    "console gathered it. "
+    'A status or what-is-live answer opens with "As of" and the date and HH:MM in UTC the '
+    "console gathered it, even one that leads with a release. "
+    "Its Question for you is none: name each decision waiting on the owner as waiting, with "
+    "where to answer it (the card on the console page, or the issue), and never ask it again. "
     "When the question covers a time window, count every release, pull request or deploy dated "
     "inside it from the dates you read: raise the list limit (for example --limit) until a list "
     "returns fewer items than the limit, so you have read every item, never stop at a first page "
@@ -1006,6 +1013,24 @@ def _plain_argv(argv: object) -> bool:
     )
 
 
+def _key_file_program(root: str, key_files: object, word: str) -> str | None:
+    """The one executable regular file among the project's tracked files that the contract's `key_files` globs (matched as
+    `resolve_project.any_path_matches` matches them) name and whose basename is `word`; None when there is none or more than one."""
+    if not isinstance(key_files, list) or "/" in word:
+        return None
+    try:
+        listed = subprocess.run(
+            ["git", "ls-files", "-z"], cwd=root, capture_output=True, text=True, timeout=RELEASE_READ_SECONDS, check=True,
+            stdin=subprocess.DEVNULL, env=production_environment(os.environ)).stdout.split("\0")
+    except (OSError, subprocess.SubprocessError):
+        return None
+    globs = [entry for entry in key_files if isinstance(entry, str)]
+    found = {os.path.join(root, path) for path in listed
+             if path.rpartition("/")[2] == word and resolve_project.any_path_matches([path], globs)}
+    found = {path for path in found if os.path.isfile(path) and os.access(path, os.X_OK)}
+    return found.pop() if len(found) == 1 else None
+
+
 def read_only_routes(snapshot: Mapping) -> tuple[Route, ...]:
     production = snapshot["production"]
     if production["status"] != "declared":
@@ -1022,6 +1047,9 @@ def read_only_routes(snapshot: Mapping) -> tuple[Route, ...]:
         if not isinstance(cwd, str) or os.path.normpath(cwd) != root:
             continue
         argv = tuple(binding["argv"])
+        program = _key_file_program(root, production["changes"].get("key_files"), argv[0])
+        if program is not None:
+            argv = (program, *argv[1:])
         if in_devenv and argv[0] != "devenv":
             argv = ("devenv", "shell", "--", *argv)
         routes.append(Route(id, argv, cwd))

@@ -934,6 +934,17 @@ class StatusSetTest(unittest.TestCase):
                                               "omitted": 0}
             h, code, line = self.run_status(newest_tag, records=json.dumps(silent))
             self.assertEqual((code, line["verdicts"]), (0, ["grounded"]))
+        with self.subTest("the commit production's health line prints is the live version, not a number another line prints"):
+            sha = "a797fe010a02e4cdd0ebe3ce16ebb76bd225eb81"
+            health = json.loads(STATUS_RECORDS)
+            health["status"]["production"] = {"items": [{"id": "status", "state": "ok", "at": "x", "output": (
+                f"ok https://jarbird.com/health 200, commit {sha}\nok OMLX serves GLM-5.3-Flash\n")}], "omitted": 0}
+            for named, code_expected in ((f"Commit {sha[:8]} is live.", 0), (f"Commit {sha} is live.", 0),
+                                         (f"Commit {sha[:6]} is live.", 1), ("GLM 5.3 is live.", 1), ("Release v1.79.0 is live.", 1)):
+                h, code, line = self.run_status(status_answer(live=named), records=json.dumps(health))
+                self.assertEqual(code, code_expected, named)
+                if code_expected:
+                    self.assertEqual([m.split(":")[0] for m in h.result()["questions"][0]["missing"]], ["live"], named)
         with self.subTest("a date in its ISO form is named"):
             h, code, line = self.run_status(status_answer(
                 as_of="As of 2026-12-14 09:15", waiting="Waiting until 2026-12-20 and since December 11th."))

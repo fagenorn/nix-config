@@ -2402,8 +2402,10 @@ class AnswerRulesTest(unittest.TestCase):
             "and what it printed, and never ask the owner to retry it or to arrange a tool.",
             "Never ask the owner about the console's tools, commands, environment or whether to "
             "retry: that is the console's to arrange, not the owner's.",
-            "When you answer a status or what-is-live question, say as of when, from the time the "
-            "console gathered it.",
+            'A status or what-is-live answer opens with "As of" and the date and HH:MM in UTC the '
+            "console gathered it, even one that leads with a release.",
+            "Its Question for you is none: name each decision waiting on the owner as waiting, with "
+            "where to answer it (the card on the console page, or the issue), and never ask it again.",
             "When the question covers a time window, count every release, pull request or deploy "
             "dated inside it from the dates you read: raise the list limit (for example --limit) "
             "until a list returns fewer items than the limit, so you have read every item, never "
@@ -2429,9 +2431,10 @@ class AnswerRulesTest(unittest.TestCase):
             "what is live?", (), repo="owner/p01", records=records,
             sections={"status": (2, 40), "spend": (50, 9)})
         status = ("Read the status part whole and first for any status or what-is-live question: the "
-                  "console read production itself, and you run no production command. Say as of "
-                  "when, from gathered_at, and name a read the console could not make once, under "
-                  "Could not find out.")
+                  "console read production itself, and you run no production command. Open the "
+                  "answer with \"As of\" and the date and HH:MM in UTC from gathered_at, name a read "
+                  "the console could not make once, under Could not find out, and close with no "
+                  "question: its Question for you is none.")
         self.assertIn(status, status_text)
         self.assertIn(status, project_question.STATUS_TEXT)
         self.assertLess(status_text.index(status), status_text.index(records))
@@ -5207,6 +5210,108 @@ class QuestionLimitServiceTest(QuestionCase):
         svc.ask_project_question(WHY, "two?")
         self.assertEqual(len(held), 1)
         held.pop()()
+
+    def test_a_session_that_ends_while_a_spend_read_runs_gets_a_read_right_after_it(self):
+        now, held = [T0 + 3600], []
+        svc = self.start(first_read=False, **_clocks(now), project_question_dispatch=held.append)
+        svc._spend_view = {"approximate": False, "days": [
+            {"day": "2026-01-01", "session": {}, "project": {}, "project_items": {}}]}
+        svc._spend_read_at = now[0]  # a poll's view, as the spend loop leaves it
+        svc.ask_project_question(WHY, "one?")
+        running, release, reads = threading.Event(), threading.Event(), []
+
+        def read(*args, **kwargs):
+            reads.append(now[0])
+            if len(reads) == 1:
+                running.set()  # the read that began before the session ends
+                self.assertTrue(release.wait(10))
+
+        with mock.patch.object(svc._spend, "read", side_effect=read):
+            svc._spend.roots_unreadable = False
+            svc._spend.some_root_unreadable = False
+            poll = threading.Thread(target=svc.poll_spend)
+            poll.start()
+            self.assertTrue(running.wait(10))
+            now[0] += 5
+            ended = now[0]
+            held.pop()()  # the end's own read is skipped: the running read holds the lock
+            self.assertEqual(len(reads), 1)
+            now[0] += 1
+            release.set()
+            poll.join(10)
+            self.assertFalse(poll.is_alive())
+        self.assertEqual(len(reads), 2)  # the held read ran once more as soon as it finished
+        self.assertGreater(svc._spend_read_at, ended)
+        svc.ask_project_question(WHY, "two?")  # admitted with no clock advance to the next poll
+        self.assertEqual(len(held), 1)
+        held.pop()()
+
+    def test_a_session_that_ends_at_the_instant_a_spend_read_lets_go_is_not_left_without_a_read(self):
+        now, held, reads, ends = [T0 + 3600], [], [], []
+        svc = self.start(first_read=False, **_clocks(now), project_question_dispatch=held.append)
+        svc._spend_view = {"approximate": False, "days": [
+            {"day": "2026-01-01", "session": {}, "project": {}, "project_items": {}}]}
+        svc._spend_read_at = now[0]
+        svc.ask_project_question(WHY, "one?")
+        real = svc._spend_lock
+
+        class Lock:  # a session ends on another thread just as the read lets the lock go
+            def acquire(self, *args, **kwargs):
+                return real.acquire(*args, **kwargs)
+
+            def locked(self):
+                return real.locked()
+
+            def __enter__(self):
+                return self.acquire()
+
+            def __exit__(self, *exc):
+                self.release()
+
+            def release(self):
+                if not ends:
+                    ends.append(threading.Thread(target=lambda: held.pop()()))
+                    ends[0].start()
+                    ends[0].join(0.3)  # it finds the lock held, or is held up until the lock is free
+                real.release()
+
+        with mock.patch.object(svc._spend, "read", side_effect=lambda *a, **k: reads.append(now[0])):
+            svc._spend.roots_unreadable = False
+            svc._spend.some_root_unreadable = False
+            svc._spend_lock = Lock()
+            svc.poll_spend()
+            now[0] += 5
+            ends[0].join(10)
+        self.assertFalse(ends[0].is_alive())
+        self.assertEqual(len(reads), 2)  # the end's own read ran, or the holder read once more for it
+
+    def test_a_session_that_ends_during_the_first_spend_read_gets_a_read_right_after_it(self):
+        now, held = [T0 + 3600], []
+        svc = self.start(first_read=False, **_clocks(now), project_question_dispatch=held.append)
+        svc.ask_project_question(WHY, "one?")
+        running, release, reads = threading.Event(), threading.Event(), []
+
+        def read(*args, **kwargs):
+            reads.append(now[0])
+            if len(reads) == 1:
+                running.set()
+                self.assertTrue(release.wait(10))
+
+        with mock.patch.object(svc._spend, "read", side_effect=read):
+            svc._spend.roots_unreadable = False
+            svc._spend.some_root_unreadable = False
+            poll = threading.Thread(target=svc.poll_spend)
+            poll.start()
+            self.assertTrue(running.wait(10))
+            self.assertIsNone(svc._spend_read_at)
+            now[0] += 5
+            held.pop()()
+            now[0] += 1
+            release.set()
+            poll.join(10)
+            self.assertFalse(poll.is_alive())
+        self.assertEqual(len(reads), 2)
+        self.assertGreater(svc._spend_read_at, T0 + 3600 + 5)
 
     def test_after_a_restart_a_question_asked_today_holds_the_next_until_a_spend_view_exists(self):
         now = [T0 + 3600]
