@@ -5819,6 +5819,7 @@ function briefRecord(sprintId) {
     };
     rec.send = actionButton("reply-send btn-quiet", "Ask for changes", () => sendReply(rec));
     const box = el("div", "reply");
+    rec.box = box;
     for (const part of [field, rec.send, rec.status]) box.appendChild(part);
     for (const part of [top, head, title, cardParts, goalSlot, parts, act, box]) card.appendChild(part);
     briefCards.set(sprintId, rec);
@@ -5882,6 +5883,9 @@ function drawBrief(rec, item, lead) {
   rec.status.replaceChildren(...status);
   rec.send.disabled = reply.phase === "sending";
   markBusy(rec.send, reply.phase === "sending");
+  // A brief the guest may not answer is read whole with no reply to send (issue 2894).
+  if (quiet) rec.box.remove();
+  else if (rec.box.parentNode !== rec.card) rec.card.appendChild(rec.box);
 }
 function approveLine(item, state, lead) {
   if (state.phase === "waiting") {
@@ -6542,9 +6546,11 @@ function drawInbox(view, guest = null, only = null, whole = view, place = docume
   const wasOpen = new Set();
   for (const fold of section.querySelectorAll("details[open]")) wasOpen.add(fold.dataset.key);
   const open = view.inbox.open;
+  // A card seated alone (Home's, or a project view's) is the one drawn, never a colleague's row set after the others: a card the guest may not answer is drawn whole there, read-only (issue 2894).
+  const later = (item) => only === null && toColleague(item);
   const allBriefs = open.filter(isBrief);
-  const briefs = allBriefs.filter((item) => !toColleague(item));
-  const colleagueBriefs = allBriefs.filter(toColleague);
+  const briefs = allBriefs.filter((item) => !later(item));
+  const colleagueBriefs = allBriefs.filter(later);
   const stalls = open.filter(isStall);
   const starts = open.filter(isFailedStart);
   const progress = open.filter(isProgress);
@@ -6657,8 +6663,8 @@ function drawInbox(view, guest = null, only = null, whole = view, place = docume
     section.appendChild(card);
   };
   // The reader's own cards are drawn first, then each kind again for the colleagues' (`toColleague`).
-  const ownFirst = (items) => seated(items.filter((item) => !toColleague(item)));
-  const lastly = (items) => seated(items.filter(toColleague));
+  const ownFirst = (items) => seated(items.filter((item) => !later(item)));
+  const lastly = (items) => seated(items.filter(later));
   const seatKinds = (pick) => {
     for (const item of pick(stalls)) seat(item, stallCard(item));
     for (const item of pick(starts)) seat(item, failedStartCard(item));
@@ -8897,8 +8903,10 @@ function renderProject(view) {
     // A card is found by its project and key: two projects of one repository can hold the same key.
     const published = new Set(view.home.decisions.order);
     const cards = new Map(view.inbox.open.filter((item) => item.project_id === route.id && published.has(item.key) && !homeAnswered(item, fresh)).map((item) => [item.key, item]));
+    // A guest's sprint on the owner's turn reads waiting for someone else, and its row asks the owner's question too, read-only (issue 2894).
+    const asks = (state) => state === "waiting_for_you" || (guestDoor && state === "waiting_for_someone_else");
     const rows = (state) => sprints.filter((sprint) => states[sprint.sprint_id] === state).map((sprint) => {
-      const card = state === "waiting_for_you" && Object.hasOwn(asked, sprint.sprint_id) ? cards.get(asked[sprint.sprint_id]) : undefined;
+      const card = asks(state) && Object.hasOwn(asked, sprint.sprint_id) ? cards.get(asked[sprint.sprint_id]) : undefined;
       const item = projectRow(sprint, card, route.id, state);
       if (card !== undefined && itemId(card) === projectOpen) {
         const slot = el("div", "project-card");
@@ -8911,7 +8919,7 @@ function renderProject(view) {
       const shown = sprints.find((sprint) => sprint.sprint_id === route.sprint);
       // The sprint's title is the page's heading.
       if (shown !== undefined) heading.textContent = shown.title;
-      const waiting = shown !== undefined && states[shown.sprint_id] === "waiting_for_you" && Object.hasOwn(asked, shown.sprint_id) ? cards.get(asked[shown.sprint_id]) : undefined;
+      const waiting = shown !== undefined && asks(states[shown.sprint_id]) && Object.hasOwn(asked, shown.sprint_id) ? cards.get(asked[shown.sprint_id]) : undefined;
       // The card the Answer button opened is drawn into a slot under the question, which joins the one the tail below draws Home's card into.
       let slot = null;
       if (waiting !== undefined && itemId(waiting) === projectOpen && detailOpen === route.sprint) {

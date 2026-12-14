@@ -249,12 +249,15 @@ def owner_decision(item: Mapping) -> bool:
 def decision_order(items: Iterable[Mapping], entries: Iterable[Mapping], now_ms: int | None = None, addressee: str | None = None) -> dict:
     """`home.decisions`: the one set of the owner's decisions, the cards addressed to the owner (blocked work first, then by
     deadline, then by age) and the running sprints that read the owner's turn with no such card, which are listed as waits but counted in neither number.
-    `addressee` is the login whose Home it is, None for the owner's (issue 2894, ADR-console-152): the cards are those whose `to` is the addressee (a guest's are `to == addressee`, the owner's `to` null), and
+    `addressee` is the login whose Home it is, None for the owner's (issue 2894, ADR-console-152): the cards are those whose `to` is the addressee (a guest's also the owner's, `to` null, of his projects: read-only to him unless `steer`; the sprints they ask are in `asked`), and
     a sprint is a wait when it reads `WAITING_FOR_YOU` for that reader. A card `owner_decision` rejects (a daily card of held checks, issue 2845, or a failed check, issue 2892) is none of them: it is not featured, queued or counted, though it still asks its sprints."""
     projects = [p for entry in entries for p in entry.get("projects", (entry,)) if "sprints" in p]
     owners = [(p["project_id"], s) for p in projects for s in p["sprints"] if sprint_state(s, now_ms, addressee) == WAITING_FOR_YOU]
-    held = {s["sprint_id"] for _, s in owners}
-    open_issues = {(project, i["issue"]) for project, s in owners for i in s["issues"]}
+    # A guest's Home also shows the owner's own cards of his projects (read-only unless he may answer): the sprints that read the owner's turn ask them.
+    theirs = [(p["project_id"], s) for p in projects for s in p["sprints"]
+              if addressee is not None and sprint_state(s, now_ms) == WAITING_FOR_YOU]
+    held = {s["sprint_id"] for _, s in [*owners, *theirs]}
+    open_issues = {(project, i["issue"]) for project, s in [*owners, *theirs] for i in s["issues"]}
     needed = {(p["project_id"], run["issue"]) for p in projects for run in p["engine_runs"] if run.get("who") == "you"}
 
     def blocked(item: Mapping) -> bool:
@@ -266,7 +269,7 @@ def decision_order(items: Iterable[Mapping], entries: Iterable[Mapping], now_ms:
         return (not blocked(item), deadline is None, deadline or datetime.max.replace(tzinfo=timezone.utc),
                 since is None, since or datetime.max.replace(tzinfo=timezone.utc), item["key"])
 
-    owned = [item for item in items if item.get("to") == addressee]
+    owned = [item for item in items if item.get("to") in (None, addressee)]
     mine = sorted((item for item in owned if owner_decision(item)), key=rank)
 
     def first(project: str, sprint: Mapping) -> str | None:
@@ -283,6 +286,6 @@ def decision_order(items: Iterable[Mapping], entries: Iterable[Mapping], now_ms:
 
     waiting = [{"project_id": project, "sprint_id": s["sprint_id"]} for project, s in owners if not asked(project, s)]
     counts = [item.get("project_id") for item in mine]
-    firsts = {s["sprint_id"]: key for project, s in owners if (key := first(project, s)) is not None}
+    firsts = {s["sprint_id"]: key for project, s in [*owners, *theirs] if (key := first(project, s)) is not None}
     return {"order": [item["key"] for item in mine], "waiting": waiting, "count": len(counts), "asked": firsts,
             "projects": {project: counts.count(project) for project in dict.fromkeys(counts) if project is not None}}

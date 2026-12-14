@@ -265,6 +265,57 @@ class GuestDoorHomeTest(guest_service.GuestCase):
         self.assertEqual(drawn["focal"], ["brief/" + sid])  # Home's own focal card and count are what they were
         self.assertEqual(drawn["forYou"], "For you \u00b7 1")
 
+    def test_the_owners_decision_of_the_guests_project_is_read_only_on_home_the_project_view_and_the_sprint_page(self):
+        svc, mine = self.seeded()
+        theirs = svc.state_goal("owner/p01", "the owners goal", by=None)  # the owner's own sprint of the guest's project, with its brief card
+        body = json.dumps({"sprint_id": theirs, "secret": self.secret(theirs), "brief": PARTS}).encode()
+        self.assertEqual(support.post_page(svc.address, "/api/brief", JSON, body)[0], 200)
+        errors = []
+        page = self.through_the_socket(svc, errors)
+        page.goto(CONSOLE_URL + "/")
+        page.evaluate(SETTLE)
+        page.evaluate(SETTLE)
+        keys = {"mine": "brief/" + mine, "owners": "brief/" + theirs}
+        order = page.evaluate("() => lastView.home.decisions.order")
+        self.assertEqual(sorted(order), sorted(keys.values()))  # the guest's own card and the owner's of his project, never owner/p00's
+        self.assertEqual(page.evaluate('() => document.getElementById("home-for-you").textContent'), "For you \u00b7 2")
+        seen = {}
+        for _ in order:
+            drawn = page.evaluate(DRAWN)
+            (key,) = drawn["focal"]
+            seen[key] = (page.evaluate(CONTROLS), drawn["words"])
+            if page.locator(".home-next-title").count() > 0:
+                page.click(".home-next-title")
+                page.evaluate(SETTLE)
+        self.assertEqual(sorted(seen), sorted(order))
+        controls, words = seen[keys["owners"]]
+        self.assertEqual(sorted(set(controls) & ANSWERS), [])  # read-only: no answer to send
+        self.assertIn("p01 brief, version 1", words)  # yet whole, as the owner reads it: its heading and its Details fold stand
+        self.assertIn("Details", controls)
+        self.assertIn("Waiting on the owner", words)
+        self.assertIn("Approve", seen[keys["mine"]][0])  # the guest's own card stays answerable
+        # The test console reads no tracker, so each row reads "unable to confirm"; the rows read as a read project's do, the owner's sprint waiting for someone else
+        # (a guest's reading of the owner's turn, `home.sprint_state`) and his own waiting for him.
+        def read(state):
+            active = [{**row, "state": "waiting_for_you", "sprints": {mine: "waiting_for_you", theirs: "waiting_for_someone_else"}}
+                      for row in state["home"]["projects"]["active"]]
+            return {**state, "home": {**state["home"], "projects": {**state["home"]["projects"], "active": active}}}
+        page = self.through_the_socket(svc, errors, reshape=read)
+        project = "/project/owner%2Fp01"
+        for address in (project, f"{project}?sprint={theirs}"):
+            page.goto(CONSOLE_URL + address)
+            page.evaluate(SETTLE)
+            page.evaluate(SETTLE)
+            # the owner's sprint's own row (its question), or on its page the question beneath its title
+            asking = f'#project-view li[data-sprint-id="{theirs}"] .project-row-ask, #project-view .project-question' if "?" not in address else "#project-view .project-question"
+            under = page.evaluate("""(asking) => ({
+              asks: Array.from(document.querySelectorAll(asking)).map((n) => n.textContent.trim()),
+              controls: Array.from(document.querySelectorAll("#project-view button, #project-view textarea")).filter((n) => n.checkVisibility()).map((n) => (n.textContent || n.placeholder || "").trim())})""", asking)
+            with self.subTest(address=address):
+                self.assertTrue(under["asks"], under)  # the same question under its sprint
+                self.assertEqual(sorted(set(under["controls"]) & ANSWERS), [])
+        self.assertEqual(errors, [])
+
 
 if __name__ == "__main__":
     unittest.main()

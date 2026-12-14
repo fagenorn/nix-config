@@ -76,6 +76,29 @@ class DecisionOrderTest(unittest.TestCase):
         self.assertEqual(home.decision_order([older, look], [running])["order"], ["look/1", "older"])
 
 
+class GuestDecisionsTest(unittest.TestCase):
+    def test_a_guests_decisions_are_his_own_cards_and_the_owners_of_his_projects_and_no_other_colleagues(self):
+        """Issue 2894: the owner's own cards of the projects the guest is given are in his For you with the sprints they ask, beside the cards
+        addressed to him; another colleague's card is not, and a sprint on the owner's turn with no card is no wait of his."""
+        def owner_sprint(sid, issue, to=None):
+            return {"sprint_id": sid, "turn": "owner", "turn_text": "waits", "turn_to": to, "issues": [{"issue": issue}]}
+
+        def card(key, minutes, to, sprint):
+            return {"type": "inbox_item", "reason": "question", "key": key, "project_id": "p00", "to": to, "sprint_id": sprint,
+                    "waiting_since": iso(NOW - minutes * MIN)}
+
+        entry = {"type": "project", "project_id": "p00", "engine_runs": [],
+                 "sprints": [owner_sprint("by-owner", 4), owner_sprint("by-guest", 5, LOGIN), owner_sprint("by-other", 6, THEIRS),
+                             owner_sprint("silent", 7)]}
+        items = [card("k-guest", 1, LOGIN, "by-guest"), card("k-owner", 5, None, "by-owner"), card("k-other", 9, THEIRS, "by-other")]
+        got = home.decision_order(items, [entry], NOW, LOGIN)
+        self.assertEqual(got["order"], ["k-owner", "k-guest"])
+        self.assertEqual(got["asked"], {"by-owner": "k-owner", "by-guest": "k-guest"})
+        self.assertEqual((got["count"], got["projects"], got["waiting"]), (2, {"p00": 2}, []))
+        owner = home.decision_order(items, [entry], NOW)  # the owner's own are unchanged: his cards alone
+        self.assertEqual((owner["order"], owner["waiting"]), (["k-owner"], [{"project_id": "p00", "sprint_id": "silent"}]))
+
+
 class HeldChecksOffHomeTest(unittest.TestCase):
     """No daily card of held checks is a decision on Home (issue 2845): not featured, not queued, not counted; the card still asks."""
 

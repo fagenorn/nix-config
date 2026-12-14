@@ -635,7 +635,10 @@ class ScopeTest(unittest.TestCase):
         home = shown["home"]
         self.assertEqual([row["project_id"] for row in home["projects"]["all"]], ["owner/p01"])
         self.assertEqual(home["projects"]["all"][0]["text"], "1 waiting for you")
-        self.assertEqual(home["decisions"]["order"], ["brief/" + ids["owner/p01"][0]])
+        # his own brief card, and the owner's card of his project (read-only: `steer` false), never the other project's
+        self.assertEqual(home["decisions"]["order"], ["brief/" + ids["owner/p01"][0], "k-p01"])
+        self.assertEqual({item["key"]: item["steer"] for item in shown["inbox"]["open"]},
+                         {"brief/" + ids["owner/p01"][0]: True, "k-p01": False})
         self.assertEqual({pid: [c["subject"] for c in found] for pid, found in home["conversations"].items()},
                          {"owner/p01": ["Own thread p01-zq2?"]})
         self.assertEqual({pid: [o["text"] for o in found] for pid, found in home["outcomes"].items()},
