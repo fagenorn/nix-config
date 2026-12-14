@@ -5,10 +5,8 @@ The escalated review's fix is reference row 6 of the test pass (issue 2061): the
 fixture project (`tests/engine_stubbed_world.py`) this module keeps, from the escalation to the landed fix. It keeps two
 more whole stubbed deliveries of the independent review's fallback (issue 2112): a usage-limited Codex review that runs
 on a Claude reviewer and goes on to its checks, and a run stopped `codex-unavailable` that continues through the
-fallback on a plain continue. Its fourth kept delivery runs with the `review-calibration` trial switch on (issue 2484):
-its run is the on record the owner's look quotes. The off arm is today's walk, which
-`test_findings_of_the_escalated_review_are_fixed_once_and_land_after_a_clean_rereview` and `ReviewFixesTest` already
-cover, so the off arm adds no delivery. The full
+fallback on a plain continue. Its fourth kept delivery runs with no trial switch set and gets the calibrated review (issue 2484, issue 2848):
+its run is the record the owner's look quotes. The full
 review's fix, a re-review restating a fixed finding and an ineligible reply are replayed in this process:
 `engine_core.replay` walks the shipped `direct` procedure over prepared `entered` and `outcome` events
 (`tests/engine_route_walk.py`), the core grades each decide step with the real `GRADERS` itself, and the action it takes
@@ -23,7 +21,7 @@ import sys
 import unittest
 from pathlib import Path
 
-from agent_tools.delivery import (codex_review_effort, engine_core, engine_rounds, engine_trials, independent_review,
+from agent_tools.delivery import (codex_review_effort, engine_core, engine_rounds, independent_review,
                                   rereview_brief)
 from agent_tools.delivery.engine_core import Stop
 from tests.engine_fixture import AdoptedFixtures
@@ -127,19 +125,18 @@ class ReviewRouteTest(Scenario):
         independent = next(step for step in ("lite-independent", "full-independent") if step in run.visited())
         self.assertIn("fallback", self.stored(child, independent))
 
-    def test_with_review_calibration_on_only_the_codex_fault_starts_the_fix_round_and_the_held_style_finding_is_named_on_the_pull_request(self):
+    def test_with_no_trial_switch_set_only_the_codex_fault_starts_the_fix_round_and_the_held_style_finding_is_named_on_the_pull_request(self):
         style = f"{STYLE_SUMMARY} confidence: high; unknowns: none; class: style"
         fault = f"{FAULT_SUMMARY} confidence: high; unknowns: none; class: fault"
         run = self.stubbed(review_code=[codex_answer(style, fault), codex_answer()],
                            replies={"lite-review": CLEAN_LITE,
                                     "lite-fix": committing("fixture/second.py", "SECOND = 2\n"),
                                     "lite-rereview": CLEAN_REREVIEW})
-        run.env[engine_trials.ENV] = "review-calibration"
 
         self.finish(run, "done")
 
         child = self.child(run, "direct")
-        self.assertEqual(run.events(child)[0]["trials"], {"review-calibration": True, "mechanical-fix": False, "plan-review": False})
+        self.assertEqual(run.events(child)[0]["trials"], {"mechanical-fix": False, "plan-review": False})
         stored = self.stored(child, "lite-independent")
         self.assertEqual([found["summary"] for found in stored["findings"]], [fault])
         self.assertEqual([(found["class"], found["summary"]) for found in stored["held"]], [("style", style)])

@@ -10,15 +10,13 @@ else empty. A finding with no class, or one that cannot be read (a bare `class: 
 A usage error is exit 2 and a resolver refusal exit 1, each with `verdict` `error` and an
 empty `findings`.
 
-`--trials <JSON map>` (optional) is the run's trial switches, a JSON object of switch name to bool; absent, every
-switch reads off, and anything that is not such an object is a usage error. With `review-calibration` on, a Codex
+Review calibration is what every review does, with no trial switch (#2848). A Codex
 reply is split before its verdict is computed: every critical or important finding whose class is not `fault` leaves
 `findings` for `held` (`calibrate`), and the verdict (`findings` when a remaining finding is critical or important,
 else `pass`; an `unavailable` reply keeps its verdict) and the detail counts the remaining findings and names how many were held. `held` is
 a list of findings, in the shape of `findings`, that every reply carries: `[]` unless something was held. `calibrated` is
-present, as `true`, only when the review's findings were split by `review-calibration` (the switch was on and at least one
-reviewer answered, a clean answer included; a review whose every slice failed and whose fallback failed has none); a reply without it was not split, so a run that recorded the switch but whose review was given none (an
-outline-build run) is told apart. The Codex
+present, as `true`, only when the review's findings were split (at least one
+reviewer answered, a clean answer included; a review whose every slice failed and whose fallback failed has none). The Codex
 reply a failed fallback returns is split as Codex's own, and a Claude fallback's reply is split the same way (the
 fallback is asked to end each finding with its class). `raw_summary` is not changed by the split.
 
@@ -223,15 +221,8 @@ def reply(verdict: str, detail: str, findings: Sequence[Mapping] = (), raw_summa
     return {**body, "calibrated": True} if calibrated else body
 
 
-def switched_on(trials: Mapping[str, bool]) -> bool:
-    return trials.get("review-calibration") is True
-
-
-def calibrate(findings: Sequence[Mapping], trials: Mapping[str, bool]) -> tuple[list, list]:
-    """`(findings, held)`: with `review-calibration` on, a critical or important finding of a class other than
-    `fault` is held; with it off or absent, every finding is kept."""
-    if not switched_on(trials):
-        return list(findings), []
+def calibrate(findings: Sequence[Mapping]) -> tuple[list, list]:
+    """`(findings, held)`: a critical or important finding of a class other than `fault` is held."""
     holds = [f["severity"] != "minor" and f["class"] != "fault" for f in findings]
     return ([f for f, hold in zip(findings, holds) if not hold], [f for f, hold in zip(findings, holds) if hold])
 
@@ -499,7 +490,7 @@ def run_review(args: argparse.Namespace) -> dict:
         thread.start()
     for thread in threads:
         thread.join()
-    answer = disposition(base, head, files, slices, out, args.trials)
+    answer = disposition(base, head, files, slices, out)
     failure = next((result for result in out if isinstance(result, Failure)), None)
     if failure is not None and fallback_cause(failure.message) is not None:
         return fall_back(args, snapshot, base, head, answer, str(failure), started)
@@ -617,16 +608,15 @@ def fall_back(args: argparse.Namespace, snapshot: Mapping, base: str, head: str,
                                   fallback_seconds(time.monotonic() - started))
     except (engine_session.RoleError, OSError) as error:
         return _fallback_failed(codex, str(error))
-    findings, held = calibrate(parse_findings(review), args.trials)
+    findings, held = calibrate(parse_findings(review))
     blocking = any(finding["severity"] != "minor" for finding in findings)
     lines = ["scope: full", f"base {base} head {head}", FALLBACK_LINE + reason]
     return {**reply("findings" if blocking else "pass", counted(findings, held), findings, "\n".join(lines), held,
-                    switched_on(args.trials)),
+                    True),
             "fallback": {"reason": reason, "reviewer": "claude", "role": FALLBACK_ROLE}}
 
 
-def disposition(base: str, head: str, files: list[dict] | None, slices: list, out: list,
-                trials: Mapping[str, bool]) -> dict:
+def disposition(base: str, head: str, files: list[dict] | None, slices: list, out: list) -> dict:
     findings = [finding for result in out if not isinstance(result, Failure) for finding in result]
     failed = [(index, result) for index, result in enumerate(out, 1) if isinstance(result, Failure)]
     if files is None:
@@ -644,21 +634,14 @@ def disposition(base: str, head: str, files: list[dict] | None, slices: list, ou
     if failed:
         lines.append("failed slices: " + ", ".join(str(index) for index, _ in failed))
     summary = "\n".join(lines)
-    findings, held = calibrate(findings, trials)
-    reached = switched_on(trials) and len(failed) < len(out)   # a reviewer answered, so the split had findings to read
+    findings, held = calibrate(findings)
+    reached = len(failed) < len(out)   # a reviewer answered, so the split had findings to read
     if failed:
         return reply("unavailable", str(failed[0][1]) + (f"; {len(held)} held as not a fault" if held else ""),
                      findings, summary, held, reached)
     blocking = any(finding["severity"] != "minor" for finding in findings)
     return reply("findings" if blocking else "pass", counted(findings, held), findings, summary, held,
-                 switched_on(trials))
-
-
-def _trials(text: str) -> dict:
-    value = json.loads(text)
-    if not isinstance(value, dict) or not all(isinstance(on, bool) for on in value.values()):
-        raise ValueError("not a JSON object of switch name to bool")
-    return value
+                 True)
 
 
 def _acceptance(text: str) -> list:
@@ -677,8 +660,6 @@ def _parser() -> argparse.ArgumentParser:
     code.add_argument("--issue", type=int, required=True)
     code.add_argument("--base", help="the revision the range starts from, in place of origin/<integration>")
     code.add_argument("--acceptance", type=_acceptance, required=True, help="the criteria, a JSON list")
-    code.add_argument("--trials", type=_trials, default={},
-                      help="the run's trial switches, a JSON object of switch name to bool")
     watch = commands.add_parser("guard", help=argparse.SUPPRESS)   # the fallback session's guardian
     watch.add_argument("pgid", type=int)
     return parser
