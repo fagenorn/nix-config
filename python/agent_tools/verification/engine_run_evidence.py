@@ -60,7 +60,8 @@ EVENT_MEMBERS = {
 EVENT_OPTIONAL = {"result_stored": ("outcome", "startup_seconds"),
                   "transition_taken": ("dropped", "named"), "process_started": ("answered", "cwd"),
                   "stop_reached": ("named", "look", "head", "repeated", "fault", "answerable", "echoes", "retired"),
-                  "run_continued": ("visit", "answer", "carry", "grant")}
+                  "run_continued": ("visit", "answer", "carry", "grant"),
+                  "engine_reloading": ("kept",), "run_reloaded": ("kept",)}
 
 
 ROLES = ("planner", "implementer", "reviewer", "reviewer-lite")
@@ -139,6 +140,8 @@ MEMBER_CHECKS = {
     "grant": lambda v: isinstance(v, dict) and set(v) == {"by"} and v["by"] in ("lead", "owner"),
     "trials": lambda v: isinstance(v, dict) and all(
         isinstance(n, str) and NAME_RE.fullmatch(n) is not None and type(on) is bool for n, on in v.items()),
+    "kept": lambda v: (isinstance(v, dict) and set(v) == {"step", "visit", "minutes"} and _text(NAME_RE)(v["step"])
+                       and _int(v["visit"], 1) and _int(v["minutes"], 0)),
     "state": lambda v: v in ("open", "closed"), "digest": _text(re.compile(r"^[0-9a-f]{16}$"))}
 
 _SHA256 = _text(re.compile(r"[0-9a-f]{64}"))

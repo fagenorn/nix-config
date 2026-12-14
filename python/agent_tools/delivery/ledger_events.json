@@ -30,6 +30,8 @@
     "transition_taken": ["dropped", "named"],
     "process_started": ["answered", "cwd"],
     "stop_reached": ["named", "look", "head", "repeated", "fault", "answerable", "echoes", "retired"],
-    "run_continued": ["visit", "answer", "carry", "grant"]
+    "run_continued": ["visit", "answer", "carry", "grant"],
+    "engine_reloading": ["kept"],
+    "run_reloaded": ["kept"]
   }
 }
