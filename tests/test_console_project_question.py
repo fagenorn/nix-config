@@ -3580,6 +3580,10 @@ class QuestionStreamServiceTest(QuestionCase):
             (entry,) = [p for p in _project_entries(view) if p["project_id"] == WHY]
             return entry.pop("questions")
 
+        # the owner's thread is also a recent conversation of its project (issue 2865): the one thing besides the question member the pass draws
+        (conversation,) = drawn["home"]["conversations"].pop(WHY)
+        self.assertEqual((conversation["kind"], conversation["subject"]), ("thread", "what does the build check?"))
+        self.assertEqual(base["home"]["conversations"].pop(WHY), [])
         self.assertEqual(questions_of(drawn), member)
         questions_of(base)
         self.assertEqual(drawn, base)
