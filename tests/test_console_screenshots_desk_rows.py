@@ -3,6 +3,7 @@ import unittest
 
 from .accounts_sandbox import setUpModule, tearDownModule  # noqa: F401 -- module fixtures
 from . import console_screenshot_clock as shot_clock
+from . import console_test_support as support
 from . import console_screenshots as shots
 from .console_screenshot_desk_rows import DESK_ROWS_STATE, FIT_READING, SPRINT_COUNT, whole_rows
 from .console_browser import LAUNCH_ARGS, chromium_or_skip
@@ -53,7 +54,7 @@ class DeskRowsFitTest(unittest.TestCase):
                 browser = pw.chromium.launch(args=LAUNCH_ARGS)
                 try:
                     page = shot_clock.open_page(browser, width, SCREEN, shot_clock.READING)
-                    page.goto(f"http://{host}:{port}/")
+                    support.open_todays_page(page, f"http://{host}:{port}")
                     page.wait_for_function(
                         "(count) => document.querySelectorAll('li.sprint').length === count", arg=SPRINT_COUNT
                     )

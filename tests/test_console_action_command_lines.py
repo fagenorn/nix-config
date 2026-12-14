@@ -11,6 +11,7 @@ Run: just agent-workflow-tests
 import unittest
 
 from .accounts_sandbox import setUpModule, tearDownModule  # noqa: F401 -- module fixtures
+from .console_test_support import WORK_PAGE_PATH
 from .test_console_controls import CONSOLE_URL, PAGE_STUBS, SETTLE, served
 from .test_console_page import NOW_MS, frame, question
 from .test_console_page_action import ACTION_LINE
@@ -99,7 +100,7 @@ class ActionCommandLinesTest(unittest.TestCase):
         page.route(f"{CONSOLE_URL}/**", served)
         page.add_init_script(PAGE_STUBS)
         page.clock.set_fixed_time(NOW_MS)
-        page.goto(CONSOLE_URL + "/")
+        page.goto(CONSOLE_URL + WORK_PAGE_PATH)
         page.evaluate(SETTLE)
         page.evaluate("(step) => window.__step(step)",
                       {"frame": frame([action_question(0, command), action_question(1, command)])})

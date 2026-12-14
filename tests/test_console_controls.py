@@ -919,9 +919,10 @@ SETTLE = "new Promise((done) => setTimeout(done, 25))"
 
 
 def served(route) -> None:
-    """Serve the real desk page at `/` and the real Spend page at `/spend`; nothing else."""
+    """Serve the real desk page at its own address (`support.WORK_PAGE_PATH`) and the real Spend page at `/spend`; nothing else, so a
+    test that opens `/` reads no desk there, as a user would see Home."""
     path = route.request.url.removeprefix(CONSOLE_URL) or "/"
-    pages = {"/": (PAGE, "__CONSOLE_TOKEN__"), "/spend": (SPEND, None)}
+    pages = {support.WORK_PAGE_PATH: (PAGE, "__CONSOLE_TOKEN__"), "/spend": (SPEND, None)}
     if path not in pages:
         route.fulfill(status=204, body="")
         return
@@ -960,7 +961,7 @@ def real_readings(browser, width: int, expression: str) -> dict:
 
     for steps in desk_scenarios():
         first = next(step["start"] for step in steps if "start" in step)
-        load("/", first["clock"])
+        load(support.WORK_PAGE_PATH, first["clock"])
         for step in steps:
             if "start" in step:
                 continue
@@ -1038,3 +1039,24 @@ class ControlTargetTest(unittest.TestCase):
                 self.assertEqual(style, "dotted" if busy else "dashed", message)
                 self.assertNotEqual(colour, "rgba(0, 0, 0, 0)", message)
         self.assertEqual(sorted(BARE_ROLES - {role(row[0]) for row in rows}), [])
+
+
+class ServedPagesTest(unittest.TestCase):
+    def test_the_desk_is_served_at_its_own_address_and_nowhere_else(self) -> None:
+        class Route:
+            def __init__(self, path: str) -> None:
+                request_type = type("Request", (), {"url": CONSOLE_URL + path})
+                self.request, self.given = request_type(), {}
+
+            def fulfill(self, **given) -> None:
+                self.given = given
+
+        for path, status in ((support.WORK_PAGE_PATH, 200), ("/spend", 200), ("/elsewhere", 204)):
+            with self.subTest(path):
+                route = Route(path)
+                served(route)
+                self.assertEqual(route.given["status"], status)
+        if support.WORK_PAGE_PATH != "/":
+            route = Route("/")  # the page a visitor sees at `/` is Home, which this fixture does not serve
+            served(route)
+            self.assertEqual(route.given["status"], 204)
