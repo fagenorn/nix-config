@@ -20,7 +20,7 @@ route of such a project and wrongly answer with the production line (D9). When t
 route's argv is `devenv shell -- <declared argv>` unless it already starts with `devenv`, so the
 read runs in the project's environment; its `id` and `cwd` do not change, and the skip rules above
 run on the declared argv first (D7). A bare first word is resolved first against `production.changes.key_files`:
-each entry is a literal path or a glob joined to the root, and when exactly one match is an executable regular file whose
+when exactly one tracked file the entries name (`resolve_project.any_path_matches`) is an executable regular file whose
 basename is the word, the word becomes its absolute path (no match, or several, leaves the word as declared), so a declared
 read runs the project's own declared program in the project's environment. `repo_slug(snapshot)` is `bindings.tracker.repo_slug` only for a
 `github` tracker whose slug fullmatches `project_question_hook.REPO_SLUG`, else None, and never raises.
@@ -224,7 +224,6 @@ a key once per project (ADR-console-089).
 
 from __future__ import annotations
 
-import glob
 import json
 import os
 import secrets
@@ -1015,18 +1014,20 @@ def _plain_argv(argv: object) -> bool:
 
 
 def _key_file_program(root: str, key_files: object, word: str) -> str | None:
-    """The one executable regular file among the contract's `key_files` (literal paths or globs, joined to `root`) whose
-    basename is `word`; None when there is none or more than one."""
-    if not isinstance(key_files, list):
+    """The one executable regular file among the project's tracked files that the contract's `key_files` globs (matched as
+    `resolve_project.any_path_matches` matches them) name and whose basename is `word`; None when there is none or more than one."""
+    if not isinstance(key_files, list) or "/" in word:
         return None
-    found = set()
-    for entry in key_files:
-        if not isinstance(entry, str):
-            continue
-        for path in glob.glob(os.path.join(glob.escape(root), entry), recursive=True):
-            if (os.path.basename(path) == word and os.path.isfile(path)
-                    and os.access(path, os.X_OK)):
-                found.add(path)
+    try:
+        listed = subprocess.run(
+            ["git", "ls-files", "-z"], cwd=root, capture_output=True, text=True, timeout=RELEASE_READ_SECONDS, check=True,
+            stdin=subprocess.DEVNULL, env=production_environment(os.environ)).stdout.split("\0")
+    except (OSError, subprocess.SubprocessError):
+        return None
+    globs = [entry for entry in key_files if isinstance(entry, str)]
+    found = {os.path.join(root, path) for path in listed
+             if path.rpartition("/")[2] == word and resolve_project.any_path_matches([path], globs)}
+    found = {path for path in found if os.path.isfile(path) and os.access(path, os.X_OK)}
     return found.pop() if len(found) == 1 else None
 
 

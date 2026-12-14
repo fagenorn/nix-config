@@ -87,9 +87,11 @@ class ProductionReadTest(unittest.TestCase):
             program.parent.mkdir(parents=True)
             program.write_text("#!/bin/sh\necho \"prog says $1\"\n")
             program.chmod(0o755)
+            subprocess.run(["git", "init", "-q"], cwd=root, check=True)
+            subprocess.run(["git", "add", "deploy"], cwd=root, check=True)
             snapshot = {
                 "project": {"root": root},
-                "production": {"status": "declared", "changes": {"commands": [], "key_files": ["deploy/ops/*"], "mcp_tools": []},
+                "production": {"status": "declared", "changes": {"commands": [], "key_files": ["deploy/*"], "mcp_tools": []},
                                "read_only": {"commands": ["prod-status"], "mcp_tools": []}},
                 "bindings": {"commands": {"prod-status": {"argv": ["prog", "status"], "cwd": root, "env": []}}},
             }
