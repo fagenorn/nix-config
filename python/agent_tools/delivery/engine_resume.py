@@ -27,7 +27,7 @@ from __future__ import annotations
 import json
 import re
 from collections.abc import Callable, Mapping, Sequence
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from pathlib import Path
 
 from agent_tools.claims import forge_markers
@@ -330,3 +330,18 @@ def _reloading_from(run_dir: Path, seen: set[str]) -> dict | None:
             if found is not None:
                 return found
     return None
+
+
+def forced(action, steps: dict[str, dict], first: bool):
+    """`action` with the check owed to a child run of a rewound call: its first visit of each mutating command."""
+    if not first:
+        return action
+    if isinstance(action, engine_core.RunGroup):
+        return replace(action, members=tuple(forced(member, steps, first) for member in action.members))
+    if action.visit != 1:
+        return action
+    if isinstance(action, engine_core.RunCommand):
+        return replace(action, recheck=action.recheck or steps[action.step].get("mutates") is True)
+    if isinstance(action, engine_core.RunCall):
+        return replace(action, recheck=True)
+    return action
