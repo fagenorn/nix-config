@@ -373,13 +373,13 @@ def refuse_grant(open_runs: Sequence[Path], replaced: Path | None, answer: str |
     (`lead` or `owner`, with an `answer`) is accepted when the open run, not replaced, last stopped at a stop in `grant.stops`;
     any other stop, a stop by request included (issue 2785: it takes an answer and never a grant), is refused, naming it.
     Without a `grant`, an `answer` is refused where no answer is taken today and a grant buys one (a stop in `grant.stops`
-    recorded `answerable: false`), naming the grants already spent and `--grant lead|owner`; a continue
+    recorded `answerable: false`), saying only that the stop takes no answer; a continue
     of the stop that re-enters `grant.step` (a spent round's stop) is refused with or without an `answer`, since only a
     new grant may follow a failed round. Every other continue, a plain `--answer` at a stop by request included, is left
     to `refuse_answer`."""
     if not open_runs or replaced is not None:
         if grant is not None:
-            raise engine_runs.Refused("--grant has no open run of the issue to continue, or this call replaces it")
+            raise engine_runs.Refused("a grant has no open run of the issue to continue, or this call replaces it")
         return
     run_dir = open_runs[0]
     ledger = engine_ledger.replay(run_dir / "events.jsonl")
@@ -393,7 +393,7 @@ def refuse_grant(open_runs: Sequence[Path], replaced: Path | None, answer: str |
         return
     declared = copy.get("grant")
     if grant is not None and not stopped:
-        raise engine_runs.Refused(f"--grant needs a run stopped at a stop, and {run_dir.name} is not")
+        raise engine_runs.Refused(f"a grant needs a run stopped at a stop, and {run_dir.name} is not")
     if not stopped:
         return
     name = last["stop"]
@@ -401,19 +401,18 @@ def refuse_grant(open_runs: Sequence[Path], replaced: Path | None, answer: str |
     if grant is not None:
         if not covered:
             raise engine_runs.Refused(
-                f"--grant cannot continue {run_dir.name}: its stop {name} takes no grant"
+                f"a grant cannot continue {run_dir.name}: its stop {name} takes no grant"
                 + ("" if declared else ", its procedure copy declares none, so it continues as before"))
         return
     if not declared:
         return
     if answer is not None and covered and last.get("answerable") is False:
         raise engine_runs.Refused(
-            f"--answer cannot continue {run_dir.name}: its stop {name} takes no answer; the grants already spent are "
-            f"{_spent(ledger)}, and --grant lead|owner buys one more round")
+            f"--answer cannot continue {run_dir.name}: its stop {name} takes no answer")
     if copy["stops"].get(name, {}).get("reenter") == declared["step"] and name in declared["stops"]:
         raise engine_runs.Refused(
             f"{run_dir.name} stopped at {name}: its grant is spent ({_spent(ledger)}), so a plain continue would leave the round's "
-            "commit unreviewed; continue it only with --answer <file> --grant lead|owner")
+            "commit unreviewed")
 
 def repeated_stop(ledger: Sequence[Mapping], stop: str, need: str, named: Sequence[Mapping], step: str,
                   answerable: bool = True) -> bool:

@@ -260,7 +260,7 @@ def _stop_run(issue: int, project: str | None) -> int:
 def _deliver(issue: int, procedures: Path | None, plan: str | None, answer: Path | None = None,
              batch: Path | None = None, grant: str | None = None) -> int:
     if grant is not None and answer is None:
-        return _usage("--grant needs --answer: a grant starts one fix round that answers the lead's or the owner's finding")
+        return _usage("a grant needs an answer: a grant starts one fix round that answers the lead's or the owner's finding")
     text = None
     if answer is not None:
         try:

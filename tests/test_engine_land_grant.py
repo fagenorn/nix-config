@@ -55,8 +55,7 @@ class LandGrantRefusalTest(unittest.TestCase):
     def test_a_second_answer_without_a_new_grant_is_refused_and_a_plain_continue_behaves_as_today(self):
         spent = self.seeded(stop("checks"), granted("owner"), stop("land", answerable=False))
         reason = self.refused(spent, "again", None)
-        for text in ("takes no answer", "owner", "--grant lead|owner"):
-            self.assertIn(text, reason)
+        self.assertIn("takes no answer", reason)
         self.assertIn("land", reason)
         # A grant buys one more round at the same stop.
         self.assertIsNone(engine_rounds.refuse_grant([spent], None, "again", "lead"))
@@ -66,7 +65,7 @@ class LandGrantRefusalTest(unittest.TestCase):
         self.assertEqual(procedure["stops"]["land"]["reenter"], "verification")
         again = self.seeded(stop("checks"), granted("owner"), stop("land-answer", answerable=False))
         self.assertIn("land-answer", self.refused(again, None, None))
-        self.assertIn("--grant lead|owner", self.refused(again, "again", None))
+        self.assertIn("takes no answer", self.refused(again, "again", None))
         # A plain answer at an answerable stop is taken as today.
         self.assertIsNone(engine_rounds.refuse_grant([self.seeded(stop("checks"))], None, "x", None))
         for name in ("head-moved", "restack-land"):
@@ -87,11 +86,11 @@ class LandGrantRefusalTest(unittest.TestCase):
                              ("a non-landing stop", (stop("verify"),)),
                              ("a run not at a stop", (stop("land", answerable=False), granted("lead")))):
             with self.subTest(name):
-                self.assertIn(events[0]["stop"] if name != "a run not at a stop" else "--grant", self.refused(self.seeded(*events), "x", "owner"))
+                self.assertIn(events[0]["stop"] if name != "a run not at a stop" else "a grant needs a run stopped at a stop", self.refused(self.seeded(*events), "x", "owner"))
         bare = json.loads((PROCEDURES / "deliver.json").read_text("utf-8"))
         del bare["grant"]
         old = self.seeded(stop("land", answerable=False), copy=bare)
-        self.assertIn("--grant", self.refused(old, "x", "owner"))
+        self.assertIn("a grant cannot continue", self.refused(old, "x", "owner"))
         self.assertIsNone(engine_rounds.refuse_grant([old], None, "x", None))  # a copy with no grant continues as today
         with self.assertRaisesRegex(engine_runs.Refused, "takes no answer, continue it without one"):
             engine_rounds.refuse_answer([old], None)
@@ -112,7 +111,7 @@ class LandGrantRefusalTest(unittest.TestCase):
                     run = self.seeded(stop(name, answerable=False), entry=entry)
                     self.assertIsNone(engine_rounds.refuse_grant([run], None, "fix it", "owner"))
                 spent = self.seeded(stop("checks"), granted("owner"), stop("land", answerable=False), entry=entry)
-                self.assertIn("--grant lead|owner", self.refused(spent, "again", None))
+                self.assertIn("takes no answer", self.refused(spent, "again", None))
 
     def test_a_grant_without_an_answer_or_outside_lead_and_owner_is_a_usage_error(self):
         for granter in ("lead", "owner"):
@@ -121,9 +120,46 @@ class LandGrantRefusalTest(unittest.TestCase):
         err = io.StringIO()
         with contextlib.redirect_stderr(err):
             self.assertEqual(engine.main(["deliver", "7", "--grant", "lead"]), 2)
-        self.assertIn("--grant needs --answer", err.getvalue())
+        self.assertIn("a grant needs an answer", err.getvalue())
         with self.assertRaisesRegex(engine.UsageError, "invalid choice: 'stranger'"):
             engine.build_parser().parse_args(["deliver", "7", "--answer", "a.txt", "--grant", "stranger"])
+
+
+    def test_no_refusal_or_usage_line_names_the_grant_flag(self):
+        # issue 2785: every refusal says "a grant", never the flag, over every stop of each shipped entry copy.
+        bare = json.loads((PROCEDURES / "deliver.json").read_text("utf-8"))
+        del bare["grant"]
+        messages: list[str] = []
+        for entry in ("default", "outline", "deliver"):
+            names = json.loads((PROCEDURES / f"{entry}.json").read_text("utf-8"))["stops"]
+            seeds = [(entry, (stop(name, **members),), None) for name in names for members in ({}, {"answerable": False})]
+            seeds += [(entry, (stop("stopped-by-request", "landing", "retry"),), None),
+                      (entry, (stop("stopped-by-request", "verification", "retry"),), None),
+                      (entry, (stop("checks"), granted("owner"), stop("land", answerable=False)), None),
+                      (entry, (stop("checks"), granted("owner"), stop("land-answer", answerable=False)), None),
+                      (entry, (stop("land", answerable=False), granted("lead")), None)]
+            seeds.append((entry, (stop("land", answerable=False),), bare))
+            for seeded_entry, events, copy in seeds:
+                run = self.seeded(*events, copy=copy, entry=seeded_entry)
+                for answer, grant in ((None, None), ("x", None), ("x", "lead"), ("x", "owner")):
+                    for gate in (lambda: engine_rounds.refuse_grant([run], None, answer, grant),
+                                 lambda: engine_rounds.refuse_answer([run], None)):
+                        try:
+                            gate()
+                        except engine_runs.Refused as refusal:
+                            messages.append(str(refusal))
+        run = self.seeded(stop("land", answerable=False))
+        for open_runs, replaced in (([], None), ([run], run)):
+            with self.assertRaises(engine_runs.Refused) as refusal:
+                engine_rounds.refuse_grant(open_runs, replaced, "x", "lead")
+            messages.append(str(refusal.exception))
+        err = io.StringIO()
+        with contextlib.redirect_stderr(err):
+            self.assertEqual(engine.main(["deliver", "7", "--grant", "lead"]), 2)
+        messages.append(err.getvalue())
+        self.assertGreater(len(messages), 40)
+        self.assertTrue(any("takes no answer" in message for message in messages))
+        self.assertEqual([message for message in messages if "--grant" in message], [])
 
 
 class GrantReachesTheCoreOnlyThroughTheBuilderTest(unittest.TestCase):
