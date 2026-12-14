@@ -233,16 +233,24 @@ MERGE_FIXING = [*published(), *CONFLICTED, *RESOLVED, *FIXING, ("merge-fix", "do
 class LandWalk(Switched, LandReplay):
     steps = STEPS
 
-    def fix_world(self) -> tuple[Path, str, str]:
-        """A worktree whose tip is one commit on `head`, as a fix session leaves it: (worktree, head, tip)."""
+    def fix_world(self, fixed: bool = True) -> tuple[Path, str, str]:
+        """A worktree whose tip is one commit on `head`, as a fix session leaves it, or `head` itself when the fix made no
+        commit: (worktree, head, tip)."""
         tmp = Path(self.enterContext(tempfile.TemporaryDirectory()))
         root = repo(tmp)
         write(root, "a.txt", "a\n")
         commit_all(root, "base")
         head = git(root, "rev-parse", "HEAD").strip()
-        write(root, "a.txt", "b\n")
-        commit_all(root, "fix")
+        if fixed:
+            write(root, "a.txt", "b\n")
+            commit_all(root, "fix")
         return root, head, git(root, "rev-parse", "HEAD").strip()
+
+    def merge_fixed_in_world(self, fixed: bool = True) -> dict:
+        """What the shipped `merge-fixed` step answers over a merge fix that did, or did not, commit in a real worktree."""
+        worktree, head, tip = self.fix_world(fixed)
+        where = {"prepare.worktree_path": str(worktree), "prepare.integration_branch": "main", "merge-of.head": head}
+        return self.merge_fixed(land_fix_reply(head, tip), **where)
 
     def fixed(self, reply_step: str = "ci-fix") -> dict:
         """What the shipped `ci-fixed` step's `landing fixed --holder` answers over a committed `reply_step` reply."""
@@ -251,11 +259,11 @@ class LandWalk(Switched, LandReplay):
         return self.command("land-attempt", "ci-fixed", holder,
                             **{"prepare.worktree_path": str(worktree), "expect.head": head})
 
-    def merge_fixed(self, reply: dict = MERGE_FIX) -> dict:
+    def merge_fixed(self, reply: dict = MERGE_FIX, **where) -> dict:
         """What the shipped `merge-fixed` step's `landing fixed --holder` answers over a `merge-fix` reply."""
         values = {f"merge-fix.{name}": value for name, value in reply.items()}
         return self.command("land-attempt", "merge-fixed", self.ledger([*MERGE_FIXING[:-1], ("merge-fix", "done", reply)]),
-                            **{**values, "merge-of.head": H2})
+                            **{"merge-of.head": H2, **values, **where})
 
 
 class LandingRouteTest(LandWalk):
@@ -277,15 +285,23 @@ class LandingRouteTest(LandWalk):
         self.assertFalse(land_tally.unreviewed(passed))
         self.assertEqual(land_tally.synced_head(passed), H3)
 
+    def test_with_the_switch_on_a_merge_fix_naming_a_commit_the_worktree_lacks_is_not_done_and_stays_off_the_lint(self):
+        worktree, head, _ = self.fix_world()
+        where = {"prepare.worktree_path": str(worktree), "prepare.integration_branch": "main", "merge-of.head": head}
+
+        absent = self.merge_fixed(land_fix_reply(head, "9" * 40), **where)
+
+        self.assertEqual((absent["verdict"], self.merge_fixed_in_world()["verdict"]), ("not-done", "mechanical"))
+
     def test_with_the_switch_on_a_committed_merge_fix_goes_to_the_lint_and_expect_with_no_rereview(self):
-        answer = self.merge_fixed()
+        answer = self.merge_fixed_in_world()
         steps = [*MERGE_FIXING, ("merge-fixed", answer["verdict"], answer), ("merge-mechanical", "held", HELD),
                  *republished(H4)]
 
         result = self.attempt(*steps)
 
         self.assertEqual(answer, {"verdict": "mechanical"})
-        self.assertEqual(self.merge_fixed(land_fix_reply(H2, H2))["verdict"], "unchanged")  # no commit: re-reviewed as ever
+        self.assertEqual(self.merge_fixed_in_world(fixed=False)["verdict"], "unchanged")  # no commit: re-reviewed as ever
         self.assert_in_order(edges_of(result), ("merge-fixed", "mechanical"), ("merge-mechanical", "held"),
                              ("expect", "clean"), ("push", "ok"))
         self.assertNotIn("merge-rereview", {step for step, _ in edges_of(result)})

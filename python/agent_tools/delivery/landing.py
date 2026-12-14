@@ -264,7 +264,9 @@ its `run_started` event on each call), a `committed` verdict is `mechanical` ins
 run is a `ci-fix` reply: the route runs the skipped-test lint, not the CI review. An `answer-fix` reply, and a run with the switch
 off or no record of it, keep `committed`. With the flags and `--holder` both (a merge fix's step), the flags carry the
 reply as without `--holder` and the holder only names the run whose switch is read: `committed` is `mechanical` with the
-switch on, the lint of the merge fix standing in for the re-review.
+switch on, the lint of the merge fix standing in for the re-review. With the switch on the step also carries
+`--worktree-path` and `--integration-branch`, so the commit the reply names is verified in the worktree as no review reads it;
+with it off the worktree is not read, as before.
 
 `merge-state --repo <o/n> --pr <n>` reads `mergeStateStatus`: `behind` (`BEHIND`), `blocked` (`BLOCKED`) or `other`,
 with `state` the raw string; a missing or non-string value is `error`. `pr-head --repo <o/n> --pr <n> --head <sha>`
@@ -1453,12 +1455,13 @@ def fixed(args: argparse.Namespace) -> dict:
         tests = json.loads(args.tests)
     except ValueError:
         tests = None
-    commit = _read_commit(args.worktree_path, args.commit)
-    answer = {"verdict": _fix_verdict(args.status, args.start_head, commit, tests, args.notes, args.head,
-                                      args.worktree_path, args.integration_branch)}
-    if args.holder:  # a merge fix's step: the flags carry its reply, the holder only the run's trial switch
-        return _mechanical(answer, _tally(land_tally.current, args.holder), land_tally.SYNC_FIX)
-    return answer
+    attempt = _tally(land_tally.current, args.holder) if args.holder else None
+    # a merge fix's step: the flags carry its reply; with the trial switch on its commit is read in the worktree, as no review reads it
+    where = args.worktree_path if attempt is None or mechanical_fix.switched_on(attempt) else None
+    commit = _read_commit(where, args.commit)
+    answer = {"verdict": _fix_verdict(args.status, args.start_head, commit, tests, args.notes, args.head, where,
+                                      args.integration_branch)}
+    return answer if attempt is None else _mechanical(answer, attempt, land_tally.SYNC_FIX)
 
 
 def merge_state(args: argparse.Namespace) -> dict:
