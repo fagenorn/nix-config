@@ -93,6 +93,7 @@ class CalibrationWiringTest(unittest.TestCase):
         invocation = CommandTable(PLATFORM_MODULES, {}, "/root").invocation("independent-review", "code", args)
 
         self.assertNotIn("--trials", invocation.argv)
+        self.assertNotIn("--trials", dict(json.loads(invocation.stdin)) if invocation.stdin else {})
         parsed = independent_review._parser().parse_args(list(invocation.argv[invocation.argv.index("code"):]))
         self.assertEqual(parsed.issue, 1)
 
