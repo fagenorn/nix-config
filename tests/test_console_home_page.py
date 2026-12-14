@@ -890,6 +890,16 @@ DESK_ONLY = """() => {
 }"""
 
 
+class ProjectMixedFixtureTest(unittest.TestCase):
+    """The project-mixed view holds the sprint states its docstring promises, whatever the browser tier can run (issue 2855)."""
+
+    def test_the_view_holds_a_sprint_quiet_past_sixty_minutes_and_a_sprint_paused_for_quota(self):
+        view = FIXTURES["project-mixed"]()
+        lines = {s["sprint_id"][0]: (s["state"], s["turn"]) for e in view["entries"] if e["project_id"] == "p00" for s in e["sprints"]}
+        self.assertEqual(lines["s"][0], "quiet")  # reads may be stuck: quiet past sixty minutes, not a stated pause or a short quiet
+        self.assertEqual(lines["f"], ("quota", "paused"))  # a paused sprint is a quota pause, not a pause the lead states
+
+
 class ProjectViewTest(HomeCase):
     maxDiff = None
 
