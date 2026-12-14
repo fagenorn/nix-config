@@ -1262,6 +1262,54 @@ class ProjectLookStatesTest(unittest.TestCase):
         self.assertEqual(shots.live_clock(live), 1796898000.0)
 
 
+    def _owner(self, body: bytes) -> tuple[str, int]:
+        """A loopback server standing for the owner's console: it answers every GET with `body`."""
+        from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+
+        class Owner(BaseHTTPRequestHandler):
+            def do_GET(self) -> None:
+                self.send_response(200)
+                self.send_header("Content-Length", str(len(body)))
+                self.end_headers()
+                self.wfile.write(body)
+
+            def log_message(self, *args) -> None:
+                pass
+
+        owner = ThreadingHTTPServer(("127.0.0.1", 0), Owner)
+        threading.Thread(target=owner.serve_forever, daemon=True).start()
+        self.addCleanup(owner.server_close)
+        self.addCleanup(owner.shutdown)
+        return ("127.0.0.1", owner.server_address[1])
+
+    def test_the_documented_standalone_capture_takes_the_copy_with_no_out_directory(self) -> None:
+        out = Path(tempfile.mkdtemp(prefix="live-copy-", dir="/tmp"))
+        self.addCleanup(shutil.rmtree, out, True)
+        address = self._owner(b'{"home": {}}')
+        dest = out / "live.json"
+        with redirect_stdout(StringIO()):
+            self.assertEqual(shots.main(["--live-copy", str(dest), "--console-port", str(address[1])]), 0)
+        self.assertEqual(json.loads(dest.read_text())["view"], {"home": {}})
+        # Shooting still needs the directory the pictures go to.
+        with redirect_stderr(StringIO()) as complaint, self.assertRaises(SystemExit):
+            shots.main(["--states", "project-mixed"])
+        self.assertIn("--out", complaint.getvalue())
+
+    def test_a_copy_replaces_a_readable_file_without_writing_into_it(self) -> None:
+        out = Path(tempfile.mkdtemp(prefix="live-copy-", dir="/tmp"))
+        self.addCleanup(shutil.rmtree, out, True)
+        address = self._owner(b'{"home": {}}')
+        dest, alias = out / "live.json", out / "alias.json"
+        dest.write_text("old")
+        dest.chmod(0o644)
+        os.link(dest, alias)  # a second name of the old file: it shows whether the old file was written into
+        shots.take_live_copy(address, dest, now=lambda: 1.0)
+        self.assertEqual((alias.read_text(), oct(alias.stat().st_mode & 0o777)), ("old", "0o644"))
+        self.assertEqual(oct(dest.stat().st_mode & 0o777), "0o600")
+        self.assertEqual(json.loads(dest.read_text())["taken_at"], 1.0)
+        self.assertEqual(sorted(path.name for path in out.iterdir()), ["alias.json", "live.json"])  # no temporary file is left
+
+
 class ScreenshotFixtureTest(unittest.TestCase):
     def test_the_set_is_eighty_states_at_two_widths(self) -> None:
         self.assertEqual(len(shots.STATES), 89)

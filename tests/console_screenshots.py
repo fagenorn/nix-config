@@ -3378,10 +3378,15 @@ def take_live_copy(address: tuple[str, int], dest: Path, *, repo: Path = REPO_RO
         raise RuntimeError(f"GET /api/state answered {response.status}, not 200")
     copy = json.dumps({"taken_at": now(), "view": json.loads(body)}, ensure_ascii=False, sort_keys=True).encode("utf-8")
     dest.parent.mkdir(parents=True, exist_ok=True)
-    fd = os.open(dest, os.O_WRONLY | os.O_CREAT | os.O_TRUNC | os.O_NOFOLLOW, 0o600)
-    with os.fdopen(fd, "wb") as handle:
-        handle.write(copy)
-    os.chmod(dest, 0o600)
+    # A private temporary file in the same directory (mode 0600 from its creation) replaces `dest` whole, so an existing readable `dest` is never written into.
+    fd, name = tempfile.mkstemp(prefix=f".{dest.name}.", dir=dest.parent)
+    try:
+        with os.fdopen(fd, "wb") as handle:
+            handle.write(copy)
+        os.replace(name, dest)
+    except BaseException:
+        Path(name).unlink(missing_ok=True)
+        raise
     return dest
 
 
@@ -4054,7 +4059,7 @@ def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(
         prog="console-screenshots",
         description="Shoot the console's sprint states against a fixture console.")
-    parser.add_argument("--out", required=True, help="the directory the PNG files go to")
+    parser.add_argument("--out", help="the directory the PNG files go to (required but with --live-copy, which takes the copy and stops)")
     parser.add_argument("--question", help="the owner's question, shot with --answer-file")
     parser.add_argument("--answer-file", help="the stored answer's text (UTF-8), shot with --question")
     parser.add_argument("--sheets", action="store_true",
@@ -4073,6 +4078,8 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument("--widths", help="a comma list of the viewport widths to shoot, in pixels "
                                          f"(default {','.join(map(str, WIDTHS))})")
     args = parser.parse_args(argv)
+    if args.live_copy is None and args.out is None:
+        parser.error("the following arguments are required: --out")
     if args.live_copy is not None:
         if args.view is not None:
             parser.error("--live-copy takes the copy and stops: shoot it in a second run with --view")
