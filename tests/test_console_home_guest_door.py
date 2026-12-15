@@ -2,7 +2,7 @@
 `ConsoleService` serves, every request `http://console.test/` receives answered with the status, headers and body the guest socket gives that
 path under the admitting Tailscale headers; `/api/stream` alone is reshaped, into one SSE event of the socket's `/api/state` body.
 
-Run: just test-files tests/test_console_guest_home_page.py
+Run: just test-files tests/test_console_home_guest_door.py
 """
 import json
 import unittest
@@ -11,13 +11,14 @@ from urllib.parse import urlsplit
 from agent_tools.console import guest
 from agent_tools.console.event_log import MANAGER_STALLED
 
+from .accounts_sandbox import setUpModule, tearDownModule  # noqa: F401 -- module fixtures (#1027)
 from .console_browser import LAUNCH_ARGS, chromium_or_skip
 from .test_console_controls import CONSOLE_URL, SETTLE
 from .test_console_reports import REPORT
 from .test_console_guest_service import COLLEAGUE, JSON, PARTS, TAILNET
 from .test_console_page import check_item
 
-NO_PROJECT = "carol@example.com"  # a listed colleague scoped to no project
+NO_PROJECT = "carol@example.invalid"  # a listed colleague scoped to no project
 FAULT = {"issue": 12, "observed": "saving the settings form drops the billing address", "when": "12:10 UTC today",
          "proven": "a saved form read back from the production database"}
 # The controls on screen: every visible button, fold summary and field, by its words.

@@ -9119,10 +9119,13 @@ function renderHome(view) {
   const caughtUp = decisions === 0 && waits.length === 0 && !kept && stuck.length === 0;
   // A guest whose `home` holds no project has nothing to read caught up on or to list: no line, and no Projects heading.
   const nothing = guestDoor && total === 0;
-  document.querySelector("#home .home-right").hidden = nothing;
-  // With no project there is nothing to state a goal on or to ask about.
-  document.getElementById("home-ask").hidden = nothing;
-  document.getElementById("home-goal").hidden = nothing;
+  // Only the guest door hides them: the owner's Home always draws all three.
+  if (guestDoor) {
+    document.querySelector("#home .home-right").hidden = nothing;
+    // With no project there is nothing to state a goal on or to ask about.
+    document.getElementById("home-ask").hidden = nothing;
+    document.getElementById("home-goal").hidden = nothing;
+  }
   const sentences = [];
   if (caughtUp && !nothing) {
     sentences.push(el("p", "home-line", "You're caught up."));

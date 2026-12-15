@@ -1606,6 +1606,7 @@ class ScreenshotFixtureTest(unittest.TestCase):
                 svc = shots.start_service(
                     fixture, now_s, guest_dir=support.guest_socket_path(self).parent.parent, **kwargs)
                 try:
+                    support.wait_drawn(svc)
                     return json.loads(svc.guest_view_bytes(shots.COLLEAGUE))
                 finally:
                     svc.close()
@@ -1628,6 +1629,7 @@ class ScreenshotFixtureTest(unittest.TestCase):
             fixture = shots.build_fixture(Path(tmp).resolve(), "guest-page", now_s)
             svc = shots.start_service(fixture, now_s, guest_dir=support.guest_socket_path(self).parent.parent)
             try:
+                support.wait_drawn(svc)
                 guest = json.loads(svc.guest_view_bytes(shots.COLLEAGUE))
             finally:
                 svc.close()
