@@ -294,7 +294,7 @@ class AccountOutServiceTest(IdleCase):
 
     def test_a_listed_idle_manager_waiting_on_the_owner_is_not_moved_when_its_account_runs_out_until_a_message_arrives(self):
         svc, sid = self.listed_out()
-        read = svc.read_inbox(sid, self.secret(sid), True)  # the manager has read the approved brief: only the card is open
+        read = svc.read_inbox(sid, self.secret(sid), confirms=True)  # the manager has read the approved brief: only the card is open
         svc.confirm_read(sid, self.secret(sid), read[-1]["id"])
         svc.ask_questions(sid, self.secret(sid), ROUND)
         for seconds in (200, 300, 400, 500):
@@ -310,7 +310,7 @@ class AccountOutServiceTest(IdleCase):
 
     def test_a_run_that_ends_between_two_polls_moves_a_listed_idle_manager_waiting_on_the_owner(self):
         svc, sid = self.listed_out()
-        read = svc.read_inbox(sid, self.secret(sid), True)
+        read = svc.read_inbox(sid, self.secret(sid), confirms=True)
         svc.confirm_read(sid, self.secret(sid), read[-1]["id"])
         svc.ask_questions(sid, self.secret(sid), ROUND)
         self.poll(svc, 200)

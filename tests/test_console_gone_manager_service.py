@@ -760,7 +760,7 @@ class GoneManagerServiceTest(ReviveCase):
     def test_an_open_owner_card_revives_a_gone_manager_once_and_later_rounds_with_nothing_new_do_not(self):
         svc = self.begin()
         sid = self.on_track(svc)
-        read = svc.read_inbox(sid, self.secret(sid), True)  # the manager has read the approved brief: only the card is open
+        read = svc.read_inbox(sid, self.secret(sid), confirms=True)  # the manager has read the approved brief: only the card is open
         svc.confirm_read(sid, self.secret(sid), read[-1]["id"])
         svc.ask_questions(sid, self.secret(sid), ROUND)
         launched = len(self.launches.calls)  # the sprint's own first manager
