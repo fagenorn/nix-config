@@ -1185,6 +1185,7 @@ from agent_tools.console.sessions import (
     WAITING_PERMISSION,
     WORKING,
     SessionState,
+    at_ms as _at_ms,
 )
 from agent_tools.console.sprints import (
     confirmed_unread_since,
@@ -1805,13 +1806,24 @@ def sprint_checks(state: SprintState, records: Iterable[InboxRecord]) -> list[In
     return sorted(checks, key=lambda r: (r.waiting_since, r.item["key"]))
 
 
-def sprint_waiting(state: SprintState, records: Iterable[InboxRecord]) -> int:
-    """How many open items wait on the sprint: `records` naming an issue its report names, minus
-    its check lines (`sprint_checks`), plus its open questions and its answered look cards whose approval
+def sprint_cards(state: SprintState, records: Iterable[InboxRecord]) -> list[int | None]:
+    """The time in milliseconds (None when unreadable) of each open item that waits on the sprint: `records` naming an issue its
+    report names, minus its check lines (`sprint_checks`), plus its open questions and its answered look cards whose approval
     is not yet on the tracker (`pending_looks`, #1260: a failed post waits on the owner's Retry)."""
     named = _sprint_named(state, records)
-    checks = sprint_checks(state, named)
-    return len(named) - len(checks) + len(open_questions(state)) + len(pending_looks(state))
+    checks = {id(r) for r in sprint_checks(state, named)}
+    return [_at_ms(r.waiting_since) for r in named if id(r) not in checks] + [
+        _at_ms(q.at) for q in (*open_questions(state), *pending_looks(state))]
+
+
+def sprint_waiting(state: SprintState, records: Iterable[InboxRecord]) -> int:
+    """How many open items wait on the sprint (`sprint_cards`)."""
+    return len(sprint_cards(state, records))
+
+
+def sprint_card_ms(state: SprintState, records: Iterable[InboxRecord]) -> int | None:
+    """The time of the newest open card of the sprint (#2520, ADR-console-153), None when none carries a readable time."""
+    return max((t for t in sprint_cards(state, records) if t is not None), default=None)
 
 
 @dataclass(frozen=True)

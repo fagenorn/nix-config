@@ -533,7 +533,8 @@ class GoneManagerServiceTest(ReviveCase):
         self.tick(svc, 0)
         self.gone(svc)
         self.now[0] = T0 + 300
-        start, results = threading.Barrier(3, timeout=10), []
+        launched = len(self.launches.calls)  # the sprint's own first manager
+        start, results, pressed = threading.Barrier(4, timeout=10), [], []
 
         def revive_one():
             start.wait()
@@ -543,7 +544,15 @@ class GoneManagerServiceTest(ReviveCase):
             start.wait()
             svc.revive()
 
-        threads = [threading.Thread(target=job) for job in (revive_one, revive_one, poll)]
+        def retry():
+            start.wait()
+            try:
+                svc.retry_manager("owner/p01", sid)
+                pressed.append(None)
+            except sprints.Refused as refused:
+                pressed.append(str(refused))
+
+        threads = [threading.Thread(target=job) for job in (revive_one, revive_one, poll, retry)]
         for thread in threads:
             thread.start()
         for thread in threads:
@@ -553,6 +562,9 @@ class GoneManagerServiceTest(ReviveCase):
         self.assertEqual(len(self.revives()), 1)
         self.assertEqual(len(self.rows("manager.woken")), 1)
         self.assertLessEqual(sorted(results), [False, True])
+        self.assertEqual(len(pressed), 1)
+        self.assertIn(pressed[0], (None, sprints.LAUNCHING, sprints.WAKING))
+        self.assertEqual(len(self.launches.calls), launched)
 
     def copy_wake(self, stopper):
         self.nudger_error = nudge.CopyStarted("ffff9999")
@@ -744,6 +756,97 @@ class GoneManagerServiceTest(ReviveCase):
             nudge.Nudge(second, "revive", self.name(second), "s-2", "work", "/srv/p01")])
         self.assertEqual([r["sprint_id"] for r in self.rows("sprint.continued")], [first])
         self.assertEqual(sorted(r["sprint_id"] for r in self.rows("manager.woken")), sorted([first, second]))
+
+    def test_an_open_owner_card_revives_a_gone_manager_once_and_later_rounds_with_nothing_new_do_not(self):
+        svc = self.begin()
+        sid = self.on_track(svc)
+        read = svc.read_inbox(sid, self.secret(sid), confirms=True)  # the manager has read the approved brief: only the card is open
+        svc.confirm_read(sid, self.secret(sid), read[-1]["id"])
+        svc.ask_questions(sid, self.secret(sid), ROUND)
+        launched = len(self.launches.calls)  # the sprint's own first manager
+        self.tick(svc, 0)
+        self.gone(svc)
+        for round_ in range(1, 21):  # 20 rounds ten minutes apart: the manager goes away again after each, the card stays open
+            self.tick(svc, round_ * 600)
+            self.seen(svc, sid)
+            self.tick(svc, round_ * 600 + 60)
+            self.gone(svc)
+        self.tick(svc, 21 * 600)
+
+        self.assertEqual(len(self.revives()), 1)
+        self.assertEqual(len(self.rows("manager.woken")), 1)
+        self.assertEqual(self.rows("manager.stalled"), [])
+        self.assertEqual(len(self.launches.calls), launched)
+
+        self.now[0] = T0 + 21 * 600 + 300
+        svc.send_message("owner/p01", sid, "please go on")
+        self.drain()
+        self.assertEqual(len(self.revives()), 2)
+        self.assertEqual(len(self.rows("manager.woken")), 2)
+        self.assertEqual(len(self.launches.calls), launched)
+
+    def test_a_retry_or_continue_after_a_wake_before_the_session_is_listed_starts_nothing_and_says_a_wake_is_under_way(self):
+        svc = self.begin()
+        sid = self.on_track(svc)
+        self.tick(svc, 0)
+        self.gone(svc)
+        self.now[0] = T0 + 300
+        svc.retry_manager("owner/p01", sid)
+        self.drain()
+        self.assertEqual((len(self.revives()), len(self.rows("manager.woken"))), (1, 1))
+        launched = len(self.launches.calls)
+        self.assertEqual(svc._manager_state(svc._sprints[sid])[0::2], ("gone", True))  # not listed yet: the page still offers both
+
+        self.now[0] = T0 + 301
+        for ask in (svc.retry_manager, svc.continue_sprint):
+            with self.subTest(ask.__name__), self.assertRaises(sprints.Refused) as caught:
+                ask("owner/p01", sid)
+            self.assertEqual(str(caught.exception), sprints.WAKING)
+        self.drain()
+
+        self.assertEqual(len(self.revives()), 1)
+        self.assertEqual(len(self.rows("manager.woken")), 1)
+        self.assertEqual(self.rows("sprint.continued"), [])
+        self.assertEqual(len(self.launches.calls), launched)
+
+    def test_a_retry_after_the_wake_of_a_manager_that_reads_missing_starts_no_second_manager(self):
+        svc = self.begin()
+        sid = svc.state_goal("owner/p01", GOAL)
+        self.queued.run_next()
+        self.seen(svc, sid)  # no brief yet: an overdue manager reads missing, not gone
+        self.tick(svc, 0)
+        self.gone(svc)
+        self.tick(svc, 300)
+        self.assertEqual((len(self.revives()), len(self.rows("manager.woken"))), (1, 1))
+        launched = len(self.launches.calls)
+        self.assertEqual(svc._manager_state(svc._sprints[sid])[0], sprints.MISSING)
+
+        self.now[0] = T0 + 301
+        with self.assertRaises(sprints.Refused) as caught:
+            svc.retry_manager("owner/p01", sid)
+        self.assertEqual(str(caught.exception), sprints.WAKING)
+        self.drain()
+        self.assertEqual((len(self.revives()), len(self.launches.calls)), (1, launched))
+
+    def test_a_retry_or_continue_after_a_message_woke_the_session_before_it_is_listed_resumes_nothing_more(self):
+        svc = self.begin()
+        sid = self.on_track(svc)
+        self.tick(svc, 0)
+        self.gone(svc)
+        self.now[0] = T0 + 110  # a message just before the two minutes: the console wakes the session for it
+        svc.send_message("owner/p01", sid, "please go on")
+        self.drain()
+        self.assertEqual([n.route for n in self.nudges if n.sprint_id == sid][-1], nudge.WAKE)
+        sent = len(self.nudges)
+        launched = len(self.launches.calls)
+
+        self.now[0] = T0 + 125  # the two minutes have passed, the session is still not listed
+        for ask in (svc.retry_manager, svc.continue_sprint):
+            with self.subTest(ask.__name__), self.assertRaises(sprints.Refused) as caught:
+                ask("owner/p01", sid)
+            self.assertEqual(str(caught.exception), sprints.WAKING)
+        self.drain()
+        self.assertEqual((len(self.nudges), len(self.launches.calls)), (sent, launched))
 
     def test_with_no_account_with_room_continue_and_retry_on_a_gone_manager_are_refused_for_room(self):
         svc = self.begin()

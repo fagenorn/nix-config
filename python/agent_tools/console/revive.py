@@ -16,14 +16,26 @@ sprint has no brief or its brief's decision is `changes` (a brief waiting on the
 `WINDOW_MS` before `now_ms` (strictly after `now_ms - WINDOW_MS`) that are takeovers, or wakes
 that are `ok` and `back`. A wake has failed when `not (ok and back)`.
 
-`cause(state, waiting, limit_stopped, ended_run_ms, last_listed_ms)` is why the sprint needs its manager
+`cause(state, waiting, limit_stopped, ended_run_ms, last_listed_ms, card_ms=None, cards=True)` is why the sprint needs its manager
 back (#2445, ADR-console-124), the first that holds: `WORK` (`has_work`), `MESSAGE` (`sprints.unread` is not
 empty, the sprint neither stopped, stopping, closing nor done; an approved brief the manager has not read counts), `CARD` (the shown state is waiting on the owner:
-`waiting` is above 0 on an open sprint), `LIMIT_STOP` (`limit_stopped`: the manager stopped on its usage
+`waiting` is above 0 on an open sprint, and no `ok` revival is at or after `card_ms`, the time of the newest open card, `view.sprint_card_ms`, #2520, ADR-console-153:
+a card brings its manager back once, a spent one falls through to the causes below, and a new card, an answer or message and an ended run each make the next bring-back due), `LIMIT_STOP` (`limit_stopped`: the manager stopped on its usage
 limit) or `RUN_ENDED` (`ended_run_ms` is after `last_listed_ms`: a run of the sprint ended after the manager
 was last listed), else `None`. `has_work` alone stays what the idle nudge reads: a sprint that waits on
 the owner is never nudged to go on. `limit_stopped` is the service's reading of a usage-limit stop and `ended_run_ms` the latest ending of a run of
 the sprint's issues (`run_endings`, #2445).
+
+With `cards=False` `CARD` never holds and the decision falls through to `LIMIT_STOP` and `RUN_ENDED` (#2520, ADR-console-153): the service's
+`_listed_move_due` reads the cause so, so a listed idle manager whose account runs out is moved only for work, an unread message or answer, a limit
+stop or an ended run, and a sprint that only waits on an owner card keeps its manager where it is until one of those arrives.
+
+`wake_in_flight(state, seen_ms, now_ms)` (#2520, ADR-console-153) is whether the manager's last wake is still under way: the
+last revival is a wake that is `ok` and not `back`, or a message's wake (`woken_at`); the later is after `seen_ms` and less than `GONE_AFTER_MS` old at
+`now_ms`. `seen_ms` is the service's reading of the last sign of the manager: the later of when it was last listed and
+the time of the manager session's latest folded reading, so only a reading after the wake can be later than it. The
+owner's Retry or Continue, which skip the two minutes of rule 5, are refused (`sprints.WAKING`) while it holds, so
+one wake is never resumed twice before its session is listed. Nothing is stored for it.
 
 `run_endings(events, known)` adds to `known` (project id, issue number) -> milliseconds the latest `delivery.gone`
 (each issue of its payload, the row's project or the payload's) and `engine_run.ended` (its `issue`, the row's project)
@@ -31,7 +43,7 @@ row of `events`, at the row's time. The service keeps it and reads, for a sprint
 report (`view.sprint_issue_numbers`) as `ended_run_ms`.
 
 `next_step(state, waiting, last_listed_ms, now_ms, can_wake, out=False, room_elsewhere=False, limit_stopped=False,
-ended_run_ms=None, asked=False)` returns `sprints.WAKE`,
+ended_run_ms=None, asked=False, helper_gone=False, card_ms=None)` returns `sprints.WAKE`,
 `sprints.TAKEOVER`, `STALL` or `None` (no step). The first rule that matches wins:
 
 1. The sprint has no manager or it is stalled: `None`. The no-progress mark (`no_progress_at`, the owner's
@@ -63,7 +75,7 @@ ended_run_ms=None, asked=False)` returns `sprints.WAKE`,
    it: the step is `TAKEOVER` when `room_elsewhere` (a new session would get a profile with room,
    #1278), else `None`; `STALL` and the `TAKEOVER` of step 7 are unchanged.
 
-`quota_move(state, waiting, last_listed_ms, now_ms, can_wake, limit_stopped=False, ended_run_ms=None)`: the step were the account not out
+`quota_move(state, waiting, last_listed_ms, now_ms, can_wake, limit_stopped=False, ended_run_ms=None, card_ms=None)`: the step were the account not out
 and no wait stated is `sprints.WAKE`, or it is `sprints.TAKEOVER` while a stated wait stands (only
 the quota authorizes that takeover); the service reads it to tell a takeover that is a quota move
 and so binds its target.
@@ -137,19 +149,31 @@ def has_work(state: SprintState, waiting: int) -> bool:
 
 
 def cause(state: SprintState, waiting: int, limit_stopped: bool, ended_run_ms: int | None,
-          last_listed_ms: int) -> str | None:
+          last_listed_ms: int, card_ms: int | None = None, cards: bool = True) -> str | None:
     if has_work(state, waiting):
         return WORK
     name = view.sprint_state(state, None, waiting)[0]
     if sprints.unread(state) and name not in (sprints.STOPPED, sprints.STOPPING, sprints.CLOSING, sprints.DONE):
         return MESSAGE
-    if name == sprints.WAITING:
+    if cards and name == sprints.WAITING and not _card_spent(state, card_ms):
         return CARD
     if limit_stopped:
         return LIMIT_STOP
     if ended_run_ms is not None and ended_run_ms > last_listed_ms:
         return RUN_ENDED
     return None
+
+
+def _card_spent(state: SprintState, card_ms: int | None) -> bool:
+    """Whether an ok revival is at or after the newest open card's time: that card has brought the manager back once (#2520)."""
+    return card_ms is not None and any(r.ok and sprints._ms(r.at) >= card_ms for r in state.revivals)
+
+
+def wake_in_flight(state: SprintState, seen_ms: int, now_ms: int) -> bool:
+    last = state.revivals[-1] if state.revivals else None
+    woken = [sprints._ms(last.at)] if last is not None and last.how == sprints.WAKE and last.ok and not last.back else []
+    woken += [sprints._ms(m.woken_at) for m in state.messages if m.woken_at is not None]
+    return bool(woken) and max(woken) > seen_ms and now_ms - max(woken) < GONE_AFTER_MS
 
 
 def askable(state: SprintState, waiting: int) -> bool:
@@ -171,9 +195,9 @@ def _failed_wake(revival: sprints.Revival) -> bool:
 def next_step(state: SprintState, waiting: int, last_listed_ms: int, now_ms: int,
               can_wake: bool, out: bool = False, room_elsewhere: bool = False,
               limit_stopped: bool = False, ended_run_ms: int | None = None, asked: bool = False,
-              helper_gone: bool = False) -> str | None:
+              helper_gone: bool = False, card_ms: int | None = None) -> str | None:
     hold = sprints.stated_hold(state, now_ms, helper_gone)
-    why = cause(state, waiting, limit_stopped, ended_run_ms, last_listed_ms)
+    why = cause(state, waiting, limit_stopped, ended_run_ms, last_listed_ms, card_ms)
     asked = asked and askable(state, waiting)
     ended = ended_run_ms is not None and ended_run_ms > last_listed_ms
     return _step(state, last_listed_ms, now_ms, can_wake, out, room_elsewhere,
@@ -181,8 +205,9 @@ def next_step(state: SprintState, waiting: int, last_listed_ms: int, now_ms: int
 
 
 def quota_move(state: SprintState, waiting: int, last_listed_ms: int, now_ms: int,
-               can_wake: bool, limit_stopped: bool = False, ended_run_ms: int | None = None) -> bool:
-    why = cause(state, waiting, limit_stopped, ended_run_ms, last_listed_ms)
+               can_wake: bool, limit_stopped: bool = False, ended_run_ms: int | None = None,
+               card_ms: int | None = None) -> bool:
+    why = cause(state, waiting, limit_stopped, ended_run_ms, last_listed_ms, card_ms)
     step = _step(state, last_listed_ms, now_ms, can_wake, False, False, False, why)
     hold = sprints.stated_hold(state, now_ms)
     return step == sprints.WAKE or (
