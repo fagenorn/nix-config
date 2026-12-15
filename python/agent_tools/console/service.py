@@ -2024,7 +2024,7 @@ cancelled and `_move_target` finds an account with room, `revive()` reserves a `
 (a `_TakeoverReservation` that remembers the sessions it stopped). Its job reads the conclusive listing, and just before the stop checks again under the lock that the
 move still holds, that no listed or folded session of the name works (a fresh busy reading, as
 `_working_now` judges it, or a folded state other than idle or limit releases the reservation) and that
-every listed one is on the profile the manager runs under (`_manager_profile`, pinned on the reservation when it is made and read to the end of the move, so the SessionEnd of the stopped session does not give the record's account back: `_ListedMoveReservation.mine`, and the session it resumes, `.session`, issue 2539; else the move is cancelled). It then stops
+every listed one is on the profile the manager runs under (`_manager_profile`, pinned on the reservation when it is made and read to the end of the move, so the SessionEnd of the stopped session does not give the record's account back: `_ListedMoveReservation.mine`, and the session it resumes, `.session`, issue 2539; else the move is cancelled). That account is `manager.live_profile`'s: the one profile every unended session of the name gives, whatever its rank, and unknown (no move, no Move offer, no wait, a refused `retry_manager`) when two of them name different profiles or one has no known one (issue 2568). It then stops
 every listed session carrying the manager's name through `_stop_one`, off the lock, and reads the
 conclusive listing again. It launches only when that listing shows neither the name nor a session it
 stopped, no folded session of that name is left unstopped, and the move still holds; the same is checked

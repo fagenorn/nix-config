@@ -401,26 +401,30 @@ class AccountOutLiveSessionTest(unittest.TestCase):
     def cards(self, shown):
         return [(c["action"], c["profile"]) for c in shown["inbox"]["open"] if c["reason"] == "account_out"]
 
-    def test_the_account_follows_the_working_session_of_several_sessions_of_one_manager_name_across_accounts(self):
+    def draws_nothing(self, shown):
+        self.assertEqual(self.cards(shown), [])
+        self.assertEqual([c for c in shown["inbox"]["open"] if c["reason"] == "account_out"], [])  # no Move action either
+        self.assertNotIn("allowance", " ".join(entry(shown)[k] or "" for k in ("now_text", "state_text", "manager_text")))
+
+    def test_sessions_of_one_manager_name_on_two_accounts_read_as_unknown_whatever_their_rank(self):
         """The mirror image of the real case: ids 8e6d85f2 (stopped, `work`), de0e1345 (working, `home`), f961bf27 (failed, `home`),
-        with `home` out. The real nodocom case has the record on the out account and the working session on the one with room;
-        that is the service test `test_the_real_nodocom_case_...`."""
+        with `home` out. The unended sessions name two accounts, so the account is unknown: no card, no Move, no wait. The real
+        nodocom case is the service test `test_the_real_nodocom_case_...`."""
         listed = [self.live("8e6d85f2", "idle", "work", 100), self.live("de0e1345", "working", "home", 200),
                   self.live("f961bf27", "limit", "home", 50)]
-        shown = line(self.sprint, self.NOW, capacity=self.room_on("home", "work"), sessions=listed, room=[A])
-        self.assertEqual(self.cards(shown), [("signout", "home")])
-        self.assertEqual(entry(shown)["now_text"], KNOWN)
+        shown = line(self.sprint, self.NOW, capacity=self.room_on("home", "work"), sessions=listed, room=[A],
+                     moves={A: MoveNote("a note", True)})
+        self.draws_nothing(shown)
 
-    def test_without_a_working_session_the_account_is_the_newest_sessions_not_the_lowest_ids(self):
+    def test_an_older_idle_session_on_one_account_beside_a_newer_one_on_another_reads_as_unknown_and_draws_no_card_or_move_offer(self):
         capacity = self.room_on("home", "work")
-        for label, older, newer, expected in (
-                ("the newer session is on the account that is out", ("work", 100), ("home", 200), [("signout", "home")]),
-                ("the newer session is on the account with room", ("home", 100), ("work", 200), [])):
+        for label, older, newer in (("the newer session is on the account that is out", "work", "home"),
+                                    ("the newer session is on the account with room", "home", "work")):
             with self.subTest(label):
-                listed = [self.live("a-1", "idle", older[0], older[1]), self.live("a-2", "idle", newer[0], newer[1])]
-                shown = line(self.sprint, self.NOW, capacity=capacity, sessions=listed, room=[A])
-                self.assertEqual(self.cards(shown), expected)
-                self.assertEqual(entry(shown)["now_text"] == KNOWN, bool(expected))
+                listed = [self.live("a-1", "idle", older, 100), self.live("a-2", "idle", newer, 200)]
+                shown = line(self.sprint, self.NOW, capacity=capacity, sessions=listed, room=[A],
+                             moves={A: MoveNote("a note", True)})
+                self.draws_nothing(shown)
 
     def test_sessions_of_one_rank_on_different_accounts_leave_the_account_unknown_and_nothing_is_drawn(self):
         for label, listed in (

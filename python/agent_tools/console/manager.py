@@ -993,11 +993,18 @@ def _recency(session) -> int:
         return 0
 
 
-def live_sessions(sprint: "SprintState", listed: Iterable) -> list:
-    """The unended sessions of `listed` carrying the sprint's manager name that say which account it runs under (issue 2539):
-    each working one, else the newest by `state_ms` (`last_at` without one), every session of that time when several tie."""
+def _carrying(sprint: "SprintState", listed: Iterable) -> list:
+    """The unended sessions of `listed` carrying the sprint's manager name, whatever their rank."""
     name = session_name(sprint.project_id, sprint.sprint_id)
-    mine = [s for s in listed if s.name == name and s.state != ENDED]
+    return [s for s in listed if s.name == name and s.state != ENDED]
+
+
+def live_sessions(sprint: "SprintState", listed: Iterable) -> list:
+    """The unended sessions of `listed` carrying the sprint's manager name that a move may resume (issue 2539): each working
+    one, else the newest by `state_ms` (`last_at` without one), every session of that time when several tie. They pick the
+    session a move resumes only; which account the manager runs under is `live_profile`'s check over every unended session
+    of the name, whatever its rank (issue 2568)."""
+    mine = _carrying(sprint, listed)
     working = [s for s in mine if s.state == WORKING]
     if working or not mine:
         return working
@@ -1015,14 +1022,16 @@ def live_profile(sprint: "SprintState", listed: Iterable) -> str | None:
     """The account the sprint's manager runs under (issue 2539), None with no manager or when it is not known.
 
     With no unended session of its name in `listed`, or none that says which account it runs under (`profile` None), it
-    is the profile of the `manager.started` row. Otherwise it is the profile of the sessions `live_sessions` names, and
-    None (unknown: no move, no Move offer, no wait read from the record) when one of them has the `UNKNOWN_PROFILE` (the
-    service gives a session that, when no listing shows it either) or they disagree."""
+    is the profile of the `manager.started` row. Otherwise it is the one profile every unended session of the name gives,
+    whatever its rank (issue 2568: an older idle session on another account is a session the manager may still resume),
+    and None (unknown: no move, no Move offer, no wait read from the record) when two of them name different profiles or
+    one has the `UNKNOWN_PROFILE` (the service gives a session that, when no listing shows it either)."""
     if sprint.manager is None:
         return None
-    profiles = {s.profile for s in live_sessions(sprint, listed)}
+    profiles = {s.profile for s in _carrying(sprint, listed)}
     if profiles <= {None}:
         return sprint.manager.profile
+    profiles.discard(None)
     return profiles.pop() if len(profiles) == 1 and UNKNOWN_PROFILE not in profiles else None
 
 

@@ -414,6 +414,25 @@ class AccountOutServiceTest(IdleCase):
     def sprint_profiles(self):
         return [c.profile for c in self.launches.calls]
 
+    def test_an_older_idle_session_on_one_account_beside_a_newer_one_on_another_is_not_moved_nor_offered_a_move(self):
+        """`s-1` (older, idle) runs on `work`, which has room; `s-2` (newer, idle) on `home`, which is out: the account is unknown."""
+        svc, sid = self.listed_out(readings=False)
+        self.readings(svc, lambda p: self.exhausted(RESET) if p == "home" else self.weekly(0.1))
+        self.seen_row(svc, sid, "s-1", profile="work")
+        self.now[0] += 5
+        self.seen_row(svc, sid, "s-2", profile="home")
+        self.listed.clear()
+        self.listed["s-1"] = self.observed("s-1", sid, profile="work")
+        self.listed["s-2"] = self.observed("s-2", sid, profile="home")
+        for seconds in (200, 300, 400, 900):
+            self.poll(svc, seconds)
+            self.assertEqual((self.stops, self.sprint_profiles()), ([], ["work"]), seconds)
+            self.assertNotIn(sid, svc._move_notes, seconds)
+            self.assertNotIn(sid, svc._launching, seconds)
+            with self.assertRaises(sprints.Refused):
+                svc.retry_manager("owner/p01", sid)
+            self.assertEqual(self.cards(svc), [], seconds)
+
     def test_a_listed_session_with_no_known_account_is_not_moved_nor_offered_a_move_and_draws_no_wait(self):
         svc, sid = self.listed_out()  # the record says `work`, which is out
         self.unprofiled(svc, sid)
