@@ -549,6 +549,9 @@ class AccountOutServiceTest(IdleCase):
         self.now[0] += 10
         self.seen_row(svc, sid, profile="work")
         self.assertEqual(read(), ("work", "work"))
+        self.now[0] += 10  # a listing newer than that row shows it under `home` again: the newest reading is the account
+        self.assertEqual(svc._wake_found(sid, "s-1", "work", "/srv/p01"), (None, None, "home"))
+        self.assertEqual(read(), ("home", "home"))
 
     def test_the_view_says_another_account_has_room_for_a_marked_manager_out_of_allowance(self):
         svc, sid, _ = self.arrived()

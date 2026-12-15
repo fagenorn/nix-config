@@ -1948,7 +1948,7 @@ manager session showed idle. `read_presence()`, the step of `_presence_loop` (a 
 `manager_session` whose folded session is not working, read at most once a minute) it reads `full_listing(profile, root)` under every scanned
 profile, off the ingest lock, in parallel, within `PRESENCE_BOUND_SECONDS` and no more than once in `PRESENCE_CACHE_MS` for a profile and root
 (`_presence_listings`; a listing that ends after its pass gave up is kept in memory as that key's late result and is the next pass's reading when its own read is late too, #2528), on the `_presence_loop` thread of its own so no listing holds up a poll, nudge or revive, and under the lock counts the readings that show the session under no profile (`_absences`, in memory: a restart
-reads twice again). A profile whose listing cannot be read is one stderr line `console: listing_unreadable <profile> <root> <reason>` until a read succeeds (and, with no late result, a console fault in memory per `(profile, root)` that names its account, drops when it reads or its profile leaves, and publishes the view when the set changes, #2528), and is no reading when it is the manager's own profile or the profile that last showed the session (`_shown_under`, also set when a wake finds it; it keeps `(profile, ms)`, the service clock when a listing last placed the session under another profile than the one stored, never refreshed while the profile is unchanged so the view signature does not churn; in memory only, a restart lets the fold alone speak until the next listing, issue 2568; a session never seen under any profile needs the own profile alone), or when no listing was read; any profile that shows the session resets the count. The second
+reads twice again). A profile whose listing cannot be read is one stderr line `console: listing_unreadable <profile> <root> <reason>` until a read succeeds (and, with no late result, a console fault in memory per `(profile, root)` that names its account, drops when it reads or its profile leaves, and publishes the view when the set changes, #2528), and is no reading when it is the manager's own profile or the profile that last showed the session (`_shown_under`, also set when a wake finds it; it keeps `(profile, ms)`, the time the listing that placed the session there was read (`_presence_observed` through the cache and the late result, the wake check's start, `_place_shown`), refreshed under an unchanged profile only when a registry row gave another profile since and the listing is newer than that row, so the view signature does not churn; in memory only, a restart lets the fold alone speak until the next listing, issue 2568; a session never seen under any profile needs the own profile alone), or when no listing was read; any profile that shows the session resets the count. The second
 absent reading appends one `session.unlisted {session_id}` row, which `sessions.session_states` folds as the `ended` tombstone at the row's time,
 so a registry reading that is not newer cannot bring the session back; a later SessionStart hook or a newer registry reading does. `_listing` and
 `_conclusive_listing` (`_without_unlisted`) drop a session held as unlisted while its registry reading is not newer, so the wake and takeover
@@ -5656,6 +5656,7 @@ class ConsoleService(ActionPermit):
         self._presence_cache: dict[tuple[str, str], tuple[int, frozenset[str] | None, str | None]] = {}
         self._presence_reading: set[tuple[str, str]] = set()
         self._presence_late: dict[tuple[str, str], tuple[frozenset[str] | None, str | None]] = {}  # in memory, never written (#2528)
+        self._presence_observed: dict[tuple[str, str], int] = {}  # (profile, root) -> when the last listing that read was started, in ms (#2568)
         self._copy_faults: dict[str, dict[str, str]] = {}  # sprint id -> {sprint_id, short_id, profile} of a copy that could not be stopped; in memory (#2528)
         self._listing_faults: dict[tuple[str, str], str] = {}  # (profile, root) of an unreadable listing -> its account label; in memory (#2528)
         listed = (
@@ -10204,6 +10205,19 @@ class ConsoleService(ActionPermit):
         accounted = self._accounted_sessions(sprint)
         return (None if accounted else self._pinned_account(sprint)) or manager.live_profile(sprint, accounted)
 
+    def _place_shown(self, session_id: str, profile: str, observed_ms: int) -> None:
+        """Under the ingest lock: keep `profile` as the one whose full listing, read at `observed_ms`, showed the session (issue 2568).
+
+        A listing that shows the session under another profile than the stored one replaces it. One under the stored profile
+        changes nothing, so the view signature does not churn, unless a registry row has since given the session another
+        profile (`profile_ms`) and this listing is newer than that row: then it is stored again at its own time, and the listing
+        is the newest reading (`_accounted`)."""
+        stored, folded = self._shown_under.get(session_id), self._sessions.get(session_id)
+        if (stored is None or stored[0] != profile
+                or (folded is not None and folded.profile not in (None, profile) and folded.profile_ms is not None
+                    and stored[1] <= folded.profile_ms < observed_ms)):
+            self._shown_under[session_id] = (profile, observed_ms)
+
     def _pinned_account(self, sprint: sprints.SprintState) -> str | None:
         """Under the ingest lock: the account of the pair a move cancelled after its stop keeps for the wake, None when the
         sprint holds none or the record names another manager session since (`_pinned_wake`, issue 2568)."""
@@ -11047,7 +11061,7 @@ class ConsoleService(ActionPermit):
         `PRESENCE_BOUND_SECONDS`, never one bound each (#2528); they are taken in that order and the wait ends at the
         first that shows the session, so a profile that answers at once never waits on a slower one. The profile picked is the first in that order
         (the row's own, then the others by name) whose listing shows the session: the wake is bare `(None, None, <that
-        profile>)` under it, and that profile is kept as the one that last showed the session (`_shown_under`: `(profile, service clock in ms)`, stored only when the profile differs from the stored one, issue 2568). None
+        profile>)` under it, and that profile is kept as the one that last showed the session (`_shown_under`: `(profile, the time the listing was started in ms)` by `_place_shown`, issue 2568). None
         does: the record was removed, so the wake passes the sprint's name and settings file again, `(path, None,
         profile)`. A listing not back in time is unreadable ("did not return within"), and its worker is left to end
         (the pool is shut down without waiting). No seam, or a profile whose listing cannot be read while none shows the
@@ -11058,6 +11072,7 @@ class ConsoleService(ActionPermit):
         with self._ingest:
             others = sorted(self._profiles - self._removing - {profile})
         candidates = [profile, *others]
+        started_ms = int(self._clock() * 1000)
         pool = concurrent.futures.ThreadPoolExecutor(
             max_workers=len(candidates), thread_name_prefix="console-wake-listing")
         try:
@@ -11074,9 +11089,7 @@ class ConsoleService(ActionPermit):
                     failed = failed or why
                 elif shown:
                     with self._ingest:
-                        stored = self._shown_under.get(session_id)
-                        if stored is None or stored[0] != candidate:
-                            self._shown_under[session_id] = (candidate, int(self._clock() * 1000))
+                        self._place_shown(session_id, candidate, started_ms)
                     return None, None, candidate
         finally:
             pool.shutdown(wait=False, cancel_futures=True)
@@ -13664,8 +13677,10 @@ class ConsoleService(ActionPermit):
                 shown = [profile for profile, reading in zip(profiles, readings)
                          if reading is not None and session_id in reading]
                 stored = self._shown_under.get(session_id)
-                if shown and (stored is None or stored[0] not in shown):
-                    self._shown_under[session_id] = stored = (shown[0], now)
+                if shown:
+                    place = stored[0] if stored is not None and stored[0] in shown else shown[0]
+                    self._place_shown(session_id, place, self._presence_observed.get((place, root), now))
+                    stored = self._shown_under.get(session_id)
                 self._absences[session_id], unlisted = presence.reading(
                     self._absences, session_id, readings, now,
                     [profiles.index(profile) for profile in {own, stored[0] if stored else None}
@@ -13743,7 +13758,11 @@ class ConsoleService(ActionPermit):
         return found
 
     def _presence_listing(self, profile: str, root: str) -> tuple[frozenset[str] | None, str | None]:
-        """Off the ingest lock: one full listing for the presence pass, kept in `_presence_cache`; never raises."""
+        """Off the ingest lock: one full listing for the presence pass, kept in `_presence_cache`; never raises.
+
+        The time the read was started is kept in `_presence_observed` when it gave a listing: the cache and the late result
+        answer that reading later, and a session it shows is placed at that time, not at the pass that takes it (issue 2568)."""
+        started_ms = int(self._clock() * 1000)
         try:
             with self._client_run(profile):
                 result = (frozenset(self._full_listing(profile, root)), None)
@@ -13755,6 +13774,7 @@ class ConsoleService(ActionPermit):
             self._presence_reading.discard((profile, root))
             self._presence_cache[profile, root] = (int(self._clock() * 1000), *result)
             if result[0] is not None:
+                self._presence_observed[profile, root] = started_ms
                 self._presence_late[profile, root] = result  # kept for the next pass if this read ended after its pass gave up
         return result
 
