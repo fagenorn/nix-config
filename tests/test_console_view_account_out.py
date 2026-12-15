@@ -404,6 +404,7 @@ class AccountOutLiveSessionTest(unittest.TestCase):
     def draws_nothing(self, shown):
         self.assertEqual(self.cards(shown), [])
         self.assertEqual([c for c in shown["inbox"]["open"] if c["reason"] == "account_out"], [])  # no Move action either
+        self.assertIs(entry(shown)["move"], False)  # the row draws no Move button from a note offered for an account that is not known
         self.assertNotIn("allowance", " ".join(entry(shown)[k] or "" for k in ("now_text", "state_text", "manager_text")))
 
     def test_sessions_of_one_manager_name_on_two_accounts_read_as_unknown_whatever_their_rank(self):
