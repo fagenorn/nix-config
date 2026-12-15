@@ -1971,7 +1971,7 @@ and `continue_sprint` on one (the no-progress mark is not needed), append `sprin
 and `GONE_AFTER_MS`, and keeps the stall and limit checks and the room check, so with the manager's account out and no account with room both refuse with
 `capacity.NO_ROOM_REFUSAL`, and neither raises `HAS_MANAGER` or `NOT_STUCK` for such a manager; a stopped, stopping, closing or done sprint is not asked for
 (`revive.askable`: Retry then keeps `HAS_MANAGER`, Continue `NOT_STUCK`). An ask skips the two minutes, so while the last wake is under way (#2520, ADR-console-153:
-`revive.wake_in_flight` over `_wake_seen_ms`, the later of `_last_listed` and the manager session's folded reading) both are refused `WAKING` before they append
+`revive.wake_in_flight` over `_wake_seen_ms`, the later of `_last_listed` and the manager session's folded reading; a revival's wake or a message's `woken_at`) both, and a Retry on a missing manager, are refused `WAKING` before they append
 `sprint.continued` or reserve anything: a wake sent and the session not yet listed is not resumed a second time. The takeover of an asked bring-back is a `_TakeoverReservation`, which `_prepared_launch` lets
 pass the `STARTED` refusal as a move does. A card brings its manager back once (#2520, ADR-console-153): `revive.cause` holds `CARD` only while no ok revival is at or after `_card_ms`, the time of the sprint's newest open card (`view.sprint_card_ms` over the records `_waiting` reads), which `_revive_step`, `_revive_cause` and `_quota_target` pass; a new card, a message or answer and an ended run make the next bring-back due. `_fold` notes (`_note_ended`) each sprint whose gone manager such a row concerns, and `poll_deliveries` and `poll_engine_runs`, once the ingest lock is free, run `_revive_one` for it (`_revive_ended`), so the bring-back passes the stated wait at once and not at the wait's time. `revive()`, called by `_poll_loop` after `renudge()` (a failure is `console:
 revive_failed <Type>: <message>`) and returning at once without a launcher, runs under the ingest lock
@@ -10375,6 +10375,8 @@ class ConsoleService(ActionPermit):
                     sprints.HAS_MANAGER if state in (sprints.STARTED, sprints.STALLED)
                     else sprints.TOO_SOON)
             else:
+                if state == sprints.MISSING:
+                    self._ask_waking(sprint)
                 self._launching[sprint_id] = _RetryReservation(_by(by))
         if asked is not None:
             self._dispatch_revive(asked, sprint_id)
@@ -12055,7 +12057,6 @@ class ConsoleService(ActionPermit):
                 if (note := self._move_note(sprint, now)) is not None:
                     notes[sprint_id] = note
                 if self._manager_listed(sprint):
-                    self._last_listed[sprint_id] = now
                     self._unmatched.discard(sprint_id)
                     if (sprint_id not in self._launching and sprint_id not in self._nudging
                             and sprint_id not in self._stopping):
@@ -12066,6 +12067,8 @@ class ConsoleService(ActionPermit):
                         elif ((low := self._low_move(sprint)) is not None and self._listed_move_due(sprint, now)
                               and self._move_target(sprint, True) is None):
                             self._call_off_early_move(sprint, low, LOW_MOVE_NO_ROOM)
+                    if sprint_id not in self._launching:  # a move that stands keeps the time it read its cause at: the ended run it moves for
+                        self._last_listed[sprint_id] = now
                     continue
                 if sprint_id in self._launching or sprint_id in self._nudging:
                     continue

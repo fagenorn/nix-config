@@ -809,6 +809,45 @@ class GoneManagerServiceTest(ReviveCase):
         self.assertEqual(self.rows("sprint.continued"), [])
         self.assertEqual(len(self.launches.calls), launched)
 
+    def test_a_retry_after_the_wake_of_a_manager_that_reads_missing_starts_no_second_manager(self):
+        svc = self.begin()
+        sid = svc.state_goal("owner/p01", GOAL)
+        self.queued.run_next()
+        self.seen(svc, sid)  # no brief yet: an overdue manager reads missing, not gone
+        self.tick(svc, 0)
+        self.gone(svc)
+        self.tick(svc, 300)
+        self.assertEqual((len(self.revives()), len(self.rows("manager.woken"))), (1, 1))
+        launched = len(self.launches.calls)
+        self.assertEqual(svc._manager_state(svc._sprints[sid])[0], sprints.MISSING)
+
+        self.now[0] = T0 + 301
+        with self.assertRaises(sprints.Refused) as caught:
+            svc.retry_manager("owner/p01", sid)
+        self.assertEqual(str(caught.exception), sprints.WAKING)
+        self.drain()
+        self.assertEqual((len(self.revives()), len(self.launches.calls)), (1, launched))
+
+    def test_a_retry_or_continue_after_a_message_woke_the_session_before_it_is_listed_resumes_nothing_more(self):
+        svc = self.begin()
+        sid = self.on_track(svc)
+        self.tick(svc, 0)
+        self.gone(svc)
+        self.now[0] = T0 + 110  # a message just before the two minutes: the console wakes the session for it
+        svc.send_message("owner/p01", sid, "please go on")
+        self.drain()
+        self.assertEqual([n.route for n in self.nudges if n.sprint_id == sid][-1], nudge.WAKE)
+        sent = len(self.nudges)
+        launched = len(self.launches.calls)
+
+        self.now[0] = T0 + 125  # the two minutes have passed, the session is still not listed
+        for ask in (svc.retry_manager, svc.continue_sprint):
+            with self.subTest(ask.__name__), self.assertRaises(sprints.Refused) as caught:
+                ask("owner/p01", sid)
+            self.assertEqual(str(caught.exception), sprints.WAKING)
+        self.drain()
+        self.assertEqual((len(self.nudges), len(self.launches.calls)), (sent, launched))
+
     def test_with_no_account_with_room_continue_and_retry_on_a_gone_manager_are_refused_for_room(self):
         svc = self.begin()
         sid = self.on_track(svc)

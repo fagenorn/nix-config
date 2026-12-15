@@ -308,6 +308,21 @@ class AccountOutServiceTest(IdleCase):
         started = self.rows("manager.started")[-1]
         self.assertEqual((started["profile"], started["moved"]), ("home", True))
 
+    def test_a_run_that_ends_between_two_polls_moves_a_listed_idle_manager_waiting_on_the_owner(self):
+        svc, sid = self.listed_out()
+        read = svc.read_inbox(sid, self.secret(sid), True)
+        svc.confirm_read(sid, self.secret(sid), read[-1]["id"])
+        svc.ask_questions(sid, self.secret(sid), ROUND)
+        self.poll(svc, 200)
+        self.poll(svc, 300)
+        self.assertEqual((self.stops, [c.profile for c in self.launches.calls]), ([], ["work"]))
+        self.now[0] = T0 + 350
+        self.append(svc, [("delivery.gone", "owner/p01", {
+            "session_id": "s-9", "run_id": "wf_1", "project": "owner/p01", "issues": [{"issue": 12, "stage": "landed"}]})])
+        self.poll(svc, 400)
+        self.assertEqual(len(self.stops), 1)
+        self.assertEqual([c.profile for c in self.launches.calls], ["work", "home"])
+
     def test_an_idle_manager_listed_under_an_account_with_room_is_not_moved_and_shows_no_account_wait(self):
         reserved = []
 

@@ -31,7 +31,7 @@ With `cards=False` `CARD` never holds and the decision falls through to `LIMIT_S
 stop or an ended run, and a sprint that only waits on an owner card keeps its manager where it is until one of those arrives.
 
 `wake_in_flight(state, seen_ms, now_ms)` (#2520, ADR-console-153) is whether the manager's last wake is still under way: the
-last revival is a wake that is `ok` and not `back`, it is later than `seen_ms` and less than `GONE_AFTER_MS` old at
+last revival is a wake that is `ok` and not `back`, or a message's wake (`woken_at`); the later is after `seen_ms` and less than `GONE_AFTER_MS` old at
 `now_ms`. `seen_ms` is the service's reading of the last sign of the manager: the later of when it was last listed and
 the time of the manager session's latest folded reading, so only a reading after the wake can be later than it. The
 owner's Retry or Continue, which skip the two minutes of rule 5, are refused (`sprints.WAKING`) while it holds, so
@@ -171,10 +171,9 @@ def _card_spent(state: SprintState, card_ms: int | None) -> bool:
 
 def wake_in_flight(state: SprintState, seen_ms: int, now_ms: int) -> bool:
     last = state.revivals[-1] if state.revivals else None
-    if last is None or last.how != sprints.WAKE or not last.ok or last.back:
-        return False
-    moment = sprints._ms(last.at)
-    return moment > seen_ms and now_ms - moment < GONE_AFTER_MS
+    woken = [sprints._ms(last.at)] if last is not None and last.how == sprints.WAKE and last.ok and not last.back else []
+    woken += [sprints._ms(m.woken_at) for m in state.messages if m.woken_at is not None]
+    return bool(woken) and max(woken) > seen_ms and now_ms - max(woken) < GONE_AFTER_MS
 
 
 def askable(state: SprintState, waiting: int) -> bool:
