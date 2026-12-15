@@ -745,6 +745,30 @@ class GoneManagerServiceTest(ReviveCase):
         self.assertEqual([r["sprint_id"] for r in self.rows("sprint.continued")], [first])
         self.assertEqual(sorted(r["sprint_id"] for r in self.rows("manager.woken")), sorted([first, second]))
 
+    def test_a_retry_or_continue_after_a_wake_before_the_session_is_listed_starts_nothing_and_says_a_wake_is_under_way(self):
+        svc = self.begin()
+        sid = self.on_track(svc)
+        self.tick(svc, 0)
+        self.gone(svc)
+        self.now[0] = T0 + 300
+        svc.retry_manager("owner/p01", sid)
+        self.drain()
+        self.assertEqual((len(self.revives()), len(self.rows("manager.woken"))), (1, 1))
+        launched = len(self.launches.calls)
+        self.assertEqual(svc._manager_state(svc._sprints[sid])[0::2], ("gone", True))  # not listed yet: the page still offers both
+
+        self.now[0] = T0 + 301
+        for ask in (svc.retry_manager, svc.continue_sprint):
+            with self.subTest(ask.__name__), self.assertRaises(sprints.Refused) as caught:
+                ask("owner/p01", sid)
+            self.assertEqual(str(caught.exception), sprints.WAKING)
+        self.drain()
+
+        self.assertEqual(len(self.revives()), 1)
+        self.assertEqual(len(self.rows("manager.woken")), 1)
+        self.assertEqual(self.rows("sprint.continued"), [])
+        self.assertEqual(len(self.launches.calls), launched)
+
     def test_with_no_account_with_room_continue_and_retry_on_a_gone_manager_are_refused_for_room(self):
         svc = self.begin()
         sid = self.on_track(svc)

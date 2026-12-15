@@ -110,7 +110,7 @@ The console's one fixed sentence telling a manager to read its inbox, by relay t
 _Avoid_: ping, notification
 
 **Bring-back**:
-The console waking a gone manager in place, or starting a successor, while its sprint has work; three within an hour stop the tries and raise one inbox item, managers keep failing (ADR-console-017).
+The console waking a gone manager in place, or starting a successor, while its sprint has work; three within an hour stop the tries and raise one inbox item, managers keep failing (ADR-console-017). A Retry or Continue pressed while the last wake is under way, sent and its session not yet listed, is refused and sends nothing more (ADR-console-153, amending ADR-console-124).
 _Avoid_: restart loop, resurrection
 
 **Report**:

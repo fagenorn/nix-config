@@ -1970,7 +1970,9 @@ and `continue_sprint` on one (the no-progress mark is not needed), append `sprin
 (`_reserve_revive` with `asked`, kept in `_asked` while the reservation stands): `revive.next_step`'s `asked` skips the cause rule, a stated wait
 and `GONE_AFTER_MS`, and keeps the stall and limit checks and the room check, so with the manager's account out and no account with room both refuse with
 `capacity.NO_ROOM_REFUSAL`, and neither raises `HAS_MANAGER` or `NOT_STUCK` for such a manager; a stopped, stopping, closing or done sprint is not asked for
-(`revive.askable`: Retry then keeps `HAS_MANAGER`, Continue `NOT_STUCK`). The takeover of an asked bring-back is a `_TakeoverReservation`, which `_prepared_launch` lets
+(`revive.askable`: Retry then keeps `HAS_MANAGER`, Continue `NOT_STUCK`). An ask skips the two minutes, so while the last wake is under way (#2520, ADR-console-153:
+`revive.wake_in_flight` over `_wake_seen_ms`, the later of `_last_listed` and the manager session's folded reading) both are refused `WAKING` before they append
+`sprint.continued` or reserve anything: a wake sent and the session not yet listed is not resumed a second time. The takeover of an asked bring-back is a `_TakeoverReservation`, which `_prepared_launch` lets
 pass the `STARTED` refusal as a move does. `_fold` notes (`_note_ended`) each sprint whose gone manager such a row concerns, and `poll_deliveries` and `poll_engine_runs`, once the ingest lock is free, run `_revive_one` for it (`_revive_ended`), so the bring-back passes the stated wait at once and not at the wait's time. `revive()`, called by `_poll_loop` after `renudge()` (a failure is `console:
 revive_failed <Type>: <message>`) and returning at once without a launcher, runs under the ingest lock
 over each open sprint: a manager listed (`_manager_listed`) sets `_last_listed[sprint_id]` to now and
@@ -10345,6 +10347,7 @@ class ConsoleService(ActionPermit):
             if state == sprints.GONE and retry:
                 if not revive.askable(sprint, self._waiting(sprint)):
                     raise sprints.Refused(sprints.HAS_MANAGER)
+                self._ask_waking(sprint)
                 step = self._ask_revive(sprint, by)
                 if step is None:
                     return
@@ -10386,6 +10389,19 @@ class ConsoleService(ActionPermit):
         if step == sprints.TAKEOVER and by is not None:
             self._launching[sprint_id].by = _by(by)
         return step
+
+    def _wake_seen_ms(self, sprint: sprints.SprintState) -> int:
+        """Under the ingest lock: the last sign of the sprint's manager (#2520): the later of when it was last listed and the
+        time of its session's latest folded reading; `revive.wake_in_flight` counts only a sign after the wake."""
+        seen = self._last_listed.get(sprint.sprint_id, self._revive_since_ms)
+        held = self._sessions.get(sprint.manager_session) if sprint.manager_session is not None else None
+        reading = None if held is None else sessions.at_ms(held.last_at)
+        return seen if reading is None else max(seen, reading)
+
+    def _ask_waking(self, sprint: sprints.SprintState) -> None:
+        """Under the ingest lock: refuse an asked bring-back while the last wake is under way (#2520, ADR-console-153)."""
+        if revive.wake_in_flight(sprint, self._wake_seen_ms(sprint), int(self._clock() * 1000)):
+            raise sprints.Refused(sprints.WAKING)
 
     def _ask_room(self, sprint: sprints.SprintState) -> None:
         """Under the ingest lock: refuse an asked bring-back of a manager whose account is out while no account has room (#2445)."""
@@ -12382,6 +12398,7 @@ class ConsoleService(ActionPermit):
                 raise sprints.Refused(sprints.NOT_STUCK)
             step = None
             if gone:
+                self._ask_waking(sprint)
                 self._ask_room(sprint)
             self._apply(self.log.append([(SPRINT_CONTINUED, project_id, {
                 "sprint_id": sprint_id, "goal": sprint.goal, **_by(by)})]))

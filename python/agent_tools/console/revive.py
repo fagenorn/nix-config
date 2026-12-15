@@ -25,6 +25,13 @@ was last listed), else `None`. `has_work` alone stays what the idle nudge reads:
 the owner is never nudged to go on. `limit_stopped` is the service's reading of a usage-limit stop and `ended_run_ms` the latest ending of a run of
 the sprint's issues (`run_endings`, #2445).
 
+`wake_in_flight(state, seen_ms, now_ms)` (#2520, ADR-console-153) is whether the manager's last wake is still under way: the
+last revival is a wake that is `ok` and not `back`, it is later than `seen_ms` and less than `GONE_AFTER_MS` old at
+`now_ms`. `seen_ms` is the service's reading of the last sign of the manager: the later of when it was last listed and
+the time of the manager session's latest folded reading, so only a reading after the wake can be later than it. The
+owner's Retry or Continue, which skip the two minutes of rule 5, are refused (`sprints.WAKING`) while it holds, so
+one wake is never resumed twice before its session is listed. Nothing is stored for it.
+
 `run_endings(events, known)` adds to `known` (project id, issue number) -> milliseconds the latest `delivery.gone`
 (each issue of its payload, the row's project or the payload's) and `engine_run.ended` (its `issue`, the row's project)
 row of `events`, at the row's time. The service keeps it and reads, for a sprint, the latest over the issues of its
@@ -150,6 +157,14 @@ def cause(state: SprintState, waiting: int, limit_stopped: bool, ended_run_ms: i
     if ended_run_ms is not None and ended_run_ms > last_listed_ms:
         return RUN_ENDED
     return None
+
+
+def wake_in_flight(state: SprintState, seen_ms: int, now_ms: int) -> bool:
+    last = state.revivals[-1] if state.revivals else None
+    if last is None or last.how != sprints.WAKE or not last.ok or last.back:
+        return False
+    moment = sprints._ms(last.at)
+    return moment > seen_ms and now_ms - moment < GONE_AFTER_MS
 
 
 def askable(state: SprintState, waiting: int) -> bool:

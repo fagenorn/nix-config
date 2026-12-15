@@ -66,7 +66,7 @@ match `PICTURE_ID`, in order, into `SprintState.goal_pictures`, and adds them to
     {"project_id": "<project id>", "sprint_id": "<16 lowercase hex>"}
 
 `parse_retry(body)` reads the body of the manager retry write, the same shape as the withdraw's, and
-returns `(project_id, sprint_id)`. `HAS_MANAGER`, `LAUNCHING` and `TOO_SOON` are the service's
+returns `(project_id, sprint_id)`. `HAS_MANAGER`, `LAUNCHING`, `WAKING` and `TOO_SOON` are the service's
 retry refusals.
 
 Both accept only a UTF-8 JSON object with exactly those keys; anything else, a repeated key, a
@@ -1053,6 +1053,7 @@ REPLY_TOO_LONG = "a reply is at most 2000 characters"
 UNKNOWN = "this sprint is not known"
 HAS_MANAGER = "this sprint has a manager"
 LAUNCHING = "a manager is starting for this sprint"
+WAKING = "a wake of this manager is under way"
 TOO_SOON = "retry is offered two minutes after the goal"
 EMPTY_MESSAGE = "write the message first"
 MESSAGE_TOO_LONG = "a message is at most 2000 characters"
