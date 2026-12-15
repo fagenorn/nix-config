@@ -159,7 +159,7 @@ body.layout-home .home-menu > button:hover:not(:disabled):not([aria-disabled="tr
 .home-mark.home-mark-open { background: none; border: 2px solid var(--yellow); box-shadow: none; }
 .home-head { font: 600 .875rem/1.25rem var(--display); letter-spacing: .02em; color: var(--sub1); }
 .home-head-row { display: flex; align-items: baseline; justify-content: space-between; gap: 16px; margin-bottom: 12px; }
-.home-all { color: var(--sub1); font-size: .875rem; line-height: 1.4; text-decoration: none; }
+.home-all { display: inline-flex; align-items: center; min-height: 24px; margin-block: -2px; color: var(--sub1); font-size: .875rem; line-height: 1.4; text-decoration: none; }
 .home-all:hover { color: #e9edff; }
 .home-for-you { margin-bottom: 12px; }
 .home-for-you[hidden] { display: none; }
@@ -262,7 +262,7 @@ details.project-section > summary.project-head { cursor: pointer; }
 :is(#home-left, .project-card) .home-focal textarea[hidden] { display: none; }
 :is(#home-left, .project-card) .home-focal .words-text { margin-top: 16px; border-radius: 12px; }
 .home-details { margin-top: 12px; color: var(--sub1); font-size: .9375rem; }
-.home-details > summary { display: inline-flex; min-height: 24px; padding: 0; border: 0; background: none; color: var(--sub1); font-weight: 500; cursor: pointer; }
+.home-details > summary { display: inline-flex; align-items: center; min-height: 32px; padding: 0; border: 0; background: none; color: var(--sub1); font-weight: 500; cursor: pointer; }
 .home-details > summary:hover { color: #e9edff; }
 .home-next { margin-top: 24px; }
 .home-next[hidden] { display: none; }

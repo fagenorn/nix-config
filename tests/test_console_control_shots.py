@@ -23,7 +23,7 @@ SPEND = PAGE.with_name("spend.html")
 # The selector of each rule that gives a bare link or summary its 24 px floor, per stylesheet.
 FLOORS = {
     PAGE: ("summary", ".nav", ".sprint-detail .tracker", ".closing-report .tracker",
-           '.answer:not([class*="btn-"])', "a.spend", ".signin-link, .account-add-link", ".pr-link"),
+           '.answer:not([class*="btn-"])', "a.spend", ".signin-link, .account-add-link", ".pr-link", ".home-all"),
     SPEND: (".nav",),
 }
 LINKED_SIGNIN = """(() => {
@@ -212,8 +212,11 @@ class SprintFoldShotTest(unittest.TestCase):
         chromium_or_skip(self)
         self.assertTrue(shots.reads_actors(), "the actor states would pass vacuously")
         actors = (".started-by", "text=Answered by")
-        expected = {"owner-actors": actors, "guest-steer": actors + (".sprint-account",),
-                    "guest-page": (".sprint-account",)}
+        # The guest's Home is the shared door's Home layout (issue 2894): its two states show their decision, and who started a
+        # sprint and who answered a question are read on the guest's sprint page, where the owner's sprint page draws them too.
+        # The account a sprint runs on is drawn on neither page, so the guest's draws none either.
+        expected = {"owner-actors": actors, "guest-steer": shots.GUEST_HOME_WAITS["guest-steer"],
+                    "guest-page": shots.GUEST_HOME_WAITS["guest-page"], "guest-sprint": actors}
         expected.update({state: (".sprint-messages .message-text",) for state in (
             "message-sent", "message-picked-up", "message-replied", "message-not-picked-up")})
         seen = {}
@@ -221,9 +224,16 @@ class SprintFoldShotTest(unittest.TestCase):
 
         def record(page, path):
             state = path.stem.removesuffix("-1440")
+            if state == "guest-sprint":  # the colleague's answered sprint's page, its Details and Messages folds opened
+                page.goto(page.url.split("/project/")[0] + f"/project/owner%2Fweb?sprint={shots.GUEST_ANSWERED_SPRINT}")
+                page.wait_for_selector("#project-view .project-detail")
+                for fold in ("#project-view details.sprint-detail > summary", "#project-view details.sprint-thread > summary"):
+                    page.click(fold)
             every_open = page.evaluate(
                 "[...document.querySelectorAll('#projects li.sprint details.sprint-detail')].every((d) => d.open)")
             visible = {s: page.locator(s).first.is_visible() for s in expected[state]}
+            if state == "guest-sprint":
+                visible["no sprint-account"] = page.locator(".sprint-account").count() == 0
             seen.setdefault(state, []).append((every_open, visible))
             original(page, path)
 
@@ -235,7 +245,10 @@ class SprintFoldShotTest(unittest.TestCase):
                 self.assertEqual(len(readings), 1)
                 every_open, visible = readings[0]
                 self.assertTrue(every_open, "a running sprint's fold is closed in the picture")
-                self.assertEqual(visible, {s: True for s in expected[state]})
+                want = {s: True for s in expected[state]}
+                if state == "guest-sprint":
+                    want["no sprint-account"] = True
+                self.assertEqual(visible, want)
 
     def test_the_sprint_fold_state_follows_the_tell_box_state(self) -> None:
         self.assertEqual(shots.STATES.index("sprint-fold-open"),

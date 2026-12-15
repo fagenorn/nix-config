@@ -1615,10 +1615,13 @@ class ScreenshotFixtureTest(unittest.TestCase):
         sprints = {s["sprint_id"]: s for s in all_sprints(guest)}
         owners = sprints[shots.GUEST_OWNER_SPRINT]
         self.assertEqual((owners["started_by"], owners["steer"]), (None, False))
-        (his,) = [s for sid, s in sprints.items() if sid != shots.GUEST_OWNER_SPRINT]
+        (his,) = [s for sid, s in sprints.items() if sid not in (shots.GUEST_OWNER_SPRINT, shots.GUEST_ANSWERED_SPRINT)]
         self.assertEqual((his["started_by"], his["steer"]), (shots.COLLEAGUE, True))
+        answered = sprints[shots.GUEST_ANSWERED_SPRINT]
+        self.assertEqual((answered["started_by"], answered["messages"][-1]["by"]), (shots.COLLEAGUE, shots.COLLEAGUE))
         (project,) = guest["home"]["projects"]["active"]
-        self.assertEqual(project["sprints"], {his["sprint_id"]: "waiting_for_you", owners["sprint_id"]: "waiting_for_someone_else"})
+        self.assertEqual(project["sprints"][his["sprint_id"]], "waiting_for_you")
+        self.assertEqual(project["sprints"][owners["sprint_id"]], "waiting_for_someone_else")
         # a console that reads no tracker draws every row "Unable to confirm", so the rows' question is never drawn
         (unread,) = view_of("guest-sprint")["home"]["projects"]["active"]
         self.assertEqual(unread["state"], "unable_to_confirm")

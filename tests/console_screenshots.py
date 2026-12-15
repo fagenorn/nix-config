@@ -168,7 +168,7 @@ Contract:
   (`.guest-wait`, no control) read-only, `guest-steer` the Home of the guest who may answer one card (`#inbox button.approve`); `guest-project` (`/project/owner%2Fweb`,
   the guest's view of a scoped project: his own sprint's row and the owner's, read through a stand-in tracker that reads clean so the rows are not "Unable to confirm")
   has the owner's sprint's card opened in place and read-only (`.project-card .home-focal .guest-wait`), and `guest-sprint` is that sprint's page (`GUEST_OWNER_SPRINT`, the
-  seed's second sprint, whose question is read-only and has no Answer). The two project states are shot at 1440 and 390 px whatever `--widths` leaves to its default, and the recipe
+  seed's second sprint, whose question is read-only and has no Answer; `guest-sprint` also seeds a third, the colleague's, answered by them (`GUEST_ANSWERED_SPRINT`), whose page draws who started it and who answered). The two project states are shot at 1440 and 390 px whatever `--widths` leaves to its default, and the recipe
   shoots all four at 1440 and 390 px. Home draws the guest's account form in his menu, so the style rows of the consent tick read it after the picture (`GUEST_ACCOUNT_STEPS`).
   `owner-accounts` is that desk again with the accounts panel opened (`#capacity` clicked);
   `host-alerts-panel`, the last state, is the Host alerts panel opened (tests/console_screenshot_host_alerts.py).
@@ -441,6 +441,7 @@ GUEST_HOME_STATES = ("guest-page", "guest-steer")
 GUEST_PROJECT_STATES = ("guest-project", "guest-sprint")
 GUEST_STATES = (*GUEST_HOME_STATES, *GUEST_PROJECT_STATES)
 GUEST_OWNER_SPRINT = f"{2:016x}"
+GUEST_ANSWERED_SPRINT = f"{3:016x}"  # `guest-sprint` also seeds a third sprint, the colleague's, answered by them: the page that draws who started it and who answered
 # What each guest picture waits for first on a page of Home's layout (the shared door's page, issue 2894): the guest's project rows, or a project view's row or sprint page.
 GUEST_READY = {**dict.fromkeys(GUEST_HOME_STATES, "#home-rows .home-row"),
                **dict.fromkeys(GUEST_PROJECT_STATES, "#project-view .home-row, #project-view .project-detail")}
@@ -2641,6 +2642,8 @@ def _seed_state(seed: _Seed, state: str, web_root: str = "", read: tuple[str, st
             # The colleague's own sprint (count 1, its brief his to answer) and the owner's (count 2, `GUEST_OWNER_SPRINT`, its brief the owner's to answer).
             seed.colleague_sprint(web, "Fix the settings page", started=20 * MINUTE, by=COLLEAGUE)
             seed.colleague_sprint(web, "Add resumable uploads", started=40 * MINUTE, by=None)
+            if state == "guest-sprint":  # the colleague's answered sprint (count 3, `GUEST_ANSWERED_SPRINT`): its page holds who started it and who answered, which the test reads
+                seed.colleague_sprint(web, "Speed up the importer", started=50 * MINUTE, by=COLLEAGUE, answered=True)
         elif state in ("guest-steer", "owner-actors", "owner-accounts"):
             seed.colleague_sprint(web, "Add resumable uploads", started=40 * MINUTE,
                                   by=COLLEAGUE, answered=True)
