@@ -745,6 +745,34 @@ class GoneManagerServiceTest(ReviveCase):
         self.assertEqual([r["sprint_id"] for r in self.rows("sprint.continued")], [first])
         self.assertEqual(sorted(r["sprint_id"] for r in self.rows("manager.woken")), sorted([first, second]))
 
+    def test_an_open_owner_card_revives_a_gone_manager_once_and_later_rounds_with_nothing_new_do_not(self):
+        svc = self.begin()
+        sid = self.on_track(svc)
+        read = svc.read_inbox(sid, self.secret(sid), True)  # the manager has read the approved brief: only the card is open
+        svc.confirm_read(sid, self.secret(sid), read[-1]["id"])
+        svc.ask_questions(sid, self.secret(sid), ROUND)
+        launched = len(self.launches.calls)  # the sprint's own first manager
+        self.tick(svc, 0)
+        self.gone(svc)
+        for round_ in range(1, 21):  # 20 rounds ten minutes apart: the manager goes away again after each, the card stays open
+            self.tick(svc, round_ * 600)
+            self.seen(svc, sid)
+            self.tick(svc, round_ * 600 + 60)
+            self.gone(svc)
+        self.tick(svc, 21 * 600)
+
+        self.assertEqual(len(self.revives()), 1)
+        self.assertEqual(len(self.rows("manager.woken")), 1)
+        self.assertEqual(self.rows("manager.stalled"), [])
+        self.assertEqual(len(self.launches.calls), launched)
+
+        self.now[0] = T0 + 21 * 600 + 300
+        svc.send_message("owner/p01", sid, "please go on")
+        self.drain()
+        self.assertEqual(len(self.revives()), 2)
+        self.assertEqual(len(self.rows("manager.woken")), 2)
+        self.assertEqual(len(self.launches.calls), launched)
+
     def test_a_retry_or_continue_after_a_wake_before_the_session_is_listed_starts_nothing_and_says_a_wake_is_under_way(self):
         svc = self.begin()
         sid = self.on_track(svc)

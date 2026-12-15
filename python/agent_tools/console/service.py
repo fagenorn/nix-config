@@ -1973,7 +1973,7 @@ and `GONE_AFTER_MS`, and keeps the stall and limit checks and the room check, so
 (`revive.askable`: Retry then keeps `HAS_MANAGER`, Continue `NOT_STUCK`). An ask skips the two minutes, so while the last wake is under way (#2520, ADR-console-153:
 `revive.wake_in_flight` over `_wake_seen_ms`, the later of `_last_listed` and the manager session's folded reading) both are refused `WAKING` before they append
 `sprint.continued` or reserve anything: a wake sent and the session not yet listed is not resumed a second time. The takeover of an asked bring-back is a `_TakeoverReservation`, which `_prepared_launch` lets
-pass the `STARTED` refusal as a move does. `_fold` notes (`_note_ended`) each sprint whose gone manager such a row concerns, and `poll_deliveries` and `poll_engine_runs`, once the ingest lock is free, run `_revive_one` for it (`_revive_ended`), so the bring-back passes the stated wait at once and not at the wait's time. `revive()`, called by `_poll_loop` after `renudge()` (a failure is `console:
+pass the `STARTED` refusal as a move does. A card brings its manager back once (#2520, ADR-console-153): `revive.cause` holds `CARD` only while no ok revival is at or after `_card_ms`, the time of the sprint's newest open card (`view.sprint_card_ms` over the records `_waiting` reads), which `_revive_step`, `_revive_cause` and `_quota_target` pass; a new card, a message or answer and an ended run make the next bring-back due. `_fold` notes (`_note_ended`) each sprint whose gone manager such a row concerns, and `poll_deliveries` and `poll_engine_runs`, once the ingest lock is free, run `_revive_one` for it (`_revive_ended`), so the bring-back passes the stated wait at once and not at the wait's time. `revive()`, called by `_poll_loop` after `renudge()` (a failure is `console:
 revive_failed <Type>: <message>`) and returning at once without a launcher, runs under the ingest lock
 over each open sprint: a manager listed (`_manager_listed`) sets `_last_listed[sprint_id]` to now and
 the sprint is skipped, as is a sprint reserved for a launch or a nudge. `_revive_step(sprint, now)` is
@@ -2363,7 +2363,7 @@ from agent_tools.console.view import (
     inbox_past, inbox_records, is_waiting, offers_activate, project_for, project_states, read_states,
     QuestionProgress, question_member, registry_changes, no_progress_shown, sprint_absent_managers, sprint_issue_numbers, sprint_nudge_replies, sprint_progress,
     sprint_sessions_of,
-    sprint_waiting, tracker_sprint, wait_signals)
+    sprint_card_ms, sprint_waiting, tracker_sprint, wait_signals)
 from agent_tools.project_contract import agent_platform
 from agent_tools.system.forge_api import ForgeError
 from agent_tools.verification import verify_answer
@@ -10230,14 +10230,21 @@ class ConsoleService(ActionPermit):
         """Whether a listed session of the sprint's project carries the sprint's manager name."""
         return self._manager_session(sprint) is not None
 
-    def _waiting(self, sprint: sprints.SprintState) -> int:
-        """Under the ingest lock: how many open records of the sprint's project wait on the owner. A record
+    def _waiting_records(self, sprint: sprints.SprintState) -> list[InboxRecord]:
+        """Under the ingest lock: the open records of the sprint's project that wait on the owner. A record
         that is a not-due wait or not ready is a line, never the owner's item (`is_waiting`, `inbox.is_not_ready`),
         and neither is one the console closed because this host runs its merge (`activated_at`, #2403)."""
-        records = [r for r in self._inbox.values()
-                   if r.item.get("project_id") == sprint.project_id and not r.item["answered"]
-                   and not is_waiting(r.item) and not inbox.is_not_ready(r.item) and r.activated_at is None]
-        return sprint_waiting(sprint, records)
+        return [r for r in self._inbox.values()
+                if r.item.get("project_id") == sprint.project_id and not r.item["answered"]
+                and not is_waiting(r.item) and not inbox.is_not_ready(r.item) and r.activated_at is None]
+
+    def _waiting(self, sprint: sprints.SprintState) -> int:
+        """Under the ingest lock: how many open records of the sprint's project wait on the owner (`_waiting_records`)."""
+        return sprint_waiting(sprint, self._waiting_records(sprint))
+
+    def _card_ms(self, sprint: sprints.SprintState) -> int | None:
+        """Under the ingest lock: the time of the sprint's newest open card, over the records `_waiting` reads (#2520, ADR-console-153)."""
+        return sprint_card_ms(sprint, self._waiting_records(sprint))
 
     def _waiting_logins(self) -> frozenset[str]:
         """Under the ingest lock: the logins with an open sprint whose manager waits for a profile (#1344).
@@ -11696,7 +11703,7 @@ class ConsoleService(ActionPermit):
             self._nudger is not None, out,
             out and sprint.sprint_id not in self._move_cancelled and self._room_elsewhere(sprint),
             self._limit_stopped(sprint), self._ended_run_ms(sprint), asked=asked,
-            helper_gone=self._helper_gone(sprint))
+            helper_gone=self._helper_gone(sprint), card_ms=self._card_ms(sprint))
 
     def _limit_stopped(self, sprint: sprints.SprintState) -> bool:
         """Under the ingest lock: whether the sprint's manager session stopped on a usage limit, either window (#2445).
@@ -11709,9 +11716,11 @@ class ConsoleService(ActionPermit):
         return session is not None and session.state == sessions.LIMIT
 
     def _revive_cause(self, sprint: sprints.SprintState) -> str | None:
-        """Under the ingest lock: `revive.cause` of the sprint, the reason its manager is needed (#2445), None when none."""
+        """Under the ingest lock: `revive.cause` of the sprint, the reason its manager is needed (#2445), None when none.
+
+        A card already answered by an ok revival is spent (`_card_ms`, #2520)."""
         return revive.cause(sprint, self._waiting(sprint), self._limit_stopped(sprint), self._ended_run_ms(sprint),
-                            self._last_listed.get(sprint.sprint_id, self._revive_since_ms))
+                            self._last_listed.get(sprint.sprint_id, self._revive_since_ms), self._card_ms(sprint))
 
     def _room_elsewhere(self, sprint: sprints.SprintState) -> bool:
         """Under the ingest lock: whether a takeover would land on another account with room (#1278).
@@ -11733,7 +11742,7 @@ class ConsoleService(ActionPermit):
                                       self._last_listed.get(sprint.sprint_id,
                                                             self._revive_since_ms),
                                       now, self._nudger is not None, self._limit_stopped(sprint),
-                                      self._ended_run_ms(sprint))):
+                                      self._ended_run_ms(sprint), self._card_ms(sprint))):
             return self._move_target(sprint)
         return None
 

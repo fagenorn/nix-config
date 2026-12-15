@@ -1185,6 +1185,7 @@ from agent_tools.console.sessions import (
     WAITING_PERMISSION,
     WORKING,
     SessionState,
+    at_ms as _at_ms,
 )
 from agent_tools.console.sprints import (
     confirmed_unread_since,
@@ -1812,6 +1813,18 @@ def sprint_waiting(state: SprintState, records: Iterable[InboxRecord]) -> int:
     named = _sprint_named(state, records)
     checks = sprint_checks(state, named)
     return len(named) - len(checks) + len(open_questions(state)) + len(pending_looks(state))
+
+
+def sprint_card_ms(state: SprintState, records: Iterable[InboxRecord]) -> int | None:
+    """The time of the newest open card of the sprint, in milliseconds (#2520, ADR-console-153): the newest of the `waiting_since`
+    of the records `sprint_waiting` counts (those naming an issue its report names, minus its check lines), the `at` of its open
+    questions and the `at` of its pending looks. `None` when it has no such card or none carries a readable time."""
+    named = _sprint_named(state, records)
+    checks = {id(r) for r in sprint_checks(state, named)}
+    times = [_at_ms(r.waiting_since) for r in named if id(r) not in checks]
+    times += [_at_ms(q.at) for q in (*open_questions(state), *pending_looks(state))]
+    known = [t for t in times if t is not None]
+    return max(known) if known else None
 
 
 @dataclass(frozen=True)
