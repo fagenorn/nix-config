@@ -447,7 +447,7 @@ class AccountOutServiceTest(IdleCase):
             self.assertEqual(self.cards(svc), [])
             self.assertNotIn("allowance", " ".join(self.entry(svc, sid)[k] or "" for k in ("now_text", "state_text", "manager_text")))
         with svc._ingest:
-            svc._shown_under["s-1"] = "work"  # the presence reading shows it under `work`: the account is known
+            svc._shown_under["s-1"] = ("work", 0)  # the presence reading shows it under `work`: the account is known
             svc._move_cancelled.discard(sid)
         self.poll(svc, 500)
         self.assertEqual(len(self.stops), 1)
@@ -458,13 +458,36 @@ class AccountOutServiceTest(IdleCase):
         with svc._ingest:
             sprint = svc._sprints[sid]
             self.assertIsNone(svc._manager_profile(sprint))
-            svc._shown_under["s-1"] = "home"
+            svc._shown_under["s-1"] = ("home", 0)
             self.assertEqual(svc._manager_profile(sprint), "home")
-            svc._shown_under["s-1"] = "work"
+            svc._shown_under["s-1"] = ("work", 0)
             self.assertEqual(svc._manager_profile(sprint), "work")
         with svc._ingest:  # the view reads the same account
             (listed,) = [x for x in svc._view_inputs()["sessions"] if x.session_id == "s-1"]
         self.assertEqual(listed.profile, "work")
+
+    def test_a_session_resumed_under_another_account_reads_the_listings_newer_account_at_once(self):
+        """`s-1` is folded `work` by a registry row; a later wake-check listing shows it under `home`: the listing is newer, so
+        `home` is its account until a still later registry row says `work` again."""
+        shows = {"profile": "work"}  # the profile whose full listing shows `s-1`
+        svc, sid = self.listed_out(
+            full_listing=lambda profile, cwd: frozenset({"s-1"}) if profile == shows["profile"] else frozenset())
+        self.seen_row(svc, sid)
+        self.assertEqual(svc._sessions["s-1"].profile, "work")
+
+        def read():
+            with svc._ingest:
+                (shown,) = [x for x in svc._view_inputs()["sessions"] if x.session_id == "s-1"]
+                return svc._manager_profile(svc._sprints[sid]), shown.profile
+
+        self.assertEqual(read(), ("work", "work"))
+        self.now[0] += 10
+        shows["profile"] = "home"
+        self.assertEqual(svc._wake_found(sid, "s-1", "work", "/srv/p01"), (None, None, "home"))
+        self.assertEqual(read(), ("home", "home"))
+        self.now[0] += 10
+        self.seen_row(svc, sid, profile="work")
+        self.assertEqual(read(), ("work", "work"))
 
     def test_the_view_says_another_account_has_room_for_a_marked_manager_out_of_allowance(self):
         svc, sid, _ = self.arrived()

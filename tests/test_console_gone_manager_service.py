@@ -280,7 +280,7 @@ class GoneManagerServiceTest(ReviveCase):
             self.now[0] = T0 + 2 * presence.PRESENCE_EVERY_MS / 1000
             svc.read_presence()  # the second pass: the first pass's late result is its reading
             self.assertEqual(self.rows("session.unlisted"), [])
-            self.assertEqual(svc._shown_under.get("s-1"), "home")  # a reading that shows s-1
+            self.assertEqual(svc._shown_under.get("s-1", (None,))[0], "home")  # a reading that shows s-1
             self.assertNotIn("listing_unreadable", self.stderr.getvalue()[before:])
             finish_pass(2)
 
@@ -359,7 +359,7 @@ class GoneManagerServiceTest(ReviveCase):
         with mock.patch.object(service, "PRESENCE_BOUND_SECONDS", 5.0):
             found = svc._wake_found(sid, "s-1", "work", "/srv/p01")
         self.assertEqual(found, (None, None, "home"))  # bare, under the other profile that shows the session
-        self.assertEqual(svc._shown_under.get("s-1"), "home")
+        self.assertEqual(svc._shown_under.get("s-1", (None,))[0], "home")
         self.assertNotIn("listing_failed", self.stderr.getvalue())
 
         late[0] = True

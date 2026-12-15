@@ -1948,7 +1948,7 @@ manager session showed idle. `read_presence()`, the step of `_presence_loop` (a 
 `manager_session` whose folded session is not working, read at most once a minute) it reads `full_listing(profile, root)` under every scanned
 profile, off the ingest lock, in parallel, within `PRESENCE_BOUND_SECONDS` and no more than once in `PRESENCE_CACHE_MS` for a profile and root
 (`_presence_listings`; a listing that ends after its pass gave up is kept in memory as that key's late result and is the next pass's reading when its own read is late too, #2528), on the `_presence_loop` thread of its own so no listing holds up a poll, nudge or revive, and under the lock counts the readings that show the session under no profile (`_absences`, in memory: a restart
-reads twice again). A profile whose listing cannot be read is one stderr line `console: listing_unreadable <profile> <root> <reason>` until a read succeeds (and, with no late result, a console fault in memory per `(profile, root)` that names its account, drops when it reads or its profile leaves, and publishes the view when the set changes, #2528), and is no reading when it is the manager's own profile or the profile that last showed the session (`_shown_under`, also set when a wake finds it; a session never seen under any profile needs the own profile alone), or when no listing was read; any profile that shows the session resets the count. The second
+reads twice again). A profile whose listing cannot be read is one stderr line `console: listing_unreadable <profile> <root> <reason>` until a read succeeds (and, with no late result, a console fault in memory per `(profile, root)` that names its account, drops when it reads or its profile leaves, and publishes the view when the set changes, #2528), and is no reading when it is the manager's own profile or the profile that last showed the session (`_shown_under`, also set when a wake finds it; it keeps `(profile, ms)`, the service clock when a listing last placed the session under another profile than the one stored, never refreshed while the profile is unchanged so the view signature does not churn; in memory only, a restart lets the fold alone speak until the next listing, issue 2568; a session never seen under any profile needs the own profile alone), or when no listing was read; any profile that shows the session resets the count. The second
 absent reading appends one `session.unlisted {session_id}` row, which `sessions.session_states` folds as the `ended` tombstone at the row's time,
 so a registry reading that is not newer cannot bring the session back; a later SessionStart hook or a newer registry reading does. `_listing` and
 `_conclusive_listing` (`_without_unlisted`) drop a session held as unlisted while its registry reading is not newer, so the wake and takeover
@@ -5649,7 +5649,7 @@ class ConsoleService(ActionPermit):
         self._moved: dict[str, int] = {}
         self._worked = worked_activity.Fold()
         self._absences: dict[str, presence.Absence] = {}
-        self._shown_under: dict[str, str] = {}  # the profile whose full listing last showed a session (#2445)
+        self._shown_under: dict[str, tuple[str, int]] = {}  # (profile whose full listing last showed a session, when it was placed there in ms) (#2445, #2568)
         self._presence_cache: dict[tuple[str, str], tuple[int, frozenset[str] | None, str | None]] = {}
         self._presence_reading: set[tuple[str, str]] = set()
         self._presence_late: dict[tuple[str, str], tuple[frozenset[str] | None, str | None]] = {}  # in memory, never written (#2528)
@@ -10173,11 +10173,17 @@ class ConsoleService(ActionPermit):
                 and project_for(s.repo, self._states) == sprint.project_id)
 
     def _accounted(self, session: sessions.SessionState) -> sessions.SessionState:
-        """`session` with the profile of the listing that shows it when it has none of its own (`_shown_under`, issue 2539),
-        else `manager.UNKNOWN_PROFILE`: no row and no listing says which account it runs under."""
+        """`session` with the account it is known under: the profile of the listing that shows it (`_shown_under`, issue 2539)
+        when the fold has none, or when that listing placed it there after the row that gave the fold's profile (`profile_ms`,
+        issue 2568: a session resumed under another account reads the newer reading at once; a later row says otherwise
+        again); else the fold's profile, and `manager.UNKNOWN_PROFILE` when neither has one."""
+        shown = self._shown_under.get(session.session_id)
+        if shown is not None and (session.profile is None
+                                  or (session.profile_ms is not None and shown[1] > session.profile_ms)):
+            return dataclasses.replace(session, profile=shown[0])
         if session.profile is not None:
             return session
-        return dataclasses.replace(session, profile=self._shown_under.get(session.session_id, manager.UNKNOWN_PROFILE))
+        return dataclasses.replace(session, profile=manager.UNKNOWN_PROFILE)
 
     def _accounted_sessions(self, sprint: sprints.SprintState) -> list[sessions.SessionState]:
         """The unended folded sessions carrying the sprint's manager name, each with the account it is known under."""
@@ -11029,7 +11035,7 @@ class ConsoleService(ActionPermit):
         `PRESENCE_BOUND_SECONDS`, never one bound each (#2528); they are taken in that order and the wait ends at the
         first that shows the session, so a profile that answers at once never waits on a slower one. The profile picked is the first in that order
         (the row's own, then the others by name) whose listing shows the session: the wake is bare `(None, None, <that
-        profile>)` under it, and that profile is kept as the one that last showed the session (`_shown_under`). None
+        profile>)` under it, and that profile is kept as the one that last showed the session (`_shown_under`: `(profile, service clock in ms)`, stored only when the profile differs from the stored one, issue 2568). None
         does: the record was removed, so the wake passes the sprint's name and settings file again, `(path, None,
         profile)`. A listing not back in time is unreadable ("did not return within"), and its worker is left to end
         (the pool is shut down without waiting). No seam, or a profile whose listing cannot be read while none shows the
@@ -11056,7 +11062,9 @@ class ConsoleService(ActionPermit):
                     failed = failed or why
                 elif shown:
                     with self._ingest:
-                        self._shown_under[session_id] = candidate
+                        stored = self._shown_under.get(session_id)
+                        if stored is None or stored[0] != candidate:
+                            self._shown_under[session_id] = (candidate, int(self._clock() * 1000))
                     return None, None, candidate
         finally:
             pool.shutdown(wait=False, cancel_futures=True)
@@ -13617,11 +13625,12 @@ class ConsoleService(ActionPermit):
                 readings = [listed[profile, root][0] for profile in profiles]
                 shown = [profile for profile, reading in zip(profiles, readings)
                          if reading is not None and session_id in reading]
-                if shown and self._shown_under.get(session_id) not in shown:
-                    self._shown_under[session_id] = shown[0]
+                stored = self._shown_under.get(session_id)
+                if shown and (stored is None or stored[0] not in shown):
+                    self._shown_under[session_id] = stored = (shown[0], now)
                 self._absences[session_id], unlisted = presence.reading(
                     self._absences, session_id, readings, now,
-                    [profiles.index(profile) for profile in {own, self._shown_under.get(session_id)}
+                    [profiles.index(profile) for profile in {own, stored[0] if stored else None}
                      if profile in profiles])
                 if unlisted:
                     rows.append((sessions.UNLISTED, sprint.project_id, {"session_id": session_id}))
