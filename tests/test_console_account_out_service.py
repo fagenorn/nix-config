@@ -439,6 +439,42 @@ class AccountOutServiceTest(IdleCase):
         self.assertEqual(self.sprint_profiles(), ["work"])
         self.assertNotIn(sid, svc._pinned_wake)  # dropped by the wake that sent it
 
+    def cancelled_after_the_stop(self):
+        """The record is `work`/`s-1`, the live `s-2` is on `home` (out): its move is stopped, then cancelled (`work` reads out)."""
+        svc, sid = self.live_out(session_hook=True)
+        self.transcript("s-1")
+        self.transcript("s-2")
+        stopped = self.stopper
+
+        def stopper_then_target_out(session_id, profile):
+            stopped(session_id, profile)
+            self.readings(svc, lambda p: self.exhausted(RESET))
+
+        with mock.patch.object(self, "stopper", stopper_then_target_out):
+            self.poll(svc, 300)
+        self.assertEqual([(s, p) for s, p, _ in self.stops], [("s-2", "home")])
+        return svc, sid
+
+    def test_a_pinned_wake_waits_on_the_pinned_account_not_the_records_when_the_accounts_reset_at_different_times(self):
+        """After the cancel both sessions have ended and the record names `work`. The pinned account is `home`: `work` having room
+        does not wake `s-2` into `home`'s exhausted allowance, and `home` having room wakes it though `work` is still out."""
+        with self.subTest("the record's account has room, the pinned one is out"):
+            svc, sid = self.cancelled_after_the_stop()
+            self.readings(svc, lambda p: self.exhausted(RESET + 7200) if p == "home" else self.weekly(0.1))  # `home` resets after the poll
+            self.poll(svc, 4000)
+            self.assertEqual(self.revives(), [])
+            self.assertEqual(self.rows("manager.woken"), [])
+            with svc._ingest:
+                self.assertIsNotNone(svc._quota_wait(svc._sprints[sid]))
+                self.assertEqual(svc._manager_profile(svc._sprints[sid]), "home")
+        with self.subTest("the pinned account has room, the record's is out"):
+            self.setUp()
+            svc, sid = self.cancelled_after_the_stop()
+            self.readings(svc, lambda p: self.exhausted(RESET + 7200) if p == "work" else self.weekly(0.1))
+            self.poll(svc, 4000)
+            self.assertEqual(self.revives(), [nudge.Nudge(sid, "revive", self.name(sid), "s-2", "home", "/srv/p01")])
+            self.assertEqual([r["session_id"] for r in self.rows("manager.woken")], ["s-2"])
+
     def test_an_older_idle_session_on_one_account_beside_a_newer_one_on_another_is_not_moved_nor_offered_a_move(self):
         """`s-1` (older, idle) runs on `work`, which has room; `s-2` (newer, idle) on `home`, which is out: the account is unknown."""
         svc, sid = self.listed_out(readings=False)

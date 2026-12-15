@@ -2046,7 +2046,7 @@ changes, so a restart loses nothing; the view reads it as `no_room`: one `wait` 
 `revive()` keeps in `_move_notes` a `capacity.MoveNote` for each sprint whose move would be due but for the cancel mark and says why it is not moving:
 no other account has room (no move offered), its session is unmatched (`_unmatched`) or its move was called off (a move is offered). The sprint line shows the note and, with a move offered, `POST /api/retry-manager` moves the manager, not retries it: it clears the marks and reserves a
 `_ListedMoveReservation` with `asked` set on `_move_target`, refusing with `capacity.NO_ROOM_REFUSAL` when none is left.
-Any other outcome cancels the move as #1279 does and a failed stop or listing writes `console: quota_move_failed <sprint_id> <reason>`. A move cancelled after its stop (the reservation's `stopped` is not empty, issue 2568) keeps `(session, account, the record's manager_session)` in `_pinned_wake`, in memory only: `_revive_wake` then wakes that session under that account in place of the record's, only while the record still names the same manager session (a later `manager.started` makes it stale), names it in the `manager.woken` row, drops the pair once its nudge is sent, and `nudge_idle` prunes it with the sprint. The takeover's `manager.started` row carries `"moved": true` and the sprint leaves `_quota_held`, so the digest says the
+Any other outcome cancels the move as #1279 does and a failed stop or listing writes `console: quota_move_failed <sprint_id> <reason>`. A move cancelled after its stop (the reservation's `stopped` is not empty, issue 2568) keeps `(session, account, the record's manager_session)` in `_pinned_wake`, in memory only: `_revive_wake` then wakes that session under that account in place of the record's, only while the record still names the same manager session (a later `manager.started` makes it stale), names it in the `manager.woken` row, drops the pair once its nudge is sent, and while no session of the name is unended reads the pair's account as the manager's (`_manager_profile`), so the wake waits on the account it resumes under, and `nudge_idle` prunes it with the sprint. The takeover's `manager.started` row carries `"moved": true` and the sprint leaves `_quota_held`, so the digest says the
 sprint moved to another account and the new manager's first send is not an after-the-reset resume. A launch is a takeover when it was reserved by the bring-back
 or is a retry of a stalled sprint or of a manager row that is a takeover; every manager row it writes
 (`manager.started`, `manager.failed` including the missing-secret one, `manager.waiting`) carries `"takeover": true` and `"goal"`, every `manager.started` carries `"seen_after"` (the sprint's
@@ -10196,10 +10196,19 @@ class ConsoleService(ActionPermit):
         """The account the sprint's manager runs under (issue 2539, `manager.live_profile`), None when unknown or with no manager.
 
         A listed move reads the account it pinned when it was reserved (`_ListedMoveReservation.mine`): the stop ends the
-        session, and the account the record gives then is not the one the manager was moved off."""
+        session, and the account the record gives then is not the one the manager was moved off. While a cancelled move's pair
+        holds the wake (`_pinned_account`, issue 2568) and no session of the name is unended, it is the account that wake
+        resumes under, so the wait and the wake read the same account."""
         if isinstance(token, _ListedMoveReservation) and token.mine is not None:
             return token.mine
-        return manager.live_profile(sprint, self._accounted_sessions(sprint))
+        accounted = self._accounted_sessions(sprint)
+        return (None if accounted else self._pinned_account(sprint)) or manager.live_profile(sprint, accounted)
+
+    def _pinned_account(self, sprint: sprints.SprintState) -> str | None:
+        """Under the ingest lock: the account of the pair a move cancelled after its stop keeps for the wake, None when the
+        sprint holds none or the record names another manager session since (`_pinned_wake`, issue 2568)."""
+        pinned = self._pinned_wake.get(sprint.sprint_id)
+        return pinned[1] if pinned is not None and pinned[2] == sprint.manager_session else None
 
     def _manager_listed(self, sprint: sprints.SprintState) -> bool:
         """Whether a listed session of the sprint's project carries the sprint's manager name."""
