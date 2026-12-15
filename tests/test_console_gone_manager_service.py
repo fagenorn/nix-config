@@ -533,7 +533,8 @@ class GoneManagerServiceTest(ReviveCase):
         self.tick(svc, 0)
         self.gone(svc)
         self.now[0] = T0 + 300
-        start, results = threading.Barrier(3, timeout=10), []
+        launched = len(self.launches.calls)  # the sprint's own first manager
+        start, results, pressed = threading.Barrier(4, timeout=10), [], []
 
         def revive_one():
             start.wait()
@@ -543,7 +544,15 @@ class GoneManagerServiceTest(ReviveCase):
             start.wait()
             svc.revive()
 
-        threads = [threading.Thread(target=job) for job in (revive_one, revive_one, poll)]
+        def retry():
+            start.wait()
+            try:
+                svc.retry_manager("owner/p01", sid)
+                pressed.append(None)
+            except sprints.Refused as refused:
+                pressed.append(str(refused))
+
+        threads = [threading.Thread(target=job) for job in (revive_one, revive_one, poll, retry)]
         for thread in threads:
             thread.start()
         for thread in threads:
@@ -553,6 +562,9 @@ class GoneManagerServiceTest(ReviveCase):
         self.assertEqual(len(self.revives()), 1)
         self.assertEqual(len(self.rows("manager.woken")), 1)
         self.assertLessEqual(sorted(results), [False, True])
+        self.assertEqual(len(pressed), 1)
+        self.assertIn(pressed[0], (None, sprints.LAUNCHING, sprints.WAKING))
+        self.assertEqual(len(self.launches.calls), launched)
 
     def copy_wake(self, stopper):
         self.nudger_error = nudge.CopyStarted("ffff9999")
