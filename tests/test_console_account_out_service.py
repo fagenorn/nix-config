@@ -6,7 +6,7 @@ Run: just agent-workflow-tests
 import sqlite3
 from unittest import mock
 
-from agent_tools.console import service, signin, sprints
+from agent_tools.console import nudge, service, signin, sprints
 from . import console_test_support as support
 from .test_console_idle_service import RESET, IdleCase
 from .test_console_revive_service import GOAL, T0
@@ -317,6 +317,48 @@ class AccountOutServiceTest(IdleCase):
                 self.assertNotIn(sid, svc._move_cancelled)
         self.assertEqual(reserved, [])
 
+    def registry_row(self, svc, sid, session_id, state, profile):
+        """The `session.seen` row the registry poll writes for `session_id`, with the profile it gives it."""
+        self.append(svc, [("session.seen", "owner/p01", {
+            "session_id": session_id, "cwd": "/srv/p01", "repo": "/srv/p01", "state": state,
+            "name": self.name(sid), "profile": profile})])
+
+    def turn_end(self, svc, session_id, event, **fields):
+        """A Stop or StopFailure hook of `session_id`, received now."""
+        self.append(svc, [("session.hook", "owner/p01", {
+            "event": event, "session_id": session_id, "cwd": "/srv/p01", "repo": "/srv/p01",
+            "received_ms": int(self.now[0] * 1000), **fields})])
+
+    def test_the_real_nodocom_case_a_working_session_on_an_account_with_room_beside_a_stopped_and_a_failed_one_is_never_moved_revived_or_carded(self):
+        """The record's manager runs on `work`, which is out. The working `s-2` is on `home`, which has room; `s-1` (`work`)
+        is stopped and `s-3` (`home`) failed beside it. Built from helpers older than #2539, so a source without it fails here
+        on the assertions: it reads the record's `work` and moves the idle lowest id."""
+        svc, sid = self.listed_out()  # the record says `work`, which is out; `home` has room
+        self.registry_row(svc, sid, "s-1", "working", "work")
+        self.turn_end(svc, "s-1", "Stop")
+        self.registry_row(svc, sid, "s-3", "working", "home")
+        self.turn_end(svc, "s-3", "StopFailure", error="rate_limit")
+        self.registry_row(svc, sid, "s-2", "working", "home")
+        self.listed.clear()
+        self.listed["s-1"] = self.observed("s-1", sid, profile="work")
+        self.listed["s-2"] = self.observed("s-2", sid, status="working", profile="home")
+        self.listed["s-3"] = self.observed("s-3", sid, profile="home")
+        self.assertEqual({k: (v.state, v.profile) for k, v in svc._sessions.items()},
+                         {"s-1": ("idle", "work"), "s-2": ("working", "home"), "s-3": ("limit", "home")})
+        for seconds in (200, 300, 400, 900, 1500, 3000):
+            self.poll(svc, seconds)
+            self.assertEqual((self.stops, self.sprint_profiles()), ([], ["work"]), seconds)
+            self.assertEqual(len(self.rows("manager.started")), 1, seconds)
+            self.assertEqual(self.rows("manager.woken"), [], seconds)
+            self.assertNotIn(sid, svc._move_notes, seconds)
+            self.assertNotIn(sid, svc._launching, seconds)
+            with self.assertRaises(sprints.Refused):
+                svc.retry_manager("owner/p01", sid)
+            self.assertEqual(self.cards(svc), [], seconds)
+            shown = self.entry(svc, sid)
+            self.assertNotIn("allowance", " ".join(shown[k] or "" for k in ("manager_text", "now_text", "state_text")), seconds)
+            self.assertNotIn("moving", shown["now_text"], seconds)
+
     def unprofiled(self, svc, sid):
         """`s-1` folded with no profile row, as a session only a hook has reported is."""
         self.gone(svc)
@@ -372,6 +414,86 @@ class AccountOutServiceTest(IdleCase):
     def sprint_profiles(self):
         return [c.profile for c in self.launches.calls]
 
+    def test_a_move_cancelled_after_its_stop_wakes_the_pinned_session_under_the_pinned_account(self):
+        """The record is `work`/`s-1`; the live `s-2` is on `home`, which is out. The stopper ends `s-2`, then `work` (the target)
+        reads out, so the move is cancelled after its stop. Once both accounts read room the wake resumes `s-2` under `home`."""
+        svc, sid = self.live_out(session_hook=True)
+        self.transcript("s-1")
+        self.transcript("s-2")
+        stopped = self.stopper
+
+        def stopper_then_target_out(session_id, profile):
+            stopped(session_id, profile)
+            self.readings(svc, lambda p: self.exhausted(RESET))  # the target reads out: the move cannot stand
+
+        with mock.patch.object(self, "stopper", stopper_then_target_out):
+            self.poll(svc, 300)
+        self.assertEqual([(s, p) for s, p, _ in self.stops], [("s-2", "home")])
+        self.assertIn(sid, svc._move_cancelled)  # cancelled after the stop
+        self.assertEqual(len(self.rows("manager.started")), 1)
+        self.readings(svc, lambda p: self.weekly(0.1))
+        self.poll(svc, 4000)  # the first wake: the pair is used once
+        self.assertEqual(self.revives(), [nudge.Nudge(sid, "revive", self.name(sid), "s-2", "home", "/srv/p01")])
+        self.assertEqual([r["session_id"] for r in self.rows("manager.woken")], ["s-2"])
+        self.assertEqual(len(self.rows("manager.started")), 1)  # woken in place, not moved
+        self.assertEqual(self.sprint_profiles(), ["work"])
+        self.assertNotIn(sid, svc._pinned_wake)  # dropped by the wake that sent it
+
+    def cancelled_after_the_stop(self):
+        """The record is `work`/`s-1`, the live `s-2` is on `home` (out): its move is stopped, then cancelled (`work` reads out)."""
+        svc, sid = self.live_out(session_hook=True)
+        self.transcript("s-1")
+        self.transcript("s-2")
+        stopped = self.stopper
+
+        def stopper_then_target_out(session_id, profile):
+            stopped(session_id, profile)
+            self.readings(svc, lambda p: self.exhausted(RESET))
+
+        with mock.patch.object(self, "stopper", stopper_then_target_out):
+            self.poll(svc, 300)
+        self.assertEqual([(s, p) for s, p, _ in self.stops], [("s-2", "home")])
+        return svc, sid
+
+    def test_a_pinned_wake_waits_on_the_pinned_account_not_the_records_when_the_accounts_reset_at_different_times(self):
+        """After the cancel both sessions have ended and the record names `work`. The pinned account is `home`: `work` having room
+        does not wake `s-2` into `home`'s exhausted allowance, and `home` having room wakes it though `work` is still out."""
+        with self.subTest("the record's account has room, the pinned one is out"):
+            svc, sid = self.cancelled_after_the_stop()
+            self.readings(svc, lambda p: self.exhausted(RESET + 7200) if p == "home" else self.weekly(0.1))  # `home` resets after the poll
+            self.poll(svc, 4000)
+            self.assertEqual(self.revives(), [])
+            self.assertEqual(self.rows("manager.woken"), [])
+            with svc._ingest:
+                self.assertIsNotNone(svc._quota_wait(svc._sprints[sid]))
+                self.assertEqual(svc._manager_profile(svc._sprints[sid]), "home")
+        with self.subTest("the pinned account has room, the record's is out"):
+            self.setUp()
+            svc, sid = self.cancelled_after_the_stop()
+            self.readings(svc, lambda p: self.exhausted(RESET + 7200) if p == "work" else self.weekly(0.1))
+            self.poll(svc, 4000)
+            self.assertEqual(self.revives(), [nudge.Nudge(sid, "revive", self.name(sid), "s-2", "home", "/srv/p01")])
+            self.assertEqual([r["session_id"] for r in self.rows("manager.woken")], ["s-2"])
+
+    def test_an_older_idle_session_on_one_account_beside_a_newer_one_on_another_is_not_moved_nor_offered_a_move(self):
+        """`s-1` (older, idle) runs on `work`, which has room; `s-2` (newer, idle) on `home`, which is out: the account is unknown."""
+        svc, sid = self.listed_out(readings=False)
+        self.readings(svc, lambda p: self.exhausted(RESET) if p == "home" else self.weekly(0.1))
+        self.seen_row(svc, sid, "s-1", profile="work")
+        self.now[0] += 5
+        self.seen_row(svc, sid, "s-2", profile="home")
+        self.listed.clear()
+        self.listed["s-1"] = self.observed("s-1", sid, profile="work")
+        self.listed["s-2"] = self.observed("s-2", sid, profile="home")
+        for seconds in (200, 300, 400, 900):
+            self.poll(svc, seconds)
+            self.assertEqual((self.stops, self.sprint_profiles()), ([], ["work"]), seconds)
+            self.assertNotIn(sid, svc._move_notes, seconds)
+            self.assertNotIn(sid, svc._launching, seconds)
+            with self.assertRaises(sprints.Refused):
+                svc.retry_manager("owner/p01", sid)
+            self.assertEqual(self.cards(svc), [], seconds)
+
     def test_a_listed_session_with_no_known_account_is_not_moved_nor_offered_a_move_and_draws_no_wait(self):
         svc, sid = self.listed_out()  # the record says `work`, which is out
         self.unprofiled(svc, sid)
@@ -386,7 +508,7 @@ class AccountOutServiceTest(IdleCase):
             self.assertEqual(self.cards(svc), [])
             self.assertNotIn("allowance", " ".join(self.entry(svc, sid)[k] or "" for k in ("now_text", "state_text", "manager_text")))
         with svc._ingest:
-            svc._shown_under["s-1"] = "work"  # the presence reading shows it under `work`: the account is known
+            svc._shown_under["s-1"] = ("work", 0)  # the presence reading shows it under `work`: the account is known
             svc._move_cancelled.discard(sid)
         self.poll(svc, 500)
         self.assertEqual(len(self.stops), 1)
@@ -397,13 +519,39 @@ class AccountOutServiceTest(IdleCase):
         with svc._ingest:
             sprint = svc._sprints[sid]
             self.assertIsNone(svc._manager_profile(sprint))
-            svc._shown_under["s-1"] = "home"
+            svc._shown_under["s-1"] = ("home", 0)
             self.assertEqual(svc._manager_profile(sprint), "home")
-            svc._shown_under["s-1"] = "work"
+            svc._shown_under["s-1"] = ("work", 0)
             self.assertEqual(svc._manager_profile(sprint), "work")
         with svc._ingest:  # the view reads the same account
             (listed,) = [x for x in svc._view_inputs()["sessions"] if x.session_id == "s-1"]
         self.assertEqual(listed.profile, "work")
+
+    def test_a_session_resumed_under_another_account_reads_the_listings_newer_account_at_once(self):
+        """`s-1` is folded `work` by a registry row; a later wake-check listing shows it under `home`: the listing is newer, so
+        `home` is its account until a still later registry row says `work` again."""
+        shows = {"profile": "work"}  # the profile whose full listing shows `s-1`
+        svc, sid = self.listed_out(
+            full_listing=lambda profile, cwd: frozenset({"s-1"}) if profile == shows["profile"] else frozenset())
+        self.seen_row(svc, sid)
+        self.assertEqual(svc._sessions["s-1"].profile, "work")
+
+        def read():
+            with svc._ingest:
+                (shown,) = [x for x in svc._view_inputs()["sessions"] if x.session_id == "s-1"]
+                return svc._manager_profile(svc._sprints[sid]), shown.profile
+
+        self.assertEqual(read(), ("work", "work"))
+        self.now[0] += 10
+        shows["profile"] = "home"
+        self.assertEqual(svc._wake_found(sid, "s-1", "work", "/srv/p01"), (None, None, "home"))
+        self.assertEqual(read(), ("home", "home"))
+        self.now[0] += 10
+        self.seen_row(svc, sid, profile="work")
+        self.assertEqual(read(), ("work", "work"))
+        self.now[0] += 10  # a listing newer than that row shows it under `home` again: the newest reading is the account
+        self.assertEqual(svc._wake_found(sid, "s-1", "work", "/srv/p01"), (None, None, "home"))
+        self.assertEqual(read(), ("home", "home"))
 
     def test_the_view_says_another_account_has_room_for_a_marked_manager_out_of_allowance(self):
         svc, sid, _ = self.arrived()

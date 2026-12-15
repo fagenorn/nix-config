@@ -27,7 +27,8 @@ NAMED_STAGES = ("_next_numbers", "pickle", "digest", "unpickle", "derive_view [o
                 "encode_view", "publish", "pass total")
 UNCHANGED_STAGES = ("pass: _input_signature", "pass: service._same_signature", "pass (rest)", "pass total")
 MEMBERS = ("view_inputs: capacity.capacity_view", "view_inputs: digest.digest", "view_inputs: _gone_sprints",
-           "derive [owner]: held_checks.daily_cards")
+           "view_inputs: _accounted", "derive [owner]: held_checks.daily_cards")
+SESSIONS = ("s-known-1", "s-known-2", "s-known-3")  # stored sessions, each a `session.seen` row with its profile (issue 2568)
 
 
 def stamp(at):
@@ -64,7 +65,10 @@ class PassCostTest(Case):
         support.write_registry(self.registry, support.entries(2))
         svc = self.start(log_clock=lambda: text[0])
         text[0] = stamp(self.second)
-        svc.state_goal("owner/p01", GOAL_TEXT)
+        svc.state_goal("owner/p01", GOAL_TEXT)  # the open sprint `_quota_wait` is timed over
+        svc.log.append([("session.seen", "owner/p01", {
+            "session_id": session_id, "cwd": "/srv/p01", "repo": "/srv/p01", "state": "idle", "name": f"manager-{number}",
+            "profile": "work"}) for number, session_id in enumerate(SESSIONS)])
         text[0] = stamp(self.third)
         svc.record_look()
         svc.state_goal("owner/p00", GOAL_TEXT)
@@ -124,6 +128,13 @@ class PassCostTest(Case):
         self.assertAlmostEqual(sum(parts), pass_total, delta=1e-4)
         self.assertGreater(pass_total, 0)
 
+        poll = table(output, "Poll")  # `_quota_wait` over every open sprint, beside the median full pass
+        self.assertEqual([row[0] for row in poll], ["_quota_wait"])
+        poll_seconds, poll_pass, poll_percent = (float(cell) for cell in poll[0][1:])
+        self.assertGreaterEqual(poll_seconds, 0)
+        self.assertEqual(poll_pass, float(next(row for row in stages if row[0] == "pass total")[1]))
+        self.assertAlmostEqual(poll_percent, 100 * poll_seconds / poll_pass, delta=100e-6 / poll_pass + 0.01)
+
         unchanged = table(output, "Unchanged pass")  # a pass over inputs the last pass drew: the signature compare alone
         unchanged_names = [row[0] for row in unchanged]
         for name in UNCHANGED_STAGES:
@@ -145,9 +156,11 @@ class PassCostTest(Case):
         self.assertEqual(int(facts["events"]), total)
         self.assertEqual(int(facts["sprints"]), 2)  # the two goals stated
         self.assertGreater(int(facts["key bytes"]), 0)
+        self.assertEqual(int(facts["sessions"]), len(SESSIONS))
         until_facts = dict(re.findall(r"^- ([a-z ]+): (\d+)", until.split("## Store facts\n", 1)[1], re.M))
         self.assertEqual(int(until_facts["events"]), replayed)  # the later events are dropped
         self.assertEqual(int(until_facts["sprints"]), 1)  # the goal stated after the time is not replayed
+        self.assertEqual(int(until_facts["sessions"]), len(SESSIONS))  # their rows were written at that time
 
         self.assertEqual((standing(self.store), standing(self.registry), marker.read_bytes()), before)
         self.assertEqual(list(scratch.iterdir()), [], "the copy is deleted when the command exits")

@@ -26,6 +26,9 @@ Event kinds (stored in the event log, payloads are JSON objects):
   state, `last_seq`, `last_at` and `hook_ms` as they are; an unknown session or
   a non-string profile is ignored. `session.hook` keeps the known profile, a
   `session.seen` without `profile` keeps it and one with `profile` sets it.
+  The fold also keeps `profile_ms`, the log time of the `session.profile` row or the `session.seen` row with a string
+  profile that last gave `profile`; hooks and other `session.seen` rows carry it forward, and it is rebuilt from the
+  log on every start (issue 2568: the service reads it against the time a listing last placed the session).
 - `session.gone` (`GONE`): `{"session_id"}`; the poll writes it when two
   consecutive polls do not find the session.
 - `session.unlisted` (`UNLISTED`, #2445): `{"session_id"}`; the presence reading writes it when the clients' full
@@ -196,6 +199,7 @@ class SessionState:
     cleared_ms: int | None = None
     turn_ms: int | None = None
     unlisted_ms: int | None = None
+    profile_ms: int | None = None  # when the PROFILE row, or the SEEN row with a string profile, that last gave `profile` was logged (issue 2568)
 
 
 def _text(value: object) -> bool:
@@ -504,7 +508,8 @@ def session_states(
                 session_id, payload["repo"], cwd, hook_transition(kind, payload, previous),
                 known.name if known else None, event.seq, event.at, hook_ms,
                 known.profile if known else None, state_ms, known.cleared_ms if known else None,
-                hook_ms if kind in TURN_ENDS else known.turn_ms if known else None)
+                hook_ms if kind in TURN_ENDS else known.turn_ms if known else None,
+                profile_ms=known.profile_ms if known else None)
         elif event.kind == SEEN:
             cwd, state = payload.get("cwd"), payload.get("state")
             if not isinstance(cwd, str) or not _repo_member(payload) or state not in STATES:
@@ -513,19 +518,21 @@ def session_states(
             if not isinstance(name, str):
                 name = known.name if known else None
             profile = payload.get("profile")
-            if not isinstance(profile, str):
-                profile = known.profile if known else None
+            if isinstance(profile, str):
+                profile_ms = at_ms(event.at)
+            else:
+                profile, profile_ms = (known.profile, known.profile_ms) if known else (None, None)
             state_ms = known.state_ms if known and known.state == state else at_ms(event.at)
             turn = payload.get("turn_ms")
             cleared = turn if _integer(turn) else known.cleared_ms if known else None
             result[session_id] = SessionState(
                 session_id, payload["repo"], cwd, state, name, event.seq, event.at,
                 known.hook_ms if known else None, profile, state_ms, cleared,
-                known.turn_ms if known else None)
+                known.turn_ms if known else None, profile_ms=profile_ms)
         elif event.kind == PROFILE:
             profile = payload.get("profile")
             if known is not None and isinstance(profile, str):
-                result[session_id] = replace(known, profile=profile)
+                result[session_id] = replace(known, profile=profile, profile_ms=at_ms(event.at))
     return result
 
 

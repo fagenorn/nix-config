@@ -1948,7 +1948,7 @@ manager session showed idle. `read_presence()`, the step of `_presence_loop` (a 
 `manager_session` whose folded session is not working, read at most once a minute) it reads `full_listing(profile, root)` under every scanned
 profile, off the ingest lock, in parallel, within `PRESENCE_BOUND_SECONDS` and no more than once in `PRESENCE_CACHE_MS` for a profile and root
 (`_presence_listings`; a listing that ends after its pass gave up is kept in memory as that key's late result and is the next pass's reading when its own read is late too, #2528), on the `_presence_loop` thread of its own so no listing holds up a poll, nudge or revive, and under the lock counts the readings that show the session under no profile (`_absences`, in memory: a restart
-reads twice again). A profile whose listing cannot be read is one stderr line `console: listing_unreadable <profile> <root> <reason>` until a read succeeds (and, with no late result, a console fault in memory per `(profile, root)` that names its account, drops when it reads or its profile leaves, and publishes the view when the set changes, #2528), and is no reading when it is the manager's own profile or the profile that last showed the session (`_shown_under`, also set when a wake finds it; a session never seen under any profile needs the own profile alone), or when no listing was read; any profile that shows the session resets the count. The second
+reads twice again). A profile whose listing cannot be read is one stderr line `console: listing_unreadable <profile> <root> <reason>` until a read succeeds (and, with no late result, a console fault in memory per `(profile, root)` that names its account, drops when it reads or its profile leaves, and publishes the view when the set changes, #2528), and is no reading when it is the manager's own profile or the profile that last showed the session (`_shown_under`, also set when a wake finds it; it keeps `(profile, ms)`, the time the listing that placed the session there was read (`_presence_observed` through the cache and the late result, the wake check's start, `_place_shown`), refreshed under an unchanged profile only when a registry row gave another profile since and the listing is newer than that row, so the view signature does not churn; in memory only, a restart lets the fold alone speak until the next listing, issue 2568; a session never seen under any profile needs the own profile alone), or when no listing was read; any profile that shows the session resets the count. The second
 absent reading appends one `session.unlisted {session_id}` row, which `sessions.session_states` folds as the `ended` tombstone at the row's time,
 so a registry reading that is not newer cannot bring the session back; a later SessionStart hook or a newer registry reading does. `_listing` and
 `_conclusive_listing` (`_without_unlisted`) drop a session held as unlisted while its registry reading is not newer, so the wake and takeover
@@ -2024,7 +2024,7 @@ cancelled and `_move_target` finds an account with room, `revive()` reserves a `
 (a `_TakeoverReservation` that remembers the sessions it stopped). Its job reads the conclusive listing, and just before the stop checks again under the lock that the
 move still holds, that no listed or folded session of the name works (a fresh busy reading, as
 `_working_now` judges it, or a folded state other than idle or limit releases the reservation) and that
-every listed one is on the profile the manager runs under (`_manager_profile`, pinned on the reservation when it is made and read to the end of the move, so the SessionEnd of the stopped session does not give the record's account back: `_ListedMoveReservation.mine`, and the session it resumes, `.session`, issue 2539; else the move is cancelled). It then stops
+every listed one is on the profile the manager runs under (`_manager_profile`, pinned on the reservation when it is made and read to the end of the move, so the SessionEnd of the stopped session does not give the record's account back: `_ListedMoveReservation.mine`, and the session it resumes, `.session`, issue 2539; else the move is cancelled). That account is `manager.live_profile`'s: the one profile every unended session of the name gives, whatever its rank, and unknown (no move, no Move offer, no wait, a refused `retry_manager`) when two of them name different profiles or one has no known one (issue 2568). It then stops
 every listed session carrying the manager's name through `_stop_one`, off the lock, and reads the
 conclusive listing again. It launches only when that listing shows neither the name nor a session it
 stopped, no folded session of that name is left unstopped, and the move still holds; the same is checked
@@ -2046,7 +2046,7 @@ changes, so a restart loses nothing; the view reads it as `no_room`: one `wait` 
 `revive()` keeps in `_move_notes` a `capacity.MoveNote` for each sprint whose move would be due but for the cancel mark and says why it is not moving:
 no other account has room (no move offered), its session is unmatched (`_unmatched`) or its move was called off (a move is offered). The sprint line shows the note and, with a move offered, `POST /api/retry-manager` moves the manager, not retries it: it clears the marks and reserves a
 `_ListedMoveReservation` with `asked` set on `_move_target`, refusing with `capacity.NO_ROOM_REFUSAL` when none is left.
-Any other outcome cancels the move as #1279 does and a failed stop or listing writes `console: quota_move_failed <sprint_id> <reason>`. The takeover's `manager.started` row carries `"moved": true` and the sprint leaves `_quota_held`, so the digest says the
+Any other outcome cancels the move as #1279 does and a failed stop or listing writes `console: quota_move_failed <sprint_id> <reason>`. A move cancelled after its stop (the reservation's `stopped` is not empty, issue 2568) keeps `(session, account, the record's manager_session)` in `_pinned_wake`, in memory only: `_revive_wake` then wakes that session under that account in place of the record's, only while the record still names the same manager session (a later `manager.started` makes it stale), names it in the `manager.woken` row, drops the pair once its nudge is sent, and while no session of the name is unended reads the pair's account as the manager's (`_manager_profile`), so the wake waits on the account it resumes under, and `nudge_idle` prunes it with the sprint. The takeover's `manager.started` row carries `"moved": true` and the sprint leaves `_quota_held`, so the digest says the
 sprint moved to another account and the new manager's first send is not an after-the-reset resume. A launch is a takeover when it was reserved by the bring-back
 or is a retry of a stalled sprint or of a manager row that is a takeover; every manager row it writes
 (`manager.started`, `manager.failed` including the missing-secret one, `manager.waiting`) carries `"takeover": true` and `"goal"`, every `manager.started` carries `"seen_after"` (the sprint's
@@ -5221,6 +5221,8 @@ class _ListedMoveReservation(_TakeoverReservation):
     manager ran under and `session` the session that was live, both as they were when the move was reserved (issue 2539):
     the move reads that account to its end, whatever the fold says once the session has ended, and resumes that session.
     `low` is the warning key of an early move (issue 2488, `low_allowance`), None for a move off an account that is out.
+    A cancel that comes after the stop (`stopped` not empty) leaves `session` and `mine` as the pair the wake resumes
+    (`ConsoleService._pinned_wake`, issue 2568).
     """
 
     def __init__(self, target: str, account: tuple[str | None, str | None],
@@ -5638,6 +5640,7 @@ class ConsoleService(ActionPermit):
         self._pending: dict[str, sprints.PendingStop] = {}
         self._settled: dict[str, int] = {}
         self._quota_held: set[str] = set()
+        self._pinned_wake: dict[str, tuple[str, str, str | None]] = {}  # sprint id -> (session, account, record's manager_session) a cancelled move stopped (#2568), in memory only
         self._move_cancelled: set[str] = set()
         self._unmatched: set[str] = set()
         self._move_notes: dict[str, capacity.MoveNote] = {}
@@ -5649,10 +5652,11 @@ class ConsoleService(ActionPermit):
         self._moved: dict[str, int] = {}
         self._worked = worked_activity.Fold()
         self._absences: dict[str, presence.Absence] = {}
-        self._shown_under: dict[str, str] = {}  # the profile whose full listing last showed a session (#2445)
+        self._shown_under: dict[str, tuple[str, int]] = {}  # (profile whose full listing last showed a session, when it was placed there in ms) (#2445, #2568)
         self._presence_cache: dict[tuple[str, str], tuple[int, frozenset[str] | None, str | None]] = {}
         self._presence_reading: set[tuple[str, str]] = set()
         self._presence_late: dict[tuple[str, str], tuple[frozenset[str] | None, str | None]] = {}  # in memory, never written (#2528)
+        self._presence_observed: dict[tuple[str, str], int] = {}  # (profile, root) -> when the last listing that read was started, in ms (#2568)
         self._copy_faults: dict[str, dict[str, str]] = {}  # sprint id -> {sprint_id, short_id, profile} of a copy that could not be stopped; in memory (#2528)
         self._listing_faults: dict[tuple[str, str], str] = {}  # (profile, root) of an unreadable listing -> its account label; in memory (#2528)
         listed = (
@@ -10173,11 +10177,17 @@ class ConsoleService(ActionPermit):
                 and project_for(s.repo, self._states) == sprint.project_id)
 
     def _accounted(self, session: sessions.SessionState) -> sessions.SessionState:
-        """`session` with the profile of the listing that shows it when it has none of its own (`_shown_under`, issue 2539),
-        else `manager.UNKNOWN_PROFILE`: no row and no listing says which account it runs under."""
+        """`session` with the account it is known under: the profile of the listing that shows it (`_shown_under`, issue 2539)
+        when the fold has none, or when that listing placed it there after the row that gave the fold's profile (`profile_ms`,
+        issue 2568: a session resumed under another account reads the newer reading at once; a later row says otherwise
+        again); else the fold's profile, and `manager.UNKNOWN_PROFILE` when neither has one."""
+        shown = self._shown_under.get(session.session_id)
+        if shown is not None and (session.profile is None
+                                  or (session.profile_ms is not None and shown[1] > session.profile_ms)):
+            return dataclasses.replace(session, profile=shown[0])
         if session.profile is not None:
             return session
-        return dataclasses.replace(session, profile=self._shown_under.get(session.session_id, manager.UNKNOWN_PROFILE))
+        return dataclasses.replace(session, profile=manager.UNKNOWN_PROFILE)
 
     def _accounted_sessions(self, sprint: sprints.SprintState) -> list[sessions.SessionState]:
         """The unended folded sessions carrying the sprint's manager name, each with the account it is known under."""
@@ -10187,10 +10197,32 @@ class ConsoleService(ActionPermit):
         """The account the sprint's manager runs under (issue 2539, `manager.live_profile`), None when unknown or with no manager.
 
         A listed move reads the account it pinned when it was reserved (`_ListedMoveReservation.mine`): the stop ends the
-        session, and the account the record gives then is not the one the manager was moved off."""
+        session, and the account the record gives then is not the one the manager was moved off. While a cancelled move's pair
+        holds the wake (`_pinned_account`, issue 2568) and no session of the name is unended, it is the account that wake
+        resumes under, so the wait and the wake read the same account."""
         if isinstance(token, _ListedMoveReservation) and token.mine is not None:
             return token.mine
-        return manager.live_profile(sprint, self._accounted_sessions(sprint))
+        accounted = self._accounted_sessions(sprint)
+        return (None if accounted else self._pinned_account(sprint)) or manager.live_profile(sprint, accounted)
+
+    def _place_shown(self, session_id: str, profile: str, observed_ms: int) -> None:
+        """Under the ingest lock: keep `profile` as the one whose full listing, read at `observed_ms`, showed the session (issue 2568).
+
+        A listing that shows the session under another profile than the stored one replaces it. One under the stored profile
+        changes nothing, so the view signature does not churn, unless a registry row has since given the session another
+        profile (`profile_ms`) and this listing is newer than that row: then it is stored again at its own time, and the listing
+        is the newest reading (`_accounted`)."""
+        stored, folded = self._shown_under.get(session_id), self._sessions.get(session_id)
+        if (stored is None or stored[0] != profile
+                or (folded is not None and folded.profile not in (None, profile) and folded.profile_ms is not None
+                    and stored[1] <= folded.profile_ms < observed_ms)):
+            self._shown_under[session_id] = (profile, observed_ms)
+
+    def _pinned_account(self, sprint: sprints.SprintState) -> str | None:
+        """Under the ingest lock: the account of the pair a move cancelled after its stop keeps for the wake, None when the
+        sprint holds none or the record names another manager session since (`_pinned_wake`, issue 2568)."""
+        pinned = self._pinned_wake.get(sprint.sprint_id)
+        return pinned[1] if pinned is not None and pinned[2] == sprint.manager_session else None
 
     def _manager_listed(self, sprint: sprints.SprintState) -> bool:
         """Whether a listed session of the sprint's project carries the sprint's manager name."""
@@ -11029,7 +11061,7 @@ class ConsoleService(ActionPermit):
         `PRESENCE_BOUND_SECONDS`, never one bound each (#2528); they are taken in that order and the wait ends at the
         first that shows the session, so a profile that answers at once never waits on a slower one. The profile picked is the first in that order
         (the row's own, then the others by name) whose listing shows the session: the wake is bare `(None, None, <that
-        profile>)` under it, and that profile is kept as the one that last showed the session (`_shown_under`). None
+        profile>)` under it, and that profile is kept as the one that last showed the session (`_shown_under`: `(profile, the time the listing was started in ms)` by `_place_shown`, issue 2568). None
         does: the record was removed, so the wake passes the sprint's name and settings file again, `(path, None,
         profile)`. A listing not back in time is unreadable ("did not return within"), and its worker is left to end
         (the pool is shut down without waiting). No seam, or a profile whose listing cannot be read while none shows the
@@ -11040,6 +11072,7 @@ class ConsoleService(ActionPermit):
         with self._ingest:
             others = sorted(self._profiles - self._removing - {profile})
         candidates = [profile, *others]
+        started_ms = int(self._clock() * 1000)
         pool = concurrent.futures.ThreadPoolExecutor(
             max_workers=len(candidates), thread_name_prefix="console-wake-listing")
         try:
@@ -11056,7 +11089,7 @@ class ConsoleService(ActionPermit):
                     failed = failed or why
                 elif shown:
                     with self._ingest:
-                        self._shown_under[session_id] = candidate
+                        self._place_shown(session_id, candidate, started_ms)
                     return None, None, candidate
         finally:
             pool.shutdown(wait=False, cancel_futures=True)
@@ -11861,7 +11894,16 @@ class ConsoleService(ActionPermit):
         The mark stays until the manager's account has room (`_quota_wait`), so the sprint waits
         for the reset with its session kept to wake instead of being replaced by a later poll (#1279). An early move (issue 2488)
         is recorded by its warning key instead (`manager.held`, `SprintState.low_cancelled`): `_quota_wait` clears `_move_cancelled` while the account has room.
+
+        A cancel after the stop (`token.stopped` not empty, `session` and `mine` known, issue 2568) leaves the manager's session
+        stopped and not the record's: the move keeps `(session, account, the record's manager_session)` in `_pinned_wake` so that
+        `_revive_wake` resumes that session under that account, while the record still names the same manager session.
         """
+        if (isinstance(token, _ListedMoveReservation) and token.stopped
+                and token.session is not None and token.mine is not None):
+            sprint = self._sprints.get(sprint_id)
+            if sprint is not None:
+                self._pinned_wake[sprint_id] = (token.session, token.mine, sprint.manager_session)
         if isinstance(token, _ListedMoveReservation) and token.low is not None:
             sprint = self._sprints.get(sprint_id)
             if sprint is not None:
@@ -12081,13 +12123,15 @@ class ConsoleService(ActionPermit):
 
     def _record_wake(self, sprint_id: str, ok: bool, reason: str | None, back: bool,
                      listing_failed: str | None = None,
-                     written: permission.Permission | None = None) -> None:
-        """Under the ingest lock: append one `manager.woken` row for the open sprint and fold it."""
+                     written: permission.Permission | None = None, session_id: str | None = None) -> None:
+        """Under the ingest lock: append one `manager.woken` row for the open sprint and fold it.
+
+        The row names `session_id`, the session a wake resumed in place of the record's (issue 2568), else the record's."""
         sprint = self._sprints.get(sprint_id)
         if sprint is None or self._stop.is_set():
             return
         payload = {"sprint_id": sprint_id, "goal": sprint.goal,
-                   "session_id": sprint.manager_session or "", "ok": ok}
+                   "session_id": session_id or sprint.manager_session or "", "ok": ok}
         if reason is not None:
             payload["reason"] = reason
         if back:
@@ -12113,7 +12157,11 @@ class ConsoleService(ActionPermit):
         return sprint
 
     def _revive_wake(self, sprint_id: str) -> None:
-        """Resume the sprint's stopped manager in place, then record the attempt; the reservation ends here."""
+        """Resume the sprint's stopped manager in place, then record the attempt; the reservation ends here.
+
+        It wakes the record's session under the record's account, unless a move cancelled after its stop kept the session it
+        stopped and the account it ran under (`_pinned_wake`, issue 2568) and the record still names the manager session it
+        had then: that pair is woken instead, named in the `manager.woken` row, and dropped once its nudge is sent."""
         with self._ingest:
             sprint = self._wake_due(sprint_id)
             project = None if sprint is None else self._states.get(sprint.project_id)
@@ -12123,6 +12171,11 @@ class ConsoleService(ActionPermit):
                 return
             name = manager.session_name(sprint.project_id, sprint_id)
             session_id, profile, root = sprint.manager_session, sprint.manager.profile, project.root
+            pinned = self._pinned_wake.get(sprint_id)
+            if pinned is not None and pinned[2] == sprint.manager_session:
+                session_id, profile = pinned[0], pinned[1]
+            else:
+                pinned = None
             seen_before = sprint.manager_seen_seq
         reason, listing_failed, written = None, None, None
         try:
@@ -12140,6 +12193,9 @@ class ConsoleService(ActionPermit):
             written = self._refresh_settings(sprint_id, root)
             self._send_nudge(nudge.Nudge(
                 sprint_id, nudge.REVIVE, name, session_id, wake_profile, root, settings))
+            if pinned is not None:
+                with self._ingest:
+                    self._pinned_wake.pop(sprint_id, None)
         except Exception as error:
             reason = (str(error) if isinstance(error, nudge.NudgeFailed)
                       else f"{type(error).__name__}: {error}")
@@ -12150,7 +12206,8 @@ class ConsoleService(ActionPermit):
             sprint = self._sprints.get(sprint_id)
             back = (reason is None and sprint is not None
                     and (self._manager_listed(sprint) or sprint.manager_seen_seq != seen_before))
-            self._record_wake(sprint_id, reason is None, reason, back, listing_failed, written)
+            self._record_wake(sprint_id, reason is None, reason, back, listing_failed, written,
+                              None if pinned is None else session_id)
 
     def _active_ms(self, sprint: sprints.SprintState,
                    session: sessions.SessionState | None) -> int | None:
@@ -12191,6 +12248,8 @@ class ConsoleService(ActionPermit):
                 return
             now = int(self._clock() * 1000)
             self._quota_held.intersection_update(self._sprints)
+            for sprint_id in [s for s in self._pinned_wake if s not in self._sprints]:
+                del self._pinned_wake[sprint_id]
             for sprint_id, sprint in list(self._sprints.items()):
                 if (sprint_id in self._nudging or sprint_id in self._launching
                         or sprint_id in self._stopping):
@@ -13617,11 +13676,14 @@ class ConsoleService(ActionPermit):
                 readings = [listed[profile, root][0] for profile in profiles]
                 shown = [profile for profile, reading in zip(profiles, readings)
                          if reading is not None and session_id in reading]
-                if shown and self._shown_under.get(session_id) not in shown:
-                    self._shown_under[session_id] = shown[0]
+                stored = self._shown_under.get(session_id)
+                if shown:
+                    place = stored[0] if stored is not None and stored[0] in shown else shown[0]
+                    self._place_shown(session_id, place, self._presence_observed.get((place, root), now))
+                    stored = self._shown_under.get(session_id)
                 self._absences[session_id], unlisted = presence.reading(
                     self._absences, session_id, readings, now,
-                    [profiles.index(profile) for profile in {own, self._shown_under.get(session_id)}
+                    [profiles.index(profile) for profile in {own, stored[0] if stored else None}
                      if profile in profiles])
                 if unlisted:
                     rows.append((sessions.UNLISTED, sprint.project_id, {"session_id": session_id}))
@@ -13696,7 +13758,11 @@ class ConsoleService(ActionPermit):
         return found
 
     def _presence_listing(self, profile: str, root: str) -> tuple[frozenset[str] | None, str | None]:
-        """Off the ingest lock: one full listing for the presence pass, kept in `_presence_cache`; never raises."""
+        """Off the ingest lock: one full listing for the presence pass, kept in `_presence_cache`; never raises.
+
+        The time the read was started is kept in `_presence_observed` when it gave a listing: the cache and the late result
+        answer that reading later, and a session it shows is placed at that time, not at the pass that takes it (issue 2568)."""
+        started_ms = int(self._clock() * 1000)
         try:
             with self._client_run(profile):
                 result = (frozenset(self._full_listing(profile, root)), None)
@@ -13708,6 +13774,7 @@ class ConsoleService(ActionPermit):
             self._presence_reading.discard((profile, root))
             self._presence_cache[profile, root] = (int(self._clock() * 1000), *result)
             if result[0] is not None:
+                self._presence_observed[profile, root] = started_ms
                 self._presence_late[profile, root] = result  # kept for the next pass if this read ended after its pass gave up
         return result
 

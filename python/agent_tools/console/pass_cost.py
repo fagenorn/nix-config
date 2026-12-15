@@ -11,7 +11,7 @@ cause, which the signature compare skips. The copy lives in the temporary
 directory and is deleted when the command exits; nothing is written to the source store or the registry, and nothing
 is kept between runs.
 
-Output is markdown, in four parts:
+Output is markdown, in five parts:
 
 - `## Stages`: one row per stage, `stage | median s | median pass s`. The rows are the pass's own steps
   (`_plan (rest)`, `_next_numbers`, `pickle`, `digest`, `unpickle`, `derive_view [owner]`, `derive_view [guests]`,
@@ -25,7 +25,12 @@ Output is markdown, in four parts:
 - `## Reads`: each file read (`open`, `stat`, `listdir`, `scandir`), child process (`run`, its `communicate`) and
   store read (`store`) made inside a pass, by the nearest caller in `agent_tools`, with its count and seconds in the
   median pass. These seconds are inside the stage rows, not beside them.
-- `## Store facts`: `events` replayed, `sprints`, and `key bytes`, the size of the pickled input key.
+- `## Poll`: one row, `_quota_wait | median s | median pass s | percent`. After the passes, `_quota_wait` is timed once over
+  every open sprint of the scratch service, `--passes` times, under the ingest lock as a poll takes it; `median s` is the
+  median of those runs, `median pass s` the median full pass (the `pass total` row's `median s`), and `percent` the first
+  as a share of the second (issue 2568: a fix of the per-publish session copy is due only past 5 percent). The session copy
+  per publish is the `view_inputs: _accounted` row of `## Stages`, one call per stored session.
+- `## Store facts`: `events` replayed, `sessions` stored, `sprints`, and `key bytes`, the size of the pickled input key.
 
 `--store-only` leaves the live host's session directories, profile directories, engine runs and ping log out, so the
 run reads the store and the registry alone. Without it the scratch service reads them as the console does, and the
@@ -377,7 +382,9 @@ class Measure:
     passes: list[tuple[float, dict[str, float], dict[tuple[str, str], tuple[int, float]]]] = field(default_factory=list)
     events: int = 0
     sprints: int = 0
+    sessions: int = 0
     key_bytes: int = 0
+    quota_waits: list[float] = field(default_factory=list)  # seconds of `_quota_wait` over every open sprint, one per run
     order: list[str] = field(default_factory=list)
     unchanged: list[tuple[float, dict[str, float], dict[tuple[str, str], tuple[int, float]]]] = field(default_factory=list)
 
@@ -433,7 +440,13 @@ def measure(store: Path, registry: Path, passes: int, until: datetime | None = N
                     if cause == "clock" and "_plan (rest)" in meter.seconds:  # nor the cost of the key compare the signature compare falls back to
                         raise RuntimeError("a pass over unchanged inputs planned the view: the signature compare did not skip it")
                     into.append((total, dict(meter.seconds), reads))
-            result.sprints, result.key_bytes = len(console._sprints), meter.key_bytes
+            for _ in range(passes):  # `_quota_wait` as a poll makes it: every open sprint, under the ingest lock
+                with console._ingest:
+                    started = time.perf_counter()
+                    for sprint in list(console._sprints.values()):
+                        console._quota_wait(sprint)
+                    result.quota_waits.append(time.perf_counter() - started)
+            result.sprints, result.sessions, result.key_bytes = len(console._sprints), len(console._sessions), meter.key_bytes
     return result
 
 
@@ -460,10 +473,14 @@ def render(result: Measure) -> str:
     _, _, reads = median_pass(result)
     lines = stage_table("Stages", result.passes, NAMED)
     lines += ["", *stage_table("Unchanged pass", result.unchanged, ())]
+    full = statistics.median(entry[0] for entry in result.passes)
+    waited = statistics.median(result.quota_waits)
+    lines += ["", "## Poll", "", "| poll | median s | median pass s | percent |", "|---|---|---|---|",
+              f"| _quota_wait | {waited:.6f} | {full:.6f} | {100 * waited / full:.2f} |"]
     lines += ["", "## Reads", "", "| caller | read | count | seconds |", "|---|---|---|---|"]
     for (caller, kind), (count, taken) in sorted(reads.items(), key=lambda item: -item[1][1]):
         lines.append(f"| {caller} | {kind} | {count} | {taken:.6f} |")
-    lines += ["", "## Store facts", "", f"- events: {result.events}", f"- sprints: {result.sprints}",
+    lines += ["", "## Store facts", "", f"- events: {result.events}", f"- sessions: {result.sessions}", f"- sprints: {result.sprints}",
               f"- key bytes: {result.key_bytes}", f"- passes: {len(result.passes)}",
               f"- unchanged passes: {len(result.unchanged)}"]
     return "\n".join(lines) + "\n"

@@ -280,7 +280,7 @@ class GoneManagerServiceTest(ReviveCase):
             self.now[0] = T0 + 2 * presence.PRESENCE_EVERY_MS / 1000
             svc.read_presence()  # the second pass: the first pass's late result is its reading
             self.assertEqual(self.rows("session.unlisted"), [])
-            self.assertEqual(svc._shown_under.get("s-1"), "home")  # a reading that shows s-1
+            self.assertEqual(svc._shown_under.get("s-1", (None,))[0], "home")  # a reading that shows s-1
             self.assertNotIn("listing_unreadable", self.stderr.getvalue()[before:])
             finish_pass(2)
 
@@ -296,6 +296,38 @@ class GoneManagerServiceTest(ReviveCase):
 
         self.assertEqual(self.rows("session.unlisted"), [{"session_id": "s-1"}])
         self.assertNotIn("listing_unreadable", self.stderr.getvalue()[before:])
+
+    def test_a_late_listing_places_a_session_at_the_time_it_was_read_so_a_newer_registry_row_still_wins(self):
+        """`home`'s first listing shows `s-1` but returns after its pass gave up; a registry row then says `work`; the next pass takes the
+        late listing as its reading. It was read before the row, so `work` stays the account (issue 2568)."""
+        calls, first, never = [], threading.Event(), threading.Event()
+        self.addCleanup(never.set)
+
+        def full_listing(profile, cwd):
+            if profile != "home":
+                return []
+            calls.append(profile)
+            (first if len(calls) == 1 else never).wait(10)
+            return ["s-1"] if len(calls) == 1 else []
+
+        svc, sid = self.presence_world(full_listing)
+        with mock.patch.object(service, "PRESENCE_BOUND_SECONDS", 0.05):
+            self.now[0] = T0 + presence.PRESENCE_EVERY_MS / 1000
+            svc.read_presence()  # `home` is not back in time
+            first.set()
+            for _ in range(500):
+                with svc._ingest:
+                    if not svc._presence_reading:
+                        break
+                threading.Event().wait(0.01)
+            self.assertEqual(len(calls), 1)
+            self.now[0] = T0 + 90
+            self.seen(svc, sid)  # the registry says `work`, after the listing was read
+            self.now[0] = T0 + 2 * presence.PRESENCE_EVERY_MS / 1000
+            svc.read_presence()  # the late listing is this pass's reading
+        with svc._ingest:
+            self.assertEqual(svc._shown_under["s-1"][0], "home")  # the listing was taken as a reading
+            self.assertEqual(svc._manager_profile(svc._sprints[sid]), "work")
 
     def test_a_listing_whose_submit_raised_or_was_cancelled_leaves_no_key_reading_and_is_read_next_pass(self):
         asked = []
@@ -359,7 +391,7 @@ class GoneManagerServiceTest(ReviveCase):
         with mock.patch.object(service, "PRESENCE_BOUND_SECONDS", 5.0):
             found = svc._wake_found(sid, "s-1", "work", "/srv/p01")
         self.assertEqual(found, (None, None, "home"))  # bare, under the other profile that shows the session
-        self.assertEqual(svc._shown_under.get("s-1"), "home")
+        self.assertEqual(svc._shown_under.get("s-1", (None,))[0], "home")
         self.assertNotIn("listing_failed", self.stderr.getvalue())
 
         late[0] = True

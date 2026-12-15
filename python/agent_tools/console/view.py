@@ -316,11 +316,11 @@ owner's ball), is one entry of `inbox.open`, after the stalls and the failed sta
      "waiting_since": "<time the stop was noticed>"}
 
 An account-out card (issue 2400) is one entry of `inbox.open`, right after the progress entries, for a sprint whose manager
-(read against the account it runs under, issue 2539: `manager.live_profile`: the profile of its working listed sessions, else of the newest unended one, the `manager.started` row's
-only when none is listed, and unknown (no wait, no card, no move) when that session has no profile or they disagree; the row's wait, the card's `profile` and its `owner` all read it)
+(read against the account it runs under, issue 2539: `manager.live_profile`: the one profile of every unended listed session of its name, whatever its rank, the `manager.started` row's
+only when none says, and unknown (no wait, no card, no move) when one of them has no known profile or two name different ones, issue 2568; the row's wait, the card's `profile` and its `owner` all read it)
 waits on its account's reset (`waits_on_reset`) and that is in the `room` argument (another account has room; none on a guest's
 view), when a step holds: the first of `move` (the sprint's `moves` note offers the move) and `signout` (the capacity entry of the
-manager's live profile has a colleague's `owner`); a `moves` note that offers no move gives none. A sprint whose listed manager is working (`manager.listed_working`, or `working_managers`) is never offered the move and never drawn as
+manager's live profile has a colleague's `owner`); a `moves` note that offers no move gives none, and a note offered while the account is unknown (above) gives no `move` flag either (issue 2568). A sprint whose listed manager is working (`manager.listed_working`, or `working_managers`) is never offered the move and never drawn as
 moving (issue 2539): its card, if any, is `signout`, its row reads the reset. A sprint the console moves itself (no `moves` note, not stalled,
 not in the `unmoved` argument, a listed manager the console cannot move now: no stopper, the revival limit reached, no work or its session working, and its profile has no
 colleague's `owner`, whose sign-out card stays) gets no card, #2418:
@@ -2933,7 +2933,8 @@ def _sprint_entry(state: SprintState, now_ms: int | None, managers: bool, sessio
     reset_wait = waits_on_reset(state, quota, now_ms)
     # A manager listed as working is never moved nor drawn as moving (issue 2539): the row reads the reset.
     manager_working = manager_known_working or listed_working(sessions)
-    if manager_working and move is not None and move.offer:
+    # An account that is not known (`live` None, issue 2568) offers no move either: the note was made for another reading.
+    if (manager_working or live is None) and move is not None and move.offer:
         move = None
     # Another account has room and the console moves this manager itself (#2418): the row says so, not the reset.
     self_moved = (reset_wait and room and not manager_working and move is None and state.stalled is None and not unmoved
