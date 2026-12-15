@@ -163,6 +163,13 @@ Contract:
   can act on with its Approve and Ask for changes controls; and an owner sprint with an owner message;
   and one tracker card, a release confirm of `owner/web#12`, waiting on the owner, which the page
   draws as `.guest-wait` with no control. `owner-actors` is the owner's desk over the same seed.
+  Through the shared door the guest's page is Home's layout (issue 2894, ADR-console-152): on a page whose layout meta says `home` the four guest states wait for
+  that layout's parts, never the old guest page's `#projects h2`, pool, sprint folds or `#top-who`. `guest-page` is the guest's Home with a release confirm of the owner's
+  (`.guest-wait`, no control) read-only, `guest-steer` the Home of the guest who may answer one card (`#inbox button.approve`); `guest-project` (`/project/owner%2Fweb`,
+  the guest's view of a scoped project: his own sprint's row and the owner's, read through a stand-in tracker that reads clean so the rows are not "Unable to confirm")
+  has the owner's sprint's card opened in place and read-only (`.project-card .home-focal .guest-wait`), and `guest-sprint` is that sprint's page (`GUEST_OWNER_SPRINT`, the
+  seed's second sprint, whose question is read-only and has no Answer). The two project states are shot at 1440 and 390 px whatever `--widths` leaves to its default, and the recipe
+  shoots all four at 1440 and 390 px. Home draws the guest's account form in his menu, so the style rows of the consent tick read it after the picture (`GUEST_ACCOUNT_STEPS`).
   `owner-accounts` is that desk again with the accounts panel opened (`#capacity` clicked);
   `host-alerts-panel`, the last state, is the Host alerts panel opened (tests/console_screenshot_host_alerts.py).
   `console-faults` (#2528, tests/console_screenshot_console_faults.py), after `stopped-runs`, is the statement with the console's two own faults under it: one account's session listing that cannot be read (its full listing raises) and one wake whose copy cannot be stopped (the stand-in nudger prints another session's id and the stand-in stopper refuses, twice), each a `p.console-fault` line. Its shots are at 1440 and 390 px whatever `--widths` leaves to its default, and the run fails the state when either line is missing or overflows its box at 390 px; a base console draws neither line and reads nothing, the before picture.
@@ -368,7 +375,7 @@ STATES = ("live-several", "waiting-on-you", "stuck", "held-sprint", "tell-box-op
           "look-failed", "look-words-refused", "accounts-panel", ACCOUNTS_READS_STATE, "ask-box", "questions-closed", "questions-open",
           "ask-goal", "question-read", "deeper-offer", "deeper-answer", "activation-tooling", "activation-host", ACTIVATION_OPEN_STATE, ACTIVATION_CARDS_STATE, "register-apply",
           "register-draft", "register-reconcile-apply", "register-reconcile-draft", "adoption-merge", "adoption-moved", "adoption-failed", "sharing-panel",
-          "sharing-off", "sharing-unreadable", "sharing-reached", "guest-page", "guest-steer", "owner-actors",
+          "sharing-off", "sharing-unreadable", "sharing-reached", "guest-page", "guest-steer", "guest-project", "guest-sprint", "owner-actors",
           "owner-accounts", "host-alerts-panel")
 # Three runs of the first project, each stopped needing the owner's decision (`stand_ins`: closed, open, unknown issue). The stop is
 # `code-unmet`, not `claim-lost`: the seeded runs hold their locks, and a claim lost while the engine lives reads as no stopped work (P18).
@@ -428,8 +435,23 @@ TAILNET = "desk.invented-tailnet.ts.net"
 COLLEAGUE = "colleague@example.invalid"
 SELF_ADDRESS = "100.64.0.10"
 OTHER_DEVICE_ADDRESS = "100.64.0.20"
-SHARING_STATES = ("sharing-panel", "sharing-off", "sharing-unreadable", "sharing-reached",
-                  "guest-page", "guest-steer")
+# The pictures through the guest door (issue 2894): Home, Home of a guest who may answer a card, a scoped project's view with the owner's sprint card
+# drawn read-only, and that sprint's page (the owner's sprint is the seed's second, `_Seed.count` 2, so its id is known before the fixture is built).
+GUEST_HOME_STATES = ("guest-page", "guest-steer")
+GUEST_PROJECT_STATES = ("guest-project", "guest-sprint")
+GUEST_STATES = (*GUEST_HOME_STATES, *GUEST_PROJECT_STATES)
+GUEST_OWNER_SPRINT = f"{2:016x}"
+# What each guest picture waits for first on a page of Home's layout (the shared door's page, issue 2894): the guest's project rows, or a project view's row or sprint page.
+GUEST_READY = {**dict.fromkeys(GUEST_HOME_STATES, "#home-rows .home-row"),
+               **dict.fromkeys(GUEST_PROJECT_STATES, "#project-view .home-row, #project-view .project-detail")}
+GUEST_MENU = "#home-menu-open"
+GUEST_OWNER_ROW_ASK = f'#project-view li[data-sprint-id="{GUEST_OWNER_SPRINT}"] .project-row-ask'
+GUEST_HOME_WAITS = {"guest-page": ("#home-left .home-focal .guest-wait",), "guest-steer": ("#inbox button.approve",),
+                    "guest-project": (".project-card .home-focal .guest-wait",), "guest-sprint": ("#project-view .project-question",)}
+# Home draws the guest's account form in his menu: opened after the picture, so the consent's style rows read it (`STYLE_STEPS`).
+GUEST_ACCOUNT_STEPS = ("#home-menu-open", "#home-menu-list >> text=Accounts", "#own-account .pool-add")
+GUEST_ADDRESSES = {"guest-project": "/project/owner%2Fweb", "guest-sprint": f"/project/owner%2Fweb?sprint={GUEST_OWNER_SPRINT}"}
+SHARING_STATES = ("sharing-panel", "sharing-off", "sharing-unreadable", "sharing-reached", *GUEST_STATES)
 SHARING_PANELS = ("sharing-panel", "sharing-off", "sharing-unreadable", "sharing-reached")
 REGISTER_STATES = ("register-apply", "register-draft", "register-reconcile-apply",
                    "register-reconcile-draft")
@@ -821,7 +843,8 @@ class StyleCheck:
 
 # The selectors clicked, in order, after a state's picture and before its style reading: the
 # look card opens its first picture in the viewer, so the viewer rows read what the owner sees.
-STYLE_STEPS: dict[str, tuple[str, ...]] = {"look-card": ("button.pic-thumb",), COMING_UP_STATE: (COMING_UP_ROW, COMING_UP_CLOSED_ROW)}
+STYLE_STEPS: dict[str, tuple[str, ...]] = {"look-card": ("button.pic-thumb",), COMING_UP_STATE: (COMING_UP_ROW, COMING_UP_CLOSED_ROW),
+                                           **dict.fromkeys(GUEST_HOME_STATES, GUEST_ACCOUNT_STEPS)}
 WANTS = frozenset({"equals", "in", "not", "starts", "min", "max", "same_as", "gt",
                    "none_peach", "palette", "tokens", "distinct", "sizes_shared", "fills",
                    "largest_type", "right_edge", "hugs", "track_max", "tracks", "alpha_max",
@@ -862,8 +885,8 @@ STYLE_LISTS = {
     },
 }
 # The guest pages are read only by the guest rows (#1313).
-_GUEST_PAGES = ("guest-page", "guest-steer")
-_EVERY_STATE = tuple(state for state in STATES if state not in _GUEST_PAGES)
+_GUEST_PAGES = GUEST_HOME_STATES
+_EVERY_STATE = tuple(state for state in STATES if state not in GUEST_STATES)
 _BOTH = (1440, 480)
 _NEEDS = ".needs, .needs *, .btn-primary, .btn-primary *, span.lane-stretch.lane-owner, i.lane-swatch.lane-owner, .who-you, .who-you *"  # + the owner-wait stretch and swatch (#2310), a run line that needs the owner (#2453)
 _RED_ON = "{ color: rgb(1, 2, 3) !important }"
@@ -2373,9 +2396,9 @@ class _Seed:
             "paid": False, "confirm": f"{project}#{issue}", "answered": False,
             "held_work": 1, "blocking": [], "version": "v1"})
 
-    def colleague_sprint(self, project: str, title: str, *, started: float, by: str,
+    def colleague_sprint(self, project: str, title: str, *, started: float, by: str | None,
                          answered: bool = False) -> tuple[str, str]:
-        """One sprint stated by the colleague `by`, every row of theirs carrying `"by"`.
+        """One sprint stated by the colleague `by`, every row of theirs carrying `"by"`; with no `by` it is the owner's, its rows carrying none.
 
         Without `answered` its brief version 1 is sent and waits. With it the brief is approved, one
         message is sent, one plain question is asked and answered last, so the answer is the
@@ -2385,7 +2408,7 @@ class _Seed:
         sid = f"{self.count:016x}"
         goal = f"{title}."
         base = {"sprint_id": sid, "goal": goal}
-        actor = {"by": by}
+        actor = {} if by is None else {"by": by}
         self.put(started, "goal.stated", project, {**base, **actor})
         self.put(started - 1 * MINUTE, "manager.started", project, {
             "sprint_id": sid, "profile": "work-main",
@@ -2614,7 +2637,11 @@ def _seed_state(seed: _Seed, state: str, web_root: str = "", read: tuple[str, st
         if state == "sharing-off":
             seed.put(MINUTE, SHARING_TAILNET, None, {"shared": False})
         seed.put(2 * MINUTE, SHARING_COLLEAGUE, None, {"login": COLLEAGUE, "projects": [web]})
-        if state in ("guest-steer", "owner-actors", "owner-accounts"):
+        if state in GUEST_PROJECT_STATES:
+            # The colleague's own sprint (count 1, its brief his to answer) and the owner's (count 2, `GUEST_OWNER_SPRINT`, its brief the owner's to answer).
+            seed.colleague_sprint(web, "Fix the settings page", started=20 * MINUTE, by=COLLEAGUE)
+            seed.colleague_sprint(web, "Add resumable uploads", started=40 * MINUTE, by=None)
+        elif state in ("guest-steer", "owner-actors", "owner-accounts"):
             seed.colleague_sprint(web, "Add resumable uploads", started=40 * MINUTE,
                                   by=COLLEAGUE, answered=True)
             seed.colleague_sprint(web, "Fix the settings page", started=20 * MINUTE, by=COLLEAGUE)
@@ -2625,6 +2652,8 @@ def _seed_state(seed: _Seed, state: str, web_root: str = "", read: tuple[str, st
         else:
             seed.sprint(web, "Add resumable uploads", started=30 * MINUTE, report=6 * MINUTE)
             seed.sprint(api, "Keep the importer fast", started=60 * MINUTE, report=45 * MINUTE)
+            if state == "guest-page":  # a decision of the owner's in the colleague's project (a release confirm): Home shows it read-only
+                seed.approval(web, 12, MINUTE)
         if state in ("guest-page", "guest-steer", "owner-actors", "owner-accounts"):
             seed.account("work-main", 0.4, session=0.25, week_in=3 * 86400, session_in=2 * 3600)
             seed.account("work-spare", 0.9, session=0.6, week_in=5 * 86400, session_in=4 * 3600)
@@ -3187,7 +3216,7 @@ def read_accounts(service: ConsoleService, fixture: Fixture, jobs: list, ticks: 
 
 def start_service(fixture: Fixture, now_s: float, launches: list | None = None, *,
                   guest_dir: Path | None = None, tailnet_readable: bool = True,
-                  telegram: str | None = None) -> ConsoleService:
+                  telegram: str | None = None, tracker_read: bool = False) -> ConsoleService:
     def launcher(launch: manager.Launch) -> None:
         if launches is not None:
             launches.append(launch)
@@ -3197,6 +3226,9 @@ def start_service(fixture: Fixture, now_s: float, launches: list | None = None, 
         forge = {"local_reader": lambda root, pattern: LocalReading((), False)}
     if fixture.holding:
         forge["pull_reader"] = land_queue_reader(fixture.holding)
+    if tracker_read:  # a tracker that reads clean (no card of its own), so each project row of the guest's view reads as a read project's does, not "Unable to confirm"
+        forge["tracker"] = lambda project_id, slug, cancelled=None: []
+        forge["local_reader"] = lambda root, pattern: LocalReading((), False)
     if fixture.activating:
         forge["activation_reader"] = _activation_reader(fixture.activating)
     if fixture.registering:
@@ -3216,7 +3248,7 @@ def start_service(fixture: Fixture, now_s: float, launches: list | None = None, 
         profile_dirs=lambda: sorted((fixture.accounts / "profiles").glob("*")), token_path=fixture.token, sprint_secrets=fixture.secrets,
         session_poll_seconds=3600, nudger=fault_shot.nudger if fixture.faulting else lambda nudge: None, launcher=launcher,
         activity=lambda root: None,
-        slug_of=(lambda root: "owner/web") if fixture.holding or fixture.titled or fixture.stopping else (lambda root: None),
+        slug_of=(lambda root: "owner/web") if fixture.holding or fixture.titled or fixture.stopping or tracker_read else (lambda root: None),
         branch_pattern_of=lambda repo: "issue-<num>-<slug>" if fixture.holding else None,
         dispatch=lambda job: job(), **SYNC_REBUILD,
         repo_of=lambda cwd: cwd, ping_log=lambda: None,
@@ -3240,6 +3272,9 @@ def start_service(fixture: Fixture, now_s: float, launches: list | None = None, 
         service.poll_serve()
     if not fixture.spend_unread:
         service.poll_spend()
+    if tracker_read:
+        service.poll_tracker()
+        service.poll_movement()
     if fixture.titled:
         stand_ins.poll_titles(service)
     if fixture.engine_runs is not None:
@@ -3345,7 +3380,7 @@ class _Serve:
 def state_widths(state: str, widths: Sequence[int] = WIDTHS) -> tuple[int, ...]:
     """The widths `state` is shot at: the console-faults, project-run-lines and repeat-look states keep their own `WIDTHS` when `widths` is the default (#2528, #2453, #2674)."""
     own = {FAULTS_STATE: fault_shot.WIDTHS, RUN_LINES_STATE: run_lines_shot.WIDTHS, **dict.fromkeys(REPEAT_LOOK_STATES, REPEAT_LOOK_WIDTHS),
-           **dict.fromkeys(HOME_STATES, HOME_WIDTHS)}
+           **dict.fromkeys((*HOME_STATES, *GUEST_PROJECT_STATES), HOME_WIDTHS)}
     return tuple(own.get(state, widths)) if tuple(widths) == WIDTHS else tuple(widths)
 
 
@@ -3450,7 +3485,9 @@ def state_path(state: str, live: LiveView | None = None) -> str:
         return "/spend"
     if state in PROJECT_ADDRESSES:
         return PROJECT_ADDRESSES[state] if live is None else live_path(state, live)
-    if state in ("guest-page", "guest-steer") or state in HOME_STATES and state != WORK_BEFORE_STATE:
+    if state in GUEST_ADDRESSES:
+        return GUEST_ADDRESSES[state]
+    if state in GUEST_HOME_STATES or state in HOME_STATES and state != WORK_BEFORE_STATE:
         return "/"
     return support.WORK_PAGE_PATH
 
@@ -3571,13 +3608,14 @@ def capture(out: Path, states: Sequence[str] = STATES, widths: Sequence[int] = W
                                 fixture, now,
                                 guest_dir=Path(door) if state in SHARING_STATES else None,
                                 tailnet_readable=state != "sharing-unreadable",
+                                tracker_read=state in GUEST_PROJECT_STATES,
                                 telegram=None if telegram is None else telegram.api)
                             host, port = service.address
                             if state in HELD_PROMPTS:
                                 held = hold_permission(service, fixture, state)
                             if state in SHARING_PANELS:
                                 guest_requests(state, guest_door(service))
-                            elif state in ("guest-page", "guest-steer"):
+                            elif state in GUEST_STATES:
                                 serve = _Serve(guest_door(service))
                                 host, port = serve.address
                             for width in group:
@@ -3796,25 +3834,36 @@ def read_style(page, rows: Sequence[StyleCheck], *, mutation: str | None = None,
     return tuple(sorted(found, key=place))
 
 
+LAYOUT_META = "() => (document.querySelector('meta[name=console-layout]') || {}).content"
+
+
 def _shoot(browser, url: str, state: str, width: int, out: Path, *, question: str = READ_QUESTION,
            canonical: bool = True, mutate: bool = False, now_s: float = shot_clock.READING) -> Shot:
     page = shot_clock.open_page(browser, width, HEIGHT, now_s)
     try:
         page.goto(url)
+        # The guest door serves Home's layout (issue 2894): a guest shot of that page waits for the rows of its layout and, with no pool or
+        # account fold drawn there, for none of the old guest page's parts; a page of the old layout is shot as it always was.
+        guest_home = state in GUEST_STATES and page.evaluate(LAYOUT_META) == "home"
         page.wait_for_selector(
-            "#breakdowns h2" if state == "spend-page" else "#summary .empty" if state == SPEND_READING_PAGE_STATE else "#projects h2")
-        if state not in ("spend-page", SPEND_READING_PAGE_STATE, "guest-page", "guest-steer") and page.evaluate(
-                "() => (document.querySelector('meta[name=console-layout]') || {}).content") == "home":
+            "#breakdowns h2" if state == "spend-page" else "#summary .empty" if state == SPEND_READING_PAGE_STATE
+            else GUEST_READY[state] if guest_home else "#projects h2")
+        if state not in ("spend-page", SPEND_READING_PAGE_STATE, *GUEST_STATES) and page.evaluate(LAYOUT_META) == "home":
             raise RuntimeError(f"not today's page: the {state} shot at {url} draws the home layout")
-        if state in ("guest-page", "guest-steer") and page.query_selector("#console-door") is not None:
-            page.wait_for_selector("#top-who:not([hidden])")
+        if state in GUEST_STATES and page.query_selector("#console-door") is not None:
+            page.wait_for_selector(GUEST_MENU if guest_home else "#top-who:not([hidden])")  # Home's own top line is hidden: its menu button is what the guest script shows
             if page.query_selector("#capacity") is not None:
                 raise RuntimeError("the guest shot is not the guest page")
+        if guest_home:  # what the guest's Home layout is judged by: the owner's decision read-only, the card he may answer, the owner's card opened in his project, the owner's question on its sprint's page
+            if state == "guest-project":
+                page.click(GUEST_OWNER_ROW_ASK)
+            for selector in GUEST_HOME_WAITS[state]:
+                page.wait_for_selector(selector)
         # The account, the starter, the answerer, the messages, the live faults and Tell sit in a sprint's fold now: open it once,
         # before the first wait for one. A state of several running sprints opens every fold (the first one's click opens
         # only the first), and a state of one sprint's single moved part clicks that one fold.
-        pooled = state in ("guest-page", "guest-steer") and page.query_selector("#pool") is not None
-        if (pooled or (state in ("guest-steer", "owner-actors") and reads_actors())
+        pooled = state in GUEST_HOME_STATES and not guest_home and page.query_selector("#pool") is not None
+        if (pooled or (state in ("guest-steer", "owner-actors") and reads_actors() and not guest_home)
                 or state.startswith("message-") or state == "desk-spend"):
             open_sprint_folds(page)
             if state != "desk-spend":
@@ -3830,11 +3879,11 @@ def _shoot(browser, url: str, state: str, width: int, out: Path, *, question: st
         if pooled:
             for selector in ("#pool:not([hidden])", "#pool .pool-session time", ".sprint-account"):
                 page.wait_for_selector(selector)
-        if state in ("guest-page", "guest-steer") and page.query_selector(".pool-add") is not None:
+        if state in GUEST_HOME_STATES and not guest_home and page.query_selector(".pool-add") is not None:
             page.click(".pool-add")
             for selector in (".guest-consent", ".guest-signin:disabled"):
                 page.wait_for_selector(selector)
-        if state == "guest-steer" and reads_actors():
+        if state == "guest-steer" and reads_actors() and not guest_home:
             for selector in (".started-by", "text=Answered by", ".guest-wait", "#inbox button.approve"):
                 page.wait_for_selector(selector)
         if state == "owner-actors" and reads_actors():
@@ -3842,7 +3891,7 @@ def _shoot(browser, url: str, state: str, width: int, out: Path, *, question: st
                 page.wait_for_selector(selector)
         if state == "owner-actors" and page.query_selector(".cap-owner") is not None:
             page.wait_for_selector(".cap-tightest .cap-owner")
-        if state == "guest-page" and offers_account_changes():
+        if state == "guest-page" and offers_account_changes() and not guest_home:
             for selector in (".pool-yours .pool-signout", ".pool-yours .pool-remove"):
                 page.wait_for_selector(selector)
         if state == "owner-accounts":
