@@ -139,7 +139,7 @@ stream `Content-Length`):
 
     GET /           200 text/html; charset=utf-8, Home (`HOME_PAGE`: the page with its layout meta set to `home`), with `Content-Security-Policy: CSP`
     GET /work       200 text/html; charset=utf-8, today's page (`PAGE`, its layout meta `desk`, ADR-console-145), with `Content-Security-Policy: CSP`
-    GET /projects   200 text/html; charset=utf-8, Home's file again (`HOME_PAGE`), the all-projects list's address (ADR-console-147), with `Content-Security-Policy: CSP`
+    GET /projects   200 text/html; charset=utf-8, Home's file again (`HOME_PAGE`), the all-projects list's address (ADR-console-147), with `Content-Security-Policy: CSP`; the guest door serves its own `GUEST_HOME_PAGE` here (ADR-console-152)
     GET /project/<id> 200 text/html; charset=utf-8, Home's file again, one project's view; `<id>` is the project id URL-encoded and is never decoded here, with `Content-Security-Policy: CSP`
     GET /spend      200 text/html; charset=utf-8, the Spend page, with `Content-Security-Policy: CSP`
     GET /api/state  200 application/json, the encoded view (see `view.py`)
@@ -248,14 +248,15 @@ that admitted it, never a wider one, while a read not yet admitted when the name
 `GET /api/whoami` is answered to any request before admission, except `403` `guest.NAME_UNREAD_TEXT` while
 sharing is on and no name is read: it reports the `Host` and the `X-Forwarded-Host` it saw, how many of each and of the login headers arrived, whether `X-Forwarded-For` did, and whether the login named
 by `X-Console-Probe` arrived as a login header, and never repeats a login. After admission an
-owner-only route (`OWNER_ONLY`: every page write, manager write, hook and reading route, `/spend`, `/work`, `/projects`,
-`/api/sprint-status`, `/api/profile`, `/api/excluded`) or any route under `PROJECT_PREFIX` (`/project/`, a project view's address, ADR-console-147)
-is `403` `guest.OWNER_ONLY_TEXT` for any method,
-its body never read; the guest reads (`GUEST_READS` and `GET /api/picture/<id>`) answer the guest's
+owner-only route (`OWNER_ONLY`: every page write, manager write, hook and reading route, `/spend`, `/work`,
+`/api/sprint-status`, `/api/profile`, `/api/excluded`) is `403` `guest.OWNER_ONLY_TEXT` for any method, its body never read; so is any method but GET at a
+project address (`GUEST_HOMES`: `/projects` and the routes under `PROJECT_PREFIX`, `/project/`), and a GET of `/project/<id>` whose one raw segment, URL-decoded, is not (whole)
+a project id of the admitting snapshot's list for the login or has a `/` left in it (issue 2894, ADR-console-152); a GET of `/projects` or of such an own project's address
+is `GUEST_HOME_PAGE`, Home's file with the guest door meta and the guest token, which draws the guest's own `home`; the guest reads (`GUEST_READS` and `GET /api/picture/<id>`) answer the guest's
 scoped view (`guest.scoped`, `guest.scrub`; it carries the pool and each running sprint's account label,
 `guest.pool_view`, `guest.sprint_labels`, each reading `yours` for an account the colleague added
 himself and `Account <n>` for every other, and `own_signin`, the state of his own profile's latest
-sign-in run, #1343): `GET /` is the guest page (`GUEST_PAGE`: the page with its door meta set to `guest`, so it draws the desk page with the guest's own controls only) carrying the guest token, `GET
+sign-in run, #1343): `GET /` is `GUEST_HOME_PAGE` (`HOME_PAGE` with its door meta set to `guest`, built once at start beside `GUEST_PAGE`, the desk with the guest door, which no address serves now) carrying the guest token, `GET
 /api/state` the colleague's view (`403` `guest.NOT_SHARED_TEXT` when none), `GET /api/stream` the
 stream of it, which re-admits on every publish and ends when the colleague or the sharing is gone or the
 read tailnet name moved or went, even when the change came and went while a frame was being written
@@ -1424,9 +1425,8 @@ registry, appends the difference to the event log and publishes the new view;
 the page itself is read once, at import and given its token at construction. Home and today's page are that one file served at two
 addresses (ADR-console-145): `GET /` is `HOME_PAGE` and `GET /work` (`WORK_PAGE_PATH`, an owner read: `OWNER_READS`, so `403` for a guest and `405` for any
 other method) is `PAGE` unchanged, each with the install's token in its slot; both meet the loopback `Host` check. A project's view is the same `HOME_PAGE` at
-`GET /projects` (`PROJECTS_PATH`) and at any route under `PROJECT_PREFIX` (`/project/<id>`, the id URL-encoded and matched as the raw route, ADR-console-147): both are owner reads (`OWNER_READS`), so
-`403` for a guest and `405` for any other method, and each meets the loopback `Host` check. A navigation carries no
-header, so neither address asks for the token: the page is what hands it out. The guest door keeps `GUEST_PAGE`, the desk layout.
+`GET /projects` (`PROJECTS_PATH`) and at any route under `PROJECT_PREFIX` (`/project/<id>`, the id URL-encoded and matched as the raw route, ADR-console-147): both are in `GUEST_HOMES`, in `ROUTES` but not `OWNER_ONLY`: the owner's door answers `405` for any other method, and each meets the loopback `Host` check. A navigation carries no
+header, so neither address asks for the token: the page is what hands it out. The guest door serves `GUEST_HOME_PAGE` at `/`, `/projects` and its own `/project/<id>` (ADR-console-152).
 `GET /spend` serves the Spend page (`spend.html`) from memory with the page's CSP and no token;
 it writes nothing and reads its data from `/api/stream` (#1135, ADR-console-052).
 
@@ -2334,7 +2334,7 @@ from collections.abc import Callable, Collection, Iterable, Iterator, Mapping, S
 from datetime import datetime, timedelta, timezone, tzinfo
 from fractions import Fraction
 from pathlib import Path
-from urllib.parse import parse_qsl
+from urllib.parse import parse_qsl, unquote
 
 from agent_tools.console import (
     action_permit, card_entries, project_question, question_limits, account_add, account_remove, activation, card_parts, checkout_remote, clock_due, activation_run, answer, approve, capacity, contract_draft, deliveries, digest, engine_runs, exclusion, held_checks, helper_wait, idle, inbox, look_card, low_allowance,
@@ -2435,6 +2435,7 @@ GUEST_PAGE: bytes = PAGE.replace(DOOR_OWNER, DOOR_GUEST)
 LAYOUT_DESK = b'<meta name="console-layout" id="console-layout" content="desk">'
 LAYOUT_HOME = b'<meta name="console-layout" id="console-layout" content="home">'
 HOME_PAGE: bytes = PAGE.replace(LAYOUT_DESK, LAYOUT_HOME)
+GUEST_HOME_PAGE: bytes = HOME_PAGE.replace(DOOR_OWNER, DOOR_GUEST)
 SPEND_PAGE: bytes = Path(__file__).with_name("spend.html").read_bytes()
 BACKLOG = 16
 POLL_SECONDS = 0.25
@@ -2616,7 +2617,8 @@ PROJECT_PREFIX = "/project/"
 STATE_PATH = "/api/state"
 STREAM_PATH = "/api/stream"
 WHOAMI_PATH = "/api/whoami"
-OWNER_READS: frozenset[str] = frozenset({WORK_PAGE_PATH, PROJECTS_PATH, PROJECT_PREFIX, SPEND_PAGE_PATH, STATUS_PATH, PROFILE_PATH, EXCLUDED_PATH})
+OWNER_READS: frozenset[str] = frozenset({WORK_PAGE_PATH, SPEND_PAGE_PATH, STATUS_PATH, PROFILE_PATH, EXCLUDED_PATH})
+GUEST_HOMES: frozenset[str] = frozenset({PROJECTS_PATH, PROJECT_PREFIX})  # Home's file at the project addresses: the owner's reads, and a guest's own (issue 2894, ADR-console-152)
 GUEST_READS: frozenset[str] = frozenset({PAGE_PATH, STATE_PATH, STREAM_PATH, WHOAMI_PATH})
 GUEST_WRITES: frozenset[str] = frozenset({GOAL_PATH, APPROVE_PATH, REPLY_PATH, ROUND_ANSWER_PATH,
                                           MESSAGE_PATH, LOOK_RETRY_PATH, ANSWER_PATH, CHECK_PATH,
@@ -2632,7 +2634,7 @@ MANAGER_ROUTES: frozenset[str] = frozenset({
     REPORT_PATH, CLOSE_PATH, INBOX_PATH, INBOX_CONFIRM_PATH, MESSAGE_REPLY_PATH, ASK_PATH,
     WITHDRAW_QUESTION_PATH, NOTICE_PATH, NOTICES_PATH, WITHDRAW_NOTICE_PATH, LIVE_FAULT_PATH, PROBLEM_PATH,
     PROBLEMS_PATH, PICTURE_PATH, RECAP_PATH})  # the routes that keep their connection open (`_keepable`)
-ROUTES: frozenset[str] = (OWNER_ONLY | GUEST_WRITES | GUEST_ACCOUNT_WRITES | GUEST_READS
+ROUTES: frozenset[str] = (OWNER_ONLY | GUEST_HOMES | GUEST_WRITES | GUEST_ACCOUNT_WRITES | GUEST_READS
                           | {PICTURE_PREFIX})
 SESSION_POLL_SECONDS = 5.0
 MANAGER_IDLE_SECONDS = 5.0  # how long a manager connection kept open after a 200 waits for its next call
@@ -4786,14 +4788,15 @@ class GuestHandler(ConsoleHandler):
             if self.command != "POST":
                 return self._send(405, "text/plain", b"method not allowed\n", ("Allow", "POST"))
             return self._guest_write(route, policy, login, snapshot.epoch)
-        if route in OWNER_ONLY or route.startswith(PROJECT_PREFIX):  # a project view is Home's file, which the guest door never serves (ADR-console-147)
-            return self._refuse(403, guest.OWNER_ONLY_TEXT)
+        home = route == PROJECTS_PATH or route.startswith(PROJECT_PREFIX)
+        if route in OWNER_ONLY or (home and not self._own_home(snapshot, login, route)):
+            return self._refuse(403, guest.OWNER_ONLY_TEXT)  # a write, or a project that is not the guest's own, is the owner's alone (ADR-console-152)
         if self.command != "GET":
             if route in GUEST_READS or route.startswith(PICTURE_PREFIX):
                 return self._send(405, "text/plain", b"method not allowed\n", ("Allow", "GET"))
             return self._refuse(404, "not found")
-        if route == PAGE_PATH:
-            self._send(200, "text/html; charset=utf-8", console.guest_page_bytes,
+        if route == PAGE_PATH or home:
+            self._send(200, "text/html; charset=utf-8", console.guest_home_page_bytes,
                        ("Content-Security-Policy", CSP))
         elif route == STATE_PATH:
             drawn = console.need_view(console.state_wait)  # drawn from every stored change, within the bound (ADR-console-126)
@@ -4811,6 +4814,16 @@ class GuestHandler(ConsoleHandler):
             self._guest_picture(route, policy.name, snapshot.pictures.get(login, frozenset()))
         else:
             self._refuse(404, "not found")
+
+    def _own_home(self, snapshot: "guest.Snapshot", login: str, route: str) -> bool:
+        """Whether this request is a GET of Home's file at an address the guest may open: `/projects`, or `/project/<id>` for one id of his own list (issue 2894, ADR-console-152).
+        The id is the one raw segment URL-decoded and compared whole to the admitting snapshot's list for the login: a `/` left in the segment, or an id not listed, is no match."""
+        if self.command != "GET":
+            return False
+        if route == PROJECTS_PATH:
+            return True
+        segment = route[len(PROJECT_PREFIX):]
+        return "/" not in segment and unquote(segment) in snapshot.policy.access.colleagues.get(login, ())
 
     def _guest_account_request(self, console: "ConsoleService", by: "guest.GuestActor") -> bool:
         """Carry out a colleague's add-account write; it answers itself, so this is always False."""
@@ -5910,6 +5923,7 @@ class ConsoleService(ActionPermit):
         self._guest = guest.NO_SNAPSHOT
         self._guest_token: str | None = None
         self._guest_page: bytes | None = None
+        self._guest_home_page: bytes | None = None
         self._guest_server: GuestServer | None = None
         self._guest_thread: threading.Thread | None = None
         self._server = ConsoleServer(port, self)
@@ -5930,6 +5944,8 @@ class ConsoleService(ActionPermit):
                     Path(store).with_name(write_guard.GUEST_TOKEN_FILE)
                     if guest_token_path is None else guest_token_path)
                 self._guest_page = GUEST_PAGE.replace(
+                    write_guard.TOKEN_SLOT, self._guest_token.encode("ascii"))
+                self._guest_home_page = GUEST_HOME_PAGE.replace(
                     write_guard.TOKEN_SLOT, self._guest_token.encode("ascii"))
             with self.cpu_meter.part("start", "store"):  # the start line's steps are parts of the `start` group (#2728)
                 self.log = EventLog(store, clock=log_clock)
@@ -6062,6 +6078,10 @@ class ConsoleService(ActionPermit):
     @property
     def guest_page_bytes(self) -> bytes | None:
         return self._guest_page
+
+    @property
+    def guest_home_page_bytes(self) -> bytes | None:
+        return self._guest_home_page
 
     def guest_view_bytes(self, login: str) -> bytes | None:
         """The login's guest view; None when the login is not listed or sharing is off."""

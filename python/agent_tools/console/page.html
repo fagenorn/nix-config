@@ -159,7 +159,7 @@ body.layout-home .home-menu > button:hover:not(:disabled):not([aria-disabled="tr
 .home-mark.home-mark-open { background: none; border: 2px solid var(--yellow); box-shadow: none; }
 .home-head { font: 600 .875rem/1.25rem var(--display); letter-spacing: .02em; color: var(--sub1); }
 .home-head-row { display: flex; align-items: baseline; justify-content: space-between; gap: 16px; margin-bottom: 12px; }
-.home-all { color: var(--sub1); font-size: .875rem; line-height: 1.4; text-decoration: none; }
+.home-all { display: inline-flex; align-items: center; min-height: 24px; margin-block: -2px; color: var(--sub1); font-size: .875rem; line-height: 1.4; text-decoration: none; }
 .home-all:hover { color: #e9edff; }
 .home-for-you { margin-bottom: 12px; }
 .home-for-you[hidden] { display: none; }
@@ -262,7 +262,7 @@ details.project-section > summary.project-head { cursor: pointer; }
 :is(#home-left, .project-card) .home-focal textarea[hidden] { display: none; }
 :is(#home-left, .project-card) .home-focal .words-text { margin-top: 16px; border-radius: 12px; }
 .home-details { margin-top: 12px; color: var(--sub1); font-size: .9375rem; }
-.home-details > summary { display: inline-flex; min-height: 24px; padding: 0; border: 0; background: none; color: var(--sub1); font-weight: 500; cursor: pointer; }
+.home-details > summary { display: inline-flex; align-items: center; min-height: 32px; padding: 0; border: 0; background: none; color: var(--sub1); font-weight: 500; cursor: pointer; }
 .home-details > summary:hover { color: #e9edff; }
 .home-next { margin-top: 24px; }
 .home-next[hidden] { display: none; }
@@ -2948,7 +2948,7 @@ function noticeField(projectId) {
 function redrawNotices() {
   if (lastView === null) return;
   if (chatUi !== null) chatUi.drawn = null;
-  if (guestDoor) {
+  if (guestDoor && !homeLayout) {
     renderGuest(lastView);
     return;
   }
@@ -4494,6 +4494,8 @@ const TOP_PANELS = {
 };
 function openTop(name) {
   if (lastView === null) return;
+  // The guest's one menu item, Accounts, opens his own part of Home: the top panels are the owner's, and the door removed them.
+  if (guestDoor && homeLayout) return showHomeAccount();
   for (const [other, shown] of Object.entries(TOP_PANELS)) if (other !== name && shown.isOpen()) closeTop(other);
   // The goal picker sits in main, outside the sticky header's stacking context, so it would lie over this panel.
   if (draft.open) closeGoal();
@@ -5461,10 +5463,15 @@ function picksComplete(item, state) {
   return item.questions.every((_, i) => typeof state.picks[i] === "number");
 }
 function redraw() {
-  if (guestDoor && lastView !== null) renderGuest(lastView);
+  if (guestDoor && !homeLayout && lastView !== null) renderGuest(lastView);
   else if (lastView !== null) {
     drawDecisions(lastView);
-    renderAccounts(lastView);
+    if (!guestDoor) renderAccounts(lastView);
+    else {
+      // A guest's account forms are redrawn by the click that changes them, as the owner's are (`redrawAccounts`).
+      renderPool(lastView);
+      renderOwnAccount(lastView);
+    }
   }
 }
 // The decisions: the desk's inbox, or in home layout Home's one card and its queue.
@@ -5812,6 +5819,7 @@ function briefRecord(sprintId) {
     };
     rec.send = actionButton("reply-send btn-quiet", "Ask for changes", () => sendReply(rec));
     const box = el("div", "reply");
+    rec.box = box;
     for (const part of [field, rec.send, rec.status]) box.appendChild(part);
     for (const part of [top, head, title, cardParts, goalSlot, parts, act, box]) card.appendChild(part);
     briefCards.set(sprintId, rec);
@@ -5875,6 +5883,9 @@ function drawBrief(rec, item, lead) {
   rec.status.replaceChildren(...status);
   rec.send.disabled = reply.phase === "sending";
   markBusy(rec.send, reply.phase === "sending");
+  // A brief the guest may not answer is read whole with no reply to send (issue 2894).
+  if (quiet) rec.box.remove();
+  else if (rec.box.parentNode !== rec.card) rec.card.appendChild(rec.box);
 }
 function approveLine(item, state, lead) {
   if (state.phase === "waiting") {
@@ -6535,9 +6546,11 @@ function drawInbox(view, guest = null, only = null, whole = view, place = docume
   const wasOpen = new Set();
   for (const fold of section.querySelectorAll("details[open]")) wasOpen.add(fold.dataset.key);
   const open = view.inbox.open;
+  // A card seated alone (Home's, or a project view's) is the one drawn, never a colleague's row set after the others: a card the guest may not answer is drawn whole there, read-only (issue 2894).
+  const later = (item) => only === null && toColleague(item);
   const allBriefs = open.filter(isBrief);
-  const briefs = allBriefs.filter((item) => !toColleague(item));
-  const colleagueBriefs = allBriefs.filter(toColleague);
+  const briefs = allBriefs.filter((item) => !later(item));
+  const colleagueBriefs = allBriefs.filter(later);
   const stalls = open.filter(isStall);
   const starts = open.filter(isFailedStart);
   const progress = open.filter(isProgress);
@@ -6645,13 +6658,17 @@ function drawInbox(view, guest = null, only = null, whole = view, place = docume
   const after = placeBriefCards(section, seated(briefs), seated(colleagueBriefs), allBriefs);
   for (const item of allBriefs) cardOf.set(stateId(item), briefRecord(item.sprint_id));
   const seat = (item, card) => {
-    if (readOnly(item)) card.appendChild(guestWait(item));
-    else if (guest !== null) card.dataset.steer = "1";
+    // A card the server does not mark steerable for the guest is read whole and carries no control, whatever kind it is (issue 2894).
+    if (readOnly(item)) {
+      for (const node of card.querySelectorAll("button, input, textarea, select")) node.remove();
+      for (const act of card.querySelectorAll(".act")) if (act.children.length === 0) act.remove();
+      card.appendChild(guestWait(item));
+    } else if (guest !== null) card.dataset.steer = "1";
     section.appendChild(card);
   };
   // The reader's own cards are drawn first, then each kind again for the colleagues' (`toColleague`).
-  const ownFirst = (items) => seated(items.filter((item) => !toColleague(item)));
-  const lastly = (items) => seated(items.filter(toColleague));
+  const ownFirst = (items) => seated(items.filter((item) => !later(item)));
+  const lastly = (items) => seated(items.filter(later));
   const seatKinds = (pick) => {
     for (const item of pick(stalls)) seat(item, stallCard(item));
     for (const item of pick(starts)) seat(item, failedStartCard(item));
@@ -8122,16 +8139,19 @@ function renderGoal() {
 const draftMoreKey = "draft-more";
 const SPEND_NOTES = { reading: "Spend is being read", unreadable: "Spend cannot be read" };
 function render(view) {
-  if (guestDoor) return renderGuest(view);
+  if (guestDoor && !homeLayout) return renderGuest(view);
   questionLive = view.question_live !== null && typeof view.question_live === "object" ? view.question_live : null;
-  const who = document.getElementById("top-who");
-  who.textContent = view.host || "";
-  who.hidden = !view.host;
-  // One muted line by the spend link while spend is not known (#2606): nothing once read, and nothing without a state.
-  const spendNote = document.getElementById("spend-note");
-  const spendSaid = Object.hasOwn(SPEND_NOTES, view.spend_state) ? SPEND_NOTES[view.spend_state] : "";
-  spendNote.textContent = spendSaid;
-  spendNote.hidden = spendSaid === "";
+  // A guest on Home keeps the door's own top line and has no spend line, no account, sharing, host or register part: the door removed them (`OWNER_PARTS`).
+  if (!guestDoor) {
+    const who = document.getElementById("top-who");
+    who.textContent = view.host || "";
+    who.hidden = !view.host;
+    // One muted line by the spend link while spend is not known (#2606): nothing once read, and nothing without a state.
+    const spendNote = document.getElementById("spend-note");
+    const spendSaid = Object.hasOwn(SPEND_NOTES, view.spend_state) ? SPEND_NOTES[view.spend_state] : "";
+    spendNote.textContent = spendSaid;
+    spendNote.hidden = spendSaid === "";
+  }
   holdPictures(() => {
     spendNow = spendIndex(view.spend);
     const wasOpen = new Set();
@@ -8142,13 +8162,17 @@ function render(view) {
     if (!homeLayout) renderStatement(view);
     recentProjects = view.recent_projects || [];
     renderGoal();
-    renderCapacity(view);
+    if (!guestDoor) {
+      renderCapacity(view);
+      renderAccountAdd(view);
+    }
     if (!homeLayout) renderPromoted(view);
-    renderAccountAdd(view);
     drawDecisions(view);
-    renderAccounts(view);
-    renderSharing(view);
-    renderHostAlerts(view);
+    if (!guestDoor) {
+      renderAccounts(view);
+      renderSharing(view);
+      renderHostAlerts(view);
+    }
     if (!homeLayout) {
       renderDigest(view);
       renderProjects(view);
@@ -8156,10 +8180,14 @@ function render(view) {
     if (homeLayout) syncAsks(view);
     renderChat(view);
     if (!homeLayout) renderUnmanaged(view);
-    renderRegister(view);
+    if (guestDoor) {
+      renderPool(view);
+      renderOwnAccount(view);
+    } else renderRegister(view);
     for (const fold of document.querySelectorAll("details")) {
       if (wasOpen.has(fold.dataset.key)) fold.open = true;
     }
+    sweepGuestHome();
   });
 }
 function tick() {
@@ -8168,8 +8196,8 @@ function tick() {
   const lapsed = lapsedNow(lastView);
   if (lapsed !== lapsedDrawn) {
     lapsedDrawn = lapsed;
-    if (guestDoor) renderGuest(lastView);
-    else if (!homeLayout) {
+    if (guestDoor && !homeLayout) renderGuest(lastView);
+    else if (!guestDoor && !homeLayout) {
       renderStatement(lastView);
       renderPromoted(lastView);
       redrawAccounts();
@@ -8202,8 +8230,8 @@ if (guestDoor) {
 } else {
   for (const id of ["spend-link", "goal", "capacity", "sharing-open"]) document.getElementById(id).hidden = false;
 }
-// Home (issue 2801, ADR-console-145): this file with its layout meta set to home, on the owner's door only. The goal box, the offline line and the register leave the desk's grid, which is not drawn.
-const homeLayout = !guestDoor && document.getElementById("console-layout").content === "home";
+// Home (issue 2801, ADR-console-145, issue 2894): this file with its layout meta set to home, on either door; the layout is the meta alone. The goal box, the offline line and the register leave the desk's grid, which is not drawn.
+const homeLayout = document.getElementById("console-layout").content === "home";
 // The router (issue 2844): the layout reads where it was opened. `/projects` is the list of every project; `/project/<id>` (the id URL-encoded) is one project's view, and `?sprint=<sid>` opens that sprint's depth; every other address is Home.
 const PROJECT_ROUTE = /^\/project\/([^/]+)\/?$/;
 function homeRoute() {
@@ -8243,6 +8271,11 @@ function showHomeRegister() {
   const place = document.getElementById("home-register");
   place.hidden = !place.hidden;
 }
+// The guest's pool and own account sit outside the desk's grid, which Home does not draw, in a place the menu's Accounts item shows and hides.
+function showHomeAccount() {
+  const place = document.getElementById("home-account");
+  place.hidden = !place.hidden;
+}
 if (homeLayout) {
   document.body.classList.add("layout-home");
   const home = document.getElementById("home");
@@ -8257,16 +8290,30 @@ if (homeLayout) {
   next.id = "home-next";
   next.hidden = true;
   document.getElementById("home-left").append(forYou, inbox, next);
+  if (guestDoor) {
+    const held = el("div", "home-held");
+    held.id = "home-held";
+    held.hidden = true;
+    document.getElementById("home-left").appendChild(held);
+  }
   home.prepend(lines);
   const place = el("div", "home-register");
   place.id = "home-register";
   place.hidden = true;
-  place.appendChild(document.getElementById("register"));
+  const register = document.getElementById("register");
+  if (register !== null) place.appendChild(register);
   const notes = el("div", "home-notes");
   notes.append(document.getElementById("goal"), document.getElementById("offline"));
   // The goal box and the offline line stay outside #home, which a project's view hides, so New goal there is drawn.
   home.before(notes);
   home.appendChild(place);
+  if (guestDoor) {
+    const account = el("div", "home-account");
+    account.id = "home-account";
+    account.hidden = true;
+    account.append(document.getElementById("pool"), document.getElementById("own-account"));
+    home.before(account);
+  }
   home.hidden = homeRoute().kind !== "home";
   document.getElementById("goal").hidden = true;
   // The header's three controls take the listed roles of the desk's control system, so their kind, size and focus ring are the shared ones; Home draws them only here.
@@ -8290,6 +8337,8 @@ if (homeLayout) {
     homeMenuItem("Registration", showHomeRegister),
     homeMenuItem("Host information", () => openTop("alerts")),
     homeMenuItem("Everything", "/work"));
+  // A guest's menu holds his own part alone: Accounts, which shows the pool's room and his own account (`openTop`). Spend, Sharing, Registration, Host information and Everything are the owner's.
+  if (guestDoor) for (const item of Array.from(homeMenu.children)) if (item.textContent !== "Accounts") item.remove();
   document.getElementById("home-menu-open").addEventListener("click", () => {
     homeMenu.hidden = !homeMenu.hidden;
     document.getElementById("home-menu-open").setAttribute("aria-expanded", homeMenu.hidden ? "false" : "true");
@@ -8636,7 +8685,7 @@ function drawSprintDepth(host, entry, sprint) {
     if (context !== null) ask.appendChild(el("p", "project-question-context", context));
     // The slot below is drawn by `renderProject` and kept across redraws, so an open card survives a frame.
     // Only a card with a reply form gets the button: a failed start asks nothing.
-    if (answerable(asked)) {
+    if (answerable(asked) && !readOnly(asked)) {
       const answer = actionButton("project-answer btn-quiet", "Answer", () => {
         const open = projectOpen === itemId(asked);
         projectOpen = open ? null : itemId(asked);
@@ -8656,21 +8705,26 @@ function drawSprintDepth(host, entry, sprint) {
   if (status.children.length > 0) nodes.push(status);
   const stopping = [];
   let stopButton = null;
+  // A guest's sprint page has what his desk row has: Tell the manager on a sprint he started, and nothing that stops, drops or moves one.
+  const stopFail = [];
   if (!ended) {
     const controls = el("div", "sprint-acts");
-    controls.appendChild(tellBox(host, entry, sprint));
+    if (!guestDoor || sprint.steer === true) {
+      controls.appendChild(tellBox(host, entry, sprint));
+      if (guestDoor) controls.dataset.steer = "1";
+    }
     const retrying = retries.get(id);
     const [verb, label] = sprint.retry === true ? ["retry", "Retry"] : sprint.move === true ? ["move", "Move to another account"] : [null, null];
-    if (verb !== null) {
+    if (verb !== null && !guestDoor) {
       const again = actionButton(verb + " btn-quiet", label, () => retry(host, entry, sprint));
       if (retrying !== undefined && retrying.phase === "sending") again.setAttribute("disabled", "");
       markBusy(again, retrying !== undefined && retrying.phase === "sending");
       controls.appendChild(again);
       if (retrying !== undefined && retrying.phase === "failed") controls.appendChild(el("span", "fail", "Could not " + verb + ": " + retrying.reason));
     }
-    nodes.push(controls);
-    stopButton = sprint.stoppable === true ? stopControls(stopping, host, entry, sprint) : null;
-    if (typeof sprint.stop_text === "string") stopping.push(el("span", "stop-fail", sprint.stop_text));
+    if (controls.children.length > 0) nodes.push(controls);
+    stopButton = sprint.stoppable === true && !guestDoor ? stopControls(stopping, host, entry, sprint) : null;
+    if (typeof sprint.stop_text === "string") (guestDoor ? stopFail : stopping).push(el("span", "stop-fail", sprint.stop_text));
   }
   // The checks, waits, declared faults and the unreachable line are technical records: they open the Details fold, ahead of its history (issue 2865).
   const records = [];
@@ -8686,6 +8740,7 @@ function drawSprintDepth(host, entry, sprint) {
     for (const wait of waits) list.appendChild(waitLine(wait, "li"));
     records.push(list);
   }
+  records.push(...stopFail);
   if (typeof sprint.reach_text === "string") records.push(el("span", "unreachable", sprint.reach_text));
   // The technical history: when the goal was set and the report made, who started it, its spend and the manager's own state.
   const history = [];
@@ -8718,7 +8773,7 @@ function drawSprintDepth(host, entry, sprint) {
   const fold = sprintDetail(sprint, [...records, ...history], thread, true);
   if (wasOpen) fold.open = true;
   nodes.push(fold);
-  if (!ended) {
+  if (!ended && !guestDoor) {
     const more = el("details", "sprint-more");
     more.dataset.key = "more:" + id;
     const stopAsked = stops.get(id);
@@ -8734,6 +8789,7 @@ function drawSprintDepth(host, entry, sprint) {
     nodes.push(more);
   }
   host.replaceChildren(...nodes);
+  sweepGuestHome();
 }
 function sprintDepth(entry, sprint, asked, slot) {
   const fresh = !depthItems.has(sprint.sprint_id);
@@ -8851,8 +8907,10 @@ function renderProject(view) {
     // A card is found by its project and key: two projects of one repository can hold the same key.
     const published = new Set(view.home.decisions.order);
     const cards = new Map(view.inbox.open.filter((item) => item.project_id === route.id && published.has(item.key) && !homeAnswered(item, fresh)).map((item) => [item.key, item]));
+    // A guest's sprint on the owner's turn reads waiting for someone else, and its row asks the owner's question too, read-only (issue 2894).
+    const asks = (state) => state === "waiting_for_you" || (guestDoor && state === "waiting_for_someone_else");
     const rows = (state) => sprints.filter((sprint) => states[sprint.sprint_id] === state).map((sprint) => {
-      const card = state === "waiting_for_you" && Object.hasOwn(asked, sprint.sprint_id) ? cards.get(asked[sprint.sprint_id]) : undefined;
+      const card = asks(state) && Object.hasOwn(asked, sprint.sprint_id) ? cards.get(asked[sprint.sprint_id]) : undefined;
       const item = projectRow(sprint, card, route.id, state);
       if (card !== undefined && itemId(card) === projectOpen) {
         const slot = el("div", "project-card");
@@ -8865,7 +8923,7 @@ function renderProject(view) {
       const shown = sprints.find((sprint) => sprint.sprint_id === route.sprint);
       // The sprint's title is the page's heading.
       if (shown !== undefined) heading.textContent = shown.title;
-      const waiting = shown !== undefined && states[shown.sprint_id] === "waiting_for_you" && Object.hasOwn(asked, shown.sprint_id) ? cards.get(asked[shown.sprint_id]) : undefined;
+      const waiting = shown !== undefined && asks(states[shown.sprint_id]) && Object.hasOwn(asked, shown.sprint_id) ? cards.get(asked[shown.sprint_id]) : undefined;
       // The card the Answer button opened is drawn into a slot under the question, which joins the one the tail below draws Home's card into.
       let slot = null;
       if (waiting !== undefined && itemId(waiting) === projectOpen && detailOpen === route.sprint) {
@@ -8909,6 +8967,7 @@ function renderProject(view) {
     }
   }
   place.replaceChildren(...nodes);
+  sweepGuestHome();
   const tellAgain = heldTell === null ? undefined : tellField(heldTell.id);
   if (tellAgain !== undefined) {
     tellAgain.focus();
@@ -8946,6 +9005,30 @@ function homeRowState(project) {
   state.append(project.text);
   return state;
 }
+// What a guest may answer and Home does not count (issue 2894): a held check or a failed check (`home.owner_decision`), and a card of his own sprint that has come to the owner but stays his to answer. His door has no desk to list them, so each is drawn whole here, by the desk's own constructors, beneath Home's decisions.
+function renderGuestHeld(view, order, fresh) {
+  const place = document.getElementById("home-held");
+  if (place === null) return;
+  const active = document.activeElement;
+  const typing = place.contains(active) && active.dataset.draft !== undefined
+    ? { key: active.dataset.draft, start: active.selectionStart, end: active.selectionEnd }
+    : null;
+  const cards = view.inbox.open.filter((item) => item.steer === true && !order.has(item.key) && !homeTaken.has(item.key));
+  place.hidden = cards.length === 0;
+  const slots = cards.map((card) => [card, el("div", "home-held-card")]);
+  place.replaceChildren(...(cards.length === 0 ? [] : [el("h2", "home-head", "Also yours to answer")]), ...slots.map(([, slot]) => slot));
+  for (const [card, slot] of slots) {
+    holdPictures(() => drawInbox(view, { fresh }, { project: card.project_id, key: card.key }, view, slot));
+    const focal = Array.from(slot.children).find((node) => !node.classList.contains("kept-words"));
+    for (const node of Array.from(slot.children)) if (node !== focal) node.remove();
+    if (focal !== undefined) dressHomeCard(focal, card, true);
+    const again = typing === null ? undefined : fields.get(typing.key);
+    if (again !== undefined) {
+      again.focus();
+      again.setSelectionRange(typing.start, typing.end);
+    }
+  }
+}
 function renderHome(view) {
   // `drawInbox` assigns lastView and reads whether this frame is new: a redraw of the same view (a click, a draft) is not.
   const fresh = view !== lastView;
@@ -8974,7 +9057,11 @@ function renderHome(view) {
   // Every item keeps its state; the card of the featured one alone is seated, but not while a card is open in a project's view (`homeStale`).
   const away = projectOpen !== null && homeRoute().kind !== "home";
   if (away) homeStale = true;
-  else holdPictures(() => drawInbox(view, null, featured === undefined ? "" : featured.key, view));
+  else {
+    // The guest's own cards come first: each is drawn into its own place and leaves the shared card state to the featured card, drawn last.
+    if (guestDoor) renderGuestHeld(view, new Set(home.decisions.order), fresh);
+    holdPictures(() => drawInbox(view, null, featured === undefined ? "" : featured.key, view));
+  }
   // Words a question left unsent stay on Home, whole, until the owner dismisses them: they are not a card of the order, and Home is not caught up while they are there.
   const kept = Array.from(inbox.children).some((node) => node.classList.contains("kept-words"));
   inbox.hidden = featured === undefined && !kept;
@@ -9030,8 +9117,17 @@ function renderHome(view) {
   const stuck = active.filter((project) => project.state === "may_be_stuck" && project.sentence);
   // A wait on a colleague or on the lead is not the reader's decision (issue 2801). A wait with no card is counted in no number (issue 2837) but keeps Home from reading caught up, and so does a project that may be stuck, whose sentence is then the only line.
   const caughtUp = decisions === 0 && waits.length === 0 && !kept && stuck.length === 0;
+  // A guest whose `home` holds no project has nothing to read caught up on or to list: no line, and no Projects heading.
+  const nothing = guestDoor && total === 0;
+  // Only the guest door hides them: the owner's Home always draws all three.
+  if (guestDoor) {
+    document.querySelector("#home .home-right").hidden = nothing;
+    // With no project there is nothing to state a goal on or to ask about.
+    document.getElementById("home-ask").hidden = nothing;
+    document.getElementById("home-goal").hidden = nothing;
+  }
   const sentences = [];
-  if (caughtUp) {
+  if (caughtUp && !nothing) {
     sentences.push(el("p", "home-line", "You're caught up."));
     if (stuck.length === 0 && total > 0 && active.every((project) => project.state === "on_track")) sentences.push(el("p", "home-line", total === 1 ? "The project is on track." : "All " + total + " projects are on track."));
   }
@@ -9130,6 +9226,17 @@ function sweepGuest() {
   // A read-only card keeps no empty action row once its buttons are swept; a steerable card's rows (a brief's reply status) stay.
   for (const act of document.querySelectorAll("#inbox .act")) {
     if (act.children.length === 0 && act.textContent.trim() === "" && !steered(act)) act.remove();
+  }
+}
+// The owner's stopping, dropping, moving, withdrawing and activating controls, by the first class each carries. A guest's Home, project view and sprint page never draw them (the source of each is gated on `guestDoor`); this sweeps what a path might still draw there, and keeps what is steered, as `sweepGuest` does on the desk.
+const GUEST_HOME_DROPS = new Set(["withdraw", "stop", "stop-confirm", "stop-cancel", "sprint-end-open", "live-fault-withdraw",
+  "reading-delete", "reading-delete-send", "activate", "retry", "move"]);
+function sweepGuestHome() {
+  if (!guestDoor) return;
+  for (const id of ["home", "project-view"]) {
+    for (const node of document.querySelectorAll("#" + id + " button, #" + id + " summary")) {
+      if (GUEST_HOME_DROPS.has(node.className.split(" ")[0]) && !steered(node)) node.remove();
+    }
   }
 }
 function poolWindow(cls, left, name, reset) {

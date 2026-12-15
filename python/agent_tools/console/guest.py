@@ -82,7 +82,7 @@ Serve must never reach the owner's port, and a forged header gains a local proce
 whether Serve strips it): the `Host` and the forwarded host it saw (each only when exactly one
 arrived), how many of each arrived, and counts and flags only for the logins, never their values.
 
-A guest sees a scoped copy of the owner's view (`scoped`, `scrub`). `scoped(inputs, projects, own_sprints, login)`
+A guest sees a scoped copy of the owner's view (`scoped`, `scrub`). The scoped view carries the guest's own `home` (issue 2894, ADR-console-152): `scoped` sets `viewer` to the `login` given (none without one, so no `home`), and `view.derive_view` builds `home` from the scoped data by the code the owner's uses, told the reader is that login, so his `home` holds his own projects, the cards addressed to him and his own conversations. `scoped(inputs, projects, own_sprints, login)`
 takes the keyword inputs of `view.derive_view` and a guest's project ids and returns inputs that
 hold only those projects: `states`, `records`, `health`, `movement`, `owner_notices`, `suite_time`, `issue_repos`, `sprints` and
 `pending` keep the members of a listed project; `sessions` keep only those whose repository is a
@@ -93,7 +93,7 @@ card for; `gone_sprints` (the ids of sprints whose manager reads as gone, #2445)
 sees no engine run line while its sprint reads their movement, and `past_records` (the owner's gone check records a lane keeps, #1795) is reset so a guest's view has no lane, and `unmoved` (the sprints whose listed manager the console cannot move, #2418) is reset like `room`, as is `no_room` (#2445). `PASSED_INPUTS` pass as given and every `OWNER_ONLY_INPUTS` key is reset to its listed
 empty value whether or not it was given, except `prompt_items`: the permission cards of a listed project whose
 `sprint_id` is in `own_sprints` (the sprints the guest started, none by default) are kept, so the starter sees the held prompts of their own sprints and no other;
-`project_questions` (#2625, ADR-console-107, ADR-console-136) keeps, for a listed project (and for `project_question.ALL_PROJECTS`, whose threads are the login's own, ADR-console-138) and the `login` given, only the threads whose first asked row's `by` is that login (`own_questions`; none without a login), so a guest's chat box shows their own conversations and never the owner's, and the guest's derive has no spend, so no question carries a `spend_text`; `production_gaps` (#2784, ADR-console-151) is owner-only (None: `home.production_gaps` is on the owner's view alone); `question_progress` (#2783, ADR-console-142) keeps only the entries of the questions `own_questions` kept, so another login's doing-line, shown lines and stopped flag never reach a guest's view;
+`project_questions` (#2625, ADR-console-107, ADR-console-136) keeps, for a listed project (and for `project_question.ALL_PROJECTS`, whose threads are the login's own, ADR-console-138) and the `login` given, only the threads whose first asked row's `by` is that login (`own_questions`; none without a login), so a guest's chat box shows their own conversations and never the owner's, and the guest's derive has no spend, so no question carries a `spend_text`; `production_gaps` (#2784, ADR-console-151) keeps the gaps of the listed projects, which read in the guest's own `home` (issue 2894, ADR-console-152); `question_progress` (#2783, ADR-console-142) keeps only the entries of the questions `own_questions` kept, so another login's doing-line, shown lines and stopped flag never reach a guest's view;
 and `capacity` (issue 2400), which is the empty capacity but for an `out` entry, with its reset, of the profile of each started manager of a kept sprint that the owner's capacity reads out (`_reset_capacity`; None when none is out), so a guest's sprint whose manager waits on its account's reset reads so, with no no-progress card. The input set is closed: a key of none of the three sets
 is refused with `ValueError("unscoped view input <name>")`, so a view input added later must be
 classified before a guest can see it. `scrub(view, pool, sprint_accounts)` then drops what the inputs
@@ -281,12 +281,12 @@ OWNER_ONLY_INPUTS: Mapping[str, object] = MappingProxyType({
     "apply_items": (), "confirm_items": (), "trust_items": (), "failure_items": (),
     "sharing": None, "engine_lines": False,
     "moves": None, "room": (), "no_room": (), "unmoved": (), "host_alerts": None, "past_records": None,
-    "console_faults": (), "production_gaps": None})
+    "console_faults": ()})
 PASSED_INPUTS = frozenset({"now_ms", "managers", "nudges", "looked", "settled"})
 FILTERED_INPUTS = frozenset({"states", "records", "health", "sessions", "deliveries", "sprints",
                              "pending", "movement", "owner_notices", "engine_runs", "issue_titles",
                              "issue_repos", "prompted_sprints", "gone_sprints", "suite_time",
-                             "closed_issues", "project_questions", "question_progress", "steps"})
+                             "closed_issues", "project_questions", "question_progress", "steps", "production_gaps"})
 SERVE_TIMEOUT_SECONDS = 15.0
 SERVE_STATES = ("off", "unreadable", "unchecked", "not_proxying", "serving")
 DOOR_WIDER = "door_wider"
@@ -716,6 +716,8 @@ def scoped(inputs: Mapping[str, object], projects: frozenset[str],
             result[name] = None if folded is None else {
                 key: value for key, value in folded.items() if wanted(key, value)}
 
+    if login is not None:
+        result["viewer"] = login
     result["states"] = states
     result["sessions"] = sessions
     result["capacity"] = _reset_capacity(inputs.get("capacity"), inputs.get("sprints") or {}, projects, sessions)
@@ -727,6 +729,7 @@ def scoped(inputs: Mapping[str, object], projects: frozenset[str],
     keep("issue_repos", lambda key, _: key in projects)
     keep("suite_time", lambda key, _: key in projects)
     keep("closed_issues", lambda key, _: key in projects)
+    keep("production_gaps", lambda key, _: key in projects)
     keep("sprints", lambda _, value: value.project_id in projects)
     keep("pending", lambda _, value: value.project_id in projects)
     keep("steps", lambda key, _: key in (result.get("sprints") or {}))

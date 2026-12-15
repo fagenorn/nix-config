@@ -102,7 +102,7 @@ TABLE = {
     "/api/hooks": "owner", "/api/readings": "owner", "/api/release-card": "owner",
     "/api/release-answer": "owner", "/spend": "owner", "/work": "owner", "/api/permission-prompt": "owner",
     "/api/permission-answer": "guest-write", "/api/sprint-status": "owner", "/api/profile": "owner",
-    "/api/excluded": "owner", "/projects": "owner", "/project/": "owner", "/": "guest", "/api/state": "guest", "/api/stream": "guest",
+    "/api/excluded": "owner", "/projects": "guest-home", "/project/": "guest-home", "/": "guest", "/api/state": "guest", "/api/stream": "guest",
     "/api/whoami": "guest", "/api/picture/": "guest", "/api/guest-account": "guest-account",
     "/api/guest-signin-code": "guest-account", "/api/guest-signin-cancel": "guest-account",
     "/api/guest-account-signout": "guest-account", "/api/guest-account-remove": "guest-account",
@@ -676,13 +676,30 @@ class GuestQuestionTest(GuestCase):
 
 
 class GuestProjectViewTest(GuestCase):
-    """The project view is an owner read at its own addresses, and the guest door neither serves it nor widens its view (issue 2844, ADR-console-147)."""
+    """The guest door serves Home's file at the guest's own project addresses and refuses every other (issue 2894, ADR-console-152, amending ADR-console-147)."""
 
-    def test_a_guest_is_refused_the_project_addresses_and_their_served_view_gains_no_member(self):
+    def test_a_guest_is_served_home_at_his_own_project_addresses_and_refused_any_other(self):
         self.seed()
         svc = self.start()
         self.state_goal_pair(svc)
-        for route in ("/projects", "/project/acme%2Fapp", "/project/acme%2Fapp?sprint=s1"):
+        home = service.GUEST_HOME_PAGE.replace(write_guard.TOKEN_SLOT, svc.guest_token.encode())
+        for route in ("/projects", "/project/owner%2Fp01", "/project/owner%2fp01", "/project/owner%2Fp01?sprint=s1"):
+            with self.subTest(route=route):
+                status, headers, body = self.guest(svc, "GET", route)
+                self.assertEqual(status, 200)
+                self.assertEqual(body, home)
+                self.assertIn(service.DOOR_GUEST, body)
+                self.assertNotIn(svc.page_token.encode(), body)
+                self.assertEqual(headers["Content-Security-Policy"], service.CSP)
+        for route in ("/projects", "/project/owner%2Fp01", "/project/owner%2Fp01?sprint=s1"):
+            with self.subTest(route=route, method="POST"):
+                status, headers, body = self.unchanged(
+                    svc, lambda: self.guest(svc, "POST", route, headers=JSON, length=100))
+                self.assertEqual(status, 403)
+                self.assertEqual(body, guest.OWNER_ONLY_TEXT.encode() + b"\n")
+                self.assertTrue(headers["Content-Type"].startswith("text/plain"))
+        for route in ("/project/acme%2Fapp", "/project/acme%2Fapp?sprint=s1", "/project/owner/p01", "/project/owner%2Fp01%2Fx",
+                      "/project/", "/project/owner%252Fp01"):
             for method in ("GET", "POST"):
                 with self.subTest(route=route, method=method):
                     status, headers, body = self.unchanged(
@@ -693,7 +710,8 @@ class GuestProjectViewTest(GuestCase):
         status, _, body = self.guest(svc, "GET", "/api/state")
         self.assertEqual(status, 200)
         seen = json.loads(body)
-        self.assertNotIn("home", seen)
+        self.assertEqual([row["project_id"] for row in seen["home"]["projects"]["all"]], ["owner/p01"])
+        self.assertNotIn("owner/p00", json.dumps(seen["home"]))
         projects = [p for entry in seen["entries"] for p in entry.get("projects", [entry])]
         self.assertEqual({p["project_id"] for p in projects}, {"owner/p01"})
         for one in projects:
@@ -720,6 +738,8 @@ class RouteTableTest(GuestCase):
         self.assertEqual(set(TABLE), service.ROUTES)
         self.assertEqual({route for route, side in TABLE.items() if side == "owner"},
                          service.OWNER_ONLY)
+        self.assertEqual({route for route, side in TABLE.items() if side == "guest-home"},
+                         service.GUEST_HOMES)
         self.assertEqual({route for route, side in TABLE.items() if side == "guest-write"},
                          service.GUEST_WRITES)
         self.assertEqual({route for route, side in TABLE.items() if side == "guest-account"},
@@ -775,7 +795,7 @@ class RouteTableTest(GuestCase):
         svc = self.start()
         status, headers, body = self.guest(svc, "GET", "/")
         self.assertEqual(status, 200)
-        self.assertEqual(body, service.GUEST_PAGE.replace(
+        self.assertEqual(body, service.GUEST_HOME_PAGE.replace(
             write_guard.TOKEN_SLOT, svc.guest_token.encode()))
         self.assertIn(service.DOOR_GUEST, body)
         self.assertEqual(service.PAGE.count(service.DOOR_OWNER), 1)
