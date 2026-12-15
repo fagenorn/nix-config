@@ -317,6 +317,48 @@ class AccountOutServiceTest(IdleCase):
                 self.assertNotIn(sid, svc._move_cancelled)
         self.assertEqual(reserved, [])
 
+    def registry_row(self, svc, sid, session_id, state, profile):
+        """The `session.seen` row the registry poll writes for `session_id`, with the profile it gives it."""
+        self.append(svc, [("session.seen", "owner/p01", {
+            "session_id": session_id, "cwd": "/srv/p01", "repo": "/srv/p01", "state": state,
+            "name": self.name(sid), "profile": profile})])
+
+    def turn_end(self, svc, session_id, event, **fields):
+        """A Stop or StopFailure hook of `session_id`, received now."""
+        self.append(svc, [("session.hook", "owner/p01", {
+            "event": event, "session_id": session_id, "cwd": "/srv/p01", "repo": "/srv/p01",
+            "received_ms": int(self.now[0] * 1000), **fields})])
+
+    def test_the_real_nodocom_case_a_working_session_on_an_account_with_room_beside_a_stopped_and_a_failed_one_is_never_moved_revived_or_carded(self):
+        """The record's manager runs on `work`, which is out. The working `s-2` is on `home`, which has room; `s-1` (`work`)
+        is stopped and `s-3` (`home`) failed beside it. Built from helpers older than #2539, so a source without it fails here
+        on the assertions: it reads the record's `work` and moves the idle lowest id."""
+        svc, sid = self.listed_out()  # the record says `work`, which is out; `home` has room
+        self.registry_row(svc, sid, "s-1", "working", "work")
+        self.turn_end(svc, "s-1", "Stop")
+        self.registry_row(svc, sid, "s-3", "working", "home")
+        self.turn_end(svc, "s-3", "StopFailure", error="rate_limit")
+        self.registry_row(svc, sid, "s-2", "working", "home")
+        self.listed.clear()
+        self.listed["s-1"] = self.observed("s-1", sid, profile="work")
+        self.listed["s-2"] = self.observed("s-2", sid, status="working", profile="home")
+        self.listed["s-3"] = self.observed("s-3", sid, profile="home")
+        self.assertEqual({k: (v.state, v.profile) for k, v in svc._sessions.items()},
+                         {"s-1": ("idle", "work"), "s-2": ("working", "home"), "s-3": ("limit", "home")})
+        for seconds in (200, 300, 400, 900, 1500, 3000):
+            self.poll(svc, seconds)
+            self.assertEqual((self.stops, self.sprint_profiles()), ([], ["work"]), seconds)
+            self.assertEqual(len(self.rows("manager.started")), 1, seconds)
+            self.assertEqual(self.rows("manager.woken"), [], seconds)
+            self.assertNotIn(sid, svc._move_notes, seconds)
+            self.assertNotIn(sid, svc._launching, seconds)
+            with self.assertRaises(sprints.Refused):
+                svc.retry_manager("owner/p01", sid)
+            self.assertEqual(self.cards(svc), [], seconds)
+            shown = self.entry(svc, sid)
+            self.assertNotIn("allowance", " ".join(shown[k] or "" for k in ("manager_text", "now_text", "state_text")), seconds)
+            self.assertNotIn("moving", shown["now_text"], seconds)
+
     def unprofiled(self, svc, sid):
         """`s-1` folded with no profile row, as a session only a hook has reported is."""
         self.gone(svc)

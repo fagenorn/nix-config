@@ -402,7 +402,9 @@ class AccountOutLiveSessionTest(unittest.TestCase):
         return [(c["action"], c["profile"]) for c in shown["inbox"]["open"] if c["reason"] == "account_out"]
 
     def test_the_account_follows_the_working_session_of_several_sessions_of_one_manager_name_across_accounts(self):
-        """The real case: ids 8e6d85f2 (stopped, `work`), de0e1345 (working, `home`), f961bf27 (failed, `home`); `home` is out."""
+        """The mirror image of the real case: ids 8e6d85f2 (stopped, `work`), de0e1345 (working, `home`), f961bf27 (failed, `home`),
+        with `home` out. The real nodocom case has the record on the out account and the working session on the one with room;
+        that is the service test `test_the_real_nodocom_case_...`."""
         listed = [self.live("8e6d85f2", "idle", "work", 100), self.live("de0e1345", "working", "home", 200),
                   self.live("f961bf27", "limit", "home", 50)]
         shown = line(self.sprint, self.NOW, capacity=self.room_on("home", "work"), sessions=listed, room=[A])
