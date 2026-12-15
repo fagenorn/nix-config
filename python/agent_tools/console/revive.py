@@ -16,7 +16,7 @@ sprint has no brief or its brief's decision is `changes` (a brief waiting on the
 `WINDOW_MS` before `now_ms` (strictly after `now_ms - WINDOW_MS`) that are takeovers, or wakes
 that are `ok` and `back`. A wake has failed when `not (ok and back)`.
 
-`cause(state, waiting, limit_stopped, ended_run_ms, last_listed_ms, card_ms=None)` is why the sprint needs its manager
+`cause(state, waiting, limit_stopped, ended_run_ms, last_listed_ms, card_ms=None, cards=True)` is why the sprint needs its manager
 back (#2445, ADR-console-124), the first that holds: `WORK` (`has_work`), `MESSAGE` (`sprints.unread` is not
 empty, the sprint neither stopped, stopping, closing nor done; an approved brief the manager has not read counts), `CARD` (the shown state is waiting on the owner:
 `waiting` is above 0 on an open sprint, and no `ok` revival is at or after `card_ms`, the time of the newest open card, `view.sprint_card_ms`, #2520, ADR-console-153:
@@ -25,6 +25,10 @@ limit) or `RUN_ENDED` (`ended_run_ms` is after `last_listed_ms`: a run of the sp
 was last listed), else `None`. `has_work` alone stays what the idle nudge reads: a sprint that waits on
 the owner is never nudged to go on. `limit_stopped` is the service's reading of a usage-limit stop and `ended_run_ms` the latest ending of a run of
 the sprint's issues (`run_endings`, #2445).
+
+With `cards=False` `CARD` never holds and the decision falls through to `LIMIT_STOP` and `RUN_ENDED` (#2520, ADR-console-153): the service's
+`_listed_move_due` reads the cause so, so a listed idle manager whose account runs out is moved only for work, an unread message or answer, a limit
+stop or an ended run, and a sprint that only waits on an owner card keeps its manager where it is until one of those arrives.
 
 `wake_in_flight(state, seen_ms, now_ms)` (#2520, ADR-console-153) is whether the manager's last wake is still under way: the
 last revival is a wake that is `ok` and not `back`, it is later than `seen_ms` and less than `GONE_AFTER_MS` old at
@@ -145,13 +149,13 @@ def has_work(state: SprintState, waiting: int) -> bool:
 
 
 def cause(state: SprintState, waiting: int, limit_stopped: bool, ended_run_ms: int | None,
-          last_listed_ms: int, card_ms: int | None = None) -> str | None:
+          last_listed_ms: int, card_ms: int | None = None, cards: bool = True) -> str | None:
     if has_work(state, waiting):
         return WORK
     name = view.sprint_state(state, None, waiting)[0]
     if sprints.unread(state) and name not in (sprints.STOPPED, sprints.STOPPING, sprints.CLOSING, sprints.DONE):
         return MESSAGE
-    if name == sprints.WAITING and not _card_spent(state, card_ms):
+    if cards and name == sprints.WAITING and not _card_spent(state, card_ms):
         return CARD
     if limit_stopped:
         return LIMIT_STOP

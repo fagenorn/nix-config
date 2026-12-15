@@ -9,6 +9,7 @@ from unittest import mock
 from agent_tools.console import nudge, service, signin, sprints
 from . import console_test_support as support
 from .test_console_idle_service import RESET, IdleCase
+from .test_console_questions import ROUND
 from .test_console_revive_service import GOAL, T0
 from .accounts_sandbox import setUpModule, tearDownModule  # noqa: F401 -- module fixtures (#1027)
 
@@ -290,6 +291,22 @@ class AccountOutServiceTest(IdleCase):
                 self.assertEqual(self.cards(svc), [])
                 self.assertNotIn("moving", self.entry(svc, sid)["now_text"])
         self.assertEqual((reserved, self.stops), ([], []))
+
+    def test_a_listed_idle_manager_waiting_on_the_owner_is_not_moved_when_its_account_runs_out_until_a_message_arrives(self):
+        svc, sid = self.listed_out()
+        read = svc.read_inbox(sid, self.secret(sid), True)  # the manager has read the approved brief: only the card is open
+        svc.confirm_read(sid, self.secret(sid), read[-1]["id"])
+        svc.ask_questions(sid, self.secret(sid), ROUND)
+        for seconds in (200, 300, 400, 500):
+            self.poll(svc, seconds)
+            self.assertEqual((self.stops, [c.profile for c in self.launches.calls]), ([], ["work"]))
+        self.now[0] = T0 + 550
+        svc.send_message("owner/p01", sid, "please go on")
+        self.poll(svc, 600)
+        self.assertEqual(len(self.stops), 1)
+        self.assertEqual([c.profile for c in self.launches.calls], ["work", "home"])
+        started = self.rows("manager.started")[-1]
+        self.assertEqual((started["profile"], started["moved"]), ("home", True))
 
     def test_an_idle_manager_listed_under_an_account_with_room_is_not_moved_and_shows_no_account_wait(self):
         reserved = []

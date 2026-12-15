@@ -1962,7 +1962,7 @@ a re-nudge, a retry of a lost turn, a Continue or a dropped wake the console hol
 a send that goes through); no line carries the owner's text or the secret. `renudge` also says `console: confirmed_unread <sprint_id> <message ids>` (`_say_unread`, #2657) once per change of the set of messages the relay delivered that stay unread past `sprints.CONFIRMED_UNREAD_AFTER_MS` (`_unread_said`, in memory, cleared when the set empties or the sprint ends); the view carries the same fact as the row's `unread_text` and `unread_since`, and no card is made.
 
 Bring-back (#893, ADR-console-017, amended by ADR-console-124): a sprint's manager that is gone while the sprint has a cause (`revive.cause`:
-work, an unread message, an open owner card, a usage-limit stop (`_limit_stopped`: the manager session's folded state is `sessions.LIMIT`, whichever window; the listed quota move `_listed_move_due` and `_quota_target` read the same cause, so such a manager moves to an account with room while its sprint waits on the owner, with no Continue) or an ended run (`_ended_run_ms`: the latest `delivery.gone` or `engine_run.ended` row of the sprint's project for an issue of its report, `revive.run_endings`, kept in `_run_ended`; it counts when it is after the manager was last listed, and it passes a stated wait) is woken
+work, an unread message, an open owner card, a usage-limit stop (`_limit_stopped`: the manager session's folded state is `sessions.LIMIT`, whichever window; the listed quota move `_listed_move_due` reads the cause with `cards=False` (#2520, ADR-console-153: a listed idle manager that only waits on an owner card is not moved when its account runs out, until work, a message or answer, a limit stop or an ended run arrives) and `_quota_target` reads it whole, so such a manager moves to an account with room while its sprint waits on the owner, with no Continue) or an ended run (`_ended_run_ms`: the latest `delivery.gone` or `engine_run.ended` row of the sprint's project for an issue of its report, `revive.run_endings`, kept in `_run_ended`; it counts when it is after the manager was last listed, and it passes a stated wait) is woken
 or replaced. `send_message` to a sprint whose started manager is not listed and reads as gone, or whose account is out, calls `_revive_one(sprint_id)`
 (`_manager_away`): the same decision as `revive()` for that sprint, so its wake or takeover is reserved and dispatched at once, and the message takes the
 usual nudge only when that decision is no step yet. The owner's own ask (#2445): `retry_manager` on a sprint whose manager `_manager_state` reads `gone` with Retry,
@@ -11715,12 +11715,12 @@ class ConsoleService(ActionPermit):
         session = session or self._manager_session(sprint)
         return session is not None and session.state == sessions.LIMIT
 
-    def _revive_cause(self, sprint: sprints.SprintState) -> str | None:
+    def _revive_cause(self, sprint: sprints.SprintState, cards: bool = True) -> str | None:
         """Under the ingest lock: `revive.cause` of the sprint, the reason its manager is needed (#2445), None when none.
 
-        A card already answered by an ok revival is spent (`_card_ms`, #2520)."""
+        A card already answered by an ok revival is spent (`_card_ms`, #2520); with `cards=False` a card is no cause at all."""
         return revive.cause(sprint, self._waiting(sprint), self._limit_stopped(sprint), self._ended_run_ms(sprint),
-                            self._last_listed.get(sprint.sprint_id, self._revive_since_ms), self._card_ms(sprint))
+                            self._last_listed.get(sprint.sprint_id, self._revive_since_ms), self._card_ms(sprint), cards)
 
     def _room_elsewhere(self, sprint: sprints.SprintState) -> bool:
         """Under the ingest lock: whether a takeover would land on another account with room (#1278).
@@ -11765,8 +11765,9 @@ class ConsoleService(ActionPermit):
         """Under the ingest lock: whether a listed manager of the sprint waits on quota and may be moved (#1378).
 
         Everything the move needs but the session's own state: a launcher and a stopper, a started
-        manager on an open sprint that is not stalled, a cause for its manager (`revive.cause`: work, an unread
-        message, an open card or a usage-limit stop, #2445), fewer than `revive.LIMIT` counted
+        manager on an open sprint that is not stalled, a cause for its manager (`revive.cause` with `cards=False`: work, an unread
+        message or answer, a usage-limit stop or an ended run, #2445; an open owner card is no cause, so a manager whose sprint only
+        waits on the owner stays where it is until one of those arrives, #2520, ADR-console-153), fewer than `revive.LIMIT` counted
         revivals in the window, an account that is out and no cancelled move for it (`cancelled=True`
         does not read that mark). The no-progress mark does not hold the move (#2418): a marked sprint
         is moved as an unmarked one is, and `_record_launch` records it continued. The early move (`_low_move`, issue 2488) is due
@@ -11780,7 +11781,7 @@ class ConsoleService(ActionPermit):
                 and sprint.stop_at is None and sprint.stopped_at is None
                 and sprint.closing is None and sprint.stalled is None
                 and revive.counted(sprint, now) < revive.LIMIT
-                and ((self._revive_cause(sprint) is not None
+                and ((self._revive_cause(sprint, cards=False) is not None
                       and self._quota_wait(sprint, token) is not None
                       and (cancelled or sprint.sprint_id not in self._move_cancelled))
                      or (not cancelled and self._low_move(sprint, token) is not None)))
