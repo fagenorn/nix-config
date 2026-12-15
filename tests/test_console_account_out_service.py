@@ -6,7 +6,7 @@ Run: just agent-workflow-tests
 import sqlite3
 from unittest import mock
 
-from agent_tools.console import service, signin, sprints
+from agent_tools.console import nudge, service, signin, sprints
 from . import console_test_support as support
 from .test_console_idle_service import RESET, IdleCase
 from .test_console_revive_service import GOAL, T0
@@ -413,6 +413,31 @@ class AccountOutServiceTest(IdleCase):
 
     def sprint_profiles(self):
         return [c.profile for c in self.launches.calls]
+
+    def test_a_move_cancelled_after_its_stop_wakes_the_pinned_session_under_the_pinned_account(self):
+        """The record is `work`/`s-1`; the live `s-2` is on `home`, which is out. The stopper ends `s-2`, then `work` (the target)
+        reads out, so the move is cancelled after its stop. Once both accounts read room the wake resumes `s-2` under `home`."""
+        svc, sid = self.live_out(session_hook=True)
+        self.transcript("s-1")
+        self.transcript("s-2")
+        stopped = self.stopper
+
+        def stopper_then_target_out(session_id, profile):
+            stopped(session_id, profile)
+            self.readings(svc, lambda p: self.exhausted(RESET))  # the target reads out: the move cannot stand
+
+        with mock.patch.object(self, "stopper", stopper_then_target_out):
+            self.poll(svc, 300)
+        self.assertEqual([(s, p) for s, p, _ in self.stops], [("s-2", "home")])
+        self.assertIn(sid, svc._move_cancelled)  # cancelled after the stop
+        self.assertEqual(len(self.rows("manager.started")), 1)
+        self.readings(svc, lambda p: self.weekly(0.1))
+        self.poll(svc, 4000)  # the first wake: the pair is used once
+        self.assertEqual(self.revives(), [nudge.Nudge(sid, "revive", self.name(sid), "s-2", "home", "/srv/p01")])
+        self.assertEqual([r["session_id"] for r in self.rows("manager.woken")], ["s-2"])
+        self.assertEqual(len(self.rows("manager.started")), 1)  # woken in place, not moved
+        self.assertEqual(self.sprint_profiles(), ["work"])
+        self.assertNotIn(sid, svc._pinned_wake)  # dropped by the wake that sent it
 
     def test_an_older_idle_session_on_one_account_beside_a_newer_one_on_another_is_not_moved_nor_offered_a_move(self):
         """`s-1` (older, idle) runs on `work`, which has room; `s-2` (newer, idle) on `home`, which is out: the account is unknown."""

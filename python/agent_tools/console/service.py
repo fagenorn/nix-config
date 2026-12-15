@@ -2046,7 +2046,7 @@ changes, so a restart loses nothing; the view reads it as `no_room`: one `wait` 
 `revive()` keeps in `_move_notes` a `capacity.MoveNote` for each sprint whose move would be due but for the cancel mark and says why it is not moving:
 no other account has room (no move offered), its session is unmatched (`_unmatched`) or its move was called off (a move is offered). The sprint line shows the note and, with a move offered, `POST /api/retry-manager` moves the manager, not retries it: it clears the marks and reserves a
 `_ListedMoveReservation` with `asked` set on `_move_target`, refusing with `capacity.NO_ROOM_REFUSAL` when none is left.
-Any other outcome cancels the move as #1279 does and a failed stop or listing writes `console: quota_move_failed <sprint_id> <reason>`. The takeover's `manager.started` row carries `"moved": true` and the sprint leaves `_quota_held`, so the digest says the
+Any other outcome cancels the move as #1279 does and a failed stop or listing writes `console: quota_move_failed <sprint_id> <reason>`. A move cancelled after its stop (the reservation's `stopped` is not empty, issue 2568) keeps `(session, account, the record's manager_session)` in `_pinned_wake`, in memory only: `_revive_wake` then wakes that session under that account in place of the record's, only while the record still names the same manager session (a later `manager.started` makes it stale), names it in the `manager.woken` row, drops the pair once its nudge is sent, and `nudge_idle` prunes it with the sprint. The takeover's `manager.started` row carries `"moved": true` and the sprint leaves `_quota_held`, so the digest says the
 sprint moved to another account and the new manager's first send is not an after-the-reset resume. A launch is a takeover when it was reserved by the bring-back
 or is a retry of a stalled sprint or of a manager row that is a takeover; every manager row it writes
 (`manager.started`, `manager.failed` including the missing-secret one, `manager.waiting`) carries `"takeover": true` and `"goal"`, every `manager.started` carries `"seen_after"` (the sprint's
@@ -5221,6 +5221,8 @@ class _ListedMoveReservation(_TakeoverReservation):
     manager ran under and `session` the session that was live, both as they were when the move was reserved (issue 2539):
     the move reads that account to its end, whatever the fold says once the session has ended, and resumes that session.
     `low` is the warning key of an early move (issue 2488, `low_allowance`), None for a move off an account that is out.
+    A cancel that comes after the stop (`stopped` not empty) leaves `session` and `mine` as the pair the wake resumes
+    (`ConsoleService._pinned_wake`, issue 2568).
     """
 
     def __init__(self, target: str, account: tuple[str | None, str | None],
@@ -5638,6 +5640,7 @@ class ConsoleService(ActionPermit):
         self._pending: dict[str, sprints.PendingStop] = {}
         self._settled: dict[str, int] = {}
         self._quota_held: set[str] = set()
+        self._pinned_wake: dict[str, tuple[str, str, str | None]] = {}  # sprint id -> (session, account, record's manager_session) a cancelled move stopped (#2568), in memory only
         self._move_cancelled: set[str] = set()
         self._unmatched: set[str] = set()
         self._move_notes: dict[str, capacity.MoveNote] = {}
@@ -11869,7 +11872,16 @@ class ConsoleService(ActionPermit):
         The mark stays until the manager's account has room (`_quota_wait`), so the sprint waits
         for the reset with its session kept to wake instead of being replaced by a later poll (#1279). An early move (issue 2488)
         is recorded by its warning key instead (`manager.held`, `SprintState.low_cancelled`): `_quota_wait` clears `_move_cancelled` while the account has room.
+
+        A cancel after the stop (`token.stopped` not empty, `session` and `mine` known, issue 2568) leaves the manager's session
+        stopped and not the record's: the move keeps `(session, account, the record's manager_session)` in `_pinned_wake` so that
+        `_revive_wake` resumes that session under that account, while the record still names the same manager session.
         """
+        if (isinstance(token, _ListedMoveReservation) and token.stopped
+                and token.session is not None and token.mine is not None):
+            sprint = self._sprints.get(sprint_id)
+            if sprint is not None:
+                self._pinned_wake[sprint_id] = (token.session, token.mine, sprint.manager_session)
         if isinstance(token, _ListedMoveReservation) and token.low is not None:
             sprint = self._sprints.get(sprint_id)
             if sprint is not None:
@@ -12089,13 +12101,15 @@ class ConsoleService(ActionPermit):
 
     def _record_wake(self, sprint_id: str, ok: bool, reason: str | None, back: bool,
                      listing_failed: str | None = None,
-                     written: permission.Permission | None = None) -> None:
-        """Under the ingest lock: append one `manager.woken` row for the open sprint and fold it."""
+                     written: permission.Permission | None = None, session_id: str | None = None) -> None:
+        """Under the ingest lock: append one `manager.woken` row for the open sprint and fold it.
+
+        The row names `session_id`, the session a wake resumed in place of the record's (issue 2568), else the record's."""
         sprint = self._sprints.get(sprint_id)
         if sprint is None or self._stop.is_set():
             return
         payload = {"sprint_id": sprint_id, "goal": sprint.goal,
-                   "session_id": sprint.manager_session or "", "ok": ok}
+                   "session_id": session_id or sprint.manager_session or "", "ok": ok}
         if reason is not None:
             payload["reason"] = reason
         if back:
@@ -12121,7 +12135,11 @@ class ConsoleService(ActionPermit):
         return sprint
 
     def _revive_wake(self, sprint_id: str) -> None:
-        """Resume the sprint's stopped manager in place, then record the attempt; the reservation ends here."""
+        """Resume the sprint's stopped manager in place, then record the attempt; the reservation ends here.
+
+        It wakes the record's session under the record's account, unless a move cancelled after its stop kept the session it
+        stopped and the account it ran under (`_pinned_wake`, issue 2568) and the record still names the manager session it
+        had then: that pair is woken instead, named in the `manager.woken` row, and dropped once its nudge is sent."""
         with self._ingest:
             sprint = self._wake_due(sprint_id)
             project = None if sprint is None else self._states.get(sprint.project_id)
@@ -12131,6 +12149,11 @@ class ConsoleService(ActionPermit):
                 return
             name = manager.session_name(sprint.project_id, sprint_id)
             session_id, profile, root = sprint.manager_session, sprint.manager.profile, project.root
+            pinned = self._pinned_wake.get(sprint_id)
+            if pinned is not None and pinned[2] == sprint.manager_session:
+                session_id, profile = pinned[0], pinned[1]
+            else:
+                pinned = None
             seen_before = sprint.manager_seen_seq
         reason, listing_failed, written = None, None, None
         try:
@@ -12148,6 +12171,9 @@ class ConsoleService(ActionPermit):
             written = self._refresh_settings(sprint_id, root)
             self._send_nudge(nudge.Nudge(
                 sprint_id, nudge.REVIVE, name, session_id, wake_profile, root, settings))
+            if pinned is not None:
+                with self._ingest:
+                    self._pinned_wake.pop(sprint_id, None)
         except Exception as error:
             reason = (str(error) if isinstance(error, nudge.NudgeFailed)
                       else f"{type(error).__name__}: {error}")
@@ -12158,7 +12184,8 @@ class ConsoleService(ActionPermit):
             sprint = self._sprints.get(sprint_id)
             back = (reason is None and sprint is not None
                     and (self._manager_listed(sprint) or sprint.manager_seen_seq != seen_before))
-            self._record_wake(sprint_id, reason is None, reason, back, listing_failed, written)
+            self._record_wake(sprint_id, reason is None, reason, back, listing_failed, written,
+                              None if pinned is None else session_id)
 
     def _active_ms(self, sprint: sprints.SprintState,
                    session: sessions.SessionState | None) -> int | None:
@@ -12199,6 +12226,8 @@ class ConsoleService(ActionPermit):
                 return
             now = int(self._clock() * 1000)
             self._quota_held.intersection_update(self._sprints)
+            for sprint_id in [s for s in self._pinned_wake if s not in self._sprints]:
+                del self._pinned_wake[sprint_id]
             for sprint_id, sprint in list(self._sprints.items()):
                 if (sprint_id in self._nudging or sprint_id in self._launching
                         or sprint_id in self._stopping):
