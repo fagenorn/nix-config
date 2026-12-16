@@ -13,17 +13,12 @@
 
 Never wrap a sync method in `Task.Run` to fake async.
 
-- CA2016, MA0040, MA0045, VSTHRD002, MA0155 and VSTHRD100 enforce the token forwarding, no blocking calls and no `async void`.
-
 ### NET3. Errors and dispatch (.NET 8+)
 
-- CA1031 flags catching a general exception type.
 - Adding a discriminator (flag, enum, subtype) to a shared exception type means auditing every handler: grep `catch (<Type>` and `is <Type>` (a base-type catch with a `when` filter matches only the second) and give each an explicit filter.
 
 ### NET4. Logging and telemetry (Microsoft.Extensions.Logging 8+, OpenTelemetry 1.x)
 
-- RS0030 with `BannedSymbols` for `Console`, `Debug` and `Trace` keeps them out of production code.
-- CA2254 requires a static log message template.
 - Call `Activity.SetStatus(ActivityStatusCode.Error, message)` before throwing out of a span; backends filter failed spans on it.
 
 ### NET5. Testing (xUnit v3)
@@ -34,5 +29,3 @@ Never wrap a sync method in `Task.Run` to fake async.
 ### NET11. Types and values
 
 `long` for money in minor units and for token counts; `record` for immutable transport types; `required` members for invariants.
-
-- CA1852, MA0053, IDE0161, IDE0290, IDE0300 to IDE0305, CA1507, IDE0029, IDE0270 and RS0030 for `DateTime.Now` enforce the rest.

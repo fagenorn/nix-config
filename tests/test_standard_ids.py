@@ -269,6 +269,20 @@ class LiveStandardsTest(unittest.TestCase):
                 self.assertEqual(counts[f"NET{n}"], 1)
         self.assertEqual(max(counts.values()), 1)
 
+    def test_the_dotnet_stack_names_no_analyzer_all_three_projects_fail_the_build(self):
+        text = (GLOBAL / "stacks" / "dotnet.md").read_text()
+        analyzers = ["CA2016", "MA0040", "MA0045", "MA0155", "CA1031", "RS0030",
+                     "CA2254", "CA1852", "CA1507", "IDE0161", "IDE0290", "IDE0029",
+                     "IDE0270", *(f"IDE030{n}" for n in range(0, 6))]
+        for analyzer in analyzers:
+            with self.subTest(analyzer=analyzer):
+                self.assertNotIn(analyzer, text)
+        sections = {m.group(1): m.group(2).strip() for m in re.finditer(
+            r"^### (NET\d+)\.[^\n]*\n(.*?)(?=^### |\Z)", text, re.M | re.S)}
+        for rule in ("NET2", "NET3", "NET4", "NET11"):
+            with self.subTest(rule=rule):
+                self.assertTrue(sections.get(rule))
+
     def test_every_rule_heading_in_the_three_layers_carries_one_id(self):
         bar, stacks, project = layer_files()
         self.assertEqual(layer_problems(bar) + layer_problems(stacks) + layer_problems(project), [])
