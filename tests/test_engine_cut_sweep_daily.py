@@ -18,8 +18,9 @@ import time
 import unittest
 
 from tests.engine_cut_sweep import (BROKEN_CUT, NAMED, OUTLINE_ANSWERED, OUTLINE_SAMPLE, RECORD, RECORD_OUTLINE,
-                                    RESULT_NAME, SAMPLE, CutPoint, CutSweep, OutlineCutSweep, cut_at, cut_points, deliver, end_spawned,
-                                    live_started, read_record, record_problems, select, settle, write_record)
+                                    SAMPLE, CutPoint, CutSweep, OutlineCutSweep, cut_at, cut_points, deliver, end_spawned,
+                                    ledger_writes, live_started, logged_writes, read_record, record_problems, select, settle,
+                                    write_record)
 from tests.engine_fixture import AdoptedFixtures
 from tests.engine_procedure_copies import PROCEDURES
 from tests.engine_step_coverage import StepCoverage
@@ -96,12 +97,7 @@ class CutHarnessTest(Scenario):
         events = StubbedRun.events(self.child(run, "direct"))
         self.assertEqual((events[-1]["event"], events[-1]["step"], events[-1]["visit"]),
                          ("step_entered", "lite-independent", 1))
-        logged = cut_points(run.tmp / "cuts.log")
-        lines = sum(len(StubbedRun.events(directory)) for directory in run.run_dirs())
-        files = sum(1 for directory in run.run_dirs() if (directory / "results").is_dir()
-                    for path in (directory / "results").iterdir() if RESULT_NAME.fullmatch(path.name))
-        self.assertEqual(sum(1 for p in logged if p.event != "result-file"), lines)
-        self.assertEqual(sum(1 for p in logged if p.event == "result-file"), files)
+        self.assertEqual(logged_writes(cut_points(run.tmp / "cuts.log")), ledger_writes(run))
 
     def test_a_broken_continue_launches_the_answered_implement_session_afresh_under_its_own_id(self):
         run = self.stubbed()
