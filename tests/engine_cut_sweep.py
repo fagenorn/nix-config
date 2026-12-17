@@ -146,6 +146,22 @@ def settle(run: StubbedRun, wait: float = 60.0) -> None:
         raise AssertionError(f"cut run processes still alive after {wait} s: {pids}")
 
 
+def ledger_writes(run: StubbedRun) -> tuple[int, int]:
+    """The ledger lines and the published result files of every run of the world: what the cut hook must have logged.
+
+    A run's first line, `run_started`, is not counted: `create_run` writes it into the staged run, which is published
+    whole or not at all, so no kill lands between a run and that line and the hook sees no write of it."""
+    lines = sum(1 for directory in run.run_dirs() for event in run.events(directory) if event["event"] != "run_started")
+    files = sum(1 for directory in run.run_dirs() if (directory / "results").is_dir()
+                for path in (directory / "results").iterdir() if RESULT_NAME.fullmatch(path.name))
+    return lines, files
+
+
+def logged_writes(points: tuple[CutPoint, ...]) -> tuple[int, int]:
+    """The ledger lines and the result files the cut log holds a point for."""
+    return (sum(1 for p in points if p.event != RESULT_FILE), sum(1 for p in points if p.event == RESULT_FILE))
+
+
 def cut_at(run: StubbedRun, point: CutPoint, plan: str = BLUEPRINT) -> subprocess.CompletedProcess:
     log = run.tmp / CUT_LOG_NAME
     done = deliver(run, cut=point, log=log, plan=plan)
@@ -153,6 +169,10 @@ def cut_at(run: StubbedRun, point: CutPoint, plan: str = BLUEPRINT) -> subproces
     if done.returncode != -signal.SIGKILL or not logged or logged[-1] != {**point.to_json(), "cut": True}:
         raise AssertionError(f"cut point {point.name()} never reached: exit {done.returncode}")
     settle(run)
+    seen, written = logged_writes(cut_points(log)), ledger_writes(run)
+    if seen != written:
+        raise AssertionError(f"cut after {point.name()}: the cut log has {seen[0]} ledger points and {seen[1]} result "
+                             f"points, the runs wrote {written[0]} ledger lines and {written[1]} result files")
     return done
 
 
@@ -445,11 +465,7 @@ class CutSweep(Scenario):
             self.assertEqual(result.end, "done")
             points = cut_points(log)
             self.assertEqual(len(set(points)), len(points))
-            lines = sum(len(run.events(directory)) for directory in run.run_dirs())
-            files = sum(1 for directory in run.run_dirs() if (directory / "results").is_dir()
-                        for path in (directory / "results").iterdir() if RESULT_NAME.fullmatch(path.name))
-            self.assertEqual(sum(1 for p in points if p.event != RESULT_FILE), lines)
-            self.assertEqual(sum(1 for p in points if p.event == RESULT_FILE), files)
+            self.assertEqual(logged_writes(points), ledger_writes(run))
             seconds = time.monotonic() - started
             print(f"cut reference: {len(points)} cut points, {seconds:.1f} s", file=sys.stderr)
             cls.reference_seconds = seconds
