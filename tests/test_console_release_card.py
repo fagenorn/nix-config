@@ -46,6 +46,35 @@ class FoldTest(unittest.TestCase):
         self.assertFalse(release_card.approved(second, COMMIT, "v1.2.1"))
         self.assertFalse(release_card.approved(second, "b" * 40, VERSION))
 
+    def test_a_card_naming_a_sprint_folds_and_counts_exactly_as_one_without(self):
+        sprint = "0123456789abcdef"
+        plain = release_card.cards([posted(1)])
+        named = release_card.cards([posted(1, sprint_id=sprint)])
+        self.assertIsNone(plain[1].sprint_id)
+        self.assertEqual(named[1].sprint_id, sprint)
+        self.assertEqual(release_card.posted_row(COMMIT, VERSION, sprint),
+                         ("release_card.posted", None,
+                          {"commit": COMMIT, "version": VERSION, "sprint_id": sprint}))
+        for payload in ({"sprint_id": 5}, {"sprint_id": None}, {"sprint_id": ""},
+                        {"sprint_id": sprint, "title": "t"}):
+            with self.subTest(payload=payload):
+                self.assertEqual(release_card.cards([posted(1, **payload)]), {})
+        answer = answered(2, {"card": 1, "answer": "approve"})
+        for folded in (release_card.cards([posted(1), answer]),
+                       release_card.cards([posted(1, sprint_id=sprint), answer])):
+            self.assertTrue(release_card.approved(folded, COMMIT, VERSION))
+            self.assertEqual(release_card.standing(folded, COMMIT, VERSION).state, "approved")
+        for folded in (plain, named):
+            self.assertEqual(release_card.standing(folded, COMMIT, VERSION).card_id, 1)
+            self.assertEqual([entry["key"] for entry in release_card.inbox_entries(folded)],
+                             ["release/1"])
+        self.assertEqual(
+            release_card.answer_text(named[1], "approve"),
+            f"The owner approved release {VERSION} at {COMMIT[:12]}.")
+        self.assertEqual(
+            release_card.answer_text(named[1], "decline"),
+            f"The owner declined release {VERSION} at {COMMIT[:12]}.")
+
     def test_a_decline_a_second_answer_and_every_malformed_row_approve_nothing(self):
         declined = release_card.cards([posted(1), answered(2, {"card": 1, "answer": "decline"}),
                                        answered(3, {"card": 1, "answer": "approve"})])

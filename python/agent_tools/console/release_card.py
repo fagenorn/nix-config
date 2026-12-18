@@ -4,7 +4,8 @@ A release card asks the owner to approve one release candidate, the pair (`commi
 before the release command may run it. It is two rows of the console's event log and a fold over
 them; nothing else stores it, and no sprint, manager or project owns it.
 
-Rows. `event_log.RELEASE_CARD_POSTED` carries exactly `{commit, version}` with a null project;
+Rows. `event_log.RELEASE_CARD_POSTED` carries exactly `{commit, version}`, or exactly
+`{commit, version, sprint_id}` when a sprint asked for the card, with a null project;
 `event_log.RELEASE_CARD_ANSWERED` carries exactly `{card, answer}`, `card` being the posted row's
 `seq` and `answer` one of `ANSWERS`. The pair is valid exactly when the release driver accepts it:
 `valid_pair` uses `release_profile.COMMIT_PATTERN` and `VERSION_PATTERN` and has no regex of its
@@ -12,8 +13,12 @@ own. `posted_row`, `answered_row`, `parse_post` and `parse_answer` build and rea
 raise `ValueError` for anything else; the parsers decode strict JSON (a repeated key, NaN and a
 non-object are refused).
 
-Fold (`cards`). A posted row counts only when its payload is exactly `{commit, version}` and
-`valid_pair` holds; it adds `Card(seq, commit, version, at, OPEN)`. An answered row counts only
+Fold (`cards`). A posted row counts only when its payload is exactly `{commit, version}`, or
+exactly `{commit, version, sprint_id}` with a non-empty string `sprint_id`, and `valid_pair` holds;
+it adds `Card(seq, commit, version, at, OPEN, sprint_id)`, the `sprint_id` None when the row has
+none (the fold does not check the id's shape: the console checked the sprint when it took the post).
+`standing`, `approved` and `inbox_entries` ignore `sprint_id`, so a card with a sprint counts
+exactly as one without. `answer_text` is the sentence the sprint's manager is told. An answered row counts only
 when its payload is exactly `{card, answer}` (a row with a `by` member counts for nothing, so a
 guest's answer approves nothing), `card` names a folded card whose state is `OPEN` and `answer` is
 in `ANSWERS`; it sets that card to `APPROVED` or `DECLINED`. Every other row, and a second answer,
@@ -101,6 +106,7 @@ class Card:
     version: str
     at: str
     state: str
+    sprint_id: str | None = None
 
 
 def valid_pair(commit: object, version: object) -> bool:
@@ -113,10 +119,14 @@ def _card_number(value: object) -> bool:
     return type(value) is int and value >= 1
 
 
-def posted_row(commit: str, version: str) -> tuple[str, None, dict]:
+def posted_row(commit: str, version: str,
+               sprint_id: str | None = None) -> tuple[str, None, dict]:
     if not valid_pair(commit, version):
         raise ValueError("a release card names a 40-hex commit and a vMAJOR.MINOR.PATCH version")
-    return event_log.RELEASE_CARD_POSTED, None, {"commit": commit, "version": version}
+    payload = {"commit": commit, "version": version}
+    if sprint_id is not None:
+        payload["sprint_id"] = sprint_id
+    return event_log.RELEASE_CARD_POSTED, None, payload
 
 
 def answered_row(card_id: int, answer: str) -> tuple[str, None, dict]:
@@ -156,10 +166,19 @@ def cards(events: Iterable[Event], state: Mapping[int, Card] | None = None) -> d
     for event in events:
         payload = event.payload
         if event.kind == event_log.RELEASE_CARD_POSTED:
-            if (isinstance(payload, dict) and set(payload) == {"commit", "version"}
-                    and valid_pair(payload["commit"], payload["version"])):
-                folded[event.seq] = Card(event.seq, payload["commit"], payload["version"],
-                                         event.at, OPEN)
+            if not isinstance(payload, dict) or not valid_pair(payload.get("commit"),
+                                                               payload.get("version")):
+                continue
+            keys = set(payload)
+            if keys == {"commit", "version"}:
+                sprint_id = None
+            elif (keys == {"commit", "version", "sprint_id"}
+                    and isinstance(payload["sprint_id"], str) and payload["sprint_id"]):
+                sprint_id = payload["sprint_id"]
+            else:
+                continue
+            folded[event.seq] = Card(event.seq, payload["commit"], payload["version"],
+                                     event.at, OPEN, sprint_id)
         elif event.kind == event_log.RELEASE_CARD_ANSWERED:
             if not isinstance(payload, dict) or set(payload) != {"card", "answer"}:
                 continue
@@ -170,6 +189,12 @@ def cards(events: Iterable[Event], state: Mapping[int, Card] | None = None) -> d
             if card is not None and card.state == OPEN:
                 folded[number] = replace(card, state=APPROVED if answer == APPROVE else DECLINED)
     return folded
+
+
+def answer_text(card: Card, answer: str) -> str:
+    """The manager's sentence for the owner's answer to `card`."""
+    verb = "approved" if answer == APPROVE else "declined"
+    return f"The owner {verb} release {card.version} at {card.commit[:12]}."
 
 
 def standing(cards: Mapping[int, Card], commit: str, version: str) -> Card | None:
