@@ -5,7 +5,9 @@ before the release command may run it. It is two rows of the console's event log
 them; nothing else stores it, and no sprint, manager or project owns it.
 
 Rows. `event_log.RELEASE_CARD_POSTED` carries exactly `{commit, version}`, or exactly
-`{commit, version, sprint_id}` when a sprint asked for the card, with a null project;
+`{commit, version, sprint_id}` when a sprint asked for the card, with a null project (the post
+body of such a card is exactly `{commit, version, sprint_id, secret}`: the console checks the pair
+as it checks a manager's write, appends nothing on a refusal and stores the `sprint_id` only);
 `event_log.RELEASE_CARD_ANSWERED` carries exactly `{card, answer}`, `card` being the posted row's
 `seq` and `answer` one of `ANSWERS`. The pair is valid exactly when the release driver accepts it:
 `valid_pair` uses `release_profile.COMMIT_PATTERN` and `VERSION_PATTERN` and has no regex of its
@@ -146,11 +148,19 @@ def _decoded(body: bytes, keys: set[str]) -> dict:
     return value
 
 
-def parse_post(body: bytes) -> tuple[str, str]:
-    value = _decoded(body, {"commit", "version"})
+def parse_post(body: bytes) -> tuple[str, str, tuple[str, str] | None]:
+    """`(commit, version, sprint pair)`; the pair is `(sprint_id, secret)` when a sprint asked, else None."""
+    try:
+        value = _decoded(body, {"commit", "version"})
+        pair = None
+    except ValueError:
+        value = _decoded(body, {"commit", "version", "sprint_id", "secret"})
+        if not isinstance(value["sprint_id"], str) or not isinstance(value["secret"], str):
+            raise ValueError("the sprint id and the secret are strings")
+        pair = (value["sprint_id"], value["secret"])
     if not valid_pair(value["commit"], value["version"]):
         raise ValueError("the commit or the version is not a release candidate's")
-    return value["commit"], value["version"]
+    return value["commit"], value["version"], pair
 
 
 def parse_answer(body: bytes) -> tuple[int, str]:

@@ -882,7 +882,13 @@ rule as every route, any `Origin` is 403 `origin refused`, a media type other th
 `application/json` 415 `json only`, any `Transfer-Encoding` or a length that is not digits 411
 `length required`, more than `MAX_RELEASE_CARD_BYTES` (1024) 413 `too large`, and a body
 `release_card.parse_post` refuses (anything but `{"commit", "version"}` of a release candidate's
-pattern) 400 `bad release card`. Under the ingest lock it answers 200
+pattern, or exactly `{"commit", "version", "sprint_id", "secret"}` with both strings) 400
+`bad release card`. A body naming a sprint is checked first under the ingest lock by
+`_manager_sprint`, as a manager's write is: a wrong secret is 403 `secret refused`, an unknown
+sprint 409 with its words, each with one stderr line `console: release_card_refused <sprint_id>
+<words>` (never the secret) and nothing appended; the checked card's row carries `sprint_id` (never
+the secret), and a standing card is returned unchanged whoever posts, so a repost never changes
+whom the card names. Under the ingest lock it answers 200
 `{"card": <int>, "state": "open" | "approved"}`: the standing card of the pair
 (`release_card.standing`, nothing appended) when one is open or approved and posted inside the
 retention window (`release_card.live`: the cards the release command still reads), else it appends one
@@ -3394,12 +3400,20 @@ class ConsoleHandler(http.server.BaseHTTPRequestHandler):
         if body is None:
             return
         try:
-            commit, version = release_card.parse_post(body)
+            commit, version, named = release_card.parse_post(body)
         except ValueError:
             return self._refuse(400, "bad release card")
         self.close_connection = True
+        sprint_id, secret = named or (None, None)
         try:
-            card, state = self.server.console.post_release_card(commit, version)
+            card, state = self.server.console.post_release_card(commit, version, sprint_id, secret)
+        except sprints.SecretRefused:
+            print(f"console: release_card_refused {sprint_id} {sprints.SECRET_REFUSED}",
+                  file=sys.stderr)
+            return self._refuse(403, sprints.SECRET_REFUSED)
+        except sprints.Refused as error:
+            print(f"console: release_card_refused {sprint_id} {error}", file=sys.stderr)
+            return self._refuse(409, str(error))
         except Exception as error:
             print(f"console: release_card_failed {type(error).__name__}: {error}", file=sys.stderr)
             return self._refuse(500, "release card failed")
@@ -7307,14 +7321,17 @@ class ConsoleService(ActionPermit):
             self._apply(appended)
             return appended
 
-    def post_release_card(self, commit: str, version: str) -> tuple[int, str]:
+    def post_release_card(self, commit: str, version: str, sprint_id: str | None = None,
+                          secret: str | None = None) -> tuple[int, str]:
         """The standing card of the pair as `(card, state)`, else a new open one; see the module docstring."""
         with self._ingest:
+            if sprint_id is not None:
+                self._manager_sprint(sprint_id, secret)
             standing = release_card.standing(
                 release_card.live(self._release_cards, self._now()), commit, version)
             if standing is not None:
                 return standing.card_id, standing.state
-            (appended,) = self.log.append([release_card.posted_row(commit, version)])
+            (appended,) = self.log.append([release_card.posted_row(commit, version, sprint_id)])
             self._apply([appended])
             return appended.seq, release_card.OPEN
 

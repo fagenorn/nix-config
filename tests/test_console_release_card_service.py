@@ -2,6 +2,8 @@
 
 Run: just agent-workflow-tests
 """
+import contextlib
+import io
 import json
 import sqlite3
 import tempfile
@@ -13,6 +15,7 @@ from pathlib import Path
 from agent_tools.console import event_log, guest, release_card, service
 
 from . import console_test_support as support
+from .test_console_messages import GOAL_TEXT, PARTS
 from .accounts_sandbox import setUpModule, tearDownModule  # noqa: F401 -- module fixtures (#1027)
 
 COMMIT = "a" * 40
@@ -79,6 +82,43 @@ class ReleaseCardRouteTest(Case):
         cards = release_card.store_cards(self.store)
         self.assertTrue(release_card.approved(cards, COMMIT, "v1.2.0"))
         self.assertFalse(release_card.approved(cards, COMMIT, "v1.2.1"))
+
+    def test_a_post_naming_a_sprint_records_it_and_a_wrong_secret_or_unknown_sprint_appends_nothing(self):
+        support.write_registry(self.registry, support.entries(2))
+        svc = self.start()
+        sid = svc.state_goal("owner/p01", GOAL_TEXT)
+        secret = (self.store.parent / "sprint-secrets" / sid).read_text().removesuffix("\n")
+
+        def named(sprint_id, sprint_secret):
+            return support.post_page(svc.address, release_card.PATH, JSON_TYPE,
+                                     body(commit=COMMIT, version="v1.2.0", sprint_id=sprint_id,
+                                          secret=sprint_secret))
+
+        rows = support.log_rows(self.store)
+        with contextlib.redirect_stderr(io.StringIO()) as err:
+            wrong = named(sid, "not-the-secret")
+            unknown = named("f" * 16, secret)
+        self.assertEqual((wrong[0], wrong[2]), (403, b"secret refused\n"))
+        self.assertEqual(unknown[0], 409)
+        self.assertEqual(support.log_rows(self.store), rows)
+        self.assertIn(f"console: release_card_refused {sid} secret refused", err.getvalue())
+        self.assertIn("console: release_card_refused " + "f" * 16, err.getvalue())
+        self.assertNotIn(secret, err.getvalue())
+        self.assertNotIn("not-the-secret", err.getvalue())
+        with contextlib.redirect_stderr(io.StringIO()) as err:
+            status, _, text = named(sid, secret)
+        self.assertEqual(status, 200)
+        self.assertEqual(err.getvalue(), "")
+        card = json.loads(text)
+        self.assertEqual(card["state"], "open")
+        (row,) = self.posted_rows()
+        self.assertEqual(json.loads(row[4]),
+                         {"commit": COMMIT, "version": "v1.2.0", "sprint_id": sid})
+        again = self.lead_post(svc)
+        self.assertEqual(json.loads(again[2]), card)
+        (row,) = self.posted_rows()
+        self.assertEqual(json.loads(row[4])["sprint_id"], sid)
+        self.assertEqual(release_card.store_cards(self.store)[card["card"]].sprint_id, sid)
 
     def test_posting_the_same_candidate_again_returns_the_standing_card(self):
         svc = self.start()

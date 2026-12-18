@@ -128,7 +128,7 @@ class ShapeTest(unittest.TestCase):
         self.assertEqual(release_card.answered_row(4, "decline"),
                          ("release_card.answered", None, {"card": 4, "answer": "decline"}))
         good = json.dumps({"commit": COMMIT, "version": VERSION}).encode()
-        self.assertEqual(release_card.parse_post(good), (COMMIT, VERSION))
+        self.assertEqual(release_card.parse_post(good), (COMMIT, VERSION, None))
         for body in (json.dumps({"commit": COMMIT, "version": VERSION, "x": 1}).encode(),
                      json.dumps({"commit": COMMIT}).encode(),
                      b'{"commit": "%s", "commit": "%s", "version": "v1.2.0"}'
