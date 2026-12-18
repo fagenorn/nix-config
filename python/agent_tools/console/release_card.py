@@ -4,7 +4,10 @@ A release card asks the owner to approve one release candidate, the pair (`commi
 before the release command may run it. It is two rows of the console's event log and a fold over
 them; nothing else stores it, and no sprint, manager or project owns it.
 
-Rows. `event_log.RELEASE_CARD_POSTED` carries exactly `{commit, version}` with a null project;
+Rows. `event_log.RELEASE_CARD_POSTED` carries exactly `{commit, version}`, or exactly
+`{commit, version, sprint_id}` when a sprint asked for the card, with a null project (the post
+body of such a card is exactly `{commit, version, sprint_id, secret}`: the console checks the pair
+as it checks a manager's write, appends nothing on a refusal and stores the `sprint_id` only);
 `event_log.RELEASE_CARD_ANSWERED` carries exactly `{card, answer}`, `card` being the posted row's
 `seq` and `answer` one of `ANSWERS`. The pair is valid exactly when the release driver accepts it:
 `valid_pair` uses `release_profile.COMMIT_PATTERN` and `VERSION_PATTERN` and has no regex of its
@@ -12,8 +15,12 @@ own. `posted_row`, `answered_row`, `parse_post` and `parse_answer` build and rea
 raise `ValueError` for anything else; the parsers decode strict JSON (a repeated key, NaN and a
 non-object are refused).
 
-Fold (`cards`). A posted row counts only when its payload is exactly `{commit, version}` and
-`valid_pair` holds; it adds `Card(seq, commit, version, at, OPEN)`. An answered row counts only
+Fold (`cards`). A posted row counts only when its payload is exactly `{commit, version}`, or
+exactly `{commit, version, sprint_id}` with a non-empty string `sprint_id`, and `valid_pair` holds;
+it adds `Card(seq, commit, version, at, OPEN, sprint_id)`, the `sprint_id` None when the row has
+none (the fold does not check the id's shape: the console checked the sprint when it took the post).
+`standing`, `approved` and `inbox_entries` ignore `sprint_id`, so a card with a sprint counts
+exactly as one without. `answer_text` is the sentence the sprint's manager is told. An answered row counts only
 when its payload is exactly `{card, answer}` (a row with a `by` member counts for nothing, so a
 guest's answer approves nothing), `card` names a folded card whose state is `OPEN` and `answer` is
 in `ANSWERS`; it sets that card to `APPROVED` or `DECLINED`. Every other row, and a second answer,
@@ -41,13 +48,19 @@ counts, even when the console has not run its retention pass.
 
 Command. `release-card post --commit C --version V [--port N]` validates the pair first (an invalid
 pair is exit 2 and nothing is sent), then sends `POST /api/release-card` to `127.0.0.1:N` (default
-`DEFAULT_PORT`, 0-65535) as JSON with no `Origin` and the body `{"commit", "version"}`. A 200
+`DEFAULT_PORT`, 0-65535) as JSON with no `Origin` and the body `{"commit", "version"}`. Inside a
+manager's session, where `CONSOLE_SPRINT_ID` and `CONSOLE_SPRINT_SECRET` are both set
+(`sprint_env`), the body is `{"commit", "version", "sprint_id", "secret"}`, the secret with one
+trailing newline removed as `sprint` does; with only one of the two set, or an id that is not a
+sprint id, the command is exit 2 naming the variable and sends nothing, and neither value is
+printed, a refusal included. A 200
 `{"card": n, "state": s}` prints `release-card: card <n> is <s>` and exits 0; another status is
 stderr `release-card: refused <status>: <text>`, exit 1; no connection is stderr
 `release-card: console unreachable on 127.0.0.1:<port>: <error>`, exit 1. A flag abbreviation is
 refused (exit 2).
 
-Imports. This module imports only `canonical`, `console.event_log` and `release.release_profile`,
+Imports. This module imports only `canonical`, `console.clock_due`, `console.event_log`,
+`console.sprint_env` and `release.release_profile`, never `console.manager` or `console.sprints`,
 so the release command can import it cheaply.
 """
 
@@ -66,7 +79,7 @@ from datetime import datetime, timedelta, timezone
 from pathlib import Path
 
 from agent_tools.canonical import reject_duplicate_keys, reject_nonfinite_literal
-from agent_tools.console import clock_due, event_log
+from agent_tools.console import clock_due, event_log, sprint_env
 from agent_tools.console.event_log import Event
 from agent_tools.release import release_profile
 
@@ -101,6 +114,7 @@ class Card:
     version: str
     at: str
     state: str
+    sprint_id: str | None = None
 
 
 def valid_pair(commit: object, version: object) -> bool:
@@ -113,10 +127,14 @@ def _card_number(value: object) -> bool:
     return type(value) is int and value >= 1
 
 
-def posted_row(commit: str, version: str) -> tuple[str, None, dict]:
+def posted_row(commit: str, version: str,
+               sprint_id: str | None = None) -> tuple[str, None, dict]:
     if not valid_pair(commit, version):
         raise ValueError("a release card names a 40-hex commit and a vMAJOR.MINOR.PATCH version")
-    return event_log.RELEASE_CARD_POSTED, None, {"commit": commit, "version": version}
+    payload = {"commit": commit, "version": version}
+    if sprint_id is not None:
+        payload["sprint_id"] = sprint_id
+    return event_log.RELEASE_CARD_POSTED, None, payload
 
 
 def answered_row(card_id: int, answer: str) -> tuple[str, None, dict]:
@@ -136,11 +154,21 @@ def _decoded(body: bytes, keys: set[str]) -> dict:
     return value
 
 
-def parse_post(body: bytes) -> tuple[str, str]:
-    value = _decoded(body, {"commit", "version"})
+def parse_post(body: bytes) -> tuple[str, str, tuple[str, str] | None]:
+    """`(commit, version, sprint pair)`; the pair is `(sprint_id, secret)` when a sprint asked, else None."""
+    try:
+        value = _decoded(body, {"commit", "version"})
+        pair = None
+    except ValueError:
+        value = _decoded(body, {"commit", "version", "sprint_id", "secret"})
+        if not isinstance(value["sprint_id"], str) or not isinstance(value["secret"], str):
+            raise ValueError("the sprint id and the secret are strings")
+        if sprint_env.SPRINT_ID.fullmatch(value["sprint_id"]) is None:
+            raise ValueError("the sprint id is not a sprint's")
+        pair = (value["sprint_id"], value["secret"])
     if not valid_pair(value["commit"], value["version"]):
         raise ValueError("the commit or the version is not a release candidate's")
-    return value["commit"], value["version"]
+    return value["commit"], value["version"], pair
 
 
 def parse_answer(body: bytes) -> tuple[int, str]:
@@ -156,10 +184,19 @@ def cards(events: Iterable[Event], state: Mapping[int, Card] | None = None) -> d
     for event in events:
         payload = event.payload
         if event.kind == event_log.RELEASE_CARD_POSTED:
-            if (isinstance(payload, dict) and set(payload) == {"commit", "version"}
-                    and valid_pair(payload["commit"], payload["version"])):
-                folded[event.seq] = Card(event.seq, payload["commit"], payload["version"],
-                                         event.at, OPEN)
+            if not isinstance(payload, dict) or not valid_pair(payload.get("commit"),
+                                                               payload.get("version")):
+                continue
+            keys = set(payload)
+            if keys == {"commit", "version"}:
+                sprint_id = None
+            elif (keys == {"commit", "version", "sprint_id"}
+                    and isinstance(payload["sprint_id"], str) and payload["sprint_id"]):
+                sprint_id = payload["sprint_id"]
+            else:
+                continue
+            folded[event.seq] = Card(event.seq, payload["commit"], payload["version"],
+                                     event.at, OPEN, sprint_id)
         elif event.kind == event_log.RELEASE_CARD_ANSWERED:
             if not isinstance(payload, dict) or set(payload) != {"card", "answer"}:
                 continue
@@ -170,6 +207,12 @@ def cards(events: Iterable[Event], state: Mapping[int, Card] | None = None) -> d
             if card is not None and card.state == OPEN:
                 folded[number] = replace(card, state=APPROVED if answer == APPROVE else DECLINED)
     return folded
+
+
+def answer_text(card: Card, answer: str) -> str:
+    """The manager's sentence for the owner's answer to `card`."""
+    verb = "approved" if answer == APPROVE else "declined"
+    return f"The owner {verb} release {card.version} at {card.commit[:12]}."
 
 
 def standing(cards: Mapping[int, Card], commit: str, version: str) -> Card | None:
@@ -276,12 +319,36 @@ def build_parser() -> argparse.ArgumentParser:
     return parser
 
 
+def _redacted(text: str, hidden: Iterable[str]) -> str:
+    """`text` with each of `hidden`, as it is and as JSON writes it, replaced."""
+    for value in hidden:
+        if value:
+            for form in (value, json.dumps(value)[1:-1]):
+                text = text.replace(form, "[redacted]")
+    return text
+
+
 def _post(args: argparse.Namespace) -> int:
     if not valid_pair(args.commit, args.version):
         print("release-card: the commit must be 40 lowercase hex digits and the version "
               "vMAJOR.MINOR.PATCH", file=sys.stderr)
         return 2
-    body = json.dumps({"commit": args.commit, "version": args.version}).encode("utf-8")
+    payload = {"commit": args.commit, "version": args.version}
+    sprint_id = os.environ.get(sprint_env.ID_ENV)
+    secret = os.environ.get(sprint_env.SECRET_ENV)
+    if sprint_id is not None or secret is not None:
+        if sprint_id is None or secret is None:
+            missing = sprint_env.SECRET_ENV if secret is None else sprint_env.ID_ENV
+            print(f"release-card: {missing} is not set, so the session is half set: set both "
+                  "or neither", file=sys.stderr)
+            return 2
+        if sprint_env.SPRINT_ID.fullmatch(sprint_id) is None:
+            print(f"release-card: {sprint_env.ID_ENV} is not a sprint id", file=sys.stderr)
+            return 2
+        payload["sprint_id"] = sprint_id
+        payload["secret"] = secret.removesuffix("\n")
+    hidden = [payload.get("sprint_id", ""), payload.get("secret", ""), secret or ""]
+    body = json.dumps(payload).encode("utf-8")
     connection = http.client.HTTPConnection(HOST, args.port, timeout=TIMEOUT_SECONDS)
     try:
         connection.request("POST", PATH, body=body,
@@ -294,15 +361,19 @@ def _post(args: argparse.Namespace) -> int:
         return 1
     finally:
         connection.close()
+    shown = _redacted(text, hidden)
     if response.status != 200:
-        print(f"release-card: refused {response.status}: {text}", file=sys.stderr)
+        print(f"release-card: refused {response.status}: {shown}", file=sys.stderr)
         return 1
     try:
         answer = json.loads(text)
-        print(f"release-card: card {answer['card']} is {answer['state']}")
+        card, state = answer["card"], answer["state"]
+        if not _card_number(card) or state not in (OPEN, APPROVED, DECLINED):
+            raise ValueError(state)
     except (ValueError, KeyError, TypeError):
-        print(f"release-card: refused {response.status}: {text}", file=sys.stderr)
+        print(f"release-card: refused {response.status}: {shown}", file=sys.stderr)
         return 1
+    print(f"release-card: card {card} is {state}")
     return 0
 
 

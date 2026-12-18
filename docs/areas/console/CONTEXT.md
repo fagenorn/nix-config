@@ -62,7 +62,7 @@ The one agent a sprint has: it writes the brief and the reports and never writes
 _Avoid_: owner, worker, agent, bot
 
 **Release card**:
-The owner's approval of one release candidate, the pair of a commit and a version, as a card outside any sprint: the lead posts it with `release-card post`, the owner clicks Approve release or Decline on the page, and the release command runs only a candidate with an approved card of the last 90 days (ADR-console-097).
+The owner's approval of one release candidate, the pair of a commit and a version, as a card a sprint's manager may name as its own: the lead posts it with `release-card post` (a manager's session adds its sprint's id and secret, which the console checks as it checks a manager's write), the owner clicks Approve release or Decline on the page, an answer to a card that names an open sprint also messages and wakes that sprint's manager (ADR-console-154), and the release command runs only a candidate with an approved card of the last 90 days (ADR-console-097).
 _Avoid_: release permit, release authorization
 
 **Permission card**:

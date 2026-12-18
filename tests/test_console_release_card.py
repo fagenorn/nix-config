@@ -8,6 +8,8 @@ import os
 import pwd
 import shutil
 import sqlite3
+import subprocess
+import sys
 import tempfile
 import threading
 import unittest
@@ -15,7 +17,7 @@ from datetime import datetime, timedelta, timezone
 from pathlib import Path
 from unittest import mock
 
-from agent_tools.console import event_log, release_card, service
+from agent_tools.console import event_log, manager, release_card, service, sprint_env, sprints
 from agent_tools.console.event_log import Event, EventLog
 from agent_tools.release import release_profile
 from .accounts_sandbox import setUpModule, tearDownModule  # noqa: F401 -- module fixtures (#1027)
@@ -45,6 +47,35 @@ class FoldTest(unittest.TestCase):
         self.assertTrue(release_card.approved(second, COMMIT, VERSION))
         self.assertFalse(release_card.approved(second, COMMIT, "v1.2.1"))
         self.assertFalse(release_card.approved(second, "b" * 40, VERSION))
+
+    def test_a_card_naming_a_sprint_folds_and_counts_exactly_as_one_without(self):
+        sprint = "0123456789abcdef"
+        plain = release_card.cards([posted(1)])
+        named = release_card.cards([posted(1, sprint_id=sprint)])
+        self.assertIsNone(plain[1].sprint_id)
+        self.assertEqual(named[1].sprint_id, sprint)
+        self.assertEqual(release_card.posted_row(COMMIT, VERSION, sprint),
+                         ("release_card.posted", None,
+                          {"commit": COMMIT, "version": VERSION, "sprint_id": sprint}))
+        for payload in ({"sprint_id": 5}, {"sprint_id": None}, {"sprint_id": ""},
+                        {"sprint_id": sprint, "title": "t"}):
+            with self.subTest(payload=payload):
+                self.assertEqual(release_card.cards([posted(1, **payload)]), {})
+        answer = answered(2, {"card": 1, "answer": "approve"})
+        for folded in (release_card.cards([posted(1), answer]),
+                       release_card.cards([posted(1, sprint_id=sprint), answer])):
+            self.assertTrue(release_card.approved(folded, COMMIT, VERSION))
+            self.assertEqual(release_card.standing(folded, COMMIT, VERSION).state, "approved")
+        for folded in (plain, named):
+            self.assertEqual(release_card.standing(folded, COMMIT, VERSION).card_id, 1)
+            self.assertEqual([entry["key"] for entry in release_card.inbox_entries(folded)],
+                             ["release/1"])
+        self.assertEqual(
+            release_card.answer_text(named[1], "approve"),
+            f"The owner approved release {VERSION} at {COMMIT[:12]}.")
+        self.assertEqual(
+            release_card.answer_text(named[1], "decline"),
+            f"The owner declined release {VERSION} at {COMMIT[:12]}.")
 
     def test_a_decline_a_second_answer_and_every_malformed_row_approve_nothing(self):
         declined = release_card.cards([posted(1), answered(2, {"card": 1, "answer": "decline"}),
@@ -99,7 +130,13 @@ class ShapeTest(unittest.TestCase):
         self.assertEqual(release_card.answered_row(4, "decline"),
                          ("release_card.answered", None, {"card": 4, "answer": "decline"}))
         good = json.dumps({"commit": COMMIT, "version": VERSION}).encode()
-        self.assertEqual(release_card.parse_post(good), (COMMIT, VERSION))
+        self.assertEqual(release_card.parse_post(good), (COMMIT, VERSION, None))
+        named = {"commit": COMMIT, "version": VERSION, "sprint_id": "0123456789abcdef", "secret": "s"}
+        self.assertEqual(release_card.parse_post(json.dumps(named).encode()),
+                         (COMMIT, VERSION, ("0123456789abcdef", "s")))
+        for sprint_id in ("0123456789abcde\nforged", "0123456789ABCDEF", "", "0123456789abcdef\n"):
+            with self.subTest(sprint_id=sprint_id), self.assertRaises(ValueError):
+                release_card.parse_post(json.dumps({**named, "sprint_id": sprint_id}).encode())
         for body in (json.dumps({"commit": COMMIT, "version": VERSION, "x": 1}).encode(),
                      json.dumps({"commit": COMMIT}).encode(),
                      b'{"commit": "%s", "commit": "%s", "version": "v1.2.0"}'
@@ -205,6 +242,14 @@ class Recorder(http.server.BaseHTTPRequestHandler):
 
 
 class PostTest(unittest.TestCase):
+    def setUp(self):
+        # a test run from inside a manager's session must not post as that session's sprint
+        patch = mock.patch.dict(os.environ)
+        patch.start()
+        self.addCleanup(patch.stop)
+        for name in (sprint_env.ID_ENV, sprint_env.SECRET_ENV):
+            os.environ.pop(name, None)
+
     def serve(self, status, text):
         server = http.server.ThreadingHTTPServer(("127.0.0.1", 0), Recorder)
         server.seen, server.reply = [], (status, text)
@@ -251,6 +296,71 @@ class PostTest(unittest.TestCase):
             with self.subTest(argv=argv):
                 self.assertEqual(self.run_main(*argv)[0], 2)
         self.assertEqual(server.seen, [])
+
+    def test_inside_a_manager_session_the_post_sends_the_sprint_id_and_secret_and_prints_neither(self):
+        sprint, secret = "0123456789abcdef", "s3cret-value-xyz"
+        server = self.serve(200, '{"card": 3, "state": "open"}')
+        port = str(server.server_address[1])
+        argv = ("post", "--commit", COMMIT, "--version", VERSION, "--port", port)
+        session = {sprint_env.ID_ENV: sprint, sprint_env.SECRET_ENV: secret + "\n"}
+        for status, reply in ((200, '{"card": 3, "state": "open"}'), (403, "secret refused")):
+            server.seen.clear()
+            server.reply = (status, reply)
+            with self.subTest(status=status), mock.patch.dict(os.environ, session):
+                code, out, err = self.run_main(*argv)
+            self.assertEqual(code, 0 if status == 200 else 1)
+            ((_, _, _, body),) = server.seen
+            self.assertEqual(json.loads(body), {"commit": COMMIT, "version": VERSION,
+                                                "sprint_id": sprint, "secret": secret})
+            for value in (sprint, secret):
+                self.assertNotIn(value, out + err)
+        server.seen.clear()
+        for half in ({sprint_env.ID_ENV: sprint}, {sprint_env.SECRET_ENV: secret},
+                     {sprint_env.ID_ENV: "NOT-HEX", sprint_env.SECRET_ENV: secret}):
+            with self.subTest(half=half), mock.patch.dict(os.environ, half):
+                for name in set(session) - set(half):
+                    os.environ.pop(name, None)
+                code, out, err = self.run_main(*argv)
+            self.assertEqual(code, 2)
+            self.assertNotIn(secret, out + err)
+            self.assertNotIn("NOT-HEX", out + err)
+            self.assertTrue(sprint_env.ID_ENV in err or sprint_env.SECRET_ENV in err, err)
+        self.assertEqual(server.seen, [])
+
+    def test_a_reply_that_echoes_the_session_values_is_printed_without_them(self):
+        sprint, secret = "0123456789abcdef", 's3cret"value\\xyz'
+        server = self.serve(200, "")
+        port = str(server.server_address[1])
+        argv = ("post", "--commit", COMMIT, "--version", VERSION, "--port", port)
+        echoes = (
+            (403, f"refused {sprint} {secret}"),
+            (403, f"refused {json.dumps(secret)} {json.dumps(sprint)}"),
+            (200, json.dumps({"card": 3, "state": secret})),
+            (200, json.dumps({"card": sprint, "state": "open"})),
+            (200, f"not json {sprint} {secret}"),
+        )
+        for status, reply in echoes:
+            server.reply = (status, reply)
+            session = {sprint_env.ID_ENV: sprint, sprint_env.SECRET_ENV: secret}
+            with self.subTest(reply=reply), mock.patch.dict(os.environ, session):
+                code, out, err = self.run_main(*argv)
+            self.assertEqual(code, 1)
+            self.assertEqual(out, "")
+            for value in (sprint, secret, json.dumps(secret)[1:-1]):
+                self.assertNotIn(value, out + err)
+
+    def test_the_release_card_module_stays_light_and_the_session_names_have_one_source(self):
+        root = Path(__file__).resolve().parents[1] / "python"
+        child = subprocess.run(
+            [sys.executable, "-c",
+             "import sys, agent_tools.console.release_card;"
+             "print([m for m in ('agent_tools.console.manager', 'agent_tools.console.sprints')"
+             " if m in sys.modules])"],
+            env={"PYTHONPATH": str(root)}, capture_output=True, text=True, check=True)
+        self.assertEqual(child.stdout.strip(), "[]")
+        self.assertIs(manager.ID_ENV, sprint_env.ID_ENV)
+        self.assertIs(manager.SECRET_ENV, sprint_env.SECRET_ENV)
+        self.assertIs(sprints.SPRINT_ID, sprint_env.SPRINT_ID)
 
 
 if __name__ == "__main__":
