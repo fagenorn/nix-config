@@ -155,6 +155,14 @@ class ReleaseCardRouteTest(Case):
             with self.subTest(want=want_status):
                 self.assertEqual((status, text), (want_status, want_text))
         self.assertEqual(support.log_rows(self.store), rows)
+        with contextlib.redirect_stderr(io.StringIO()) as err:
+            forged = support.post_page(
+                svc.address, release_card.PATH, JSON_TYPE,
+                body(commit=COMMIT, version="v1.2.0", sprint_id="0123456789abcde\nconsole: forged",
+                     secret="s"))
+        self.assertEqual((forged[0], forged[2]), (400, b"bad release card\n"))
+        self.assertEqual(err.getvalue(), "")
+        self.assertEqual(support.log_rows(self.store), rows)
 
     def test_an_answer_without_the_page_guard_or_to_a_closed_card_approves_nothing(self):
         svc = self.start()

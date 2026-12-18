@@ -163,6 +163,8 @@ def parse_post(body: bytes) -> tuple[str, str, tuple[str, str] | None]:
         value = _decoded(body, {"commit", "version", "sprint_id", "secret"})
         if not isinstance(value["sprint_id"], str) or not isinstance(value["secret"], str):
             raise ValueError("the sprint id and the secret are strings")
+        if sprint_env.SPRINT_ID.fullmatch(value["sprint_id"]) is None:
+            raise ValueError("the sprint id is not a sprint's")
         pair = (value["sprint_id"], value["secret"])
     if not valid_pair(value["commit"], value["version"]):
         raise ValueError("the commit or the version is not a release candidate's")
@@ -317,6 +319,15 @@ def build_parser() -> argparse.ArgumentParser:
     return parser
 
 
+def _redacted(text: str, hidden: Iterable[str]) -> str:
+    """`text` with each of `hidden`, as it is and as JSON writes it, replaced."""
+    for value in hidden:
+        if value:
+            for form in (value, json.dumps(value)[1:-1]):
+                text = text.replace(form, "[redacted]")
+    return text
+
+
 def _post(args: argparse.Namespace) -> int:
     if not valid_pair(args.commit, args.version):
         print("release-card: the commit must be 40 lowercase hex digits and the version "
@@ -336,6 +347,7 @@ def _post(args: argparse.Namespace) -> int:
             return 2
         payload["sprint_id"] = sprint_id
         payload["secret"] = secret.removesuffix("\n")
+    hidden = [payload.get("sprint_id", ""), payload.get("secret", ""), secret or ""]
     body = json.dumps(payload).encode("utf-8")
     connection = http.client.HTTPConnection(HOST, args.port, timeout=TIMEOUT_SECONDS)
     try:
@@ -349,15 +361,19 @@ def _post(args: argparse.Namespace) -> int:
         return 1
     finally:
         connection.close()
+    shown = _redacted(text, hidden)
     if response.status != 200:
-        print(f"release-card: refused {response.status}: {text}", file=sys.stderr)
+        print(f"release-card: refused {response.status}: {shown}", file=sys.stderr)
         return 1
     try:
         answer = json.loads(text)
-        print(f"release-card: card {answer['card']} is {answer['state']}")
+        card, state = answer["card"], answer["state"]
+        if not _card_number(card) or state not in (OPEN, APPROVED, DECLINED):
+            raise ValueError(state)
     except (ValueError, KeyError, TypeError):
-        print(f"release-card: refused {response.status}: {text}", file=sys.stderr)
+        print(f"release-card: refused {response.status}: {shown}", file=sys.stderr)
         return 1
+    print(f"release-card: card {card} is {state}")
     return 0
 
 

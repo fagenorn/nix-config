@@ -131,6 +131,12 @@ class ShapeTest(unittest.TestCase):
                          ("release_card.answered", None, {"card": 4, "answer": "decline"}))
         good = json.dumps({"commit": COMMIT, "version": VERSION}).encode()
         self.assertEqual(release_card.parse_post(good), (COMMIT, VERSION, None))
+        named = {"commit": COMMIT, "version": VERSION, "sprint_id": "0123456789abcdef", "secret": "s"}
+        self.assertEqual(release_card.parse_post(json.dumps(named).encode()),
+                         (COMMIT, VERSION, ("0123456789abcdef", "s")))
+        for sprint_id in ("0123456789abcde\nforged", "0123456789ABCDEF", "", "0123456789abcdef\n"):
+            with self.subTest(sprint_id=sprint_id), self.assertRaises(ValueError):
+                release_card.parse_post(json.dumps({**named, "sprint_id": sprint_id}).encode())
         for body in (json.dumps({"commit": COMMIT, "version": VERSION, "x": 1}).encode(),
                      json.dumps({"commit": COMMIT}).encode(),
                      b'{"commit": "%s", "commit": "%s", "version": "v1.2.0"}'
@@ -320,6 +326,28 @@ class PostTest(unittest.TestCase):
             self.assertNotIn("NOT-HEX", out + err)
             self.assertTrue(sprint_env.ID_ENV in err or sprint_env.SECRET_ENV in err, err)
         self.assertEqual(server.seen, [])
+
+    def test_a_reply_that_echoes_the_session_values_is_printed_without_them(self):
+        sprint, secret = "0123456789abcdef", 's3cret"value\\xyz'
+        server = self.serve(200, "")
+        port = str(server.server_address[1])
+        argv = ("post", "--commit", COMMIT, "--version", VERSION, "--port", port)
+        echoes = (
+            (403, f"refused {sprint} {secret}"),
+            (403, f"refused {json.dumps(secret)} {json.dumps(sprint)}"),
+            (200, json.dumps({"card": 3, "state": secret})),
+            (200, json.dumps({"card": sprint, "state": "open"})),
+            (200, f"not json {sprint} {secret}"),
+        )
+        for status, reply in echoes:
+            server.reply = (status, reply)
+            session = {sprint_env.ID_ENV: sprint, sprint_env.SECRET_ENV: secret}
+            with self.subTest(reply=reply), mock.patch.dict(os.environ, session):
+                code, out, err = self.run_main(*argv)
+            self.assertEqual(code, 1)
+            self.assertEqual(out, "")
+            for value in (sprint, secret, json.dumps(secret)[1:-1]):
+                self.assertNotIn(value, out + err)
 
     def test_the_release_card_module_stays_light_and_the_session_names_have_one_source(self):
         root = Path(__file__).resolve().parents[1] / "python"
