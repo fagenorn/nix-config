@@ -830,7 +830,7 @@ from fractions import Fraction
 from pathlib import Path
 
 from agent_tools.canonical import parse_rfc3339_utc, reject_duplicate_keys, reject_nonfinite_literal
-from agent_tools.console import action_card, clock_due, deliveries
+from agent_tools.console import action_card, clock_due, deliveries, sprint_env
 from agent_tools.console.action_card import ActionPermitRequest, QuestionAction
 from agent_tools.console.deliveries import DELIVERY_SEEN
 from agent_tools.console.event_log import (BRIEF_APPROVED, BRIEF_REPLIED, BRIEF_SENT, FAULT_DECLARED,
@@ -1006,7 +1006,7 @@ NOW_LOCK_POSITION_TEXT = "waiting its turn to merge, position {n}"
 NOW_REFUSED_TEXT = "merge refused: {reason}"
 REFUSED_STATUS = re.compile(r"merge refused:\s*(\S.*)", re.IGNORECASE | re.DOTALL)
 SECRETS_DIR = "sprint-secrets"
-SPRINT_ID = re.compile(r"[0-9a-f]{16}")
+SPRINT_ID = sprint_env.SPRINT_ID
 
 UNREGISTERED = "this project is not registered"
 EMPTY = "write the goal first"

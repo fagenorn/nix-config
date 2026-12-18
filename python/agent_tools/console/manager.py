@@ -246,7 +246,7 @@ from pathlib import Path
 from typing import TYPE_CHECKING
 
 from agent_tools.console import permission as permissions
-from agent_tools.console import permit
+from agent_tools.console import permit, sprint_env
 from agent_tools.system import github_remote
 from agent_tools.console.event_log import Event
 from agent_tools.console.sessions import DEFAULT_PROFILE, ENDED, GONE, HOOK, PROFILE, SEEN, WORKING, account_name
@@ -277,8 +277,8 @@ RESUME_LEAD = ("The console resumed this conversation because the manager's sess
                'Run "sprint contract" first, then "sprint recap", and follow what they print. '
                + GOAL_MARK)
 RESUME_REFUSED = "No conversation found"
-ID_ENV = "CONSOLE_SPRINT_ID"
-SECRET_ENV = "CONSOLE_SPRINT_SECRET"
+ID_ENV = sprint_env.ID_ENV
+SECRET_ENV = sprint_env.SECRET_ENV
 ROOT_ENV = "CONSOLE_SPRINT_ROOT"
 # A manager's session compacts its conversation at this many tokens (the owner's rule of 30 Nov 2026: a manager's
 # session never goes above 400k of context). Every turn re-reads the whole conversation, so an 875k session made

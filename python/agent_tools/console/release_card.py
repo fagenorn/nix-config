@@ -48,13 +48,19 @@ counts, even when the console has not run its retention pass.
 
 Command. `release-card post --commit C --version V [--port N]` validates the pair first (an invalid
 pair is exit 2 and nothing is sent), then sends `POST /api/release-card` to `127.0.0.1:N` (default
-`DEFAULT_PORT`, 0-65535) as JSON with no `Origin` and the body `{"commit", "version"}`. A 200
+`DEFAULT_PORT`, 0-65535) as JSON with no `Origin` and the body `{"commit", "version"}`. Inside a
+manager's session, where `CONSOLE_SPRINT_ID` and `CONSOLE_SPRINT_SECRET` are both set
+(`sprint_env`), the body is `{"commit", "version", "sprint_id", "secret"}`, the secret with one
+trailing newline removed as `sprint` does; with only one of the two set, or an id that is not a
+sprint id, the command is exit 2 naming the variable and sends nothing, and neither value is
+printed, a refusal included. A 200
 `{"card": n, "state": s}` prints `release-card: card <n> is <s>` and exits 0; another status is
 stderr `release-card: refused <status>: <text>`, exit 1; no connection is stderr
 `release-card: console unreachable on 127.0.0.1:<port>: <error>`, exit 1. A flag abbreviation is
 refused (exit 2).
 
-Imports. This module imports only `canonical`, `console.event_log` and `release.release_profile`,
+Imports. This module imports only `canonical`, `console.clock_due`, `console.event_log`,
+`console.sprint_env` and `release.release_profile`, never `console.manager` or `console.sprints`,
 so the release command can import it cheaply.
 """
 
@@ -73,7 +79,7 @@ from datetime import datetime, timedelta, timezone
 from pathlib import Path
 
 from agent_tools.canonical import reject_duplicate_keys, reject_nonfinite_literal
-from agent_tools.console import clock_due, event_log
+from agent_tools.console import clock_due, event_log, sprint_env
 from agent_tools.console.event_log import Event
 from agent_tools.release import release_profile
 
@@ -316,7 +322,21 @@ def _post(args: argparse.Namespace) -> int:
         print("release-card: the commit must be 40 lowercase hex digits and the version "
               "vMAJOR.MINOR.PATCH", file=sys.stderr)
         return 2
-    body = json.dumps({"commit": args.commit, "version": args.version}).encode("utf-8")
+    payload = {"commit": args.commit, "version": args.version}
+    sprint_id = os.environ.get(sprint_env.ID_ENV)
+    secret = os.environ.get(sprint_env.SECRET_ENV)
+    if sprint_id is not None or secret is not None:
+        if sprint_id is None or secret is None:
+            missing = sprint_env.SECRET_ENV if secret is None else sprint_env.ID_ENV
+            print(f"release-card: {missing} is not set, so the session is half set: set both "
+                  "or neither", file=sys.stderr)
+            return 2
+        if sprint_env.SPRINT_ID.fullmatch(sprint_id) is None:
+            print(f"release-card: {sprint_env.ID_ENV} is not a sprint id", file=sys.stderr)
+            return 2
+        payload["sprint_id"] = sprint_id
+        payload["secret"] = secret.removesuffix("\n")
+    body = json.dumps(payload).encode("utf-8")
     connection = http.client.HTTPConnection(HOST, args.port, timeout=TIMEOUT_SECONDS)
     try:
         connection.request("POST", PATH, body=body,

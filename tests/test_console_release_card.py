@@ -8,6 +8,8 @@ import os
 import pwd
 import shutil
 import sqlite3
+import subprocess
+import sys
 import tempfile
 import threading
 import unittest
@@ -15,7 +17,7 @@ from datetime import datetime, timedelta, timezone
 from pathlib import Path
 from unittest import mock
 
-from agent_tools.console import event_log, release_card, service
+from agent_tools.console import event_log, manager, release_card, service, sprint_env, sprints
 from agent_tools.console.event_log import Event, EventLog
 from agent_tools.release import release_profile
 from .accounts_sandbox import setUpModule, tearDownModule  # noqa: F401 -- module fixtures (#1027)
@@ -234,6 +236,14 @@ class Recorder(http.server.BaseHTTPRequestHandler):
 
 
 class PostTest(unittest.TestCase):
+    def setUp(self):
+        # a test run from inside a manager's session must not post as that session's sprint
+        patch = mock.patch.dict(os.environ)
+        patch.start()
+        self.addCleanup(patch.stop)
+        for name in (sprint_env.ID_ENV, sprint_env.SECRET_ENV):
+            os.environ.pop(name, None)
+
     def serve(self, status, text):
         server = http.server.ThreadingHTTPServer(("127.0.0.1", 0), Recorder)
         server.seen, server.reply = [], (status, text)
@@ -280,6 +290,49 @@ class PostTest(unittest.TestCase):
             with self.subTest(argv=argv):
                 self.assertEqual(self.run_main(*argv)[0], 2)
         self.assertEqual(server.seen, [])
+
+    def test_inside_a_manager_session_the_post_sends_the_sprint_id_and_secret_and_prints_neither(self):
+        sprint, secret = "0123456789abcdef", "s3cret-value-xyz"
+        server = self.serve(200, '{"card": 3, "state": "open"}')
+        port = str(server.server_address[1])
+        argv = ("post", "--commit", COMMIT, "--version", VERSION, "--port", port)
+        session = {sprint_env.ID_ENV: sprint, sprint_env.SECRET_ENV: secret + "\n"}
+        for status, reply in ((200, '{"card": 3, "state": "open"}'), (403, "secret refused")):
+            server.seen.clear()
+            server.reply = (status, reply)
+            with self.subTest(status=status), mock.patch.dict(os.environ, session):
+                code, out, err = self.run_main(*argv)
+            self.assertEqual(code, 0 if status == 200 else 1)
+            ((_, _, _, body),) = server.seen
+            self.assertEqual(json.loads(body), {"commit": COMMIT, "version": VERSION,
+                                                "sprint_id": sprint, "secret": secret})
+            for value in (sprint, secret):
+                self.assertNotIn(value, out + err)
+        server.seen.clear()
+        for half in ({sprint_env.ID_ENV: sprint}, {sprint_env.SECRET_ENV: secret},
+                     {sprint_env.ID_ENV: "NOT-HEX", sprint_env.SECRET_ENV: secret}):
+            with self.subTest(half=half), mock.patch.dict(os.environ, half):
+                for name in set(session) - set(half):
+                    os.environ.pop(name, None)
+                code, out, err = self.run_main(*argv)
+            self.assertEqual(code, 2)
+            self.assertNotIn(secret, out + err)
+            self.assertNotIn("NOT-HEX", out + err)
+            self.assertTrue(sprint_env.ID_ENV in err or sprint_env.SECRET_ENV in err, err)
+        self.assertEqual(server.seen, [])
+
+    def test_the_release_card_module_stays_light_and_the_session_names_have_one_source(self):
+        root = Path(__file__).resolve().parents[1] / "python"
+        child = subprocess.run(
+            [sys.executable, "-c",
+             "import sys, agent_tools.console.release_card;"
+             "print([m for m in ('agent_tools.console.manager', 'agent_tools.console.sprints')"
+             " if m in sys.modules])"],
+            env={"PYTHONPATH": str(root)}, capture_output=True, text=True, check=True)
+        self.assertEqual(child.stdout.strip(), "[]")
+        self.assertIs(manager.ID_ENV, sprint_env.ID_ENV)
+        self.assertIs(manager.SECRET_ENV, sprint_env.SECRET_ENV)
+        self.assertIs(sprints.SPRINT_ID, sprint_env.SPRINT_ID)
 
 
 if __name__ == "__main__":
