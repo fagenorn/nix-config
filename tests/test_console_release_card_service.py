@@ -12,10 +12,11 @@ import unittest
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
 
-from agent_tools.console import event_log, guest, release_card, service
+from agent_tools.console import event_log, guest, manager, release_card, service, sessions
 
 from . import console_test_support as support
 from .test_console_messages import GOAL_TEXT, PARTS
+from .test_console_reports import CLOSING, REPORT
 from .accounts_sandbox import setUpModule, tearDownModule  # noqa: F401 -- module fixtures (#1027)
 
 COMMIT = "a" * 40
@@ -235,6 +236,80 @@ class ReleaseCardRouteTest(Case):
         self.assertEqual(item["card"], kept)
         self.assertEqual(json.loads(self.lead_post(second, OTHER, "v1.3.0")[2]),
                          {"card": done, "state": "approved"})
+
+
+class ReleaseCardWakeTest(Case):
+    """An answer to a card a sprint posted messages that sprint's manager and wakes it (#2901)."""
+
+    T0 = 1_800_000_000.0
+
+    def setUp(self):
+        super().setUp()
+        support.write_registry(self.registry, support.entries(2))
+        self.queued = support.Queued()
+        self.nudges = []
+        self.listed = {}
+
+    def begin(self):
+        support.sign_in(self.store, "work")
+        svc = support.service(
+            self, self.store, self.registry, launcher=support.Launches(), profile_dirs=[support.profile_dir(self.store, "work")],
+            dispatch=self.queued, nudger=self.nudges.append, listing=lambda: dict(self.listed),
+            clock=lambda: self.T0, session_poll_seconds=3600,
+            log_clock=lambda: datetime.fromtimestamp(self.T0, timezone.utc).isoformat(
+                timespec="microseconds"))
+        sid = svc.state_goal("owner/p01", GOAL_TEXT)
+        self.queued.run_next()
+        name = manager.session_name("owner/p01", sid)
+        self.listed["s-1"] = sessions.Observation("s-1", "/srv/p01", 1, "idle", None, name, None)
+        secret = (self.store.parent / "sprint-secrets" / sid).read_text().removesuffix("\n")
+        svc.send_brief(sid, secret, PARTS)
+        svc.approve_brief("owner/p01", sid, 1)
+        self.queued.run_next()
+        return svc, sid, secret
+
+    def rows(self, kind):
+        return [(row[0], json.loads(row[4])) for row in support.log_rows(self.store)
+                if row[2] == kind]
+
+    def test_an_answer_to_a_card_a_sprint_posted_messages_and_nudges_its_manager(self):
+        svc, sid, secret = self.begin()
+        before, nudged_before = len(self.rows("sprint.messaged")), len(self.nudges)
+        card = svc.post_release_card(COMMIT, "v1.2.0", sid, secret)[0]
+        later = svc.post_release_card(OTHER, "v1.2.1", sid, secret)[0]
+        self.assertEqual(self.queued.jobs, [])
+        for card_id, commit, version, word in ((card, COMMIT, "v1.2.0", "approve"),
+                                               (later, OTHER, "v1.2.1", "decline")):
+            self.assertEqual(self.answer(svc, card_id, word)[0], 204)
+            (answered,) = [seq for seq, payload in self.rows("release_card.answered")
+                           if payload["card"] == card_id]
+            seq, message = self.rows("sprint.messaged")[-1]
+            self.assertGreater(seq, answered)
+            self.assertEqual(message["sprint_id"], sid)
+            for part in (version, commit[:12], word + "d"):
+                self.assertIn(part, message["text"])
+            self.queued.run_next()
+            (_, nudged) = self.rows("sprint.nudged")[-1]
+            self.assertEqual((nudged["ok"], nudged["through"]), (True, seq))
+        self.assertEqual(len(self.rows("sprint.messaged")), before + 2)
+        self.assertEqual(len(self.nudges), nudged_before + 2)
+
+    def test_an_answer_to_a_card_naming_no_sprint_or_an_ended_one_messages_nobody(self):
+        svc, sid, secret = self.begin()
+        plain = json.loads(self.lead_post(svc)[2])["card"]
+        named = svc.post_release_card(OTHER, "v1.2.1", sid, secret)[0]
+        settled = (len(self.rows("sprint.messaged")), len(self.rows("sprint.nudged")),
+                   len(self.nudges))
+        self.assertEqual(self.answer(svc, plain, "approve")[0], 204)
+        self.assertEqual(self.queued.jobs, [])
+        svc.send_report(sid, secret, REPORT)
+        svc.send_closing(sid, secret, CLOSING)
+        self.queued.jobs.clear()
+        answered = len(self.rows("release_card.answered"))
+        self.assertEqual(self.answer(svc, named, "approve")[0], 204)
+        self.assertEqual(len(self.rows("release_card.answered")), answered + 1)
+        self.assertEqual((len(self.rows("sprint.messaged")), len(self.rows("sprint.nudged")),
+                          len(self.nudges), self.queued.jobs), (*settled, []))
 
 
 if __name__ == "__main__":

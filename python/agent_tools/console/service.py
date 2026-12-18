@@ -904,7 +904,10 @@ no or a wrong token 403 `token refused`), then the same JSON and length checks w
 `approve` or `decline`): 400 `bad release answer`. Under the ingest lock the folded card must exist, be open and be
 posted inside the retention window (`release_card.live`), else 409 `release_card.NOT_OPEN` with one stderr line `console: release_answer_refused
 <words>`; otherwise it appends one `release_card.answered` row, folds and publishes it, and the answer
-is an empty `204`. The first answer wins: a later one is 409. Each refusal appends nothing. The
+is an empty `204`. When the card names a sprint (ADR-console-154) that is open and neither stopped nor ended, the same
+append adds one `sprint.messaged` row in its project worded by `release_card.answer_text`, and after the lock is released the
+manager is woken as `send_message` wakes it (`_wake_for_message`); a card naming no sprint, or an ended one, appends only the
+answered row. The first answer wins: a later one is 409. Each refusal appends nothing. The
 cards are folded (`release_card.cards`) at construction and on every append, so a restart shows the
 same cards, and the view lists the open live ones through `release_items`; a card past the window is
 never answered, never returned for a repost and never listed, between its expiry and the daily
@@ -7341,7 +7344,18 @@ class ConsoleService(ActionPermit):
             found = release_card.live(self._release_cards, self._now()).get(card_id)
             if found is None or found.state != release_card.OPEN:
                 raise release_card.Refused(release_card.NOT_OPEN)
-            self._apply(self.log.append([release_card.answered_row(card_id, answer)]))
+            rows = [release_card.answered_row(card_id, answer)]
+            sprint = self._sprints.get(found.sprint_id) if found.sprint_id is not None else None
+            if sprint is not None and sprint.stopped_at is None and sprints.ended_at(sprint) is None:
+                rows.append((SPRINT_MESSAGED, sprint.project_id, {
+                    "sprint_id": sprint.sprint_id, "goal": sprint.goal,
+                    "text": release_card.answer_text(found, answer)}))
+            self._apply(self.log.append(rows))
+            if len(rows) == 1:
+                return
+            away = self._manager_away(sprint.sprint_id)
+            reserved = not away and self._reserve_nudge(sprint.sprint_id)
+        self._wake_for_message(sprint.sprint_id, away, reserved)
 
     def _open_prompts(self) -> list[prompt_card.Prompt]:
         """The prompts a card is shown for now (the caller holds the ingest lock)."""
@@ -10897,13 +10911,21 @@ class ConsoleService(ActionPermit):
             self._apply(appended)
             away = self._manager_away(sprint_id)
             reserved = not away and self._reserve_nudge(sprint_id)
+        self._wake_for_message(sprint_id, away, reserved)
+        return appended[-1].seq
+
+    def _wake_for_message(self, sprint_id: str, away: bool, reserved: bool) -> None:
+        """After a new message's lock is released: bring back an away manager, else dispatch the reserved nudge, else say why it is held.
+
+        `away` and `reserved` are `_manager_away` and `_reserve_nudge` as decided under the lock that appended
+        the message (`send_message`, `answer_release_card`); no ingest lock is held here.
+        """
         revived = away and self._revive_one(sprint_id)
         if not reserved and not revived:
             with self._ingest:
                 self._say_held(NUDGE_HELD, sprint_id)
         if reserved:
             self._dispatch_nudge(sprint_id)
-        return appended[-1].seq
 
     def _manager_away(self, sprint_id: str) -> bool:
         """Under the ingest lock: whether the sprint's manager is not listed and reads as gone or its account is out (#2445).
