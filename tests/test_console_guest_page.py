@@ -12,6 +12,7 @@ import unittest
 from pathlib import Path
 from collections import defaultdict
 from types import MappingProxyType
+from urllib.parse import quote
 
 from agent_tools.console.capacity import CAPACITY_WORDS
 from agent_tools.console import guest, service, sprints as sprint_words, view as consoleview
@@ -19,10 +20,12 @@ from agent_tools.console.event_log import (
     BRIEF_APPROVED, BRIEF_SENT, GOAL_STATED, INBOX_SEEN, QUESTIONS_ASKED, Event)
 from .accounts_sandbox import setUpModule, tearDownModule  # noqa: F401 -- module fixtures (#1027)
 from .console_desk_moments import deaf_only
+from .console_home_fixtures import NODO_SPRINT, home_every_kind, reviewed_workload, with_cards
 from .test_console_briefs import PARTS
 from .test_console_guest import at, guest_inputs
 from .test_console_inbox import C1, approve, comment_node, decision, issue_node
 from .test_console_inbox import page as tracker_page, read as tracker_read
+from .test_console_view import APPLY_ITEM
 from .test_console_page import ASK_ANSWERED, ask, asking, thread
 from .test_console_page import (
     ACTIVATION, APPROVED_TEXT, APPROVING_TEXT, BRIEF, CHECK, CHECK_ITEM, DONE_SPRINT, F3, FAILED_START, FAULT_ENTRY,
@@ -151,7 +154,7 @@ class SharingPanelTest(unittest.TestCase):
                          ["owner/p00", "owner/p01"])
         (login,) = named(body, "share-login")
         self.assertEqual([n["label"] for n in nodes(body) if n.get("label")],
-                         ["Colleague's Tailscale login"])
+                         ["Owner's Tailscale login", "Colleague's Tailscale login"])
         self.assertEqual(login["label"], "Colleague's Tailscale login")
         self.assertEqual([n["cls"] for n in nodes(body)
                           if has_class(n, "needs") or has_class(n, "btn-primary")], [])
@@ -772,6 +775,67 @@ HELD_PARTS = [
     {"part": "steps", "text": "Steps: open the console at 1440 px"},
     {"part": "pass", "text": "A pass: every part reads at 1440 px"},
 ]
+
+
+class AwayPageTest(unittest.TestCase):
+    """The owner's own login at the shared door (issue 2903): the owner's page with a `console-reach` meta of `away`."""
+
+    HOME = {"start": {"layout": "home"}}
+    PROJECT = "/project/p02?sprint=" + NODO_SPRINT
+    REGISTRATION_MENU = {"Spend", "Sharing", "Registration", "Host information", "Everything"}
+    ACCOUNT_CONTROLS = {"account-add-open", "acct-toggle", "acct-pin", "acct-signout", "acct-signin", "acct-remove"}
+    MAC_ONLY = {"share-open", "alerts-open", "register-open", "stop", "withdraw", "sprint-end-open", "live-fault-withdraw",
+                "activate", "notice-withdraw", "reading-delete", *ACCOUNT_CONTROLS}
+
+    def drawn(self, page_bytes: bytes, frame: dict, *steps, path: str | None = None) -> dict:
+        start = {"start": {**self.HOME["start"], **({} if path is None else {"path": path})}}
+        return page_of(page_bytes, [start, {"frame": frame}, *steps])
+
+    def controls(self, snap: dict) -> set[str]:
+        return {role(n["cls"]) for n in nodes(snap["page"]) if n["cls"] and n["tag"] in {*CONTROLS, "a", "summary"}}
+
+    def words(self, snap: dict) -> set[str]:
+        return {full(n) for n in nodes(snap["page"]) if n["tag"] in CONTROLS | {"a", "summary"}}
+
+    def test_the_away_page_draws_the_owners_decisions_and_only_the_listed_controls(self) -> None:
+        away_page = service.AWAY_HOME_PAGE
+        self.assertIn(b'<meta name="console-reach" id="console-reach" content="away">', away_page)
+        self.assertNotIn(b'id="console-reach"', service.HOME_PAGE)
+        frame = home_every_kind()
+        # Home: the decision card has its answer form, the row reads waiting for you, and the three header controls stand
+        home = self.drawn(away_page, frame)
+        owner_home = self.drawn(service.HOME_PAGE, frame)
+        away_roles, owner_roles = self.controls(home), self.controls(owner_home)
+        self.assertLessEqual({"opt", "send", "follow-open", "give-goal", "ask-open"}, away_roles)
+        self.assertIn("nodo1 waiting for you", [full(n).strip() for n in named(home["page"], "home-row")])
+        self.assertEqual(away_roles & self.MAC_ONLY, set())
+        self.assertEqual(self.words(home) & self.REGISTRATION_MENU, set())
+        for member in ("sharing", "sharing_open", "sharing_body", "register", "account_add"):
+            self.assertIsNone(home[member], member)
+        self.assertEqual(named(home["page"], "share-owner"), [])
+        # the same frame without the meta draws what the Mac keeps, the owner-login field among it
+        self.assertLessEqual({"share-open", "alerts-open", "register-open", "account-add-open"}, owner_roles)
+        self.assertLessEqual(self.REGISTRATION_MENU, self.words(owner_home))
+        opened = self.drawn(service.HOME_PAGE, frame, {"click": "share-open"}, SNAP)
+        fields = named(opened["sharing_body"], "share-owner")
+        self.assertEqual([n["label"] for n in fields], ["Owner's Tailscale login"])
+        self.assertIn("The match is exact", full(opened["sharing_body"]))
+        # one sprint page: Tell the manager and the answer stay, stopping and dropping do not
+        sprint = self.drawn(away_page, frame, path=self.PROJECT)
+        owner_sprint = self.drawn(service.HOME_PAGE, frame, path=self.PROJECT)
+        self.assertLessEqual({"tell-open", "project-answer"}, self.controls(sprint))
+        self.assertEqual(self.controls(sprint) & self.MAC_ONLY, set())
+        self.assertLessEqual({"sprint-end-open", "stop", "withdraw"}, self.controls(owner_sprint))
+        self.assertEqual([n["tag"] for n in named(sprint["page"], "withdraw")], [])
+
+    def test_a_card_answered_on_the_mac_is_read_whole_on_the_away_page(self) -> None:
+        frame = with_cards(reviewed_workload(), [APPLY_ITEM])
+        owner = self.drawn(service.HOME_PAGE, frame)
+        away = self.drawn(service.AWAY_HOME_PAGE, frame)
+        self.assertIn("opt", self.controls(owner))
+        self.assertEqual(self.controls(away) & {"opt", "send", "follow-open"}, set())
+        self.assertIn("Apply this adoption?", full(away["page"]))
+        self.assertIn("That is done on the console's own Mac.", full(away["page"]))
 
 
 class GuestReadOnlyCardTest(unittest.TestCase):
