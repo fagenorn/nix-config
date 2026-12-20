@@ -20,7 +20,7 @@ from types import MappingProxyType
 from agent_tools.console import account_remove, guest, movement, signin, sprints, view
 from agent_tools.console import capacity as capacity_module
 from agent_tools.console.event_log import (
-    GOAL_STATED, INBOX_SEEN, SHARING_COLLEAGUE, SHARING_REMOVED, SHARING_TAILNET,
+    GOAL_STATED, INBOX_SEEN, SHARING_COLLEAGUE, SHARING_OWNER, SHARING_REMOVED, SHARING_TAILNET,
     Event, EventLog)
 from agent_tools.console.guest import Access, GuestActor
 from agent_tools.console.capacity import CapacityState
@@ -44,6 +44,7 @@ SELF = {"Self": {"DNSName": "DESK.invented-tailnet.ts.net."}}
 COLLEAGUE = "colleague@example.invalid"
 SECOND = "second@example.invalid"
 STRANGER = "stranger@example.invalid"
+OWNER_LOGIN = "owner@example.invalid"
 FORGED = "forged-probe@example.invalid"
 SELF_V4 = "100.64.0.10"
 SELF_V6 = "fd7a:115c:a1e0::a"
@@ -198,6 +199,84 @@ class AdmissionTest(unittest.TestCase):
                      guest.NOT_SHARED_TEXT):
             for secret in ("owner/p0", COLLEAGUE, STRANGER, TAILNET):
                 self.assertNotIn(secret, text)
+
+
+class OwnerLoginTest(unittest.TestCase):
+    def test_only_the_exact_owner_login_is_the_owner(self):
+        access = Access(True, MappingProxyType({}), OWNER_LOGIN)
+        local = "localhost"
+        table = [
+            ([OWNER_LOGIN], True),
+            ([OWNER_LOGIN.upper()], False),
+            (["Owner@Example.invalid"], False),
+            ([OWNER_LOGIN + "."], False),
+            ([" " + OWNER_LOGIN + " "], False),
+            (["owner@" + "exampl\u0435.invalid"], False),  # a Cyrillic e, split so the docs-tree login scan reads whole logins
+            (["owner\uff20example.invalid"], False),  # a fullwidth @
+            ([OWNER_LOGIN, OWNER_LOGIN], False),
+            ([OWNER_LOGIN, STRANGER], False),
+            ([], False),
+        ]
+        for logins, expected in table:
+            with self.subTest(logins=logins):
+                self.assertIs(guest.owner_of(access, logins), expected)
+                self.assertEqual(
+                    guest.admit(access, TAILNET, [local], [TAILNET], logins),
+                    (guest.OWNER_ROLE, None) if expected else (None, guest.NOT_SHARED_TEXT))
+                self.assertIs(guest.reading(access, TAILNET, [local], [TAILNET], logins, [], [])["admitted"],
+                              expected)
+        kelvin = Access(True, MappingProxyType({}), "k@example.invalid")  # a Kelvin sign for the letter k
+        self.assertIs(guest.owner_of(kelvin, ["\u212a@example.invalid"]), False)
+        self.assertEqual(guest.admit(kelvin, TAILNET, [local], [TAILNET], ["\u212a@example.invalid"]),
+                         (None, guest.NOT_SHARED_TEXT))
+        self.assertIs(guest.owner_of(kelvin, ["k@example.invalid"]), True)
+        for none in (guest.NO_ACCESS, Access(True, MappingProxyType({})), Access(True, MappingProxyType({}), None)):
+            self.assertIs(guest.owner_of(none, [OWNER_LOGIN]), False)
+            self.assertIs(guest.owner_of(none, [""]), False)
+        # the host checks come first, and a listed owner is still the owner
+        self.assertEqual(guest.admit(access, TAILNET, [local], [OTHER_HOST], [OWNER_LOGIN]),
+                         (None, guest.HOST_TEXT))
+        self.assertEqual(guest.admit(access, None, [local], [TAILNET], [OWNER_LOGIN]),
+                         (None, guest.NAME_UNREAD_TEXT))
+        self.assertEqual(guest.admit(Access(False, MappingProxyType({}), OWNER_LOGIN), TAILNET, [local],
+                                     [TAILNET], [OWNER_LOGIN]), (None, guest.SHARING_OFF_TEXT))
+        listed = Access(True, MappingProxyType({OWNER_LOGIN: frozenset({"owner/p01"})}), OWNER_LOGIN)
+        self.assertEqual(guest.admit(listed, TAILNET, [local], [TAILNET], [OWNER_LOGIN]),
+                         (guest.OWNER_ROLE, None))
+        # a changed or cleared owner login is a revocation; a first or an unchanged one is not
+        for before, after, expected in [
+                (OWNER_LOGIN, None, True), (OWNER_LOGIN, "other@example.invalid", True),
+                (OWNER_LOGIN, OWNER_LOGIN, False), (None, OWNER_LOGIN, False), (None, None, False)]:
+            with self.subTest(before=before, after=after):
+                self.assertIs(guest.revokes(Access(True, MappingProxyType({}), before),
+                                            Access(True, MappingProxyType({}), after)), expected)
+
+    def test_the_owner_rows_fold_into_the_access_list(self):
+        def fold(*payloads):
+            return guest.access_list([Event(n, NOW, SHARING_OWNER, None, payload)
+                                      for n, payload in enumerate(payloads, 1)]).owner
+
+        self.assertIsNone(guest.NO_ACCESS.owner)
+        self.assertEqual(fold({"login": OWNER_LOGIN}), OWNER_LOGIN)
+        self.assertEqual(fold({"login": OWNER_LOGIN}, {"login": "other@example.invalid"}), "other@example.invalid")
+        self.assertIsNone(fold({"login": OWNER_LOGIN}, {"login": None}))
+        for malformed in ({"login": "Owner@Example.invalid"}, {"login": 3}, {"login": [OWNER_LOGIN]}, {},
+                          {"login": " " + OWNER_LOGIN}, [], None, "owner"):
+            with self.subTest(malformed=malformed):
+                self.assertIsNone(fold({"login": OWNER_LOGIN}, malformed))
+        halves = guest.access_list([Event(2, NOW, SHARING_OWNER, None, {"login": None})],
+                                   guest.access_list([Event(1, NOW, SHARING_OWNER, None, {"login": OWNER_LOGIN})]))
+        self.assertIsNone(halves.owner)
+
+    def test_the_owner_body_is_strict(self):
+        self.assertEqual(guest.parse_owner(json.dumps({"login": OWNER_LOGIN}).encode()), OWNER_LOGIN)
+        self.assertEqual(guest.parse_owner(b'{"login": "Owner@Example.invalid"}'), OWNER_LOGIN)
+        self.assertIsNone(guest.parse_owner(b'{"login": null}'))
+        for body in (b'{"login": 3}', b'{"login": "not a login"}', b'{}', b'[]', b'{"login": null, "x": 1}',
+                     b'{"login": "a@example.invalid", "login": "b@example.invalid"}', b"nope"):
+            with self.subTest(body=body):
+                with self.assertRaises(ValueError):
+                    guest.parse_owner(body)
 
 
 class OwnerPortTest(unittest.TestCase):
@@ -501,6 +580,22 @@ class RetentionTest(LogCase):
              if event.kind in (SHARING_TAILNET, SHARING_COLLEAGUE, SHARING_REMOVED)],
             [(SHARING_TAILNET, {"tailnet": TAILNET}),
              (SHARING_COLLEAGUE, {"login": COLLEAGUE, "projects": ["owner/p00"]})])
+
+    def test_retention_keeps_the_newest_owner_row(self):
+        log = self.open()
+        self.now = LONG_AGO
+        log.append([
+            (SHARING_OWNER, None, {"login": OWNER_LOGIN}),
+            (SHARING_OWNER, None, {"login": None}),
+            (SHARING_OWNER, None, {"login": "other@example.invalid"}),
+        ])
+        before = guest.access_list(log.events())
+        self.now = NOW
+        log.retain()
+        self.assertEqual(guest.access_list(log.events()), before)
+        self.assertEqual(before.owner, "other@example.invalid")
+        self.assertEqual([event.payload for event in log.events() if event.kind == SHARING_OWNER],
+                         [{"login": "other@example.invalid"}])
 
 
 def at(n):
@@ -1410,7 +1505,7 @@ class SharingTest(unittest.TestCase):
         entry = guest.sharing_entry(access, TAILNET, "serving", socket="/s/g.sock")
         self.assertEqual(entry, {"shared": True, "tailnet": TAILNET, "colleagues": [
             {"login": COLLEAGUE, "projects": ["owner/p01"]},
-            {"login": SECOND, "projects": ["owner/p00", "owner/p01"]}], "state": "serving",
+            {"login": SECOND, "projects": ["owner/p00", "owner/p01"]}], "owner": None, "state": "serving",
             "last_request": None, "socket": "/s/g.sock", "other_device_seen": False})
         self.assertIs(guest.sharing_entry(
             access, TAILNET, "serving", other_device_seen=True)["other_device_seen"], True)

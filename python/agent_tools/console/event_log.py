@@ -255,10 +255,11 @@ that row is removed like any other.
 
 Three kinds record the access list the owner keeps for the guest door (#1237): `SHARING_TAILNET`
 (`sharing.tailnet`, `{"shared"}`; a legacy `{"tailnet"}` row still folds to on), `SHARING_COLLEAGUE` (`sharing.colleague`, `{"login", "projects"}`)
-and `SHARING_REMOVED` (`sharing.removed`, `{"login"}`). None is in `KEPT_KINDS`, but the retention
-pass leaves, whatever its age, the newest tailnet row and, for each login, the newest colleague or
-removed row when it is a colleague row, the rows `guest.access_list` folds by, so the folded list is
-the same before and after a pass.
+and `SHARING_REMOVED` (`sharing.removed`, `{"login"}`); a fourth, `SHARING_OWNER` (`sharing.owner`,
+`{"login": <login in normal form> | null}`, the owner's own login at the guest door, issue 2903), sits beside them. None is in
+`KEPT_KINDS`, but the retention pass leaves, whatever its age, the newest tailnet row, the newest
+owner row and, for each login, the newest colleague or removed row when it is a colleague row, the
+rows `guest.access_list` folds by, so the folded list is the same before and after a pass.
 
 `EventLog.append` writes all its entries in one transaction under one `at`
 taken from the clock: a failure writes no row, rolls back the earlier entries of
@@ -373,6 +374,7 @@ PROMPT_CLOSED = "prompt.closed"
 SHARING_TAILNET = "sharing.tailnet"
 SHARING_COLLEAGUE = "sharing.colleague"
 SHARING_REMOVED = "sharing.removed"
+SHARING_OWNER = "sharing.owner"
 # Rows of these kinds (the two goal kinds, the three brief kinds, the report
 # Rows of these kinds (the two goal kinds, the three brief kinds, the report
 # kind, the three message kinds, the three question kinds, the look record, the two notice kinds,
@@ -722,7 +724,7 @@ class EventLog:
                     "AND hook.at >= ? AND hook.seq > events.seq AND "
                     "json_extract(hook.payload, '$.session_id') "
                     "IS json_extract(events.payload, '$.session_id'))) "
-                    "AND NOT (kind IN (?, ?, ?) AND seq = (SELECT MAX(newer.seq) FROM events AS newer "
+                    "AND NOT (kind IN (?, ?, ?, ?) AND seq = (SELECT MAX(newer.seq) FROM events AS newer "
                     "WHERE newer.kind = events.kind)) "
                     "AND NOT (kind = ? AND seq = (SELECT MAX(newer.seq) FROM events AS newer "
                     "WHERE newer.kind IN (?, ?) AND "
@@ -757,6 +759,7 @@ class EventLog:
                      INBOX_SEEN, INBOX_CHANGED,
                      SESSION_SEEN, SESSION_PROFILE, SESSION_SEEN, SESSION_PROFILE, cutoff,
                      SESSION_HOOK, cutoff, ACTIVATION_STARTED, ACTIVATION_FINISHED, SHARING_TAILNET,
+                     SHARING_OWNER,
                      SHARING_COLLEAGUE, SHARING_COLLEAGUE, SHARING_REMOVED,
                      ACCOUNT_ADDED, ACCOUNT_ADDED, ACCOUNT_REMOVAL, *ACCOUNT_GONE_OUTCOMES,
                      PROJECT_QUESTION_KEYED, PROJECT_REGISTERED, PROJECT_UNREGISTERED,

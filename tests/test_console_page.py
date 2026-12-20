@@ -211,7 +211,7 @@ class PageTest(unittest.TestCase):
              "/api/guest-account-signout", "/api/guest-account-remove",
              "/api/project-question-delete", "/api/release-answer", "/api/permission-answer",
              "/api/check-accept-all", "/api/live-fault-withdraw", "/api/stop-copy", "/api/host-alerts-save", "/api/host-alerts-switch",
-             "/api/host-alerts-chats", "/api/host-alerts-test"},
+             "/api/host-alerts-chats", "/api/host-alerts-test", "/api/share-owner"},
         )
         self.assertEqual(
             len(re.findall(r"\b(?:fetch|EventSource)\(", self.text)), len(literals)
@@ -220,7 +220,7 @@ class PageTest(unittest.TestCase):
     def test_the_page_takes_its_view_only_from_the_stream(self) -> None:
         # A separate snapshot request can answer after a newer streamed frame
         # and render over it; the stream's first frame is already the snapshot.
-        self.assertEqual(len(re.findall(r"\bfetch\(", self.text)), 64)
+        self.assertEqual(len(re.findall(r"\bfetch\(", self.text)), 66)
         self.assertIsNotNone(
             re.search(r'fetch\("/api/looked",\s*\{\s*method:\s*"POST"', self.text)
         )

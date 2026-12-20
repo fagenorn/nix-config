@@ -102,6 +102,7 @@
 // native focus move: a key never clicks the focused button and Tab never moves focus by itself;
 // both are checked in a browser.
 // A start with {layout: "home"} sets the console-layout meta to home before the page's script runs, as the service does for Home.
+// A start with {path: "/project/<id>?sprint=<sid>"} opens the page at that address, as a browser loaded there would.
 // A start with {phone: true} gives window a matchMedia that matches the page's `(max-width: 479.98px)` query only.
 // window has scrollY (default 0) and scrollTo(x, y), which sets scrollY to y; a {scroll: y}
 // step sets scrollY as the owner scrolling would, and a snapshot adds scroll_y.
@@ -269,6 +270,10 @@ class Elem {
   querySelector(selector) {
     return this.querySelectorAll(selector)[0] || null;
   }
+  contains(other) {
+    for (let n = other; n; n = n.parentNode) if (n === this) return true;
+    return false;
+  }
   get isConnected() {
     for (let n = this; n; n = n.parentNode) if (n === root) return true;
     return false;
@@ -413,6 +418,7 @@ if (steps.length > 0 && "start" in steps[0]) {
   state.clock = steps[0].start.clock;
   state.phone = steps[0].start.phone === true;
   state.layout = steps[0].start.layout;
+  state.path = steps[0].start.path;
   steps.shift();
 }
 
@@ -434,6 +440,11 @@ function fire(target, name, extra) {
 const window = { addEventListener: listen("window"), scrollY: 0, scrollTo(x, y) { this.scrollY = y; } };
 // The router (issue 2844) reads location and moves through history: the harness serves Home at "/" and records each push or replace without navigating.
 const location = { pathname: "/", search: "" };
+if (state.path !== undefined) {
+  const [pathname, query] = state.path.split("?");
+  location.pathname = pathname;
+  location.search = query === undefined ? "" : "?" + query;
+}
 const history = {
   state: null,
   _move(state, path) {

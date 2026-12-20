@@ -1742,8 +1742,8 @@ function drawSprint(item, entry, sprint) {
   }
   // The stopping controls wait for the End the sprint fold, last in the row, and never sit beside Tell.
   const stopping = [];
-  const stopButton = sprint.stoppable === true && !guestDoor ? stopControls(stopping, item, entry, sprint) : null;
-  if (typeof sprint.stop_text === "string") (guestDoor ? moved : stopping).push(el("span", "stop-fail", sprint.stop_text));
+  const stopButton = sprint.stoppable === true && ownerDoor ? stopControls(stopping, item, entry, sprint) : null;
+  if (typeof sprint.stop_text === "string") (ownerDoor ? stopping : moved).push(el("span", "stop-fail", sprint.stop_text));
   const exchange = el("div", "sprint-life");
   messageLife(exchange, sprint, earlierWasOpen);
   // The messages sit last in the fold under their own closed fold, after the report and before the tracker link.
@@ -1780,7 +1780,7 @@ function drawSprint(item, entry, sprint) {
     item.appendChild(el("span", "fail", "Could not drop: " + state.reason));
   }
   if (typeof sprint.reach_text === "string") item.appendChild(el("span", "unreachable", sprint.reach_text));
-  if (guestDoor) return;
+  if (!ownerDoor) return;
   const more = el("details", "sprint-more");
   more.dataset.key = "more:" + sprint.sprint_id;
   const stopAsked = stops.get(sprint.sprint_id);
@@ -1970,7 +1970,7 @@ function liveFaultLines(list, sprint, projectId, redraw) {
     evidence.appendChild(el("summary", "", "Evidence"));
     evidence.appendChild(el("p", "", fault.evidence_text));
     line.appendChild(evidence);
-    if (!guestDoor) {
+    if (ownerDoor) {
       const sending = state !== undefined && state.phase === "sending";
       const withdraw = actionButton("live-fault-withdraw btn-quiet", "Withdraw notice", () => withdrawLiveFault(sprint, projectId, fault, redraw));
       withdraw.disabled = sending;
@@ -2079,7 +2079,7 @@ function stallCard(item) {
     () => stallPost(item, "withdraw", "Could not drop: ", () => fetch("/api/withdraw", {
       method: "POST", headers: stallHeaders(), body: stallBody(item),
     })));
-  card.appendChild(stallAct(guestDoor ? [[retry, again]] : [[retry, again], [withdrawn, away]]));
+  card.appendChild(stallAct(ownerDoor ? [[retry, again], [withdrawn, away]] : [[retry, again]]));
   return card;
 }
 function isFailedStart(item) {
@@ -2100,7 +2100,7 @@ function failedStartCard(item) {
     () => stallPost(item, "start-withdraw", "Could not drop: ", () => fetch("/api/withdraw", {
       method: "POST", headers: stallHeaders(), body: stallBody(item),
     })));
-  card.appendChild(stallAct(guestDoor ? [[retry, again]] : [[retry, again], [withdrawn, away]]));
+  card.appendChild(stallAct(ownerDoor ? [[retry, again], [withdrawn, away]] : [[retry, again]]));
   return card;
 }
 function isProgress(item) {
@@ -2143,7 +2143,7 @@ function adoptionCard(item) {
   card.appendChild(pathWords(el("p", "q"), item.headline));
   card.appendChild(phrase("p", "meta", pathWords(el("span", "proj"), item.project_id || item.name), " \u00b7 waiting ", timeEl("since", item.waiting_since, "")));
   if (typeof item.why === "string") card.appendChild(el("span", "reason", item.why));
-  if (item.merge === true) {
+  if (item.merge === true && !awayDoor) {
     const state = adoptionMerges.get(item.key + "\n" + item.number + "\n" + item.commit);
     const sending = state !== undefined && state.phase === "sending";
     const merge = actionButton("adoption-merge btn-primary", "Merge", () => mergeAdoption(item));
@@ -2301,7 +2301,7 @@ function progressCard(item) {
     () => stallPost(item, "progress-withdraw", "Could not drop: ", () => fetch("/api/withdraw", {
       method: "POST", headers: stallHeaders(), body: stallBody(item),
     })));
-  card.appendChild(stallAct(guestDoor ? [[onward, going]] : [[onward, going], [withdrawn, away]]));
+  card.appendChild(stallAct(ownerDoor ? [[onward, going], [withdrawn, away]] : [[onward, going]]));
   return card;
 }
 function isAccountOut(item) { return item.reason === "account_out"; }
@@ -2318,7 +2318,7 @@ function accountOutCard(item) {
   if (typeof item.until === "string") card.appendChild(phrase("p", "meta", "resets ", timeEl("weekday", item.until, "until")));
   // The `wait` action (#2445, no account has room): its steps are the card's text, there is no button to press.
   const step = item.action === "wait" ? undefined : ACCOUNT_OUT_STEPS[item.action];
-  if (step === undefined) return card;
+  if (step === undefined || (awayDoor && item.action === "signout")) return card;
   const state = stallPosts.get("account-out\n" + item.sprint_id);
   const button = actionButton("account-out-step btn-primary", step[0],
     () => stallPost(item, "account-out", step[1], () => step[2](item)));
@@ -2341,7 +2341,7 @@ function unwakeableCard(item) {
     () => stallPost(item, "unwakeable-withdraw", "Could not drop: ", () => fetch("/api/withdraw", {
       method: "POST", headers: stallHeaders(), body: stallBody(item),
     })));
-  card.appendChild(stallAct(guestDoor ? [] : [[withdrawn, away]]));
+  card.appendChild(stallAct(ownerDoor ? [[withdrawn, away]] : []));
   return card;
 }
 function isHeldSprint(item) { return item.reason === "held_sprint"; }
@@ -2405,6 +2405,7 @@ function redrawAccounts() {
   renderAccounts(lastView);
 }
 function exclusionControls(acct, p) {
+  if (awayDoor) return;
   const state = exclusionPosts.get(p.profile);
   const sending = state !== undefined && state.phase === "sending";
   const toggle = actionButton("acct-toggle btn-quiet", excludedProfile(p) ? "Include" : "Exclude", () => toggleExclusion(p));
@@ -2444,6 +2445,7 @@ async function signOutAccount(p) {
   redrawAccounts();
 }
 function signoutControls(acct, p) {
+  if (awayDoor) return;
   if (typeof p.owner !== "string" || p.owner === "") return;
   const state = signoutPosts.get(p.profile);
   // A sign-out that was done but left a manager behind answers 502 after the account reads signed out: the failure stays shown with no button.
@@ -2495,6 +2497,7 @@ async function togglePin(p) {
   redrawAccounts();
 }
 function pinControls(acct, p) {
+  if (awayDoor) return;
   const state = pinPosts.get(p.profile);
   const sending = state !== undefined && state.phase === "sending";
   const toggle = actionButton("acct-pin btn-quiet", pinnedProfile(p) ? "Unpin" : "Pin", () => togglePin(p));
@@ -2565,6 +2568,7 @@ async function removeAccount(p) {
   redrawAccounts();
 }
 function removeControls(act, row, p, view) {
+  if (awayDoor) return;
   const name = p.profile;
   act.appendChild(actionButton("acct-remove btn-danger", "Remove", () => {
     removeOpen.add(name);
@@ -2700,7 +2704,7 @@ function signinStillRunning(profile, attempt) {
     run !== null && run !== undefined && typeof run === "object" && run.state === "running" && run.attempt === attempt);
 }
 async function askSigninLink(profile, attempt) {
-  if (guestDoor) return;
+  if (guestDoor || awayDoor) return;
   signinAsked.add(profile + "\n" + attempt);
   try {
     const response = await fetch("/api/signin-link", { method: "POST", headers: stallHeaders(), body: JSON.stringify({ profile }) });
@@ -2858,6 +2862,7 @@ function signinCard(item) {
   const run = item.run !== null && typeof item.run === "object" ? item.run : null;
   const note = run === null ? undefined : SIGNIN_NOTES.get(run.state);
   if (note !== undefined) card.appendChild(el("p", "signin-run", note));
+  if (awayDoor) return card; // signing in stays on the console's own Mac
   // The Add account control shows this sign-in's link and code field until its run ends: the card sends the owner there.
   if (accountSignin === item.profile && accountCont !== null) {
     card.appendChild(el("p", "signin-elsewhere", "Finish this sign-in in Add account in the accounts panel."));
@@ -3098,7 +3103,7 @@ function noticeLine(notice, projectId) {
   who.appendChild(cutWords(el("b", "notice-label"), label));
   who.appendChild(cutWords(el("span", "notice-from"), ", from " + (notice.sprint_id === null ? ownerSays(notice.poster) : notice.poster)));
   head.appendChild(who);
-  const owned = notice.owner === true;
+  const owned = notice.owner === true && !awayDoor;
   const withdrawal = owned ? noticeWithdrawals.get(noticeKey(projectId, notice.id)) : undefined;
   if (owned) {
     const withdraw = actionButton("notice-withdraw btn-quiet", "Withdraw", () => withdrawNotice(projectId, notice.id));
@@ -3141,7 +3146,7 @@ function noticeLine(notice, projectId) {
 // One closed fold of a project's open notices, in the view's order and words, with the owner's post control at its foot while the project offers one; null when it has neither.
 function noticeFold(entry, afterLine) {
   const notices = Array.isArray(entry.notices) ? entry.notices : [];
-  const post = !guestDoor && entry.notice_post === true;
+  const post = ownerDoor && entry.notice_post === true;
   if (notices.length === 0 && !post) return null;
   const item = el("li", afterLine ? "line notices after-line" : "line notices");
   const fold = el("details");
@@ -4047,7 +4052,7 @@ function renderReading(view) {
   head.appendChild(el("span", "reading-project", scopeLabel(projectId)));
   head.appendChild(timeEl("ago", thread.questions[0].asked_at, "ask-age"));
   // A guest never deletes a thread (the console refuses it), so the panel offers them neither Delete nor its confirmation.
-  const deletion = guestDoor ? { button: null, box: null } : deleteControls(projectId, thread);
+  const deletion = guestDoor || awayDoor ? { button: null, box: null } : deleteControls(projectId, thread);
   if (deletion.button !== null) head.appendChild(deletion.button);
   head.appendChild(actionButton("reading-close btn-quiet", "Close", closeReading));
   const heading = el("h2", "reading-question", thread.questions[0].question);
@@ -4381,13 +4386,14 @@ function accountRow(shown, view) {
   const live = signinLive(name);
   // The service refuses the owner a sign-in of a profile a colleague added (#1361), so the row offers none.
   const colleagues = typeof p.owner === "string" && p.owner !== "";
-  if (!elsewhere && !live && !colleagues) {
+  if (!elsewhere && !live && !colleagues && !awayDoor) {
     act.appendChild(signinStartButton(item, "acct-signin btn-quiet"));
     const failed = signinPosts.get("start\n" + name);
     if (failed !== undefined && failed.phase === "failed") {
       act.appendChild(el("span", "signin-failed", failed.failure + failed.reason));
     }
   }
+  if (awayDoor) return row;
   if (elsewhere) row.appendChild(el("p", "signin-elsewhere", "Finish this sign-in in Add account below."));
   else if (live) row.appendChild(signinAct(item, true));
   removeControls(act, row, p, view);
@@ -4620,6 +4626,38 @@ function findShare(node, row, login, cls, project) {
   }
   return null;
 }
+// The owner's own login at the shared door (issue 2903): set here, on the Mac, and never through the guest socket. The door matches it byte for byte against the Tailscale login header, so the note says so.
+let ownerDraft = "";
+function ownerLoginBox(sharing) {
+  const set = typeof sharing.owner === "string" ? sharing.owner : null;
+  const box = el("div", "share-owner-box");
+  box.appendChild(el("p", "share-owner-line", set === null
+    ? "No owner login is set: you read the shared door as a colleague."
+    : "Your own login at the shared door: " + set + "."));
+  box.appendChild(el("p", "share-owner-note", "The match is exact: the login header must read exactly as stored, in lowercase, with no spaces or trailing dot."));
+  const field = accountField("share-owner field-line", "Owner's Tailscale login", "name@example.com");
+  field.value = ownerDraft;
+  field.addEventListener("input", () => {
+    ownerDraft = field.value;
+    renderSharing(lastView);
+  });
+  box.appendChild(field);
+  const name = ownerDraft.trim();
+  panelAct(SHARE_PANEL, box, "owner", "share-owner-set btn-quiet", "Set", () => {
+    const sent = ownerDraft;
+    postPanel(SHARE_PANEL, "owner", () => fetch("/api/share-owner", {
+      method: "POST", headers: ownerHeaders(), body: JSON.stringify({ login: sent.trim() }),
+    }), () => {
+      if (ownerDraft === sent) ownerDraft = "";
+    }, "share-owner-set");
+  }, name === "");
+  if (set !== null) {
+    panelAct(SHARE_PANEL, box, "owner-clear", "share-owner-clear btn-quiet", "Clear", () => postPanel(SHARE_PANEL, "owner-clear", () => fetch("/api/share-owner", {
+      method: "POST", headers: ownerHeaders(), body: JSON.stringify({ login: null }),
+    }), () => {}, "share-owner-clear"), false);
+  }
+  return box;
+}
 function renderSharing(view) {
   const body = document.getElementById("sharing-body");
   document.getElementById("sharing").hidden = !sharingOpen;
@@ -4654,6 +4692,7 @@ function renderSharing(view) {
   const outside = shareOutside(sharing);
   if (outside !== null) parts.push(el("p", "share-outside", outside));
   parts.push(el("p", "share-last", shareLast(sharing.last_request)), row);
+  parts.push(ownerLoginBox(sharing));
   if (sharing.colleagues.length === 0) parts.push(el("p", "share-none", "No colleague has access."));
   else {
     const list = el("ul", "share-people");
@@ -6131,8 +6170,12 @@ function confirmBox(item, box, approve) {
   approve.disabled = input.value !== item.confirm;
 }
 // A colleague sees a card they may not answer in full but reads it only: no option to press, no field, no tracker link (#2155).
-const readOnly = (item) => guestDoor && item.steer !== true;
+// The owner's own login at the shared door (issue 2903) answers what `OWNER_AWAY_WRITES` takes; a card whose answer is another route (the adoption's Apply and Not now, a registration's confirmation and its retry, the trust check) is read whole with no control, and says where it is done.
+const awayAnswers = (item) => !(isRetry(item) || isApply(item) || isConfirm(item) || isFailure(item) || isTrust(item));
+const readOnly = (item) => (guestDoor && item.steer !== true) || (awayDoor && !awayAnswers(item));
+const AWAY_ELSEWHERE = "That is done on the console's own Mac.";
 function guestWait(item) {
+  if (awayDoor) return el("span", "guest-wait", AWAY_ELSEWHERE);
   const who = "Waiting on " + (typeof item.to === "string" ? item.to : "the owner");
   return Number.isFinite(Date.parse(item.waiting_since))
     ? phrase("span", "guest-wait", who + " for ", timeEl("since", item.waiting_since, ""))
@@ -7044,7 +7087,7 @@ function drawProjects(view) {
     ? { id: active.dataset.followDraft, start: active.selectionStart, end: active.selectionEnd }
     : null;
   section.replaceChildren(heading);
-  const activation = guestDoor ? null : activationLine(view);
+  const activation = ownerDoor ? activationLine(view) : null;
   if (activation !== null) section.appendChild(activation);
   syncAsks(view);
   renderReading(view);
@@ -8146,11 +8189,13 @@ function render(view) {
     const who = document.getElementById("top-who");
     who.textContent = view.host || "";
     who.hidden = !view.host;
-    // One muted line by the spend link while spend is not known (#2606): nothing once read, and nothing without a state.
-    const spendNote = document.getElementById("spend-note");
-    const spendSaid = Object.hasOwn(SPEND_NOTES, view.spend_state) ? SPEND_NOTES[view.spend_state] : "";
-    spendNote.textContent = spendSaid;
-    spendNote.hidden = spendSaid === "";
+    // One muted line by the spend link while spend is not known (#2606): nothing once read, and nothing without a state. An away page has no spend line.
+    if (ownerDoor) {
+      const spendNote = document.getElementById("spend-note");
+      const spendSaid = Object.hasOwn(SPEND_NOTES, view.spend_state) ? SPEND_NOTES[view.spend_state] : "";
+      spendNote.textContent = spendSaid;
+      spendNote.hidden = spendSaid === "";
+    }
   }
   holdPictures(() => {
     spendNow = spendIndex(view.spend);
@@ -8164,14 +8209,16 @@ function render(view) {
     renderGoal();
     if (!guestDoor) {
       renderCapacity(view);
-      renderAccountAdd(view);
+      if (ownerDoor) renderAccountAdd(view);
     }
     if (!homeLayout) renderPromoted(view);
     drawDecisions(view);
     if (!guestDoor) {
       renderAccounts(view);
-      renderSharing(view);
-      renderHostAlerts(view);
+      if (ownerDoor) {
+        renderSharing(view);
+        renderHostAlerts(view);
+      }
     }
     if (!homeLayout) {
       renderDigest(view);
@@ -8183,7 +8230,7 @@ function render(view) {
     if (guestDoor) {
       renderPool(view);
       renderOwnAccount(view);
-    } else renderRegister(view);
+    } else if (ownerDoor) renderRegister(view);
     for (const fold of document.querySelectorAll("details")) {
       if (wasOpen.has(fold.dataset.key)) fold.open = true;
     }
@@ -8215,6 +8262,19 @@ const GUEST_KEEPS = new Set(["pic-thumb", "sprint-check", "ask-open"]);
 const OWNER_PARTS = ["spend-link", "spend-note", "capacity", "accounts", "accounts-body", "account-add", "sharing-open",
   "sharing", "sharing-body", "host-alerts-open", "host-alerts", "host-alerts-body", "promoted", "digest", "unmanaged", "register"];
 const guestDoor = document.getElementById("console-door").content !== "owner";
+// The owner's own login at the shared door (issue 2903): the owner's page, served with a `console-reach` meta of `away`. It draws what the owner steers through the guest socket (`OWNER_AWAY_WRITES`: answers, approvals, Tell the manager, New goal, Ask) and leaves out the control of every other write, which stays on the console's own Mac. `ownerDoor` is the owner's page at the Mac.
+const reachMeta = document.getElementById("console-reach");
+const awayDoor = !guestDoor && reachMeta !== null && reachMeta.content === "away";
+const ownerDoor = !guestDoor && !awayDoor;
+// What an away page leaves out of the owner's page: the spend line, the sharing and host panels and the register, none of which the guest socket serves or accepts.
+const AWAY_GONE = ["spend-link", "spend-note", "sharing-open", "sharing", "sharing-body", "host-alerts-open", "host-alerts",
+  "host-alerts-body", "register", "account-add"];
+if (awayDoor) {
+  for (const id of AWAY_GONE) {
+    const part = document.getElementById(id);
+    if (part !== null) part.remove();
+  }
+}
 if (guestDoor) {
   for (const id of OWNER_PARTS) {
     const part = document.getElementById(id);
@@ -8228,7 +8288,7 @@ if (guestDoor) {
   for (const key of document.querySelectorAll("#goal kbd")) key.remove();
   goalText.removeAttribute("aria-keyshortcuts");
 } else {
-  for (const id of ["spend-link", "goal", "capacity", "sharing-open"]) document.getElementById(id).hidden = false;
+  for (const id of awayDoor ? ["goal", "capacity"] : ["spend-link", "goal", "capacity", "sharing-open"]) document.getElementById(id).hidden = false;
 }
 // Home (issue 2801, ADR-console-145, issue 2894): this file with its layout meta set to home, on either door; the layout is the meta alone. The goal box, the offline line and the register leave the desk's grid, which is not drawn.
 const homeLayout = document.getElementById("console-layout").content === "home";
@@ -8338,7 +8398,8 @@ if (homeLayout) {
     homeMenuItem("Host information", () => openTop("alerts")),
     homeMenuItem("Everything", "/work"));
   // A guest's menu holds his own part alone: Accounts, which shows the pool's room and his own account (`openTop`). Spend, Sharing, Registration, Host information and Everything are the owner's.
-  if (guestDoor) for (const item of Array.from(homeMenu.children)) if (item.textContent !== "Accounts") item.remove();
+  // An away page's menu holds the same one: Spend and Everything are the owner's reads the guest socket refuses, and Sharing, Registration and Host information are the Mac's writes.
+  if (guestDoor || awayDoor) for (const item of Array.from(homeMenu.children)) if (item.textContent !== "Accounts") item.remove();
   document.getElementById("home-menu-open").addEventListener("click", () => {
     homeMenu.hidden = !homeMenu.hidden;
     document.getElementById("home-menu-open").setAttribute("aria-expanded", homeMenu.hidden ? "false" : "true");
@@ -8723,8 +8784,8 @@ function drawSprintDepth(host, entry, sprint) {
       if (retrying !== undefined && retrying.phase === "failed") controls.appendChild(el("span", "fail", "Could not " + verb + ": " + retrying.reason));
     }
     if (controls.children.length > 0) nodes.push(controls);
-    stopButton = sprint.stoppable === true && !guestDoor ? stopControls(stopping, host, entry, sprint) : null;
-    if (typeof sprint.stop_text === "string") (guestDoor ? stopFail : stopping).push(el("span", "stop-fail", sprint.stop_text));
+    stopButton = sprint.stoppable === true && ownerDoor ? stopControls(stopping, host, entry, sprint) : null;
+    if (typeof sprint.stop_text === "string") (ownerDoor ? stopping : stopFail).push(el("span", "stop-fail", sprint.stop_text));
   }
   // The checks, waits, declared faults and the unreachable line are technical records: they open the Details fold, ahead of its history (issue 2865).
   const records = [];
@@ -8773,7 +8834,7 @@ function drawSprintDepth(host, entry, sprint) {
   const fold = sprintDetail(sprint, [...records, ...history], thread, true);
   if (wasOpen) fold.open = true;
   nodes.push(fold);
-  if (!ended && !guestDoor) {
+  if (!ended && ownerDoor) {
     const more = el("details", "sprint-more");
     more.dataset.key = "more:" + id;
     const stopAsked = stops.get(id);
@@ -9622,7 +9683,7 @@ function endHold() {
   if (heldSince === null) return;
   const held = Date.now() - heldSince;
   heldSince = null;
-  if (held > LOOK_MS && !guestDoor) {
+  if (held > LOOK_MS && ownerDoor) {
     fetch("/api/looked", { method: "POST", headers: { "X-Console-Token": token }, keepalive: true }).catch(() => {});
   }
 }

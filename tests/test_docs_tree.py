@@ -1267,6 +1267,20 @@ class DocsTreeTest(unittest.TestCase):
                                               adrs[0].read_text().splitlines()[0])]
         self.assertEqual(numbers, [80])
 
+    def test_the_owner_login_decision_is_recorded_as_adr_155(self):
+        adrs = sorted((REPO_ROOT / "docs/areas/console/adr").glob("155-*.md"))
+        self.assertEqual(len(adrs), 1)
+        data = adrs[0].read_bytes()
+        self.assertEqual(record_violations(adrs[0].relative_to(REPO_ROOT).as_posix(), data), [])
+        raw = data.decode("utf-8")
+        self.assertEqual([int(n) for n in re.findall(r"ADR-console-(\d+)", raw.splitlines()[0])], [155])
+        self.assertEqual(tailnet_names_other_than_placeholder(raw), [])
+        self.assertEqual(logins_in(raw), [])
+        context = self.doc("docs/areas/console/CONTEXT.md")
+        self.assertIn("**Owner login**", context)
+        self.assertIn("ADR-console-155", context.split("**Owner login**", 1)[1].split("_Avoid_", 1)[0])
+        self.assertIn("| Owner login | Console |", self.doc("docs/CONTEXT-MAP.md"))
+
     def test_the_register_project_decision_is_recorded(self):
         self.assertIn("| Registration | Console |", self.doc("docs/CONTEXT-MAP.md"))
         self.assertIn("ADR-console-028", self.doc("docs/areas/console/CONTEXT.md"))

@@ -28,6 +28,7 @@
 | Answered item | Console |
 | Approved adoption | Console |
 | Attempt | Delivery |
+| Away page | Console |
 | Awaiting look | Delivery |
 | Base policy | Guard |
 | Blocking edge | Claims |
@@ -105,6 +106,7 @@
 | Nudge | Console |
 | Outcome | Delivery |
 | Outside sprints | Console |
+| Owner login | Console |
 | Owner prompt | Verification |
 | Owner-action marker | Claims |
 | Period anchor | Verification |

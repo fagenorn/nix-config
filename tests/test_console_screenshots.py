@@ -5020,5 +5020,85 @@ class ScreenshotReadingTest(unittest.TestCase):
             [False, None, None, None]])
 
 
+
+class ScreenshotStatesTest(unittest.TestCase):
+    """The owner's own login's pictures through the guest socket (issue 2903)."""
+
+    def test_the_owner_away_states_are_shot_through_the_guest_socket_as_the_owner_login(self) -> None:
+        self.assertTrue(shots.OWNER_LOGIN.endswith(".invalid"))
+        self.assertEqual(shots.AWAY_STATES, ("away-home", "away-sprint"))
+        sprint = f"/project/owner%2Fweb?sprint={shots.AWAY_SPRINT}"
+        listed = shots.shoot_list(shots.AWAY_STATES)
+        self.assertEqual(listed, [("away-home", 1440, "/"), ("away-home", 390, "/"),
+                                  ("away-sprint", 1440, sprint), ("away-sprint", 390, sprint)])
+        self.assertFalse(set(shots.AWAY_STATES) & set(shots.STATES))
+        with tempfile.TemporaryDirectory() as tmp:
+            now_s = time.time()
+            fixture = shots.build_fixture(Path(tmp).resolve(), "away-sprint", now_s)
+            owners = [json.loads(row[4]) for row in support.log_rows(fixture.store) if row[2] == "sharing.owner"]
+        self.assertEqual(owners, [{"login": shots.OWNER_LOGIN}])
+
+        class Browser:
+            def close(self):
+                pass
+
+        class Playwright:
+            chromium = types.SimpleNamespace(launch=lambda args=None: Browser())
+
+            def __enter__(self):
+                return self
+
+            def __exit__(self, *exc):
+                return False
+
+        api = types.ModuleType("playwright.sync_api")
+        api.Error = type("Error", (Exception,), {})
+        api.sync_playwright = Playwright
+        seen = []
+
+        def fake(browser, url, state, width, out, **kwargs):
+            host, port = url.split("//")[1].split("/")[0].split(":")
+            got = {}
+            for path in ("/", "/api/state"):
+                connection = http.client.HTTPConnection(host, int(port))
+                try:
+                    connection.request("GET", path)
+                    response = connection.getresponse()
+                    got[path] = (response.status, response.read())
+                finally:
+                    connection.close()
+            seen.append((state, width, "/" + url.split("//")[1].split("/", 1)[1], got))
+
+        with tempfile.TemporaryDirectory() as tmp, \
+                mock.patch.dict(sys.modules, {"playwright": types.ModuleType("playwright"),
+                                              "playwright.sync_api": api}), \
+                mock.patch.object(shots, "_shoot", side_effect=fake):
+            shots.capture(Path(tmp), states=shots.AWAY_STATES, widths=(1440,), home=Path(tmp) / "home")
+        self.assertEqual([(state, path) for state, _, path, _ in seen], [("away-home", "/"), ("away-sprint", sprint)])
+        for state, _, _, got in seen:
+            with self.subTest(state=state):
+                page_status, page = got["/"]
+                self.assertEqual(page_status, 200)
+                self.assertIn(b'<meta name="console-reach" id="console-reach" content="away">', page)
+                status, body = got["/api/state"]
+                self.assertEqual(status, 200)
+                view = json.loads(body)
+                self.assertEqual(view["sharing"]["owner"], shots.OWNER_LOGIN)  # the owner's own view, not the guest's scoped one
+                (brief,) = [i for i in view["inbox"]["open"] if i["reason"] == "brief"]
+                self.assertNotIn("steer", brief)
+
+    def test_the_owner_away_shots_wait_for_the_away_page_and_the_answerable_decision(self) -> None:
+        for state in shots.AWAY_STATES:
+            with self.subTest(state=state), tempfile.TemporaryDirectory() as tmp:
+                browser, page = fake_browser({"#console-door", "#console-reach", "#home"})
+                shots._shoot(browser, "http://console.test/", state, 390, Path(tmp))
+                self.assertEqual(page.waits[0], shots.AWAY_READY[state])
+                self.assertEqual(page.waits[1:], list(shots.AWAY_WAITS[state]))
+        with tempfile.TemporaryDirectory() as tmp:
+            browser, page = fake_browser({"#console-door", "#home"})
+            with self.assertRaisesRegex(RuntimeError, "the away shot is not the away page"):
+                shots._shoot(browser, "http://console.test/", "away-home", 390, Path(tmp))
+
+
 if __name__ == "__main__":
     unittest.main()

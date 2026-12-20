@@ -15,6 +15,15 @@ valid name; a payload that is not an object is off. A colleague row whose login 
 normal form (lowercase) or whose projects are not a non-empty list of non-empty strings removes
 that login (fail closed); a row whose login is not a string is ignored.
 
+The owner's own login (issue 2903) is a fourth kind, `sharing.owner` (`{"login": <login in normal form> | null}`), kept beside
+the list: `Access(shared, colleagues, owner)` carries `owner`, the login or None. A later row replaces an earlier one; a
+null login clears it, and a row whose payload is not an object or whose login is neither a string in normal form nor null
+folds to None (fail closed). `parse_owner` reads the owner's write body as the strict object `{"login": <email-style login> | null}`
+(the login in its normal form; `ValueError` on any other body). `owner_of(access, logins)` is true only for exactly one login header
+(`LOGIN_HEADER`) that is byte-equal to `access.owner`: no case folding, trimming or normalisation, so a login that differs by
+case, by a trailing dot, by padding or by a look-alike character (a Cyrillic letter, a fullwidth `@`, a Kelvin sign) is not the
+owner's, and two headers are never the owner's even when both carry it; with no owner login set nobody is the owner.
+
 The tailnet name the door admits is never configured and never stored: it is read from this host's
 Tailscale client (ADR-console-078). `self_name(status)` takes the parsed `tailscale status
 --json` and returns `Self.DNSName` with exactly one trailing dot removed and lowercased, only when
@@ -34,7 +43,9 @@ share_refused <reason>` and `409` with the reason; any other failure is `console
 Success appends one row under the console's ingest lock, applies it and answers an empty `204`:
 `ConsoleService.set_sharing` a `sharing.tailnet` row (`{"shared"}`), `set_colleague` a `sharing.colleague` row
 that replaces the login's whole project list, `remove_colleague` a `sharing.removed` row. A
-refusal appends nothing and publishes nothing. Each write publishes, and the guest stream
+refusal appends nothing and publishes nothing. A fourth page write, `POST /api/share-owner` (`SHARE_OWNER_PATH`, issue 2903),
+sets the owner login: its body is `guest.parse_owner`'s (`400` `bad owner`), `ConsoleService.set_owner_login` appends one
+`sharing.owner` row, and, being in `PAGE_WRITES` and not `GUEST_WRITES`, it is the owner's alone and the guest socket refuses it. Each write publishes, and the guest stream
 re-admits on every publish, so a removed colleague's open stream and a switched-off one's end before any further frame
 (a moved or gone name ends one on the Serve thread's publish), and the next guest request is `403`.
 
@@ -60,7 +71,9 @@ order: sharing is off (`SHARING_OFF_TEXT`); the name is unread (`NAME_UNREAD_TEX
 carries exactly one `Host` that, lowercased, is `LOCAL_HOST` (`localhost`, no port) and exactly one
 `X-Forwarded-Host` (`FORWARDED_HOST_HEADER`) that, lowercased, is the read name exactly, with no port
 form (`HOST_TEXT`); it carries exactly one login header (`LOGIN_HEADER`) whose normal form is a
-listed colleague (`NOT_SHARED_TEXT`). No text names a project or echoes a login or a host. Each text
+listed colleague (`NOT_SHARED_TEXT`). After the host checks and before the login check, a request that is the owner's
+(`owner_of`) is admitted whether or not its login is listed, and `admit` returns `(OWNER_ROLE, None)` in place of a
+colleague's login (`OWNER_ROLE` is `owner`, never a login, which holds an `@`). The owner's own login is refused a write that stays on the Mac (`MAC_ONLY_TEXT`, `service.MAC_ONLY_WRITES`) with that fixed text. No text names a project or echoes a login or a host. Each text
 is answered as `403 text/plain` with a trailing newline.
 
 The guest door is a Unix socket (ADR-console-077). `door_refusal(folder, sock, owner_uid)` takes the
@@ -164,7 +177,7 @@ name can tell every spelling of an address from a name);
 `X-Forwarded-For` arrived; `probe` (exactly one probe header carrying `PROBE_LOGIN`) and
 `probe_login_arrived` (`PROBE_LOGIN` arrived as a login, whatever the probe header said); `login_valid`
 (at least one login header arrived and every one is a well-formed login, so a combined value such as
-two logins joined by a comma is false); and `client` (`CLIENT_FORMS`, `client_of(forwarded, own)`,
+two logins joined by a comma is false); `admitted` is true for the owner's login too; and `client` (`CLIENT_FORMS`, `client_of(forwarded, own)`,
 ADR-console-079; a value is trimmed of spaces and tabs only): `this_host` when exactly one `X-Forwarded-For` value is one of this host's own
 addresses, `other_device` when it is one address and not one of them, and `unknown` otherwise (none,
 more than one header, a list, a value that is no address, one carrying an IPv6 zone, or no own address
@@ -173,7 +186,7 @@ address. No member is ever a login, a probe value or an address. It does not cha
 refuses the probe `NAME_UNREAD_TEXT` when sharing is on and no name is read.
 
 `sharing_entry(access, name, state, last_request, socket, other_device_seen)` is the owner's `sharing`
-view member (`shared`, `tailnet` the read name or None, `colleagues`, `state`, `last_request`,
+view member (`shared`, `tailnet` the read name or None, `colleagues`, `owner` the stored owner login or None, `state`, `last_request`,
 `socket`, `other_device_seen`); `last_request` is the latest `reading` or None, `socket` the bound
 guest socket path or None and `other_device_seen` whether any reading since this service began had
 `client` `other_device` (memory only, false after a restart; ADR-console-079).
@@ -196,7 +209,7 @@ name is read from this host's Tailscale client (`NAME_UNREAD_TEXT`); the name re
 Tailscale client is not the one the request was admitted under (`HOST_TEXT`); the login is no longer
 listed (`NOT_SHARED_TEXT`); the project is not on the login's list (`NOT_YOUR_PROJECT_TEXT`; for `project_question.ALL_PROJECTS`, #2626,
 ADR-console-138, the login has no listed project); otherwise None. The service adds a last check under its ingest lock: the actor's `epoch` is the count of
-revocations (`revokes`: sharing switched off, a colleague or one of their projects removed, or the read
+revocations (`revokes`: sharing switched off, a colleague or one of their projects removed, the owner login changed or cleared, or the read
 name changed) when its request was admitted, and a write whose epoch is no longer the current count is
 refused with `REVOKED_TEXT` even when sharing, the name, the login and the project look as they did, so a
 write admitted before a revocation never lands after the access came back. `Snapshot.epoch` carries the
@@ -265,7 +278,7 @@ from agent_tools.canonical import reject_duplicate_keys, reject_nonfinite_litera
 from agent_tools.console.capacity import EMPTY
 from agent_tools.console.manager import live_profile, quota_wait
 from agent_tools.console.event_log import (
-    LOGIN_MAX, SHARING_COLLEAGUE, SHARING_REMOVED, SHARING_TAILNET, Event, normal_login)
+    LOGIN_MAX, SHARING_COLLEAGUE, SHARING_OWNER, SHARING_REMOVED, SHARING_TAILNET, Event, normal_login)
 from agent_tools.console.sprints import (
     NUDGE_ACTION_TEXT, STALLED_TEXT, STARTED, SprintState, ended_at, is_look)  # noqa: F401 -- `guest.is_look` is the view's predicate
 from agent_tools.console.inbox import NOT_READY_ELSEWHERE_TEXT
@@ -305,6 +318,8 @@ NAME_UNREAD_TEXT = "This console cannot read its tailnet name, so it lets nobody
 HOST_TEXT = "This console is shared only at its tailnet name."
 NOT_SHARED_TEXT = "This console is not shared with you. Ask its owner to add your Tailscale login."
 OWNER_ONLY_TEXT = "Only the console's owner can do that."
+MAC_ONLY_TEXT = "That is done on the console's own Mac."  # the owner's own login at the guest door, refused a write that stays on the Mac (issue 2903)
+OWNER_ROLE = "owner"  # what `admit` returns, in place of a colleague's login, for the owner's own login (never a login: those hold an @)
 NUDGE_ACTION_TEXT_GUEST = "Tell the manager again."
 NOT_YOUR_PROJECT_TEXT = "That project is not shared with you."
 NOT_YOUR_SPRINT_TEXT = "You can steer only the sprints you started."
@@ -352,6 +367,7 @@ class Refused(Exception):
 class Access:
     shared: bool
     colleagues: Mapping[str, frozenset[str]]
+    owner: str | None = None
 
 
 NO_ACCESS = Access(False, MappingProxyType({}))
@@ -474,6 +490,7 @@ def _projects_in_force(projects: object) -> bool:
 def access_list(events: Iterable[Event], previous: Access = NO_ACCESS) -> Access:
     shared = previous.shared
     colleagues = dict(previous.colleagues)
+    owner = previous.owner
     for event in events:
         payload = event.payload
         if event.kind == SHARING_TAILNET:
@@ -491,7 +508,10 @@ def access_list(events: Iterable[Event], previous: Access = NO_ACCESS) -> Access
             login = payload.get("login") if isinstance(payload, dict) else None
             if isinstance(login, str):
                 colleagues.pop(login, None)
-    return Access(shared, MappingProxyType(colleagues))
+        elif event.kind == SHARING_OWNER:
+            login = payload.get("login") if isinstance(payload, dict) else None
+            owner = login if isinstance(login, str) and normal_login(login) == login else None
+    return Access(shared, MappingProxyType(colleagues), owner)
 
 
 def _object(body: bytes, members: set[str]) -> dict:
@@ -536,6 +556,20 @@ def parse_removal(body: bytes) -> str:
     return _login(_object(body, {"login"})["login"])
 
 
+def parse_owner(body: bytes) -> str | None:
+    """The owner login a write sets (its normal form), or None for `{"login": null}`, which clears it."""
+    login = _object(body, {"login"})["login"]
+    return None if login is None else _login(login)
+
+
+def owner_of(access: Access, logins: Sequence[str]) -> bool:
+    """Whether a request is the owner's own: exactly one login header, byte-equal to `access.owner`.
+
+    No case folding or trimming: a header that differs by case, a trailing dot, padding or a look-alike character is not
+    the owner's."""
+    return access.owner is not None and len(logins) == 1 and logins[0] == access.owner
+
+
 def admit(access: Access, name: str | None, hosts: Sequence[str], forwarded_hosts: Sequence[str],
           logins: Sequence[str]) -> tuple[str | None, str | None]:
     if not access.shared:
@@ -546,6 +580,8 @@ def admit(access: Access, name: str | None, hosts: Sequence[str], forwarded_host
         return None, HOST_TEXT
     if len(forwarded_hosts) != 1 or forwarded_hosts[0].lower() != name:
         return None, HOST_TEXT
+    if owner_of(access, logins):
+        return OWNER_ROLE, None
     if len(logins) != 1:
         return None, NOT_SHARED_TEXT
     login = normal_login(logins[0])
@@ -596,8 +632,11 @@ def write_refusal(policy: Policy, actor: GuestActor, project_id: str) -> str | N
 
 
 def revokes(before: Access, after: Access) -> bool:
-    """Whether going from `before` to `after` takes something away: the switch goes off, or a login or one of its projects goes."""
+    """Whether going from `before` to `after` takes something away: the switch goes off, a login or one of its projects goes,
+    or the owner login changes or is cleared."""
     if before.shared and not after.shared:
+        return True
+    if before.owner is not None and after.owner != before.owner:
         return True
     return any(login not in after.colleagues or not projects <= after.colleagues[login]
                for login, projects in before.colleagues.items())
@@ -1181,6 +1220,7 @@ def sharing_entry(access: Access, name: str | None, state: str, last_request: Ma
             "tailnet": name,
             "colleagues": [{"login": login, "projects": sorted(access.colleagues[login])}
                            for login in sorted(access.colleagues)],
+            "owner": access.owner,
             "state": state,
             "last_request": last_request,
             "socket": socket,
