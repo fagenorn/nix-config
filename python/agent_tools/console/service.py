@@ -252,7 +252,7 @@ owner-only route (`OWNER_ONLY`: every page write, manager write, hook and readin
 `/api/sprint-status`, `/api/profile`, `/api/excluded`) is `403` `guest.OWNER_ONLY_TEXT` for any method, its body never read; so is any method but GET at a
 project address (`GUEST_HOMES`: `/projects` and the routes under `PROJECT_PREFIX`, `/project/`), and a GET of `/project/<id>` whose one raw segment, URL-decoded, is not (whole)
 a project id of the admitting snapshot's list for the login or has a `/` left in it (issue 2894, ADR-console-152); a GET of `/projects` or of such an own project's address
-is `GUEST_HOME_PAGE`, Home's file with the guest door meta and the guest token, which draws the guest's own `home`; a request the door admits as the owner's own login (`guest.OWNER_ROLE`, issue 2903) is served the owner's reads instead: `AWAY_HOME_PAGE` (Home's file with the owner door meta, a `console-reach` meta of `away` and the guest token, never the owner's) at `/`, `/projects` and every `/project/<id>`, the owner's `view_bytes` at `GET /api/state`, the owner's change stream (re-admitted on every publish) and the pictures of the owner's view, while `OWNER_READS` stay `403`; the guest reads (`GUEST_READS` and `GET /api/picture/<id>`) answer the guest's
+is `GUEST_HOME_PAGE`, Home's file with the guest door meta and the guest token, which draws the guest's own `home`; a request the door admits as the owner's own login (`guest.OWNER_ROLE`, issue 2903) is served the owner's reads instead: `AWAY_HOME_PAGE` (Home's file with the owner door meta, a `console-reach` meta of `away` and the guest token, never the owner's) at `/`, `/projects` and every `/project/<id>`, the owner's `view_bytes` at `GET /api/state`, the owner's change stream (re-admitted on every publish) and the pictures of the owner's view, while `OWNER_READS` stay `403`; a POST of the owner's login to a route of `OWNER_AWAY_WRITES` is the owner's own write, a route of `MAC_ONLY_WRITES` (the access list, the owner login, account sign-in and sign-out and the guest-account routes) is `403` `guest.MAC_ONLY_TEXT` before its body is read, and any other owner-only route is `403` `guest.OWNER_ONLY_TEXT`; the guest reads (`GUEST_READS` and `GET /api/picture/<id>`) answer the guest's
 scoped view (`guest.scoped`, `guest.scrub`; it carries the pool and each running sprint's account label,
 `guest.pool_view`, `guest.sprint_labels`, each reading `yours` for an account the colleague added
 himself and `Account <n>` for every other, and `own_signin`, the state of his own profile's latest
@@ -2644,6 +2644,10 @@ GUEST_ACCOUNT_WRITES: frozenset[str] = frozenset({GUEST_ACCOUNT_PATH, GUEST_SIGN
                                                   GUEST_SIGNIN_CANCEL_PATH,
                                                   GUEST_ACCOUNT_SIGNOUT_PATH,
                                                   GUEST_ACCOUNT_REMOVE_PATH})
+MAC_ONLY_WRITES: frozenset[str] = frozenset({
+    SHARE_TAILNET_PATH, SHARE_COLLEAGUE_PATH, SHARE_REMOVE_PATH, SHARE_OWNER_PATH,
+    SIGNIN_PATH, SIGNIN_CODE_PATH, SIGNIN_CANCEL_PATH, SIGNIN_LINK_PATH,
+    ACCOUNT_ADD_PATH, ACCOUNT_REMOVE_PATH, ACCOUNT_SIGNOUT_PATH}) | GUEST_ACCOUNT_WRITES  # what stays on the console's own Mac (issue 2903): the access list, the owner login and account sign-in/out, refused through the guest socket for every login, the owner's own included
 OWNER_ONLY: frozenset[str] = ((PAGE_WRITES - GUEST_WRITES - GUEST_ACCOUNT_WRITES) | MANAGER_WRITES
                               | frozenset(POST_LIMITS) | OWNER_READS)
 MANAGER_ROUTES: frozenset[str] = frozenset({
@@ -4834,6 +4838,8 @@ class GuestHandler(ConsoleHandler):
             if self.command != "POST":
                 return self._send(405, "text/plain", b"method not allowed\n", ("Allow", "POST"))
             return self._away_write(route, snapshot.policy, snapshot.epoch)
+        if route in MAC_ONLY_WRITES:
+            return self._refuse(403, guest.MAC_ONLY_TEXT)  # before any body is read, whatever the method
         if route in OWNER_ONLY or route in GUEST_ACCOUNT_WRITES:
             return self._refuse(403, guest.OWNER_ONLY_TEXT)
         if self.command != "GET":

@@ -831,6 +831,9 @@ class RouteTableTest(GuestCase):
                          service.GUEST_WRITES)
         self.assertEqual({route for route, side in TABLE.items() if side == "guest-account"},
                          service.GUEST_ACCOUNT_WRITES)
+        self.assertLessEqual(service.OWNER_AWAY_WRITES, service.PAGE_WRITES)  # the owner's own login's writes (issue 2903)
+        self.assertLessEqual(service.MAC_ONLY_WRITES, service.OWNER_ONLY | service.GUEST_ACCOUNT_WRITES)
+        self.assertFalse(service.MAC_ONLY_WRITES & service.OWNER_AWAY_WRITES)
         for name, value in vars(service).items():
             if (name.endswith(("_PATH", "_PREFIX")) and isinstance(value, str)
                     and value.startswith("/")):

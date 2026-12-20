@@ -73,7 +73,7 @@ carries exactly one `Host` that, lowercased, is `LOCAL_HOST` (`localhost`, no po
 form (`HOST_TEXT`); it carries exactly one login header (`LOGIN_HEADER`) whose normal form is a
 listed colleague (`NOT_SHARED_TEXT`). After the host checks and before the login check, a request that is the owner's
 (`owner_of`) is admitted whether or not its login is listed, and `admit` returns `(OWNER_ROLE, None)` in place of a
-colleague's login (`OWNER_ROLE` is `owner`, never a login, which holds an `@`). No text names a project or echoes a login or a host. Each text
+colleague's login (`OWNER_ROLE` is `owner`, never a login, which holds an `@`). The owner's own login is refused a write that stays on the Mac (`MAC_ONLY_TEXT`, `service.MAC_ONLY_WRITES`) with that fixed text. No text names a project or echoes a login or a host. Each text
 is answered as `403 text/plain` with a trailing newline.
 
 The guest door is a Unix socket (ADR-console-077). `door_refusal(folder, sock, owner_uid)` takes the
@@ -318,6 +318,7 @@ NAME_UNREAD_TEXT = "This console cannot read its tailnet name, so it lets nobody
 HOST_TEXT = "This console is shared only at its tailnet name."
 NOT_SHARED_TEXT = "This console is not shared with you. Ask its owner to add your Tailscale login."
 OWNER_ONLY_TEXT = "Only the console's owner can do that."
+MAC_ONLY_TEXT = "That is done on the console's own Mac."  # the owner's own login at the guest door, refused a write that stays on the Mac (issue 2903)
 OWNER_ROLE = "owner"  # what `admit` returns, in place of a colleague's login, for the owner's own login (never a login: those hold an @)
 NUDGE_ACTION_TEXT_GUEST = "Tell the manager again."
 NOT_YOUR_PROJECT_TEXT = "That project is not shared with you."

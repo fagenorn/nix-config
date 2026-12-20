@@ -1223,3 +1223,43 @@ class OwnerAwayWriteTest(GuestWriteCase):
         self.assertEqual(got, (409, guest.REVOKED_TEXT.encode() + b"\n"))
         self.assertEqual(len(snapshot), 1)
         self.assertEqual(support.log_rows(self.store), snapshot[0])
+
+    def test_the_mac_only_and_unlisted_writes_are_refused_through_the_guest_socket_for_every_login(self):
+        self.assertEqual(service.MAC_ONLY_WRITES, {
+            "/api/share-tailnet", "/api/share-colleague", "/api/share-remove", "/api/share-owner",
+            "/api/signin", "/api/signin-code", "/api/signin-cancel", "/api/signin-link",
+            "/api/account-add", "/api/account-remove", "/api/account-signout",
+            "/api/guest-account", "/api/guest-signin-code", "/api/guest-signin-cancel",
+            "/api/guest-account-signout", "/api/guest-account-remove"})
+        self.assertLessEqual(service.MAC_ONLY_WRITES, service.PAGE_WRITES)
+        self.assertFalse(service.MAC_ONLY_WRITES & service.OWNER_AWAY_WRITES)
+        unlisted = service.PAGE_WRITES - service.OWNER_AWAY_WRITES - service.MAC_ONLY_WRITES
+        self.assertLessEqual({"/api/stop", "/api/withdraw", "/api/register-project", "/api/plan-defer", "/api/pin"}, unlisted)
+        self.assertNotEqual(guest.MAC_ONLY_TEXT, guest.OWNER_ONLY_TEXT)
+        self.assertEqual(guest.MAC_ONLY_TEXT, "That is done on the console's own Mac.")
+        self.seed(colleagues={COLLEAGUE: ["owner/p01"], OWNER_LOGIN: ["owner/p01"]})
+        self.append([(SHARING_OWNER, None, {"login": OWNER_LOGIN})])
+        svc = self.start()
+        started = []
+        svc.start_signin = lambda *args: started.append(args)
+        svc.signin_link = lambda *args: started.append(args)
+        for route in sorted(service.MAC_ONLY_WRITES):
+            with self.subTest(route=route, login="owner"):
+                got = self.still(svc, lambda: self.guest_post(
+                    svc, route, b"", send_body=False, logins=(OWNER_LOGIN,)))
+                self.assertEqual(got, (403, guest.MAC_ONLY_TEXT.encode() + b"\n"))
+            with self.subTest(route=route, login="colleague"):
+                if route in service.GUEST_ACCOUNT_WRITES:  # the colleague's own account routes keep today's guard
+                    got = self.still(svc, lambda: self.guest_post(
+                        svc, route, b"", send_body=False, token=None))
+                    self.assertEqual(got, (403, b"token refused\n"))
+                else:
+                    got = self.still(svc, lambda: self.guest_post(svc, route, b"", send_body=False))
+                    self.assertEqual(got, (403, guest.OWNER_ONLY_TEXT.encode() + b"\n"))
+        for route in sorted(unlisted):
+            for login in (OWNER_LOGIN, COLLEAGUE):
+                with self.subTest(route=route, login=login):
+                    got = self.still(svc, lambda: self.guest_post(
+                        svc, route, b"", send_body=False, logins=(login,)))
+                    self.assertEqual(got, (403, guest.OWNER_ONLY_TEXT.encode() + b"\n"))
+        self.assertEqual(started, [])
