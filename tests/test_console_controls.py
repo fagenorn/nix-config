@@ -70,14 +70,14 @@ DESK_CONTROLS: dict = {
         "draft-cancel", "draft-change", "goal-send", "goal-cancel", "goal-picture-remove", "viewer-prev", "viewer-next",
         "viewer-close", "cap", "pic-thumb", "sprint-check", "draft-pick", "activate",
         "share-open", "share-close", "share-on", "share-edit", "share-project",
-        "share-add", "adoption-failed-dismiss", "release-decline", "permission-refuse",
+        "share-add", "share-owner-set", "share-owner-clear", "adoption-failed-dismiss", "release-decline", "permission-refuse",
         "alerts-open", "alerts-close", "alerts-find", "alerts-chat", "alerts-save", "alerts-test", "alerts-on",
         "chat-wide", "chat-new", "chat-send", "chat-close", "chat-thread"),
     **_roles(AREA_ONLY, "tell", "reply-text", "note-text", "accept-text", "words-text", "kept-words-text",
              "follow-text", "chat-text"),
     **_roles(LINE_ONLY, "draft-text", "confirm-text", "account-name", "acct-remove-name",
              "notice-text", "register-path", "goal-filter", "goal-text", "share-login", "alerts-token",
-             "alerts-chat-id", "chat-project"),
+             "alerts-chat-id", "chat-project", "share-owner"),
     **_roles(CODE_ONLY, "signin-code", "account-code"),
 }
 # The guest page's own-account controls (#1343): drawn only on the guest door, so the desk scenarios never reach them.
@@ -309,6 +309,9 @@ def desk_scenarios() -> list:
         [START, {"frame": frame([HELD_CHECKS_CARD])}, snapshot],
         [*OPEN, {"click": "share-edit"}, snapshot],
         [*UNSHARED_OPEN, snapshot],
+        # the owner's own login set at the shared door, so its Clear is drawn beside Set (#2903)
+        [START, {"frame": {**SHARED_FRAME, "sharing": {**SHARED_FRAME["sharing"], "owner": "owner@example.invalid"}}},
+         {"click": "share-open"}, snapshot],
         # the Host alerts panel: a saved bot with its found chats and the switch both ways
         [START, {"frame": {**SHARED_FRAME, "host_alerts": ALERTS_SAVED}}, {"click": "alerts-open"},
          {"respond": {"status": 200, "text": json.dumps({"chats": [{"id": "-1", "title": "Ops"}], "text": None})}},
