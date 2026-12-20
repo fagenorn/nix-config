@@ -170,6 +170,9 @@ Contract:
   has the owner's sprint's card opened in place and read-only (`.project-card .home-focal .guest-wait`), and `guest-sprint` is that sprint's page (`GUEST_OWNER_SPRINT`, the
   seed's second sprint, whose question is read-only and has no Answer; `guest-sprint` also seeds a third, the colleague's, answered by them (`GUEST_ANSWERED_SPRINT`), whose page draws who started it and who answered). The two project states are shot at 1440 and 390 px whatever `--widths` leaves to its default, and the recipe
   shoots all four at 1440 and 390 px. Home draws the guest's account form in his menu, so the style rows of the consent tick read it after the picture (`GUEST_ACCOUNT_STEPS`).
+  `away-home` and `away-sprint` (issue 2903, AC6; shot by name, `--states away-home,away-sprint`, at 1440 and 390 px, and in no default run) are the owner's own login's pages through the guest socket: the seed holds a
+  `sharing.owner` row for `OWNER_LOGIN` and one owner sprint (`AWAY_SPRINT`) whose brief waits, `_Serve` sends `OWNER_LOGIN` as the login header, and the shot is refused when the page has no `#console-reach` meta;
+  `away-home` waits for Home's rows and `#inbox button.approve`, `away-sprint` (`/project/owner%2Fweb?sprint=...`) for the sprint's `.project-question`.
   `owner-accounts` is that desk again with the accounts panel opened (`#capacity` clicked);
   `host-alerts-panel`, the last state, is the Host alerts panel opened (tests/console_screenshot_host_alerts.py).
   `console-faults` (#2528, tests/console_screenshot_console_faults.py), after `stopped-runs`, is the statement with the console's two own faults under it: one account's session listing that cannot be read (its full listing raises) and one wake whose copy cannot be stopped (the stand-in nudger prints another session's id and the stand-in stopper refuses, twice), each a `p.console-fault` line. Its shots are at 1440 and 390 px whatever `--widths` leaves to its default, and the run fails the state when either line is missing or overflows its box at 390 px; a base console draws neither line and reads nothing, the before picture.
@@ -452,7 +455,16 @@ GUEST_HOME_WAITS = {"guest-page": ("#home-left .home-focal .guest-wait",), "gues
 # Home draws the guest's account form in his menu: opened after the picture, so the consent's style rows read it (`STYLE_STEPS`).
 GUEST_ACCOUNT_STEPS = ("#home-menu-open", "#home-menu-list >> text=Accounts", "#own-account .pool-add")
 GUEST_ADDRESSES = {"guest-project": "/project/owner%2Fweb", "guest-sprint": f"/project/owner%2Fweb?sprint={GUEST_OWNER_SPRINT}"}
-SHARING_STATES = ("sharing-panel", "sharing-off", "sharing-unreadable", "sharing-reached", *GUEST_STATES)
+# The owner's own login through the guest socket (issue 2903, AC6): Home, and one sprint page whose brief is the owner's to answer, each requested through
+# the guest door with the seeded owner login sent as the login header. Kept out of STATES and the default run (their count and the recipe's stay what they were):
+# shot by name, `--states away-home,away-sprint`, at Home's two widths.
+OWNER_LOGIN = "owner@example.invalid"
+AWAY_STATES = ("away-home", "away-sprint")
+AWAY_SPRINT = f"{1:016x}"  # the seed's one sprint, the owner's, its brief version 1 waiting
+AWAY_ADDRESSES = {"away-sprint": f"/project/owner%2Fweb?sprint={AWAY_SPRINT}"}
+AWAY_READY = {"away-home": "#home-rows .home-row", "away-sprint": "#project-view .home-row, #project-view .project-detail"}
+AWAY_WAITS = {"away-home": ("#inbox button.approve",), "away-sprint": ("#project-view .project-question",)}
+SHARING_STATES = ("sharing-panel", "sharing-off", "sharing-unreadable", "sharing-reached", *GUEST_STATES, *AWAY_STATES)
 SHARING_PANELS = ("sharing-panel", "sharing-off", "sharing-unreadable", "sharing-reached")
 REGISTER_STATES = ("register-apply", "register-draft", "register-reconcile-apply",
                    "register-reconcile-draft")
@@ -2638,7 +2650,10 @@ def _seed_state(seed: _Seed, state: str, web_root: str = "", read: tuple[str, st
         if state == "sharing-off":
             seed.put(MINUTE, SHARING_TAILNET, None, {"shared": False})
         seed.put(2 * MINUTE, SHARING_COLLEAGUE, None, {"login": COLLEAGUE, "projects": [web]})
-        if state in GUEST_PROJECT_STATES:
+        if state in AWAY_STATES:  # the owner's login is set, and his one sprint waits on his answer to its brief
+            seed.put(MINUTE, event_log.SHARING_OWNER, None, {"login": OWNER_LOGIN})
+            seed.colleague_sprint(web, "Add resumable uploads", started=40 * MINUTE, by=None)
+        elif state in GUEST_PROJECT_STATES:
             # The colleague's own sprint (count 1, its brief his to answer) and the owner's (count 2, `GUEST_OWNER_SPRINT`, its brief the owner's to answer).
             seed.colleague_sprint(web, "Fix the settings page", started=20 * MINUTE, by=COLLEAGUE)
             seed.colleague_sprint(web, "Add resumable uploads", started=40 * MINUTE, by=None)
@@ -3341,7 +3356,7 @@ class _Serve:
     is event-stream). `.address` is where a browser reads it; `.close()` stops it.
     """
 
-    def __init__(self, door: str | tuple[str, int]):
+    def __init__(self, door: str | tuple[str, int], login: str = COLLEAGUE):
         class Handler(BaseHTTPRequestHandler):
             def do_GET(self) -> None:
                 kept = {name: value for name, value in self.headers.items()
@@ -3350,7 +3365,7 @@ class _Serve:
                 connection = _door_connection(door, 3600)
                 try:
                     connection.request("GET", self.path, headers={
-                        **kept, **_guest_headers(door), "Tailscale-User-Login": COLLEAGUE})
+                        **kept, **_guest_headers(door), "Tailscale-User-Login": login})
                     response = connection.getresponse()
                     self.send_response_only(response.status)
                     for name, value in response.getheaders():
@@ -3383,7 +3398,7 @@ class _Serve:
 def state_widths(state: str, widths: Sequence[int] = WIDTHS) -> tuple[int, ...]:
     """The widths `state` is shot at: the console-faults, project-run-lines and repeat-look states keep their own `WIDTHS` when `widths` is the default (#2528, #2453, #2674)."""
     own = {FAULTS_STATE: fault_shot.WIDTHS, RUN_LINES_STATE: run_lines_shot.WIDTHS, **dict.fromkeys(REPEAT_LOOK_STATES, REPEAT_LOOK_WIDTHS),
-           **dict.fromkeys((*HOME_STATES, *GUEST_PROJECT_STATES), HOME_WIDTHS)}
+           **dict.fromkeys((*HOME_STATES, *GUEST_PROJECT_STATES, *AWAY_STATES), HOME_WIDTHS)}
     return tuple(own.get(state, widths)) if tuple(widths) == WIDTHS else tuple(widths)
 
 
@@ -3490,7 +3505,9 @@ def state_path(state: str, live: LiveView | None = None) -> str:
         return PROJECT_ADDRESSES[state] if live is None else live_path(state, live)
     if state in GUEST_ADDRESSES:
         return GUEST_ADDRESSES[state]
-    if state in GUEST_HOME_STATES or state in HOME_STATES and state != WORK_BEFORE_STATE:
+    if state in AWAY_ADDRESSES:
+        return AWAY_ADDRESSES[state]
+    if state in GUEST_HOME_STATES or state == "away-home" or state in HOME_STATES and state != WORK_BEFORE_STATE:
         return "/"
     return support.WORK_PAGE_PATH
 
@@ -3611,15 +3628,15 @@ def capture(out: Path, states: Sequence[str] = STATES, widths: Sequence[int] = W
                                 fixture, now,
                                 guest_dir=Path(door) if state in SHARING_STATES else None,
                                 tailnet_readable=state != "sharing-unreadable",
-                                tracker_read=state in GUEST_PROJECT_STATES,
+                                tracker_read=state in (*GUEST_PROJECT_STATES, *AWAY_STATES),
                                 telegram=None if telegram is None else telegram.api)
                             host, port = service.address
                             if state in HELD_PROMPTS:
                                 held = hold_permission(service, fixture, state)
                             if state in SHARING_PANELS:
                                 guest_requests(state, guest_door(service))
-                            elif state in GUEST_STATES:
-                                serve = _Serve(guest_door(service))
+                            elif state in GUEST_STATES or state in AWAY_STATES:
+                                serve = _Serve(guest_door(service), login=OWNER_LOGIN if state in AWAY_STATES else COLLEAGUE)
                                 host, port = serve.address
                             for width in group:
                                 if state in HELD_PROMPTS:
@@ -3850,8 +3867,13 @@ def _shoot(browser, url: str, state: str, width: int, out: Path, *, question: st
         guest_home = state in GUEST_STATES and page.evaluate(LAYOUT_META) == "home"
         page.wait_for_selector(
             "#breakdowns h2" if state == "spend-page" else "#summary .empty" if state == SPEND_READING_PAGE_STATE
-            else GUEST_READY[state] if guest_home else "#projects h2")
-        if state not in ("spend-page", SPEND_READING_PAGE_STATE, *GUEST_STATES) and page.evaluate(LAYOUT_META) == "home":
+            else AWAY_READY[state] if state in AWAY_STATES else GUEST_READY[state] if guest_home else "#projects h2")
+        if state in AWAY_STATES:  # the owner's page at the shared door: the away reach, and the decision the owner may answer there
+            if page.query_selector("#console-reach") is None:
+                raise RuntimeError("the away shot is not the away page")
+            for selector in AWAY_WAITS[state]:
+                page.wait_for_selector(selector)
+        if state not in ("spend-page", SPEND_READING_PAGE_STATE, *GUEST_STATES, *AWAY_STATES) and page.evaluate(LAYOUT_META) == "home":
             raise RuntimeError(f"not today's page: the {state} shot at {url} draws the home layout")
         if state in GUEST_STATES and page.query_selector("#console-door") is not None:
             page.wait_for_selector(GUEST_MENU if guest_home else "#top-who:not([hidden])")  # Home's own top line is hidden: its menu button is what the guest script shows
@@ -4184,7 +4206,7 @@ def main(argv: list[str] | None = None) -> int:
     states = (*STATES, *HOME_STATES)
     if args.states is not None:
         states = tuple(args.states.split(","))
-        unknown = [state for state in states if state not in (*STATES, *HOME_STATES)]
+        unknown = [state for state in states if state not in (*STATES, *HOME_STATES, *AWAY_STATES)]
         if unknown:
             parser.error(f"--states names {', '.join(unknown)}, which are not states")
     widths = WIDTHS
