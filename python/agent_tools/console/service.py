@@ -2638,6 +2638,8 @@ GUEST_WRITES: frozenset[str] = frozenset({GOAL_PATH, APPROVE_PATH, REPLY_PATH, R
                                           MESSAGE_PATH, LOOK_RETRY_PATH, ANSWER_PATH, CHECK_PATH,
                                           ACCEPT_ALL_PATH, PROMPT_ANSWER_PATH, RETRY_PATH, CONTINUE_PATH,
                                           PROJECT_QUESTION_PATH})
+OWNER_AWAY_WRITES: frozenset[str] = GUEST_WRITES | {PLAN_ANSWER_PATH, PLAN_APPROVE_PATH, RELEASE_ANSWER_PATH}  # what the owner's own login may write through the guest socket (issue 2903): answers, approvals, Tell the manager, New goal and Ask
+AWAY_UNCHECKED_WRITES: frozenset[str] = frozenset({PLAN_ANSWER_PATH, PLAN_APPROVE_PATH, RELEASE_ANSWER_PATH})  # of those, the routes whose service method never calls `_guest_refusal`: the dispatcher checks the away actor once for them
 GUEST_ACCOUNT_WRITES: frozenset[str] = frozenset({GUEST_ACCOUNT_PATH, GUEST_SIGNIN_CODE_PATH,
                                                   GUEST_SIGNIN_CANCEL_PATH,
                                                   GUEST_ACCOUNT_SIGNOUT_PATH,
@@ -4451,154 +4453,139 @@ class ConsoleHandler(http.server.BaseHTTPRequestHandler):
             self.headers.get_all(write_guard.TOKEN_HEADER) or [], console.page_token)
         if refusal is not None:
             return self._refuse(*refusal)
+        if not self._page_dispatch(console, route):
+            return
+        self._no_content()
+
+    def _no_content(self):
+        """The shared 204 of a write that was carried out."""
+        try:
+            self.send_response(204)
+            self.send_header("Cache-Control", "no-store")
+            self.send_header("X-Content-Type-Options", "nosniff")
+            self.send_header("Connection", "close")
+            self.end_headers()
+            self.wfile.flush()
+        except OSError:
+            return
+
+    def _page_dispatch(self, console: "ConsoleService", route: str) -> bool | None:
+        """Carry out the page write of `route` as the owner (`by` None); True when the shared 204 is to be sent.
+
+        Shared by the owner's own port (`_page_write`) and the owner's own login at the guest door (`_away_write`, issue 2903)."""
         if route in GUEST_ACCOUNT_WRITES:
             self.close_connection = True
             return self._refuse(404, "not found")
         if route in (ANSWER_PATH, CHECK_PATH):
             self.close_connection = True
-            if not self._answer_request(console, route):
-                return
+            return self._answer_request(console, route)
         elif route == ACCEPT_ALL_PATH:
             self.close_connection = True
-            if not self._accept_all_request(console):
-                return
+            return self._accept_all_request(console)
         elif route in (GOAL_PATH, WITHDRAW_PATH):
             self.close_connection = True
-            if not self._goal_request(console, route):
-                return
+            return self._goal_request(console, route)
         elif route == PROJECT_QUESTION_PATH:
             self.close_connection = True
-            if not self._project_question_request(console):
-                return
+            return self._project_question_request(console)
         elif route == PROJECT_QUESTION_DELETE_PATH:
             self.close_connection = True
-            if not self._project_question_delete_request(console):
-                return
+            return self._project_question_delete_request(console)
         elif route in (APPROVE_PATH, REPLY_PATH):
             self.close_connection = True
-            if not self._decision_request(console, route):
-                return
+            return self._decision_request(console, route)
         elif route == RETRY_PATH:
             self.close_connection = True
-            if not self._retry_request(console):
-                return
+            return self._retry_request(console)
         elif route == CONTINUE_PATH:
             self.close_connection = True
-            if not self._continue_request(console):
-                return
+            return self._continue_request(console)
         elif route == EXCLUSION_PATH:
             self.close_connection = True
-            if not self._exclusion_request(console):
-                return
+            return self._exclusion_request(console)
         elif route == PIN_PATH:
             self.close_connection = True
-            if not self._pin_request(console):
-                return
+            return self._pin_request(console)
         elif route == MESSAGE_PATH:
             self.close_connection = True
-            if not self._message_request(console):
-                return
+            return self._message_request(console)
         elif route == ROUND_ANSWER_PATH:
             self.close_connection = True
-            if not self._round_answer_request(console):
-                return
+            return self._round_answer_request(console)
         elif route == LOOK_RETRY_PATH:
             self.close_connection = True
-            if not self._look_retry_request(console):
-                return
+            return self._look_retry_request(console)
         elif route == STOP_PATH:
             self.close_connection = True
-            if not self._stop_request(console):
-                return
+            return self._stop_request(console)
         elif route == STOP_COPY_PATH:
             self.close_connection = True
-            if not self._stop_copy_request(console):
-                return
+            return self._stop_copy_request(console)
         elif route in (SIGNIN_PATH, SIGNIN_CODE_PATH, SIGNIN_CANCEL_PATH, SIGNIN_LINK_PATH):
             self.close_connection = True
-            if not self._signin_request(console, route):
-                return
+            return self._signin_request(console, route)
         elif route == ACCOUNT_ADD_PATH:
             self.close_connection = True
-            if not self._account_request(console):
-                return
+            return self._account_request(console)
         elif route == ACCOUNT_REMOVE_PATH:
             self.close_connection = True
-            if not self._removal_request(console):
-                return
+            return self._removal_request(console)
         elif route == ACCOUNT_SIGNOUT_PATH:
             self.close_connection = True
-            if not self._signout_request(console):
-                return
+            return self._signout_request(console)
         elif route == REGISTER_PATH:
             self.close_connection = True
-            if not self._register_request(console):
-                return
+            return self._register_request(console)
         elif route == PLAN_ANSWER_PATH:
             self.close_connection = True
-            if not self._plan_answer_request(console):
-                return
+            return self._plan_answer_request(console)
         elif route == PLAN_APPROVE_PATH:
             self.close_connection = True
-            if not self._plan_approve_request(console):
-                return
+            return self._plan_approve_request(console)
         elif route == ADOPTION_REGISTER_PATH:
             self.close_connection = True
-            if not self._adoption_register_request(console):
-                return
+            return self._adoption_register_request(console)
         elif route == ADOPTION_MERGE_PATH:
             self.close_connection = True
-            if not self._adoption_merge_request(console):
-                return
+            return self._adoption_merge_request(console)
         elif route == RELEASE_ANSWER_PATH:
             self.close_connection = True
-            if not self._release_answer_request(console):
-                return
+            return self._release_answer_request(console)
         elif route == PROMPT_ANSWER_PATH:
             self.close_connection = True
-            if not self._prompt_answer_request(console):
-                return
+            return self._prompt_answer_request(console)
         elif route == PLAN_DEFER_PATH:
             self.close_connection = True
-            if not self._plan_defer_request(console):
-                return
+            return self._plan_defer_request(console)
         elif route == REGISTER_CONFIRM_PATH:
             self.close_connection = True
-            if not self._register_confirm_request(console):
-                return
+            return self._register_confirm_request(console)
         elif route == TRUST_CHECK_PATH:
             self.close_connection = True
-            if not self._trust_check_request(console):
-                return
+            return self._trust_check_request(console)
         elif route == REGISTER_CANCEL_PATH:
             self.close_connection = True
-            if not self._register_cancel_request(console):
-                return
+            return self._register_cancel_request(console)
         elif route == OWNER_NOTICE_PATH:
             self.close_connection = True
-            if not self._owner_notice_request(console):
-                return
+            return self._owner_notice_request(console)
         elif route == OWNER_NOTICE_WITHDRAW_PATH:
             self.close_connection = True
-            if not self._owner_notice_withdraw_request(console):
-                return
+            return self._owner_notice_withdraw_request(console)
         elif route == LIVE_FAULT_WITHDRAW_PATH:
             self.close_connection = True
-            if not self._live_fault_withdraw_request(console):
-                return
+            return self._live_fault_withdraw_request(console)
         elif route == ACTIVATE_PATH:
             self.close_connection = True
-            if not self._activate_request(console):
-                return
+            return self._activate_request(console)
         elif route in (SHARE_TAILNET_PATH, SHARE_COLLEAGUE_PATH, SHARE_REMOVE_PATH, SHARE_OWNER_PATH):
             self.close_connection = True
-            if not self._share_request(console, route):
-                return
+            return self._share_request(console, route)
         elif route in HOST_ALERTS_WRITES:
             self.close_connection = True
             body = self._json_body(host_alerts_panel.MAX_BYTES)
             if body is None:
-                return
+                return False
             reply = console.host_alerts_answer(route, body)
             if reply.status != 204:
                 return self._send(reply.status, reply.media, reply.body, ("Connection", "close"))
@@ -4612,15 +4599,7 @@ class ConsoleHandler(http.server.BaseHTTPRequestHandler):
             except Exception as error:
                 print(f"console: look_failed {type(error).__name__}: {error}", file=sys.stderr)
                 return self._refuse(500, "look failed")
-        try:
-            self.send_response(204)
-            self.send_header("Cache-Control", "no-store")
-            self.send_header("X-Content-Type-Options", "nosniff")
-            self.send_header("Connection", "close")
-            self.end_headers()
-            self.wfile.flush()
-        except OSError:
-            return
+        return True
 
     door_part = "door_get"  # the part a stream's writes are charged to (#2723)
 
@@ -4847,11 +4826,15 @@ class GuestHandler(ConsoleHandler):
 
         Home's file with the away reach and the guest token (`AWAY_HOME_PAGE`) at `/`, `/projects` and every `/project/<id>`, the owner's own
         view at `/api/state`, the owner's change stream (re-admitted on every publish), and a picture the owner's view carries. The owner's other
-        reads (`OWNER_READS`) and every write are refused as the guest refuses them; the owner's writes through this door are not served yet.
+        reads (`OWNER_READS`) are refused as the guest refuses them. A POST to a route of `OWNER_AWAY_WRITES` is the owner's own write (`_away_write`).
         """
         console = self.server.console
         home = route == PROJECTS_PATH or route.startswith(PROJECT_PREFIX)
-        if route in OWNER_ONLY or route in GUEST_WRITES or route in GUEST_ACCOUNT_WRITES:
+        if route in OWNER_AWAY_WRITES:
+            if self.command != "POST":
+                return self._send(405, "text/plain", b"method not allowed\n", ("Allow", "POST"))
+            return self._away_write(route, snapshot.policy, snapshot.epoch)
+        if route in OWNER_ONLY or route in GUEST_ACCOUNT_WRITES:
             return self._refuse(403, guest.OWNER_ONLY_TEXT)
         if self.command != "GET":
             if route in GUEST_READS or route.startswith(PICTURE_PREFIX):
@@ -4872,6 +4855,29 @@ class GuestHandler(ConsoleHandler):
             self._guest_picture(route, snapshot.policy.name, guest.picture_ids(json.loads(console.view_bytes)))
         else:
             self._refuse(404, "not found")
+
+    def _away_write(self, route: str, policy: "guest.Policy", epoch: int):
+        """One of the owner's own writes through the guest socket (`OWNER_AWAY_WRITES`, issue 2903): the guest write guard, then the owner's handlers.
+
+        The guest token and an https origin of the tailnet name pass it. The write is dispatched as the owner's (`by` None, `_page_dispatch`),
+        while this thread holds the away actor (the owner login, the name and the epoch it was admitted under) for the length of the write:
+        `_guest_refusal(None, ...)` checks it again under the ingest lock. The routes whose service method never calls it are checked once here."""
+        console = self.server.console
+        refusal = write_guard.refusal(
+            policy.name, self.headers.get_all("Origin") or [],
+            self.headers.get_all(write_guard.TOKEN_HEADER) or [], console.guest_token,
+            scheme="https")
+        if refusal is not None:
+            return self._refuse(*refusal)
+        self.close_connection = True
+        with console.away_actor(guest.GuestActor(policy.access.owner, policy.name, epoch)):
+            if route in AWAY_UNCHECKED_WRITES:
+                text = console.away_refusal()
+                if text is not None:
+                    return self._refuse(409, text)
+            done = self._page_dispatch(console, route)
+        if done:
+            self._no_content()
 
     def _readmitting_owner(self, admitted: "guest.Snapshot", hosts: list[str], forwarded_hosts: list[str],
                            logins: list[str]):
@@ -5893,6 +5899,7 @@ class ConsoleService(ActionPermit):
         self._patterns: dict[str, str] = {}
         self._activity = activity
         self._real_clock = clock
+        self._away = threading.local()  # `actor`: the owner's own login at the guest door, for the one write this thread is carrying out (issue 2903)
         self._holding = threading.local()  # the clock a rebuild's inputs are read at, on that thread only (ADR-console-121)
         self._clock = self._read_clock
         self._born_at = self._now()  # a question asked before this moment has dollars no view held yet (`question_limits.unjudged_refusal`)
@@ -7667,8 +7674,38 @@ class ConsoleService(ActionPermit):
         self._answered[slot] = self._answer_generation
         self._publish()
 
+    @contextlib.contextmanager
+    def away_actor(self, actor: "guest.GuestActor"):
+        """Hold `actor`, the owner's own login at the guest door (login, tailnet name, epoch), on this thread for one write; nothing persists."""
+        self._away.actor = actor
+        try:
+            yield
+        finally:
+            self._away.actor = None
+
+    def _away_refusal(self) -> str | None:
+        """Under the ingest lock: `REVOKED_TEXT` when this thread's away actor no longer holds (sharing off, another name, the owner login changed or the epoch moved); None with no actor."""
+        actor = getattr(self._away, "actor", None)
+        if actor is None:
+            return None
+        if (self._access.shared and self._tailnet_name == actor.tailnet and self._access.owner == actor.login
+                and actor.epoch == self._guest_epoch):
+            return None
+        return guest.REVOKED_TEXT
+
+    def away_refusal(self) -> str | None:
+        """The away check once, under the ingest lock, for a write whose service method never calls `_guest_refusal`."""
+        with self._ingest:
+            return self._away_refusal()
+
     def _guest_refusal(self, by: "guest.GuestActor | None", project_id: str) -> None:
-        """Under the ingest lock: refuse a guest whose access is gone or does not cover the project, or whose project is no longer registered."""
+        """Under the ingest lock: refuse a guest whose access is gone or does not cover the project, or whose project is no longer registered.
+
+        With no guest (`by` None) it checks the owner's away actor, when this thread holds one (`away_actor`)."""
+        if by is None:
+            text = self._away_refusal()
+            if text is not None:
+                raise sprints.Refused(text)
         if by is not None:
             text = guest.write_refusal(guest.Policy(self._access, self._tailnet_name), by, project_id)
             if text is not None:
@@ -7846,6 +7883,9 @@ class ConsoleService(ActionPermit):
         if project_question.credential_shaped(text):
             raise project_question.Refused(project_question.CREDENTIAL)
         with self._ingest:
+            away = self._away_refusal() if by is None else None
+            if away is not None:
+                raise project_question.Refused(away)
             if by is not None:  # a guest's first check: only a listed project, before any check or session
                 refused = guest.write_refusal(guest.Policy(self._access, self._tailnet_name), by, project_id)
                 if refused is None and by.epoch is not None and by.epoch != self._guest_epoch:

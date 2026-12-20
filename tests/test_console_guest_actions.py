@@ -15,14 +15,14 @@ from unittest import mock
 from agent_tools.console import guest, inbox, service, sprints
 
 from agent_tools.console.event_log import (
-    MANAGER_NO_PROGRESS, MANAGER_STALLED, MANAGER_STOPPED, QUESTIONS_ASKED)
+    MANAGER_NO_PROGRESS, MANAGER_STALLED, MANAGER_STOPPED, QUESTIONS_ASKED, SHARING_OWNER)
 from agent_tools.system.forge_api import ForgeError
 
 from . import console_test_support as support
 from .console_test_support import PIXEL, WIDE
 from .test_console_guest_page import GUEST, named, page_of
 from .test_console_guest_service import (
-    COLLEAGUE, GOAL, JSON, OTHER_HOST, PARTS, ROOT, STRANGER, TAILNET, GuestCase)
+    COLLEAGUE, GOAL, JSON, OTHER_HOST, OWNER_LOGIN, PARTS, ROOT, STRANGER, TAILNET, GuestCase)
 from .test_console_inbox import HUMAN, ac_body, approve, comment_node, held_issue, issue_node
 from .test_console_page import PAGE, START, full, has_class, nodes
 from .test_forge_owner_action import box_body
@@ -1186,3 +1186,40 @@ class GuestWriteDocsTest(unittest.TestCase):
                         "074-*.md", "100-*.md"):
             with self.subTest(record=pattern):
                 self.assertEqual(len(list(adr.glob(pattern))), 1)
+
+
+class OwnerAwayWriteTest(GuestWriteCase):
+    """The owner's own login steers the owner's sprints through the guest socket (issue 2903)."""
+
+    def test_the_owner_login_answers_a_question_and_approves_a_brief_as_the_owner(self):
+        self.seed()
+        self.append([(SHARING_OWNER, None, {"login": OWNER_LOGIN})])
+        svc = self.start()
+        asked = self.asking(svc, "owner/p01", None)
+        waiting = self.waiting(svc, "owner/p01", None)
+        bodies = self.bodies(waiting, asked)
+        got = self.guest_post(svc, "/api/round-answer", bodies["/api/round-answer"], logins=(OWNER_LOGIN,))
+        self.assertEqual(got, (204, b""))
+        got = self.guest_post(svc, "/api/approve", bodies["/api/approve"], logins=(OWNER_LOGIN,))
+        self.assertEqual(got, (204, b""))
+        (answered,) = [r for r in self.rows("question.answered") if r["sprint_id"] == asked]
+        (approved,) = [r for r in self.rows("brief.approved") if r["sprint_id"] == waiting]
+        self.assertNotIn("by", answered)
+        self.assertNotIn("by", approved)
+        (entry,) = svc.read_inbox(asked, self.secret(asked), confirms=True)
+        self.assertEqual(entry["kind"], "answer")
+        self.assertNotIn("by", entry)
+        # the owner login cleared between admission and the write: refused, and nothing is appended
+        again = self.waiting(svc, "owner/p01", None)
+        snapshot = []
+
+        def cleared():
+            svc.set_owner_login(None)
+            snapshot.append(support.log_rows(self.store))
+
+        self.in_flight(svc, cleared)
+        body = {"project_id": "owner/p01", "sprint_id": again, "version": 1}
+        got = self.guest_post(svc, "/api/approve", body, logins=(OWNER_LOGIN,))
+        self.assertEqual(got, (409, guest.REVOKED_TEXT.encode() + b"\n"))
+        self.assertEqual(len(snapshot), 1)
+        self.assertEqual(support.log_rows(self.store), snapshot[0])
