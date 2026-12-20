@@ -2349,11 +2349,11 @@ class OwnerLoginServiceTest(GuestCase):
                 self.assertEqual((got[0], got[2]), (400, b"bad owner\n"))
         origin = "https://" + TAILNET
         headers = {"Origin": origin, "X-Console-Token": self.guest_token(), **JSON}
-        for logins in ((COLLEAGUE,), (OWNER_LOGIN,)):
+        for logins, text in (((COLLEAGUE,), guest.OWNER_ONLY_TEXT), ((OWNER_LOGIN,), guest.MAC_ONLY_TEXT)):
             with self.subTest(logins=logins):
                 got = self.unchanged(svc, lambda: self.guest(
                     svc, "POST", "/api/share-owner", logins=logins, headers=headers, length=100))
-                self.assertEqual((got[0], got[2]), (403, guest.OWNER_ONLY_TEXT.encode() + b"\n"))
+                self.assertEqual((got[0], got[2]), (403, text.encode() + b"\n"))
         self.assertEqual(len(self.owners()), 2)
         status, _, body = self.write(svc, {"login": None})
         self.assertEqual((status, body), (204, b""))
