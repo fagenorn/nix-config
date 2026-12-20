@@ -159,7 +159,7 @@ class WriteRouteTest(Case):
                           "/api/register-cancel", "/api/owner-notice",
                           "/api/owner-notice-withdraw", "/api/live-fault-withdraw", "/api/project-question",
                           "/api/project-question-delete", "/api/activate", "/api/share-tailnet", "/api/share-colleague",
-                          "/api/share-remove", "/api/look-retry",
+                          "/api/share-remove", "/api/share-owner", "/api/look-retry",
                           "/api/guest-account", "/api/guest-signin-code",
                           "/api/guest-signin-cancel", "/api/guest-account-signout",
                           "/api/guest-account-remove", "/api/release-answer",

@@ -1505,7 +1505,7 @@ class SharingTest(unittest.TestCase):
         entry = guest.sharing_entry(access, TAILNET, "serving", socket="/s/g.sock")
         self.assertEqual(entry, {"shared": True, "tailnet": TAILNET, "colleagues": [
             {"login": COLLEAGUE, "projects": ["owner/p01"]},
-            {"login": SECOND, "projects": ["owner/p00", "owner/p01"]}], "state": "serving",
+            {"login": SECOND, "projects": ["owner/p00", "owner/p01"]}], "owner": None, "state": "serving",
             "last_request": None, "socket": "/s/g.sock", "other_device_seen": False})
         self.assertIs(guest.sharing_entry(
             access, TAILNET, "serving", other_device_seen=True)["other_device_seen"], True)

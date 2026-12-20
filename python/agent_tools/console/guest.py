@@ -43,7 +43,9 @@ share_refused <reason>` and `409` with the reason; any other failure is `console
 Success appends one row under the console's ingest lock, applies it and answers an empty `204`:
 `ConsoleService.set_sharing` a `sharing.tailnet` row (`{"shared"}`), `set_colleague` a `sharing.colleague` row
 that replaces the login's whole project list, `remove_colleague` a `sharing.removed` row. A
-refusal appends nothing and publishes nothing. Each write publishes, and the guest stream
+refusal appends nothing and publishes nothing. A fourth page write, `POST /api/share-owner` (`SHARE_OWNER_PATH`, issue 2903),
+sets the owner login: its body is `guest.parse_owner`'s (`400` `bad owner`), `ConsoleService.set_owner_login` appends one
+`sharing.owner` row, and, being in `PAGE_WRITES` and not `GUEST_WRITES`, it is the owner's alone and the guest socket refuses it. Each write publishes, and the guest stream
 re-admits on every publish, so a removed colleague's open stream and a switched-off one's end before any further frame
 (a moved or gone name ends one on the Serve thread's publish), and the next guest request is `403`.
 
@@ -184,7 +186,7 @@ address. No member is ever a login, a probe value or an address. It does not cha
 refuses the probe `NAME_UNREAD_TEXT` when sharing is on and no name is read.
 
 `sharing_entry(access, name, state, last_request, socket, other_device_seen)` is the owner's `sharing`
-view member (`shared`, `tailnet` the read name or None, `colleagues`, `state`, `last_request`,
+view member (`shared`, `tailnet` the read name or None, `colleagues`, `owner` the stored owner login or None, `state`, `last_request`,
 `socket`, `other_device_seen`); `last_request` is the latest `reading` or None, `socket` the bound
 guest socket path or None and `other_device_seen` whether any reading since this service began had
 `client` `other_device` (memory only, false after a restart; ADR-console-079).
@@ -1217,6 +1219,7 @@ def sharing_entry(access: Access, name: str | None, state: str, last_request: Ma
             "tailnet": name,
             "colleagues": [{"login": login, "projects": sorted(access.colleagues[login])}
                            for login in sorted(access.colleagues)],
+            "owner": access.owner,
             "state": state,
             "last_request": last_request,
             "socket": socket,

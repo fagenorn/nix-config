@@ -50,6 +50,7 @@ OTHER_HOST = "other.invented-tailnet.ts.net"
 COLLEAGUE = "colleague@example.invalid"
 SECOND = "second@example.invalid"
 STRANGER = "stranger@example.invalid"
+OWNER_LOGIN = "owner@example.invalid"
 FORGED = "forged-probe@example.invalid"
 READ_AT = int(time.time())
 PROXY_ID = "proxy-acct-zq77"
@@ -92,7 +93,8 @@ TABLE = {
     "/api/register-cancel": "owner", "/api/owner-notice": "owner", "/api/owner-notice-withdraw": "owner",
     "/api/live-fault-withdraw": "owner", "/api/project-question": "guest-write",
     "/api/project-question-delete": "owner", "/api/activate": "owner", "/api/share-tailnet": "owner",
-    "/api/share-colleague": "owner", "/api/share-remove": "owner", "/api/host-alerts-save": "owner",
+    "/api/share-colleague": "owner", "/api/share-remove": "owner", "/api/share-owner": "owner",
+    "/api/host-alerts-save": "owner",
     "/api/host-alerts-switch": "owner", "/api/host-alerts-chats": "owner", "/api/host-alerts-test": "owner",
     "/api/look-retry": "guest-write", "/api/brief": "owner", "/api/report": "owner", "/api/close": "owner",
     "/api/inbox": "owner", "/api/inbox-confirm": "owner", "/api/message-reply": "owner", "/api/recap": "owner", "/api/ask": "owner",
@@ -2019,7 +2021,7 @@ class AccessWriteTest(GuestCase):
         mine = json.loads(self.owner(svc, "GET", "/api/state")[2])
         self.assertEqual(mine["sharing"], {
             "shared": True, "tailnet": TAILNET, "colleagues": [{"login": COLLEAGUE, "projects": ["owner/p01"]}],
-            "state": "unchecked", "socket": str(self.guest_socket), "last_request": {
+            "owner": None, "state": "unchecked", "socket": str(self.guest_socket), "last_request": {
                 "admitted": True, "forwarded_for": False, "forwarded_host": TAILNET,
                 "forwarded_host_form": "exact", "forwarded_hosts": 1, "host": "localhost",
                 "host_local": True, "hosts": 1, "login_headers": 1, "login_valid": True,
@@ -2226,6 +2228,49 @@ class AccessWriteTest(GuestCase):
         self.assertEqual(self.guest_state(svc)[0], 200)
         self.assertEqual([payload for kind, payload in self.kinds() if kind == "sharing.tailnet"],
                          [{"shared": True}, {"shared": False}, {"shared": True}])
+
+
+class OwnerLoginServiceTest(GuestCase):
+    """The owner's own login at the guest door is set by one owner-port page write (issue 2903)."""
+
+    def write(self, svc, body):
+        headers = {"Origin": f"http://127.0.0.1:{svc.address[1]}",
+                   "X-Console-Token": self.owner_token(), **JSON}
+        return support.post_page(svc.address, "/api/share-owner", headers, json.dumps(body).encode())
+
+    def owners(self):
+        return [json.loads(payload) for _, _, kind, _, payload in support.log_rows(self.store)
+                if kind == "sharing.owner"]
+
+    def shown(self, svc):
+        return json.loads(self.owner(svc, "GET", "/api/state")[2])["sharing"]["owner"]
+
+    def test_the_owner_login_is_set_on_the_owners_port_and_refused_through_the_guest_socket(self):
+        self.seed()
+        svc = self.start()
+        self.assertIsNone(self.shown(svc))
+        status, _, body = self.write(svc, {"login": OWNER_LOGIN})
+        self.assertEqual((status, body), (204, b""))
+        self.assertEqual(self.owners(), [{"login": OWNER_LOGIN}])
+        self.assertEqual(self.shown(svc), OWNER_LOGIN)
+        self.assertEqual(self.write(svc, {"login": OWNER_LOGIN.upper()})[0], 204)
+        self.assertEqual(self.owners(), [{"login": OWNER_LOGIN}] * 2)
+        for body in ({"login": 3}, {"login": "no-at-sign"}, {}, {"login": None, "x": 1}, []):
+            with self.subTest(body=body):
+                got = self.unchanged(svc, lambda: self.write(svc, body))
+                self.assertEqual((got[0], got[2]), (400, b"bad owner\n"))
+        origin = "https://" + TAILNET
+        headers = {"Origin": origin, "X-Console-Token": self.guest_token(), **JSON}
+        for logins in ((COLLEAGUE,), (OWNER_LOGIN,)):
+            with self.subTest(logins=logins):
+                got = self.unchanged(svc, lambda: self.guest(
+                    svc, "POST", "/api/share-owner", logins=logins, headers=headers, length=100))
+                self.assertEqual((got[0], got[2]), (403, guest.OWNER_ONLY_TEXT.encode() + b"\n"))
+        self.assertEqual(len(self.owners()), 2)
+        status, _, body = self.write(svc, {"login": None})
+        self.assertEqual((status, body), (204, b""))
+        self.assertEqual(self.owners()[-1], {"login": None})
+        self.assertIsNone(self.shown(svc))
 
 
 class ReadingServiceTest(GuestCase):

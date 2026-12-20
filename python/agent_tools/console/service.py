@@ -404,7 +404,7 @@ A page write (`PAGE_WRITES`, today `POST /api/looked`, `POST /api/answer`, `POST
 `POST /api/adoption-register`, `POST /api/adoption-merge`, `POST /api/plan-defer`,
 `POST /api/register-confirm`, `POST /api/trust-check`,
 `POST /api/owner-notice`, `POST /api/owner-notice-withdraw`, `POST /api/live-fault-withdraw`, `POST /api/project-question`, `POST /api/activate`,
-`POST /api/share-tailnet`, `POST /api/share-colleague`, `POST /api/share-remove`, the four `POST /api/host-alerts-*` (`HOST_ALERTS_WRITES`), `POST /api/guest-account`, `POST /api/guest-signin-code`, `POST /api/guest-signin-cancel`, `POST /api/guest-account-signout` and `POST /api/guest-account-remove` (the last five are the guest's, `GUEST_ACCOUNT_WRITES`: on the owner's port they pass this guard and are then 404 `not found`, the body unread); ADR-console-008, ADR-console-010, ADR-console-011, ADR-console-013) is made by the desk page
+`POST /api/share-tailnet`, `POST /api/share-colleague`, `POST /api/share-remove`, `POST /api/share-owner`, the four `POST /api/host-alerts-*` (`HOST_ALERTS_WRITES`), `POST /api/guest-account`, `POST /api/guest-signin-code`, `POST /api/guest-signin-cancel`, `POST /api/guest-account-signout` and `POST /api/guest-account-remove` (the last five are the guest's, `GUEST_ACCOUNT_WRITES`: on the owner's port they pass this guard and are then 404 `not found`, the body unread); ADR-console-008, ADR-console-010, ADR-console-011, ADR-console-013) is made by the desk page
 alone and goes through one guard, `_page_write`, whatever its route. After the loopback `Host`
 check and before any body is read, exactly one `Origin` header must equal `http://<Host>` (else
 403 `text/plain` `origin refused`) and exactly one `X-Console-Token` header must equal the
@@ -2362,7 +2362,7 @@ from agent_tools.console.event_log import (
     PROBLEM_CLOSED, PROBLEM_REPORTED,
     LOOK_RECORDED, PERMIT_JUDGED, PERMIT_LANDED, PROJECT_PRODUCTION_GAP, PROJECT_PRODUCTION_GAP_CLOSED, PROJECT_QUESTION_ANSWERED, PROJECT_QUESTION_ASKED, PROJECT_QUESTION_KEYED,
     QUESTION_ANSWERED, QUESTION_WITHDRAWN, QUESTIONS_ASKED,
-    SHARING_COLLEAGUE, SHARING_REMOVED, SHARING_TAILNET,
+    SHARING_COLLEAGUE, SHARING_OWNER, SHARING_REMOVED, SHARING_TAILNET,
     SPRINT_ANSWERED, SPRINT_CONTINUED, SPRINT_FETCHED, SPRINT_MESSAGED, SPRINT_NUDGED, SPRINT_CLOSED,
     SPRINT_READ, SPRINT_REPORTED,
     SPRINT_RETRIED, SPRINT_STOP_REQUESTED, SPRINT_TURN_LOST, Event,
@@ -2528,6 +2528,7 @@ MAX_PROJECT_QUESTION_DELETE_BYTES = 4096
 SHARE_TAILNET_PATH = "/api/share-tailnet"
 SHARE_COLLEAGUE_PATH = "/api/share-colleague"
 SHARE_REMOVE_PATH = "/api/share-remove"
+SHARE_OWNER_PATH = "/api/share-owner"
 MAX_SHARE_BYTES = 4096
 GUEST_ACCOUNT_PATH = "/api/guest-account"
 GUEST_SIGNIN_CODE_PATH = "/api/guest-signin-code"
@@ -2544,7 +2545,7 @@ PAGE_WRITES: frozenset[str] = frozenset({
     TRUST_CHECK_PATH,
     REGISTER_CANCEL_PATH, OWNER_NOTICE_PATH, OWNER_NOTICE_WITHDRAW_PATH, LIVE_FAULT_WITHDRAW_PATH,
     PROJECT_QUESTION_PATH, PROJECT_QUESTION_DELETE_PATH, ACTIVATE_PATH,
-    LOOK_RETRY_PATH, SHARE_TAILNET_PATH, SHARE_COLLEAGUE_PATH, SHARE_REMOVE_PATH,
+    LOOK_RETRY_PATH, SHARE_TAILNET_PATH, SHARE_COLLEAGUE_PATH, SHARE_REMOVE_PATH, SHARE_OWNER_PATH,
     GUEST_ACCOUNT_PATH, GUEST_SIGNIN_CODE_PATH, GUEST_SIGNIN_CANCEL_PATH,
     GUEST_ACCOUNT_SIGNOUT_PATH, GUEST_ACCOUNT_REMOVE_PATH, RELEASE_ANSWER_PATH,
     PROMPT_ANSWER_PATH}) | HOST_ALERTS_WRITES
@@ -4148,6 +4149,8 @@ class ConsoleHandler(http.server.BaseHTTPRequestHandler):
         elif route == SHARE_COLLEAGUE_PATH:
             bad, parse = "bad colleague", guest.parse_colleague
             write = lambda parsed: console.set_colleague(*parsed)
+        elif route == SHARE_OWNER_PATH:
+            bad, parse, write = "bad owner", guest.parse_owner, console.set_owner_login
         else:
             bad, parse, write = "bad removal", guest.parse_removal, console.remove_colleague
         try:
@@ -4585,7 +4588,7 @@ class ConsoleHandler(http.server.BaseHTTPRequestHandler):
             self.close_connection = True
             if not self._activate_request(console):
                 return
-        elif route in (SHARE_TAILNET_PATH, SHARE_COLLEAGUE_PATH, SHARE_REMOVE_PATH):
+        elif route in (SHARE_TAILNET_PATH, SHARE_COLLEAGUE_PATH, SHARE_REMOVE_PATH, SHARE_OWNER_PATH):
             self.close_connection = True
             if not self._share_request(console, route):
                 return
@@ -12958,6 +12961,11 @@ class ConsoleService(ActionPermit):
             if login not in self._access.colleagues:
                 raise guest.Refused("that colleague is not listed")
             self._apply(self.log.append([(SHARING_REMOVED, None, {"login": login})]))
+
+    def set_owner_login(self, login: str | None) -> None:
+        """Append one `sharing.owner` row: the owner's own login at the guest door, or None to clear it."""
+        with self._ingest:
+            self._apply(self.log.append([(SHARING_OWNER, None, {"login": login})]))
 
     def withdraw_owner_notice(self, project_id: str, notice_id: int) -> int:
         """Append one owner `notice.withdrawn` event for an open owner notice; the notice's id."""

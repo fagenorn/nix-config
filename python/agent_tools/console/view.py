@@ -1459,7 +1459,7 @@ ACTIVATION_FAILED_TEXT = "Switching this computer to the new version ({commit}) 
 ACTIVATE_LABEL = "Activate"
 OUTCOME_MS = 24 * 3600 * 1000
 SHARING_OFF = MappingProxyType({
-    "shared": False, "tailnet": None, "colleagues": [], "state": "off", "last_request": None,
+    "shared": False, "tailnet": None, "colleagues": [], "owner": None, "state": "off", "last_request": None,
     "socket": None, "other_device_seen": False})
 
 
