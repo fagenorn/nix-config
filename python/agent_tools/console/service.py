@@ -252,7 +252,7 @@ owner-only route (`OWNER_ONLY`: every page write, manager write, hook and readin
 `/api/sprint-status`, `/api/profile`, `/api/excluded`) is `403` `guest.OWNER_ONLY_TEXT` for any method, its body never read; so is any method but GET at a
 project address (`GUEST_HOMES`: `/projects` and the routes under `PROJECT_PREFIX`, `/project/`), and a GET of `/project/<id>` whose one raw segment, URL-decoded, is not (whole)
 a project id of the admitting snapshot's list for the login or has a `/` left in it (issue 2894, ADR-console-152); a GET of `/projects` or of such an own project's address
-is `GUEST_HOME_PAGE`, Home's file with the guest door meta and the guest token, which draws the guest's own `home`; the guest reads (`GUEST_READS` and `GET /api/picture/<id>`) answer the guest's
+is `GUEST_HOME_PAGE`, Home's file with the guest door meta and the guest token, which draws the guest's own `home`; a request the door admits as the owner's own login (`guest.OWNER_ROLE`, issue 2903) is served the owner's reads instead: `AWAY_HOME_PAGE` (Home's file with the owner door meta, a `console-reach` meta of `away` and the guest token, never the owner's) at `/`, `/projects` and every `/project/<id>`, the owner's `view_bytes` at `GET /api/state`, the owner's change stream (re-admitted on every publish) and the pictures of the owner's view, while `OWNER_READS` stay `403`; the guest reads (`GUEST_READS` and `GET /api/picture/<id>`) answer the guest's
 scoped view (`guest.scoped`, `guest.scrub`; it carries the pool and each running sprint's account label,
 `guest.pool_view`, `guest.sprint_labels`, each reading `yours` for an account the colleague added
 himself and `Account <n>` for every other, and `own_signin`, the state of his own profile's latest
@@ -2447,6 +2447,8 @@ LAYOUT_DESK = b'<meta name="console-layout" id="console-layout" content="desk">'
 LAYOUT_HOME = b'<meta name="console-layout" id="console-layout" content="home">'
 HOME_PAGE: bytes = PAGE.replace(LAYOUT_DESK, LAYOUT_HOME)
 GUEST_HOME_PAGE: bytes = HOME_PAGE.replace(DOOR_OWNER, DOOR_GUEST)
+REACH_AWAY = b'<meta name="console-reach" id="console-reach" content="away">'
+AWAY_HOME_PAGE: bytes = HOME_PAGE.replace(DOOR_OWNER, DOOR_OWNER + REACH_AWAY)  # the owner's own login at the guest door (issue 2903): the owner door and the `away` reach
 SPEND_PAGE: bytes = Path(__file__).with_name("spend.html").read_bytes()
 BACKLOG = 16
 POLL_SECONDS = 0.25
@@ -4806,6 +4808,8 @@ class GuestHandler(ConsoleHandler):
         login, text = guest.admit(policy.access, policy.name, hosts, forwarded_hosts, logins)
         if text is not None:
             return self._refuse(403, text)
+        if login == guest.OWNER_ROLE:
+            return self._answer_away(snapshot, route, hosts, forwarded_hosts, logins, entered)
         if route in GUEST_WRITES or route in GUEST_ACCOUNT_WRITES:
             if self.command != "POST":
                 return self._send(405, "text/plain", b"method not allowed\n", ("Allow", "POST"))
@@ -4836,6 +4840,66 @@ class GuestHandler(ConsoleHandler):
             self._guest_picture(route, policy.name, snapshot.pictures.get(login, frozenset()))
         else:
             self._refuse(404, "not found")
+
+    def _answer_away(self, snapshot: "guest.Snapshot", route: str, hosts: list[str], forwarded_hosts: list[str],
+                     logins: list[str], entered: float):
+        """Answer a request the door admitted as the owner's own login (`guest.OWNER_ROLE`, issue 2903) with the owner's reads.
+
+        Home's file with the away reach and the guest token (`AWAY_HOME_PAGE`) at `/`, `/projects` and every `/project/<id>`, the owner's own
+        view at `/api/state`, the owner's change stream (re-admitted on every publish), and a picture the owner's view carries. The owner's other
+        reads (`OWNER_READS`) and every write are refused as the guest refuses them; the owner's writes through this door are not served yet.
+        """
+        console = self.server.console
+        home = route == PROJECTS_PATH or route.startswith(PROJECT_PREFIX)
+        if route in OWNER_ONLY or route in GUEST_WRITES or route in GUEST_ACCOUNT_WRITES:
+            return self._refuse(403, guest.OWNER_ONLY_TEXT)
+        if self.command != "GET":
+            if route in GUEST_READS or route.startswith(PICTURE_PREFIX):
+                return self._send(405, "text/plain", b"method not allowed\n", ("Allow", "GET"))
+            return self._refuse(404, "not found")
+        if route == PAGE_PATH or home:
+            self._send(200, "text/html; charset=utf-8", console.away_home_page_bytes, ("Content-Security-Policy", CSP))
+        elif route == STATE_PATH:
+            drawn = console.need_view(console.state_wait, owner=True)
+            fresh = console.guest_snapshot  # the owner's view is read under the policy that admitted it, or not at all
+            if guest.admit(fresh.policy.access, fresh.policy.name, hosts, forwarded_hosts, logins) != (guest.OWNER_ROLE, None):
+                return self._refuse(403, guest.NOT_SHARED_TEXT)
+            self._send(200, "application/json", console.view_bytes)
+            console.note_state_read(console.thread_cpu_clock() - entered, at_bound=not drawn)
+        elif route == STREAM_PATH:
+            self._stream(self._readmitting_owner(snapshot, hosts, forwarded_hosts, logins), console.delivered)
+        elif route.startswith(PICTURE_PREFIX):
+            self._guest_picture(route, snapshot.policy.name, guest.picture_ids(json.loads(console.view_bytes)))
+        else:
+            self._refuse(404, "not found")
+
+    def _readmitting_owner(self, admitted: "guest.Snapshot", hosts: list[str], forwarded_hosts: list[str],
+                           logins: list[str]):
+        """The owner's change stream for the owner's own login: the owner's view on each publish, ended when the request is no longer admitted as the owner's."""
+        console = self.server.console
+        last: list[bytes | None] = [None]
+
+        def wait(seen: int):
+            deadline = time.monotonic() + KEEPALIVE_SECONDS
+            while True:
+                remaining = deadline - time.monotonic()
+                change = None if remaining <= 0 else console.wait_for_guest_change(seen, remaining)
+                if change is None:
+                    return None
+                version, snapshot = change
+                policy = snapshot.policy
+                if (snapshot.revoked != admitted.revoked
+                        or guest.admit(policy.access, policy.name, hosts, forwarded_hosts, logins)
+                        != (guest.OWNER_ROLE, None)):
+                    return version, None
+                view = console.view_bytes
+                if view == last[0]:
+                    seen = version
+                    continue
+                last[0] = view
+                return version, view
+
+        return wait
 
     def _own_home(self, snapshot: "guest.Snapshot", login: str, route: str) -> bool:
         """Whether this request is a GET of Home's file at an address the guest may open: `/projects`, or `/project/<id>` for one id of his own list (issue 2894, ADR-console-152).
@@ -5950,6 +6014,7 @@ class ConsoleService(ActionPermit):
         self._guest_token: str | None = None
         self._guest_page: bytes | None = None
         self._guest_home_page: bytes | None = None
+        self._away_home_page: bytes | None = None
         self._guest_server: GuestServer | None = None
         self._guest_thread: threading.Thread | None = None
         self._server = ConsoleServer(port, self)
@@ -5972,6 +6037,8 @@ class ConsoleService(ActionPermit):
                 self._guest_page = GUEST_PAGE.replace(
                     write_guard.TOKEN_SLOT, self._guest_token.encode("ascii"))
                 self._guest_home_page = GUEST_HOME_PAGE.replace(
+                    write_guard.TOKEN_SLOT, self._guest_token.encode("ascii"))
+                self._away_home_page = AWAY_HOME_PAGE.replace(
                     write_guard.TOKEN_SLOT, self._guest_token.encode("ascii"))
             with self.cpu_meter.part("start", "store"):  # the start line's steps are parts of the `start` group (#2728)
                 self.log = EventLog(store, clock=log_clock)
@@ -6108,6 +6175,11 @@ class ConsoleService(ActionPermit):
     @property
     def guest_home_page_bytes(self) -> bytes | None:
         return self._guest_home_page
+
+    @property
+    def away_home_page_bytes(self) -> bytes | None:
+        """Home's file for the owner's own login at the guest door: the away reach and the guest token in its slot."""
+        return self._away_home_page
 
     def guest_view_bytes(self, login: str) -> bytes | None:
         """The login's guest view; None when the login is not listed or sharing is off."""

@@ -30,13 +30,13 @@ from pathlib import Path
 from unittest import mock
 
 from agent_tools.console import (
-    account_add, account_remove, capacity, console, guest, peer, pin, project_question, serve_probe_check,
+    account_add, account_remove, capacity, console, guest, home, peer, pin, project_question, serve_probe_check,
     question_records, service, signin, sprints, write_guard)
 from agent_tools.console.activation import Activation
 from agent_tools.console.spend import Tokens
 from agent_tools.console.transcript_digest import PhaseFigures, RunDigest
 from agent_tools.console.event_log import (
-    GOAL_STATED, MANAGER_STARTED, SHARING_COLLEAGUE, SHARING_TAILNET, EventLog)
+    GOAL_STATED, MANAGER_STARTED, SHARING_COLLEAGUE, SHARING_OWNER, SHARING_TAILNET, EventLog)
 
 from . import console_test_support as support
 from .console_test_support import PIXEL, WIDE
@@ -733,6 +733,91 @@ class GuestProjectViewTest(GuestCase):
         """Two sprints of the colleague's project, one with a brief, so the entry holds work in two states."""
         svc.state_goal("owner/p01", "first goal zq1")
         self.brief_with_picture(svc, "owner/p01", "second goal zq2", PIXEL)
+
+
+class OwnerAwayReadTest(GuestCase):
+    """The owner's own login is served the owner's view through the guest socket (issue 2903)."""
+
+    def open_owner_stream(self, svc, login=OWNER_LOGIN):
+        connection = support.UnixHTTPConnection(svc.guest_socket)
+        self.addCleanup(connection.close)
+        connection.putrequest("GET", "/api/stream", skip_host=True)
+        connection.putheader("Host", "localhost")
+        connection.putheader("X-Forwarded-Host", TAILNET)
+        connection.putheader("Tailscale-User-Login", login)
+        connection.endheaders()
+        response = connection.getresponse()
+        self.assertEqual(response.status, 200)
+        return response
+
+    def test_the_owner_login_reads_the_owners_view_through_the_guest_socket(self):
+        self.seed(colleagues={COLLEAGUE: ["owner/p01"], OWNER_LOGIN: ["owner/p01"]})
+        self.append([(SHARING_OWNER, None, {"login": OWNER_LOGIN})])
+        svc = self.start()
+        sid = svc.state_goal("owner/p01", "away-goal-zq4")
+        body = json.dumps({"sprint_id": sid, "secret": self.secret(sid), "brief": PARTS}).encode()
+        self.assertEqual(support.post_page(svc.address, "/api/brief", JSON, body)[0], 200)
+        elsewhere = self.brief_with_picture(svc, "owner/p00", "unlisted-goal-zq5", PIXEL)
+        self.guest(svc, "GET", "/api/state", logins=(OWNER_LOGIN,))  # its own reading is drawn before the bytes are compared
+        status, headers, away = self.guest(svc, "GET", "/api/state", logins=(OWNER_LOGIN,))
+        self.assertEqual((status, headers["Content-Type"]), (200, "application/json"))
+        self.assertEqual(away, self.owner(svc, "GET", "/api/state")[2])
+        seen = json.loads(away)
+        key = f"brief/{sid}"
+        self.assertEqual(seen["home"]["decisions"]["asked"][sid], key)
+        self.assertIn(key, seen["home"]["decisions"]["order"])
+        card = next(item for item in seen["inbox"]["open"] if item["key"] == key)
+        self.assertNotIn("steer", card)
+        self.assertNotIn("waits_on_you", card)
+        sprint = next(one for entry in seen["entries"] for project in entry.get("projects", [entry])
+                      for one in project["sprints"] if one["sprint_id"] == sid)
+        self.assertNotIn("steer", sprint)
+        self.assertEqual(home.STATE_WORDS[home.sprint_state(sprint)], "waiting for you")
+        self.assertIn("owner/p00", away.decode())  # a project the owner's login is not listed for
+        self.assertIn("sharing", seen)
+        # the page: Home's file with the away reach and the guest token, never the owner's
+        page = service.AWAY_HOME_PAGE.replace(write_guard.TOKEN_SLOT, svc.guest_token.encode())
+        self.assertIn(b'content="away"', page)
+        for route in ("/", "/projects", "/project/owner%2Fp01", "/project/owner%2Fp00"):
+            with self.subTest(route=route):
+                status, headers, body = self.guest(svc, "GET", route, logins=(OWNER_LOGIN,))
+                self.assertEqual((status, body), (200, page))
+                self.assertEqual(headers["Content-Security-Policy"], service.CSP)
+                self.assertIn(service.DOOR_OWNER, body)
+                self.assertIn(svc.guest_token.encode(), body)
+                self.assertNotIn(svc.page_token.encode(), body)
+        # the stream: the owner's frames, ended when the owner login is cleared
+        response = self.open_owner_stream(svc)
+        frame = next_frame(response)
+        self.assertEqual(frame, b"event: view\ndata: " + svc.view_bytes + b"\n\n")
+        # a picture the owner's view carries, whatever the colleague list says
+        headers = {"X-Console-Token": self.guest_token(), "Origin": "https://" + TAILNET}
+        self.assertEqual(self.guest(svc, "GET", "/api/picture/" + elsewhere, logins=(OWNER_LOGIN,),
+                                    headers=headers)[::2], (200, PIXEL))
+        self.assertEqual(self.guest(svc, "GET", "/api/picture/" + "0" * 64, logins=(OWNER_LOGIN,),
+                                    headers=headers)[::2], (404, b"this picture is not known\n"))
+        # the owner's reads stay the owner's port's
+        for route in ("/work", "/spend", "/api/sprint-status", "/api/profile", "/api/excluded"):
+            with self.subTest(route=route):
+                status, _, body = self.guest(svc, "GET", route, logins=(OWNER_LOGIN,))
+                self.assertEqual((status, body), (403, guest.OWNER_ONLY_TEXT.encode() + b"\n"))
+        # another case of the login, and a listed colleague, are guests still
+        scoped = service.GUEST_HOME_PAGE.replace(write_guard.TOKEN_SLOT, svc.guest_token.encode())
+        for login in (OWNER_LOGIN.upper(), COLLEAGUE):
+            with self.subTest(login=login):
+                self.assertEqual(self.guest(svc, "GET", "/", logins=(login,))[2], scoped)
+                status, _, body = self.guest(svc, "GET", "/api/state", logins=(login,))
+                self.assertEqual(status, 200)
+                theirs = json.loads(body)
+                self.assertNotIn("sharing", theirs)
+                self.assertNotIn("owner/p00", body.decode())
+                self.assertIs(next(item for item in theirs["inbox"]["open"] if item["key"] == key)["steer"], False)
+                self.assertEqual(self.guest(svc, "GET", "/api/picture/" + elsewhere, logins=(login,),
+                                            headers=headers)[::2], (404, b"this picture is not known\n"))
+        # clearing the owner login ends the owner's stream, and the login is then a colleague
+        svc.set_owner_login(None)
+        self.assertEqual(response.read(), b"")
+        self.assertEqual(self.guest(svc, "GET", "/", logins=(OWNER_LOGIN,))[2], scoped)
 
 
 class RouteTableTest(GuestCase):
