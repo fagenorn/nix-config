@@ -12,7 +12,7 @@ import time
 import unittest
 from unittest import mock
 
-from agent_tools.console import guest, inbox, service, sprints
+from agent_tools.console import guest, inbox, release_card, service, sprints
 
 from agent_tools.console.event_log import (
     MANAGER_NO_PROGRESS, MANAGER_STALLED, MANAGER_STOPPED, QUESTIONS_ASKED, SHARING_OWNER)
@@ -1224,6 +1224,27 @@ class OwnerAwayWriteTest(GuestWriteCase):
         self.assertEqual(len(snapshot), 1)
         self.assertEqual(support.log_rows(self.store), snapshot[0])
 
+    def test_a_plan_answer_and_a_release_answer_are_refused_under_their_own_lock_once_the_login_is_gone(self):
+        self.seed()
+        self.append([(SHARING_OWNER, None, {"login": OWNER_LOGIN})])
+        svc = self.start(adopter=object(), forge=object())
+        card = svc.post_release_card("a" * 40, "v1.2.0")[0]
+        writes = (lambda: svc.answer_release_card(card, "approve"),
+                  lambda: svc.answer_plan("plan-1", "q1", "subject", "value"))
+        held = guest.GuestActor(OWNER_LOGIN, TAILNET, svc._guest_epoch)
+        with svc.away_actor(held):  # the actor holds: the write reaches its own checks, not the away refusal
+            with self.assertRaises(sprints.Refused) as stale:
+                writes[1]()
+        self.assertNotEqual(str(stale.exception), guest.REVOKED_TEXT)
+        svc.set_owner_login(None)  # the login cleared after the dispatcher admitted the write
+        before = support.log_rows(self.store)
+        for write, refused in zip(writes, (release_card.Refused, sprints.Refused)):
+            with self.subTest(refused=refused.__module__):
+                with svc.away_actor(held), self.assertRaises(refused) as caught:
+                    write()
+                self.assertEqual(str(caught.exception), guest.REVOKED_TEXT)
+        self.assertEqual(support.log_rows(self.store), before)
+
     def test_the_mac_only_and_unlisted_writes_are_refused_through_the_guest_socket_for_every_login(self):
         self.assertEqual(service.MAC_ONLY_WRITES, {
             "/api/share-tailnet", "/api/share-colleague", "/api/share-remove", "/api/share-owner",
@@ -1234,7 +1255,8 @@ class OwnerAwayWriteTest(GuestWriteCase):
         self.assertLessEqual(service.MAC_ONLY_WRITES, service.PAGE_WRITES)
         self.assertFalse(service.MAC_ONLY_WRITES & service.OWNER_AWAY_WRITES)
         unlisted = service.PAGE_WRITES - service.OWNER_AWAY_WRITES - service.MAC_ONLY_WRITES
-        self.assertLessEqual({"/api/stop", "/api/withdraw", "/api/register-project", "/api/plan-defer", "/api/pin"}, unlisted)
+        self.assertLessEqual({"/api/stop", "/api/withdraw", "/api/register-project", "/api/plan-defer", "/api/pin",
+                              "/api/plan-approve"}, unlisted)
         self.assertNotEqual(guest.MAC_ONLY_TEXT, guest.OWNER_ONLY_TEXT)
         self.assertEqual(guest.MAC_ONLY_TEXT, "That is done on the console's own Mac.")
         self.seed(colleagues={COLLEAGUE: ["owner/p01"], OWNER_LOGIN: ["owner/p01"]})

@@ -2704,7 +2704,7 @@ function signinStillRunning(profile, attempt) {
     run !== null && run !== undefined && typeof run === "object" && run.state === "running" && run.attempt === attempt);
 }
 async function askSigninLink(profile, attempt) {
-  if (guestDoor) return;
+  if (guestDoor || awayDoor) return;
   signinAsked.add(profile + "\n" + attempt);
   try {
     const response = await fetch("/api/signin-link", { method: "POST", headers: stallHeaders(), body: JSON.stringify({ profile }) });

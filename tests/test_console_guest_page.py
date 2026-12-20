@@ -777,6 +777,10 @@ HELD_PARTS = [
 ]
 
 
+def asked(snap: dict) -> list:
+    return [p for p in snap["posts"] if p["url"] == "/api/signin-link"]
+
+
 class AwayPageTest(unittest.TestCase):
     """The owner's own login at the shared door (issue 2903): the owner's page with a `console-reach` meta of `away`."""
 
@@ -836,6 +840,12 @@ class AwayPageTest(unittest.TestCase):
         self.assertEqual(self.controls(away) & {"opt", "send", "follow-open"}, set())
         self.assertIn("Apply this adoption?", full(away["page"]))
         self.assertIn("That is done on the console's own Mac.", full(away["page"]))
+
+    def test_a_sign_in_running_on_the_mac_asks_no_link_through_the_guest_socket(self) -> None:
+        frame = {**with_cards(reviewed_workload(), []), "signin_runs": {"work": {"state": "running", "at": None, "attempt": 7}}}
+        owner, away = (self.drawn(page, frame) for page in (service.HOME_PAGE, service.AWAY_HOME_PAGE))
+        self.assertEqual(len(asked(owner)), 1)  # the owner's page asks the Mac for the link: the check is live
+        self.assertEqual(asked(away), [])  # the guest socket would refuse it with MAC_ONLY_TEXT
 
 
 class GuestReadOnlyCardTest(unittest.TestCase):

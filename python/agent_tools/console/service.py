@@ -2638,8 +2638,7 @@ GUEST_WRITES: frozenset[str] = frozenset({GOAL_PATH, APPROVE_PATH, REPLY_PATH, R
                                           MESSAGE_PATH, LOOK_RETRY_PATH, ANSWER_PATH, CHECK_PATH,
                                           ACCEPT_ALL_PATH, PROMPT_ANSWER_PATH, RETRY_PATH, CONTINUE_PATH,
                                           PROJECT_QUESTION_PATH})
-OWNER_AWAY_WRITES: frozenset[str] = GUEST_WRITES | {PLAN_ANSWER_PATH, PLAN_APPROVE_PATH, RELEASE_ANSWER_PATH}  # what the owner's own login may write through the guest socket (issue 2903): answers, approvals, Tell the manager, New goal and Ask
-AWAY_UNCHECKED_WRITES: frozenset[str] = frozenset({PLAN_ANSWER_PATH, PLAN_APPROVE_PATH, RELEASE_ANSWER_PATH})  # of those, the routes whose service method never calls `_guest_refusal`: the dispatcher checks the away actor once for them
+OWNER_AWAY_WRITES: frozenset[str] = GUEST_WRITES | {PLAN_ANSWER_PATH, RELEASE_ANSWER_PATH}  # what the owner's own login may write through the guest socket (issue 2903): answers, approvals, Tell the manager, New goal and Ask; the plan's Apply (`PLAN_APPROVE_PATH`) stays on the Mac, where the page leaves it
 GUEST_ACCOUNT_WRITES: frozenset[str] = frozenset({GUEST_ACCOUNT_PATH, GUEST_SIGNIN_CODE_PATH,
                                                   GUEST_SIGNIN_CANCEL_PATH,
                                                   GUEST_ACCOUNT_SIGNOUT_PATH,
@@ -4748,7 +4747,7 @@ class ConsoleHandler(http.server.BaseHTTPRequestHandler):
 
 
 class GuestHandler(ConsoleHandler):
-    """The guest port's one handler (#1237); it never calls the owner's route methods."""
+    """The guest port's one handler (#1237); it calls the owner's route methods only for the owner's own login (`_away_write`)."""
 
     keeps_manager_connection = False
     door_part = "guest_door"
@@ -4867,7 +4866,7 @@ class GuestHandler(ConsoleHandler):
 
         The guest token and an https origin of the tailnet name pass it. The write is dispatched as the owner's (`by` None, `_page_dispatch`),
         while this thread holds the away actor (the owner login, the name and the epoch it was admitted under) for the length of the write:
-        `_guest_refusal(None, ...)` checks it again under the ingest lock. The routes whose service method never calls it are checked once here."""
+        the service method checks it again under its own ingest lock, in the same step as the write (`_guest_refusal(None, ...)`, or `_away_refusal` in `answer_plan` and `answer_release_card`)."""
         console = self.server.console
         refusal = write_guard.refusal(
             policy.name, self.headers.get_all("Origin") or [],
@@ -4877,10 +4876,6 @@ class GuestHandler(ConsoleHandler):
             return self._refuse(*refusal)
         self.close_connection = True
         with console.away_actor(guest.GuestActor(policy.access.owner, policy.name, epoch)):
-            if route in AWAY_UNCHECKED_WRITES:
-                text = console.away_refusal()
-                if text is not None:
-                    return self._refuse(409, text)
             done = self._page_dispatch(console, route)
         if done:
             self._no_content()
@@ -7429,6 +7424,8 @@ class ConsoleService(ActionPermit):
     def answer_release_card(self, card_id: int, answer: str) -> None:
         """Record the owner's answer to an open release card; see the module docstring."""
         with self._ingest:
+            if (text := self._away_refusal()) is not None:
+                raise release_card.Refused(text)
             found = release_card.live(self._release_cards, self._now()).get(card_id)
             if found is None or found.state != release_card.OPEN:
                 raise release_card.Refused(release_card.NOT_OPEN)
@@ -7698,11 +7695,6 @@ class ConsoleService(ActionPermit):
                 and actor.epoch == self._guest_epoch):
             return None
         return guest.REVOKED_TEXT
-
-    def away_refusal(self) -> str | None:
-        """The away check once, under the ingest lock, for a write whose service method never calls `_guest_refusal`."""
-        with self._ingest:
-            return self._away_refusal()
 
     def _guest_refusal(self, by: "guest.GuestActor | None", project_id: str) -> None:
         """Under the ingest lock: refuse a guest whose access is gone or does not cover the project, or whose project is no longer registered.
@@ -9251,6 +9243,8 @@ class ConsoleService(ActionPermit):
         if self._adopter is None:
             raise sprints.Refused(plan_questions.UNAVAILABLE)
         with self._ingest:
+            if (text := self._away_refusal()) is not None:
+                raise sprints.Refused(text)
             if self._registering is not None:
                 raise sprints.Refused(register.running(register.name_of(self._registering)))
             latest = self._registration
