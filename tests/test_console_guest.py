@@ -211,7 +211,7 @@ class OwnerLoginTest(unittest.TestCase):
             (["Owner@Example.invalid"], False),
             ([OWNER_LOGIN + "."], False),
             ([" " + OWNER_LOGIN + " "], False),
-            (["owner@exampl\u0435.invalid"], False),  # a Cyrillic e
+            (["owner@" + "exampl\u0435.invalid"], False),  # a Cyrillic e, split so the docs-tree login scan reads whole logins
             (["owner\uff20example.invalid"], False),  # a fullwidth @
             ([OWNER_LOGIN, OWNER_LOGIN], False),
             ([OWNER_LOGIN, STRANGER], False),

@@ -220,3 +220,11 @@ _Avoid_: auto-registration
 **Console fault**:
 A fault of the console itself, not a decision for the owner: an account's session listing that could not be read (so managers on it that stopped may not be noticed), or a copy of a sprint's manager that could not be stopped (so a second manager may be running). The view lists each as one plain-words line in `console_faults`, drawn under the statement; it counts no card, leads a calm headline ("The console has a fault" in place of "You're done for now") and is never on a guest's view; the second-manager line carries a button that stops the copy (#2528).
 _Avoid_: inbox card, live fault
+
+**Owner login**:
+The one Tailscale login the owner sets on the Mac (`POST /api/share-owner`, a `sharing.owner` row) as their own at the shared door. A request through the guest socket carrying exactly that one login header, byte for byte (no case folding, trimming or look-alike), after the door's other checks, is the owner's: it is served the owner's own view and the away page, and may make only the listed writes (`OWNER_AWAY_WRITES`: answers, approvals, Tell the manager, New goal and Ask), as the owner and never as a colleague; the access list, the owner login and account sign-in and sign-out stay on the Mac (`MAC_ONLY_WRITES`). Changing or clearing it ends the owner's open streams and refuses writes admitted earlier (ADR-console-155).
+_Avoid_: owner colleague, admin login
+
+**Away page**:
+Home's file served to the owner login at the guest door with a `console-reach` meta of `away` and the guest token: it draws the owner's decisions and only the controls the guest socket takes, and leaves out the sharing panel, the owner-login field, the account controls and the controls of every write outside `OWNER_AWAY_WRITES` (ADR-console-155).
+_Avoid_: remote desk
