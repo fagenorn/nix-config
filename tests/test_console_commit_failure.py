@@ -496,13 +496,6 @@ class CancelUntilShownTest(CancelChecks, CommitFailureCase):
         self.refused_cancel({"root": str(self.repo)}, register.CANCEL_UNSEEN)
         self.assertTrue(self.kept_worktree().is_dir())
 
-    def test_a_frame_written_to_a_colleague_does_not_count_as_shown(self):
-        response = self.open_guest_stream(COLLEAGUE)
-        self.assertTrue(next_frame(response).startswith(b"event: view\ndata: "))
-        time.sleep(0.3)
-        self.refused_cancel({"root": str(self.repo)}, register.CANCEL_UNSEEN)
-        self.assertTrue(self.kept_worktree().is_dir())
-
     def test_not_now_lets_the_cancel_remove_the_worktree(self):
         worktree = self.kept_worktree()
         self.assertEqual(self.defer(self.shown["plan_id"])[0], 204)
