@@ -378,7 +378,7 @@ STATES = ("live-several", "waiting-on-you", "stuck", "held-sprint", "tell-box-op
           "look-failed", "look-words-refused", "accounts-panel", ACCOUNTS_READS_STATE, "ask-box", "questions-closed", "questions-open",
           "ask-goal", "question-read", "deeper-offer", "deeper-answer", "activation-tooling", "activation-host", ACTIVATION_OPEN_STATE, ACTIVATION_CARDS_STATE, "register-apply",
           "register-draft", "register-reconcile-apply", "register-reconcile-draft", "adoption-merge", "adoption-moved", "adoption-failed", "sharing-panel",
-          "sharing-off", "sharing-unreadable", "sharing-reached", "guest-page", "guest-steer", "guest-project", "guest-sprint", "owner-actors",
+          "sharing-off", "sharing-unreadable", "sharing-reached", "owner-actors",
           "owner-accounts", "host-alerts-panel")
 # Three runs of the first project, each stopped needing the owner's decision (`stand_ins`: closed, open, unknown issue). The stop is
 # `code-unmet`, not `claim-lost`: the seeded runs hold their locks, and a claim lost while the engine lives reads as no stopped work (P18).
@@ -440,8 +440,8 @@ SELF_ADDRESS = "100.64.0.10"
 OTHER_DEVICE_ADDRESS = "100.64.0.20"
 # The pictures through the guest door (issue 2894): Home, Home of a guest who may answer a card, a scoped project's view with the owner's sprint card
 # drawn read-only, and that sprint's page (the owner's sprint is the seed's second, `_Seed.count` 2, so its id is known before the fixture is built).
-GUEST_HOME_STATES = ("guest-page", "guest-steer")
-GUEST_PROJECT_STATES = ("guest-project", "guest-sprint")
+GUEST_HOME_STATES: tuple[str, ...] = ()  # no picture is a guest's any more: every listed login is an owner (issue 2908)
+GUEST_PROJECT_STATES: tuple[str, ...] = ()
 GUEST_STATES = (*GUEST_HOME_STATES, *GUEST_PROJECT_STATES)
 GUEST_OWNER_SPRINT = f"{2:016x}"
 GUEST_ANSWERED_SPRINT = f"{3:016x}"  # `guest-sprint` also seeds a third sprint, the colleague's, answered by them: the page that draws who started it and who answered
@@ -1766,16 +1766,6 @@ STYLE_CHECKS += (
          widths=(480,), every=True),
     _row("spend-fit-row-name-wrap", _SPEND, ".row-name", "overflow-wrap", "equals", "anywhere",
          "normal", widths=(480,), every=True),
-    # The consent tick is at least 32 px in both directions; SHORT_CONTROLS reads only heights
-    # (#1313).
-    _row("guest-tick-width", _GUEST_PAGES, ".guest-tick", "width", "min", "32", "20px"),
-    _row("guest-tick-height", _GUEST_PAGES, ".guest-tick", "height", "min", "32", "20px"),
-    # A hidden owner control in the top bar stays hidden before the guest script removes it; the
-    # probe is the capacity button as the guest bytes carry it (#1313).
-    _row("guest-top-hidden-display", _GUEST_PAGES, ".top-in > [hidden]", "display", "equals", "none",
-         "inline-flex",
-         probe='<button type="button" class="cap btn-quiet btn-bare" hidden data-style-probe></button>',
-         host=".top-in"),
 ) + coming_up_style_checks(_row, _group)
 STYLE_PLACE = r"""((rows) => {
   let placed = 0;
@@ -3869,8 +3859,8 @@ def _shoot(browser, url: str, state: str, width: int, out: Path, *, question: st
             "#breakdowns h2" if state == "spend-page" else "#summary .empty" if state == SPEND_READING_PAGE_STATE
             else AWAY_READY[state] if state in AWAY_STATES else GUEST_READY[state] if guest_home else "#projects h2")
         if state in AWAY_STATES:  # the owner's page at the shared door: the away reach, and the decision the owner may answer there
-            if page.query_selector("#console-reach") is None:
-                raise RuntimeError("the away shot is not the away page")
+            if page.query_selector("#console-reach") is not None:
+                raise RuntimeError("the away shot is not the owner's page")  # an owner at the shared door is served the owner's own page (issue 2908)
             for selector in AWAY_WAITS[state]:
                 page.wait_for_selector(selector)
         if state not in ("spend-page", SPEND_READING_PAGE_STATE, *GUEST_STATES, *AWAY_STATES) and page.evaluate(LAYOUT_META) == "home":

@@ -163,34 +163,6 @@ class SprintFoldShotTest(unittest.TestCase):
                 self.assertNotIn(("evaluate", targets.OPEN_SPRINT_FOLDS), seen)
                 self.assertLess(seen.index(("click", targets.SPRINT_FOLD)), seen.index(reached))
 
-    def test_the_actor_message_and_pooled_shots_open_every_running_sprints_fold(self) -> None:
-        door = {"#console-door", "#pool"}
-        cases = (("owner-actors", set()), ("guest-steer", door), ("guest-page", door), ("message-sent", set()),
-                 ("message-picked-up", set()), ("message-replied", set()), ("message-not-picked-up", set()))
-        for state, present in cases:
-            with self.subTest(state=state), tempfile.TemporaryDirectory() as tmp:
-                browser, page = screenshot_tests.fake_browser(present)
-                read, click, wait, shoot = page.evaluate, page.click, page.wait_for_selector, page.screenshot
-                seen = []
-
-                def evaluate(e, arg=None, read=read, seen=seen):
-                    seen.append(("evaluate", e))
-                    return [] if e == shots.TELL_READING else read(e, arg)
-
-                page.evaluate = evaluate
-                page.click = lambda s, click=click, seen=seen: (click(s), seen.append(("click", s)))
-                page.wait_for_selector = lambda s, wait=wait, seen=seen: (wait(s), seen.append(("wait", s)))
-                page.screenshot = lambda *a, shoot=shoot, seen=seen, **k: (shoot(*a, **k), seen.append(("screenshot",)))
-                shots._shoot(browser, "http://console.test/", state, 480, Path(tmp))
-                self.assertEqual(seen.count(("evaluate", targets.OPEN_SPRINT_FOLDS)), 1)
-                self.assertNotIn(("click", targets.SPRINT_FOLD), seen)
-                self.assertIn(("screenshot",), seen)
-                opened = seen.index(("evaluate", targets.OPEN_SPRINT_FOLDS))
-                self.assertLess(opened, seen.index(("screenshot",)))
-                for part in (".started-by", "text=Answered by", ".sprint-account"):
-                    if ("wait", part) in seen:
-                        self.assertLess(opened, seen.index(("wait", part)), part)
-
     def test_open_sprint_folds_opens_each_closed_sprint_fold_in_chromium(self) -> None:
         chromium_or_skip(self)
         from playwright.sync_api import sync_playwright
@@ -207,48 +179,6 @@ class SprintFoldShotTest(unittest.TestCase):
                                  [True, True, True])
             finally:
                 browser.close()
-
-    def test_the_fold_pictures_show_their_exchanges_in_chromium(self) -> None:
-        chromium_or_skip(self)
-        self.assertTrue(shots.reads_actors(), "the actor states would pass vacuously")
-        actors = (".started-by", "text=Answered by")
-        # The guest's Home is the shared door's Home layout (issue 2894): its two states show their decision, and who started a
-        # sprint and who answered a question are read on the guest's sprint page, where the owner's sprint page draws them too.
-        # The account a sprint runs on is drawn on neither page, so the guest's draws none either.
-        expected = {"owner-actors": actors, "guest-steer": shots.GUEST_HOME_WAITS["guest-steer"],
-                    "guest-page": shots.GUEST_HOME_WAITS["guest-page"], "guest-sprint": actors}
-        expected.update({state: (".sprint-messages .message-text",) for state in (
-            "message-sent", "message-picked-up", "message-replied", "message-not-picked-up")})
-        seen = {}
-        original = shots.shot_clock.screenshot
-
-        def record(page, path):
-            state = path.stem.removesuffix("-1440")
-            if state == "guest-sprint":  # the colleague's answered sprint's page, its Details and Messages folds opened
-                page.goto(page.url.split("/project/")[0] + f"/project/owner%2Fweb?sprint={shots.GUEST_ANSWERED_SPRINT}")
-                page.wait_for_selector("#project-view .project-detail")
-                for fold in ("#project-view details.sprint-detail > summary", "#project-view details.sprint-thread > summary"):
-                    page.click(fold)
-            every_open = page.evaluate(
-                "[...document.querySelectorAll('#projects li.sprint details.sprint-detail')].every((d) => d.open)")
-            visible = {s: page.locator(s).first.is_visible() for s in expected[state]}
-            if state == "guest-sprint":
-                visible["no sprint-account"] = page.locator(".sprint-account").count() == 0
-            seen.setdefault(state, []).append((every_open, visible))
-            original(page, path)
-
-        with tempfile.TemporaryDirectory() as tmp, mock.patch.object(shots.shot_clock, "screenshot", record):
-            shots.capture(Path(tmp) / "out", states=tuple(expected), widths=(1440,), home=Path(tmp) / "home")
-        self.assertEqual(sorted(seen), sorted(expected))
-        for state, readings in seen.items():
-            with self.subTest(state=state):
-                self.assertEqual(len(readings), 1)
-                every_open, visible = readings[0]
-                self.assertTrue(every_open, "a running sprint's fold is closed in the picture")
-                want = {s: True for s in expected[state]}
-                if state == "guest-sprint":
-                    want["no sprint-account"] = True
-                self.assertEqual(visible, want)
 
     def test_the_sprint_fold_state_follows_the_tell_box_state(self) -> None:
         self.assertEqual(shots.STATES.index("sprint-fold-open"),

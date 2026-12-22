@@ -1208,7 +1208,6 @@ class DocsTreeTest(unittest.TestCase):
     def test_sharing_sources_and_fixtures_name_only_placeholder_tailnets_and_logins(self):
         sources = sorted({
             *(REPO_ROOT / "tests").glob("test_console_guest*.py"),
-            REPO_ROOT / "tests/test_console_home_guest_door.py",
             REPO_ROOT / "tests/console_screenshots.py",
             REPO_ROOT / "tests/test_console_screenshots.py",
             REPO_ROOT / "tests/test_console_serve_probe_check.py",

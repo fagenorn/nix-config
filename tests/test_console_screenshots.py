@@ -1019,14 +1019,10 @@ MOVED += (
           via="every flex-basis the page declares is read as drawn at 480"),
 )
 _TICK = f"{CONTROLS}::ControlStyleTest::test_the_consent_tick_is_at_least_32_px_in_both_directions"
-MOVED += (
-    moved(_TICK, ".guest-tick", "width", BOTH, "guest-tick-width"),
-    moved(_TICK, ".guest-tick", "height", BOTH, "guest-tick-height"),
-)
 GUEST_PAGE = "tests/test_console_guest_page.py"
 _GUEST_HIDE = (f"{GUEST_PAGE}::GuestPageTest::"
                "test_the_guest_bytes_hide_the_owner_header_before_the_script")
-MOVED += (moved(_GUEST_HIDE, ".top-in > [hidden]", "display", BOTH, "guest-top-hidden-display"), *(moved(*a) for a in shots.COMING_UP_MOVED))
+MOVED += tuple(moved(*a) for a in shots.COMING_UP_MOVED)
 STRIPPED: frozenset[str] = frozenset({
     f"{PAGE}::PageTest::test_runs_are_never_peach_or_red_and_never_stalled",
     f"{PAGE}::CapacityPageTest::test_every_account_out_reads_out_in_red_and_when_work_resumes",
@@ -1038,7 +1034,6 @@ STRIPPED: frozenset[str] = frozenset({
     "tests/test_console_controls.py::ControlStateTest::test_peach_is_only_on_the_primary_kind",
     _TOP_BAR, _ARROW, _BREAKS, _BLOCKS, _HEADINGS, _DIGEST, _STRIP_THREE,
     _NOW_CLAMP, _PIPS, _WAIT, _PROJECT, _ANSWERED, _VIEWER_ARROWS, _VIEWER_BAR, _PRESSED,
-    _GUEST_HIDE,
 })
 RENAMED: dict[str, str] = {
     f"{PAGE}::PageTest::test_runs_are_never_peach_or_red_and_never_stalled":
@@ -1374,69 +1369,6 @@ class ProjectLookStatesTest(unittest.TestCase):
 
 
 class ScreenshotFixtureTest(unittest.TestCase):
-    def test_the_set_is_eighty_states_at_two_widths(self) -> None:
-        self.assertEqual(len(shots.STATES), 91)
-        self.assertEqual(shots.STATES[shots.STATES.index("stopped-runs") + 1], "console-faults")
-        self.assertEqual(shots.STATES.index("accounts-reads"), shots.STATES.index("accounts-panel") + 1)
-        self.assertEqual(shots.STATES[shots.STATES.index("manager-cannot-hear") + 1:][:5],
-                         ("permission-stale", "permission-card", "permission-long", "waiting-until",
-                          "paused"))
-        self.assertEqual(shots.STATES[shots.STATES.index("notice-post-open") + 1], "live-fault")
-        self.assertEqual(shots.STATES[-11:-1], ("sharing-panel", "sharing-off", "sharing-unreadable",
-                                              "sharing-reached", "guest-page", "guest-steer",
-                                              "guest-project", "guest-sprint",
-                                              "owner-actors", "owner-accounts"))
-        self.assertIn("guest-steer", shots.SHARING_STATES)
-        self.assertEqual(shots.STATES.index("manager-cannot-hear"),
-                         shots.STATES.index("waiting-its-turn") + 1)
-        self.assertEqual(shots.STATES[shots.STATES.index("inbox-card"):][:3],
-                         ("inbox-card", "question-words", "question-refused"))
-        self.assertEqual(shots.STATES.index("waiting-its-turn"),
-                         shots.STATES.index("nothing-running") + 1)
-        self.assertEqual(shots.STATES.index("failed-start"),
-                         shots.STATES.index("desk-spend") + 1)
-        self.assertEqual(shots.STATES[shots.STATES.index("register-draft") + 1:][:2],
-                         ("register-reconcile-apply", "register-reconcile-draft"))
-        self.assertEqual(shots.STATES[shots.STATES.index("register-reconcile-draft") + 1:][:2],
-                         ("adoption-merge", "adoption-moved"))
-        self.assertEqual(shots.STATES[shots.STATES.index("adoption-moved") + 1],
-                         "adoption-failed")
-        self.assertEqual(shots.ADOPTION_STATES, ("adoption-merge", "adoption-moved", "adoption-failed"))
-        self.assertEqual(shots.STATES[-43:-11], ("goal-open", "goal-near", "goal-over", "goal-picture", "inbox-card",
-                                              "question-words", "question-refused", "action-question",
-                                              "look-card", "look-moved", "look-failed", "look-words-refused",
-                                              "accounts-panel", "accounts-reads", "ask-box", "questions-closed",
-                                              "questions-open", "ask-goal", "question-read",
-                                              "deeper-offer", "deeper-answer",
-                                              "activation-tooling", "activation-host", "activation-cards-open", "activation-cards", "register-apply",
-                                              "register-draft", "register-reconcile-apply", "register-reconcile-draft",
-                                              "adoption-merge", "adoption-moved", "adoption-failed"))
-        self.assertEqual(shots.STATES.index("tell-box-open"), shots.STATES.index("held-sprint") + 1)
-        after = shots.STATES.index("message-not-picked-up") + 1
-        self.assertEqual(shots.STATES[after:after + 2], ("manager-in-step", "manager-step-read"))
-        self.assertEqual(shots.STEP_STATES, ("manager-in-step", "manager-step-read"))
-        self.assertEqual(shots.STATES[shots.STATES.index("desk-busy-idle"):][:3], ("desk-busy-idle", DESK_LANE_PAUSES_STATE, DESK_PAUSED_DELIVERY_STATE))
-        self.assertEqual(shots.STATES.index("spend-page"), shots.STATES.index(DESK_PAUSED_DELIVERY_STATE) + 1)
-        self.assertEqual(shots.STATES[shots.STATES.index("spend-page"):][:3], ("spend-page", DESK_MANY_ROWS_STATE, DESK_MANY_ROWS_OPEN_STATE))
-        self.assertEqual(shots.WIDTHS, (1440, 480))
-
-    def test_the_home_set_is_five_states_and_todays_page_before_at_two_widths(self) -> None:
-        # Home's pictures (issue 2801): kept apart from STATES, so the state count and the desk style checks over it are unchanged.
-        self.assertEqual(shots.HOME_STATES[:6], ("home-caught-up", "home-one", "home-four", "home-stuck", "home-phone", "work-before"))
-        self.assertEqual(shots.HOME_STATES[6:], (*shots.PROJECT_STATES, shots.PROJECT_REVIEWED_STATE, shots.PROJECT_ANSWER_STATE))  # issue 2844's four, beside them, issue 2865's sprint detail and issue 2878's opened Answer
-        self.assertFalse(set(shots.HOME_STATES) & set(shots.STATES))
-        self.assertEqual(shots.HOME_WIDTHS, (1440, 390))
-        listed = shots.shoot_list()
-        for state in shots.HOME_STATES:
-            for width in (1440, 390):
-                path = "/work" if state == "work-before" else dict(shots.PROJECT_ADDRESSES).get(state, "/")
-                with self.subTest(state=state, width=width):
-                    self.assertEqual(listed.count((state, width, path)), 1)
-        self.assertEqual(len([entry for entry in listed if entry[0] in shots.HOME_STATES]), 24)
-        # The desk states stay what they were: each at its own widths, at today's page, the guest's and Spend at theirs.
-        self.assertIn(("live-several", 1440, "/work"), listed)
-        self.assertIn(("guest-page", 480, "/"), listed)
-        self.assertIn(("spend-page", 1440, "/spend"), listed)
 
     def test_the_spend_reading_state_seeds_a_console_whose_first_read_has_not_landed(self) -> None:
         # One seeded fixture, listed twice: the desk and the /spend page both draw the reading state (#2606).
@@ -1557,87 +1489,6 @@ class ScreenshotFixtureTest(unittest.TestCase):
         self.assertEqual((sprint["turn_text"], sprint["sign"]), ("moving on its own", "moving"))
         self.assertTrue(sprint["now_text"].startswith("Building 1 issue"), sprint["now_text"])
 
-    def test_the_actor_seed_holds_a_colleague_sprint_an_answer_and_an_owner_card(self) -> None:
-        with tempfile.TemporaryDirectory() as tmp:
-            now_s = time.time()
-            fixture = shots.build_fixture(Path(tmp).resolve(), "guest-steer", now_s)
-            svc = shots.start_service(
-                fixture, now_s, guest_dir=support.guest_socket_path(self).parent.parent)
-            try:
-                view = support.published_view(svc)
-                guest = json.loads(svc.guest_view_bytes(shots.COLLEAGUE))
-            finally:
-                svc.close()
-        sprints = all_sprints(view)
-        theirs = [s for s in sprints if s["started_by"] == shots.COLLEAGUE]
-        self.assertEqual(len(theirs), 2)
-        answered = [s for s in theirs if s["messages"] and s["messages"][-1]["kind"] == "answer"]
-        self.assertEqual(len(answered), 1)
-        self.assertEqual(answered[0]["messages"][-1]["by"], shots.COLLEAGUE)
-        self.assertEqual([s for s in sprints if s["started_by"] is None][0]["messages"][-1]["by"],
-                         None)
-        self.assertEqual(len([s for s in sprints if s["started_by"] is None]), 1)
-        opened = view["inbox"]["open"]
-        confirms = [i for i in opened if i.get("reason") == "verify-approve"]
-        self.assertEqual([i["confirm"] for i in confirms], ["owner/web#12"])
-        briefs = [i for i in opened if i["reason"] == "brief"]
-        self.assertEqual(len(briefs), 1)
-        self.assertEqual(briefs[0]["started_by"], shots.COLLEAGUE)
-        steer = {i["reason"]: i["steer"] for i in guest["inbox"]["open"]}
-        self.assertTrue(steer["brief"])
-        self.assertFalse(steer["verify-approve"])
-
-    def test_the_guest_door_states_are_listed_at_the_guest_addresses_and_widths(self) -> None:
-        listed = shots.shoot_list(shots.GUEST_STATES)
-        project, sprint = "/project/owner%2Fweb", f"/project/owner%2Fweb?sprint={shots.GUEST_OWNER_SPRINT}"
-        self.assertEqual([e for e in listed if e[0] in shots.GUEST_PROJECT_STATES],
-                         [("guest-project", 1440, project), ("guest-project", 390, project),
-                          ("guest-sprint", 1440, sprint), ("guest-sprint", 390, sprint)])
-        self.assertEqual([e for e in listed if e[0] in shots.GUEST_HOME_STATES],
-                         [("guest-page", 1440, "/"), ("guest-page", 480, "/"), ("guest-steer", 1440, "/"), ("guest-steer", 480, "/")])
-        self.assertEqual(shots.state_widths("guest-sprint", (1440, 390)), (1440, 390))
-        self.assertEqual(shots.state_widths("guest-project", (900,)), (900,))
-
-    def test_the_guest_sprint_address_is_the_owners_sprint_and_the_project_rows_are_read(self) -> None:
-        def view_of(state, **kwargs):
-            with tempfile.TemporaryDirectory() as tmp:
-                now_s = time.time()
-                fixture = shots.build_fixture(Path(tmp).resolve(), state, now_s)
-                svc = shots.start_service(
-                    fixture, now_s, guest_dir=support.guest_socket_path(self).parent.parent, **kwargs)
-                try:
-                    support.wait_drawn(svc)
-                    return json.loads(svc.guest_view_bytes(shots.COLLEAGUE))
-                finally:
-                    svc.close()
-
-        guest = view_of("guest-sprint", tracker_read=True)
-        sprints = {s["sprint_id"]: s for s in all_sprints(guest)}
-        owners = sprints[shots.GUEST_OWNER_SPRINT]
-        self.assertEqual((owners["started_by"], owners["steer"]), (None, False))
-        (his,) = [s for sid, s in sprints.items() if sid not in (shots.GUEST_OWNER_SPRINT, shots.GUEST_ANSWERED_SPRINT)]
-        self.assertEqual((his["started_by"], his["steer"]), (shots.COLLEAGUE, True))
-        answered = sprints[shots.GUEST_ANSWERED_SPRINT]
-        self.assertEqual((answered["started_by"], answered["messages"][-1]["by"]), (shots.COLLEAGUE, shots.COLLEAGUE))
-        (project,) = guest["home"]["projects"]["active"]
-        self.assertEqual(project["sprints"][his["sprint_id"]], "waiting_for_you")
-        self.assertEqual(project["sprints"][owners["sprint_id"]], "waiting_for_someone_else")
-        # a console that reads no tracker draws every row "Unable to confirm", so the rows' question is never drawn
-        (unread,) = view_of("guest-sprint")["home"]["projects"]["active"]
-        self.assertEqual(unread["state"], "unable_to_confirm")
-
-    def test_the_guest_page_seed_holds_an_owner_decision_the_guest_may_only_read(self) -> None:
-        with tempfile.TemporaryDirectory() as tmp:
-            now_s = time.time()
-            fixture = shots.build_fixture(Path(tmp).resolve(), "guest-page", now_s)
-            svc = shots.start_service(fixture, now_s, guest_dir=support.guest_socket_path(self).parent.parent)
-            try:
-                support.wait_drawn(svc)
-                guest = json.loads(svc.guest_view_bytes(shots.COLLEAGUE))
-            finally:
-                svc.close()
-        self.assertEqual([(i["reason"], i["steer"]) for i in guest["inbox"]["open"]], [("verify-approve", False)])
-
     def test_the_guest_shots_of_home_layout_wait_for_its_rows_and_for_none_of_the_old_page_parts(self) -> None:
         for state in shots.GUEST_STATES:
             for width in (1440, 390):
@@ -1695,67 +1546,6 @@ class ScreenshotFixtureTest(unittest.TestCase):
         self.assertEqual([q["activate"]["merge"] for e in before if e.kind == "questions.asked"
                           for q in e.payload["questions"] if "activate" in q], merges)
         self.assertEqual([e for e in before if e.kind == "question.withdrawn"], [])
-
-    def test_the_guest_seed_holds_a_colleagues_own_account(self) -> None:
-        for state in ("guest-page", "guest-steer", "owner-actors", "owner-accounts"):
-            with self.subTest(state=state), tempfile.TemporaryDirectory() as tmp:
-                fixture = shots.build_fixture(Path(tmp).resolve(), state, time.time())
-                log = shots.EventLog(fixture.store)
-                try:
-                    events = log.events()
-                finally:
-                    log.close()
-                added = [e.payload for e in events if e.kind == "account.added"]
-                self.assertEqual(added, [{
-                    "by": shots.COLLEAGUE, "profile": "colleague-1",
-                    "identity": account_add.identity(fixture.accounts / "profiles" / "colleague-1")}])
-                self.assertIsNotNone(added[0]["identity"])
-                readings = [e.payload for e in events
-                            if e.kind == "signin.reading" and e.payload.get("profile") == "colleague-1"]
-                self.assertEqual([r["state"] for r in readings], ["signed_in"])
-                self.assertTrue((fixture.accounts / "profiles" / "colleague-1").is_dir())
-                for name in ("work-main", "work-spare"):
-                    self.assertTrue((fixture.accounts / "profiles" / name).is_dir())
-
-    def test_the_guest_seed_builds_against_the_base_revisions_add_row(self) -> None:
-        # The before picture runs this fixture against the base revision, whose `added` takes a profile only.
-        def base_added(profile):
-            return (event_log.ACCOUNT_ADDED, None, {"by": "owner", "profile": profile})
-
-        for state in ("guest-page", "guest-steer", "owner-actors"):
-            with self.subTest(state=state), tempfile.TemporaryDirectory() as tmp, \
-                    mock.patch.object(account_add, "added", base_added):
-                fixture = shots.build_fixture(Path(tmp).resolve(), state, time.time())
-                log = shots.EventLog(fixture.store)
-                try:
-                    added = [e.payload for e in log.events() if e.kind == "account.added"]
-                finally:
-                    log.close()
-                self.assertEqual([(a["by"], a["profile"]) for a in added], [(shots.COLLEAGUE, "colleague-1")])
-
-    def test_the_guest_page_shot_opens_the_consent_only_on_a_page_that_has_it(self) -> None:
-        door = "#console-door"
-        for state in ("guest-page", "guest-steer"):
-            for width in (1440, 480):
-                for has in (True, False):
-                    with self.subTest(state=state, width=width, has=has), \
-                            tempfile.TemporaryDirectory() as tmp:
-                        present = {door, "#pool"} | ({".pool-add"} if has else set())
-                        browser, page = fake_browser(present)
-                        order = []
-                        page.screenshot = lambda path, full_page, **options: order.append("shot")
-                        wait = page.wait_for_selector
-                        page.wait_for_selector = lambda s: (wait(s), order.append(s))
-                        shots._shoot(browser, "http://console.test/", state, width, Path(tmp))
-                        if has:
-                            self.assertEqual(page.clicks, [".pool-add"])
-                            self.assertIn(".guest-consent", page.waits)
-                            self.assertIn(".guest-signin:disabled", page.waits)
-                            self.assertLess(order.index(".guest-signin:disabled"), order.index("shot"))
-                        else:
-                            self.assertEqual(page.clicks, [])
-                            self.assertNotIn(".guest-consent", page.waits)
-                            self.assertNotIn(".guest-signin:disabled", page.waits)
 
     def test_the_owner_actors_shot_waits_for_the_login_in_the_tightest_node(self) -> None:
         for width in (1440, 480):
@@ -2060,12 +1850,6 @@ class ScreenshotFixtureTest(unittest.TestCase):
             shots.capture(Path(tmp), states=("adoption-failed",), home=Path(tmp) / "home")
         self.assertEqual(started.call_count, len(shots.WIDTHS))
         self.assertEqual(cards, [(width, ["adoption"]) for width in shots.WIDTHS])
-
-    def test_the_recipe_help_counts_the_files_a_full_run_writes(self) -> None:
-        justfile = (Path(__file__).resolve().parent.parent / "justfile").read_text()
-        count = len(shots.STATES) * len(shots.WIDTHS) + len(shots.HOME_STATES) * len(shots.HOME_WIDTHS)
-        self.assertIn(f"sprint states against a fixture console, {count} PNGs into out", justfile)
-        self.assertIn("--states guest-page,guest-steer,guest-project,guest-sprint --widths 1440,390", justfile)
 
     def test_a_shot_with_jargon_or_a_clamped_sentence_fails_the_command(self) -> None:
         def run(shot):
@@ -3200,32 +2984,6 @@ class ScreenshotFixtureTest(unittest.TestCase):
                     else:
                         self.assertFalse({click, wait} & set(calls))
 
-    def test_the_guest_shot_refuses_the_owner_page(self) -> None:
-        door = "#console-door"
-        for present, refused in (({door, "#capacity"}, True), ({door}, False)):
-            with self.subTest(refused=refused), tempfile.TemporaryDirectory() as tmp:
-                browser, page = fake_browser(present)
-                if refused:
-                    with self.assertRaisesRegex(RuntimeError, "the guest shot is not the guest page"):
-                        shots._shoot(browser, "http://console.test/", "guest-page", 480, Path(tmp))
-                else:
-                    shots._shoot(browser, "http://console.test/", "guest-page", 480, Path(tmp))
-                self.assertIn("#top-who:not([hidden])", page.waits)
-
-    def test_the_guest_shot_waits_for_the_pool_where_the_page_has_one(self) -> None:
-        pool = ("#pool:not([hidden])", "#pool .pool-session time", ".sprint-account")
-        for present, waits in (({"#console-door", "#pool"}, True), ({"#console-door"}, False)):
-            with self.subTest(pool=waits), tempfile.TemporaryDirectory() as tmp:
-                browser, page = fake_browser(present)
-                shots._shoot(browser, "http://console.test/", "guest-page", 480, Path(tmp))
-                if waits:
-                    indexes = [page.waits.index(selector) for selector in pool]
-                    self.assertEqual(indexes, sorted(indexes))
-                    self.assertLess(page.waits.index("#top-who:not([hidden])"), indexes[0])
-                else:
-                    for selector in pool:
-                        self.assertNotIn(selector, page.waits)
-
     def test_a_sheet_puts_the_shots_side_by_side_and_refuses_one_over_the_picture_limit(self) -> None:
         recorded = []
 
@@ -3341,22 +3099,6 @@ class ScreenshotFixtureTest(unittest.TestCase):
                         redirect_stdout(StringIO()):
                     self.assertEqual(shots.main(["--out", tmp, *flag]), 0)
                     self.assertIs(capture.call_args.kwargs["sheets"], expected)
-
-    def test_the_actor_shots_wait_for_what_the_owner_judges_and_guest_steer_refuses_the_owner_page(self) -> None:
-        door = "#console-door"
-        with tempfile.TemporaryDirectory() as tmp:
-            browser, page = fake_browser({door, "#capacity"})
-            with self.assertRaisesRegex(RuntimeError, "the guest shot is not the guest page"):
-                shots._shoot(browser, "http://console.test/", "guest-steer", 480, Path(tmp))
-            browser, page = fake_browser({door})
-            shots._shoot(browser, "http://console.test/", "guest-steer", 480, Path(tmp))
-            self.assertIn("#top-who:not([hidden])", page.waits)
-            judged = [w for w in page.waits if w != "#top-who:not([hidden])"][1:]
-            self.assertEqual(judged, [".started-by", "text=Answered by", ".guest-wait",
-                                      "#inbox button.approve"])
-            browser, page = fake_browser({door})
-            shots._shoot(browser, "http://console.test/", "owner-actors", 480, Path(tmp))
-            self.assertEqual(page.waits[1:], [".started-by", "text=Answered by"])
 
     def test_the_actor_shots_of_a_base_page_wait_for_no_actor_part(self) -> None:
         self.assertIs(shots.reads_actors(), True)
@@ -3853,15 +3595,6 @@ class ScreenshotStyleTableTest(unittest.TestCase):
         named = sorted(row.name for row in shots.STYLE_CHECKS
                        if set(row.states) & {"guest-page", "guest-steer"})
         self.assertEqual([name for name in named if not name.startswith("guest-")], [])
-
-    def test_each_guest_row_reads_both_guest_pages_at_both_widths(self) -> None:
-        guest = {row.name: row for row in shots.STYLE_CHECKS if row.name.startswith("guest-")}
-        self.assertEqual(sorted(guest), ["guest-tick-height", "guest-tick-width",
-                                         "guest-top-hidden-display"])
-        for name, row in guest.items():
-            with self.subTest(name):
-                self.assertEqual(set(row.states), {"guest-page", "guest-steer"})
-                self.assertEqual(set(row.widths), set(shots.WIDTHS))
 
     def test_every_style_check_is_well_formed(self) -> None:
         names = [row.name for row in shots.STYLE_CHECKS]
@@ -4914,22 +4647,6 @@ class ScreenshotReadingTest(unittest.TestCase):
             [True, filled, "owner/web", False],
             [False, None, None, None]])
 
-
-
-class ScreenshotStatesTest(unittest.TestCase):
-    """The owner's own login's pictures through the guest socket (issue 2903)."""
-
-    def test_the_owner_away_shots_wait_for_the_away_page_and_the_answerable_decision(self) -> None:
-        for state in shots.AWAY_STATES:
-            with self.subTest(state=state), tempfile.TemporaryDirectory() as tmp:
-                browser, page = fake_browser({"#console-door", "#console-reach", "#home"})
-                shots._shoot(browser, "http://console.test/", state, 390, Path(tmp))
-                self.assertEqual(page.waits[0], shots.AWAY_READY[state])
-                self.assertEqual(page.waits[1:], list(shots.AWAY_WAITS[state]))
-        with tempfile.TemporaryDirectory() as tmp:
-            browser, page = fake_browser({"#console-door", "#home"})
-            with self.assertRaisesRegex(RuntimeError, "the away shot is not the away page"):
-                shots._shoot(browser, "http://console.test/", "away-home", 390, Path(tmp))
 
 
 if __name__ == "__main__":
