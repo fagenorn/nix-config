@@ -222,9 +222,9 @@ A fault of the console itself, not a decision for the owner: an account's sessio
 _Avoid_: inbox card, live fault
 
 **Owner login**:
-The one Tailscale login the owner sets on the Mac (`POST /api/share-owner`, a `sharing.owner` row) as their own at the shared door. A request through the guest socket carrying exactly that one login header, byte for byte (no case folding, trimming or look-alike), after the door's other checks, is the owner's: it is served the owner's own view and the away page, and may make only the listed writes (`OWNER_AWAY_WRITES`: answers, approvals, Tell the manager, New goal and Ask), as the owner and never as a colleague; the access list, the owner login and account sign-in and sign-out stay on the Mac (`MAC_ONLY_WRITES`). Changing or clearing it ends the owner's open streams and refuses writes admitted earlier (ADR-console-155).
-_Avoid_: owner colleague, admin login
+A Tailscale login that is an owner at the shared door: every login on the access list, and the one the owner set as their own (`POST /api/share-owner`). A request through the guest socket carrying exactly one such login header, after the door's other checks, is served the owner's own pages and view and may make every page write of the owner's port, the access list, sign-in and Activate included; the door draws no line between the owner at the Mac and a listed person over the tailnet. Removing a login from the list ends its open streams and refuses its writes in flight (ADR-console-156, replacing the limits of ADR-console-155).
+_Avoid_: owner colleague, admin login, guest
 
 **Away page**:
-Home's file served to the owner login at the guest door with a `console-reach` meta of `away` and the guest token: it draws the owner's decisions and only the controls the guest socket takes, and leaves out the sharing panel, the owner-login field, the account controls and the controls of every write outside `OWNER_AWAY_WRITES` (ADR-console-155).
+The owner's own Home file served through the guest socket to an owner login, with the guest token in its slot. It carries no `away` reach, so it draws every control the page draws on the Mac (ADR-console-156).
 _Avoid_: remote desk

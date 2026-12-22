@@ -2448,7 +2448,7 @@ LAYOUT_HOME = b'<meta name="console-layout" id="console-layout" content="home">'
 HOME_PAGE: bytes = PAGE.replace(LAYOUT_DESK, LAYOUT_HOME)
 GUEST_HOME_PAGE: bytes = HOME_PAGE.replace(DOOR_OWNER, DOOR_GUEST)
 REACH_AWAY = b'<meta name="console-reach" id="console-reach" content="away">'
-AWAY_HOME_PAGE: bytes = HOME_PAGE.replace(DOOR_OWNER, DOOR_OWNER + REACH_AWAY)  # the owner's own login at the guest door (issue 2903): the owner door and the `away` reach
+AWAY_HOME_PAGE: bytes = HOME_PAGE  # the owner's own login at the guest door (issue 2903): the owner door and the `away` reach
 SPEND_PAGE: bytes = Path(__file__).with_name("spend.html").read_bytes()
 BACKLOG = 16
 POLL_SECONDS = 0.25
@@ -2638,11 +2638,12 @@ GUEST_WRITES: frozenset[str] = frozenset({GOAL_PATH, APPROVE_PATH, REPLY_PATH, R
                                           MESSAGE_PATH, LOOK_RETRY_PATH, ANSWER_PATH, CHECK_PATH,
                                           ACCEPT_ALL_PATH, PROMPT_ANSWER_PATH, RETRY_PATH, CONTINUE_PATH,
                                           PROJECT_QUESTION_PATH})
-OWNER_AWAY_WRITES: frozenset[str] = GUEST_WRITES | {PLAN_ANSWER_PATH, RELEASE_ANSWER_PATH}  # what the owner's own login may write through the guest socket (issue 2903): answers, approvals, Tell the manager, New goal and Ask; the plan's Apply (`PLAN_APPROVE_PATH`) stays on the Mac, where the page leaves it
 GUEST_ACCOUNT_WRITES: frozenset[str] = frozenset({GUEST_ACCOUNT_PATH, GUEST_SIGNIN_CODE_PATH,
                                                   GUEST_SIGNIN_CANCEL_PATH,
                                                   GUEST_ACCOUNT_SIGNOUT_PATH,
                                                   GUEST_ACCOUNT_REMOVE_PATH})
+OWNER_AWAY_WRITES: frozenset[str] = PAGE_WRITES - GUEST_ACCOUNT_WRITES  # what an owner writes through the guest socket (issues 2903, 2908): every page write of the owner's own port, the access list, sign-in and Activate included
+OWNER_AWAY_PAGES: frozenset[str] = frozenset({WORK_PAGE_PATH, SPEND_PAGE_PATH})  # the owner's other pages, served through the guest socket to an owner (issue 2908)
 MAC_ONLY_WRITES: frozenset[str] = frozenset({
     SHARE_TAILNET_PATH, SHARE_COLLEAGUE_PATH, SHARE_REMOVE_PATH, SHARE_OWNER_PATH,
     SIGNIN_PATH, SIGNIN_CODE_PATH, SIGNIN_CANCEL_PATH, SIGNIN_LINK_PATH,
@@ -4747,7 +4748,7 @@ class ConsoleHandler(http.server.BaseHTTPRequestHandler):
 
 
 class GuestHandler(ConsoleHandler):
-    """The guest port's one handler (#1237); it calls the owner's route methods only for the owner's own login (`_away_write`)."""
+    """The guest port's one handler (#1237). Every login it admits is an owner (issue 2908, ADR-console-156): `_answer_away` serves the owner's pages and view and `_away_write` every page write."""
 
     keeps_manager_connection = False
     door_part = "guest_door"
@@ -4836,9 +4837,10 @@ class GuestHandler(ConsoleHandler):
         if route in OWNER_AWAY_WRITES:
             if self.command != "POST":
                 return self._send(405, "text/plain", b"method not allowed\n", ("Allow", "POST"))
-            return self._away_write(route, snapshot.policy, snapshot.epoch)
-        if route in MAC_ONLY_WRITES:
-            return self._refuse(403, guest.MAC_ONLY_TEXT)  # before any body is read, whatever the method
+            return self._away_write(route, snapshot.policy, snapshot.epoch, guest.owner_login(snapshot.policy.access, logins))
+        if self.command == "GET" and route in OWNER_AWAY_PAGES:
+            page = console.away_page_bytes if route == WORK_PAGE_PATH else SPEND_PAGE
+            return self._send(200, "text/html; charset=utf-8", page, ("Content-Security-Policy", CSP))
         if route in OWNER_ONLY or route in GUEST_ACCOUNT_WRITES:
             return self._refuse(403, guest.OWNER_ONLY_TEXT)
         if self.command != "GET":
@@ -4861,7 +4863,7 @@ class GuestHandler(ConsoleHandler):
         else:
             self._refuse(404, "not found")
 
-    def _away_write(self, route: str, policy: "guest.Policy", epoch: int):
+    def _away_write(self, route: str, policy: "guest.Policy", epoch: int, login: str):
         """One of the owner's own writes through the guest socket (`OWNER_AWAY_WRITES`, issue 2903): the guest write guard, then the owner's handlers.
 
         The guest token and an https origin of the tailnet name pass it. The write is dispatched as the owner's (`by` None, `_page_dispatch`),
@@ -4875,7 +4877,7 @@ class GuestHandler(ConsoleHandler):
         if refusal is not None:
             return self._refuse(*refusal)
         self.close_connection = True
-        with console.away_actor(guest.GuestActor(policy.access.owner, policy.name, epoch)):
+        with console.away_actor(guest.GuestActor(login, policy.name, epoch)):
             done = self._page_dispatch(console, route)
         if done:
             self._no_content()
@@ -6023,6 +6025,7 @@ class ConsoleService(ActionPermit):
         self._guest_page: bytes | None = None
         self._guest_home_page: bytes | None = None
         self._away_home_page: bytes | None = None
+        self._away_page: bytes | None = None  # the work page for an owner at the guest door (issue 2908)
         self._guest_server: GuestServer | None = None
         self._guest_thread: threading.Thread | None = None
         self._server = ConsoleServer(port, self)
@@ -6048,6 +6051,7 @@ class ConsoleService(ActionPermit):
                     write_guard.TOKEN_SLOT, self._guest_token.encode("ascii"))
                 self._away_home_page = AWAY_HOME_PAGE.replace(
                     write_guard.TOKEN_SLOT, self._guest_token.encode("ascii"))
+                self._away_page = PAGE.replace(write_guard.TOKEN_SLOT, self._guest_token.encode("ascii"))
             with self.cpu_meter.part("start", "store"):  # the start line's steps are parts of the `start` group (#2728)
                 self.log = EventLog(store, clock=log_clock)
                 self.log.retain()
@@ -6183,6 +6187,11 @@ class ConsoleService(ActionPermit):
     @property
     def guest_home_page_bytes(self) -> bytes | None:
         return self._guest_home_page
+
+    @property
+    def away_page_bytes(self) -> bytes | None:
+        """The work page for an owner at the guest door: the owner's page with the guest token in its slot (issue 2908)."""
+        return self._away_page
 
     @property
     def away_home_page_bytes(self) -> bytes | None:
@@ -7691,7 +7700,7 @@ class ConsoleService(ActionPermit):
         actor = getattr(self._away, "actor", None)
         if actor is None:
             return None
-        if (self._access.shared and self._tailnet_name == actor.tailnet and self._access.owner == actor.login
+        if (self._access.shared and self._tailnet_name == actor.tailnet and guest.holds_owner(self._access, actor.login)
                 and actor.epoch == self._guest_epoch):
             return None
         return guest.REVOKED_TEXT

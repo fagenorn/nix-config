@@ -103,82 +103,6 @@ class WhoAnsweredTest(actions.GuestWriteCase):
         self.assertEqual(status, 409)
         self.assertIn(text.decode().strip(), REFUSALS)
 
-    def test_the_owner_or_the_starter_answers_first_and_the_card_names_who(self):
-        svc = self.service()
-        for first in ("starter", "owner"):
-            by = COLLEAGUE if first == "starter" else None
-            with self.subTest(card="question", first=first):
-                sid = self.asking(svc, "owner/p01", ACTOR)
-                body = self.bodies(sid, sid)["/api/round-answer"]
-                answer = lambda: svc.answer_question(  # noqa: E731
-                    "owner/p01", sid, self.rounds[sid], 0, 0, None)
-                if first == "starter":
-                    self.assertEqual(self.guest_post(svc, "/api/round-answer", body), (204, b""))
-                    self.refused(answer)
-                else:
-                    answer()
-                    self.guest_refused(svc, "/api/round-answer", body)
-                self.assertEqual([r.get("by") for r in self.rows("question.answered")
-                                  if r["sprint_id"] == sid], [by])
-                (asked,) = svc._sprints[sid].questions
-                self.assertEqual(asked.answered_by, by)
-                self.assertEqual(consoleview._question_entry(svc._sprints[sid], asked)["answered_by"], by)
-            with self.subTest(card="look", first=first):
-                sid = self.looking(svc, ACTOR)
-                body = {**self.bodies(sid, sid)["/api/round-answer"], "choice": 1}
-                answer = lambda: svc.answer_question(  # noqa: E731
-                    "owner/p01", sid, self.rounds[sid], 0, 1, None)
-                with contextlib.redirect_stderr(io.StringIO()):
-                    if first == "starter":
-                        self.guest_post(svc, "/api/round-answer", body)
-                        self.refused(answer)
-                    else:
-                        with contextlib.suppress(ForgeError):
-                            answer()
-                        self.guest_refused(svc, "/api/round-answer", body)
-                self.assertEqual([r.get("by") for r in self.rows("question.answered")
-                                  if r["sprint_id"] == sid], [by])
-                key = f"question/{sid}/{self.rounds[sid]}/0"
-                for view in self.views(svc):
-                    self.assertEqual(card(view, key)["answered_by"], by)
-            with self.subTest(card="tracker", first=first):
-                item = self.item(self.RELEASE if first == "starter" else self.PAID)
-                self.reporting(svc, ACTOR, [self.RELEASE, self.PAID])
-                svc.poll_tracker()
-                route, body = self.write(item)
-                answer = lambda: svc.answer_check(  # noqa: E731
-                    "owner/p01", item["key"], "approve", item["version"], None, item["confirm"])
-                sent = len(self.sent)
-                if first == "starter":
-                    self.assertEqual(self.guest_post(svc, route, body), (204, b""))
-                    self.refused(answer)
-                else:
-                    answer()
-                    self.guest_refused(svc, route, body)
-                self.assertEqual(len(self.sent), sent + 1)
-                for view in self.views(svc):
-                    self.assertEqual(card(view, item["key"])["answered_by"], by)
-            with self.subTest(card="permission", first=first):
-                n = 1 if first == "starter" else 2
-                sid, prompt = self.held(svc, ACTOR, f"s-{n}")
-                body = {"prompt": prompt, "answer": "allow"}
-                answer = lambda: svc.answer_prompt(prompt, "allow")  # noqa: E731
-                if first == "starter":
-                    self.assertEqual(self.guest_post(svc, "/api/permission-answer", body),
-                                     (204, b""))
-                    self.refused(answer)
-                else:
-                    answer()
-                    self.guest_refused(svc, "/api/permission-answer", body)
-                self.assertEqual([r.get("by") for r in self.rows("prompt.answered")
-                                  if r["prompt"] == prompt], [by])
-                folded = svc._prompts[prompt]
-                self.assertEqual((folded.state, folded.by), (prompt_card.ALLOWED, by))
-                for view in self.views(svc):
-                    self.assertEqual([i["key"] for i in view["inbox"]["open"]
-                                      if i["reason"] == "permission"], [])
-                    self.assertEqual(card(view, f"permission/{prompt}")["answered_by"], by)
-
     def test_the_view_partitions_a_generator_of_permission_cards_in_one_pass(self):
         svc = self.service()
         _, answered = self.held(svc, ACTOR, "s-1")
@@ -202,22 +126,6 @@ class WhoAnsweredTest(actions.GuestWriteCase):
         self.reporting(svc, ACTOR, [self.HOLD])
         svc.poll_tracker()
         return item, *self.write(item)
-
-    def test_a_poll_that_reads_the_forge_answer_before_the_writer_returns_keeps_the_starter(self):
-        svc = self.service()
-        item, route, body = self.decision(svc)
-        read = {**item, "answered": True, "questions": [
-            {**q, "chosen": q["options"][c]} for q, c in zip(item["questions"], body["choices"])]}
-
-        def ticked(*args):
-            self.items = [read]
-            svc.poll_tracker()
-            self.assertIsNone(svc._inbox[("owner/p01", item["key"])].item.get("answered_by"))
-
-        self.ticked = ticked
-        self.assertEqual(self.guest_post(svc, route, body), (204, b""))
-        for view in self.views(svc):
-            self.assertEqual(card(view, item["key"])["answered_by"], COLLEAGUE)
 
     def test_the_owner_who_already_ticked_the_same_choices_is_not_credited_to_the_starter(self):
         svc = self.service()

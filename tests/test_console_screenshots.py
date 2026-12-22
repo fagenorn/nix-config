@@ -2021,52 +2021,6 @@ class ScreenshotFixtureTest(unittest.TestCase):
     def test_the_account_changes_are_offered_by_this_service(self) -> None:
         self.assertIs(shots.offers_account_changes(), True)
 
-    def test_capture_shoots_the_guest_steer_state_through_the_guest_door(self) -> None:
-        class Browser:
-            def close(self):
-                pass
-
-        class Playwright:
-            chromium = types.SimpleNamespace(launch=lambda args=None: Browser())
-
-            def __enter__(self):
-                return self
-
-            def __exit__(self, *exc):
-                return False
-
-        api = types.ModuleType("playwright.sync_api")
-        api.Error = type("Error", (Exception,), {})
-        api.sync_playwright = Playwright
-        seen = []
-
-        def fake(browser, url, state, width, out, **kwargs):
-            host, port = url.split("//")[1].split("/")[0].split(":")
-            connection = http.client.HTTPConnection(host, int(port))
-            try:
-                connection.request("GET", "/api/state")
-                response = connection.getresponse()
-                seen.append((state, url, response.status, json.loads(response.read())))
-            finally:
-                connection.close()
-
-        with tempfile.TemporaryDirectory() as tmp, \
-                mock.patch.dict(sys.modules, {"playwright": types.ModuleType("playwright"),
-                                              "playwright.sync_api": api}), \
-                mock.patch.object(shots, "_shoot", side_effect=fake):
-            shots.capture(Path(tmp), states=("guest-steer",), widths=(shots.WIDTHS[0],), home=Path(tmp) / "home")
-        self.assertEqual(len(seen), 1)
-        state, url, status, view = seen[0]
-        self.assertEqual((state, status), ("guest-steer", 200))
-        theirs = [s for s in all_sprints(view) if s["started_by"] == shots.COLLEAGUE]
-        self.assertEqual(len(theirs), 2)
-        self.assertEqual([s["steer"] for s in theirs], [True, True])
-        owners = [s for s in all_sprints(view) if s["started_by"] is None]
-        self.assertEqual([s["steer"] for s in owners], [False])
-        confirms = [i for i in view["inbox"]["open"] if i.get("reason") == "verify-approve"]
-        self.assertTrue(confirms)
-        self.assertEqual([i["steer"] for i in confirms], [False] * len(confirms))
-
     def test_capture_serves_each_width_of_the_adoption_failed_state_from_a_fresh_console(self) -> None:
         # The state clicks Merge, which the console cannot be asked twice, so a width shot after
         # another would find the card gone.
@@ -3172,65 +3126,6 @@ class ScreenshotFixtureTest(unittest.TestCase):
                 self.assertNotIn(".goal-picture-img", waited)
                 self.assertNotIn('.sprint-detail img[src^="blob:"]', waited)
                 self.assertEqual(calls[-1][0], "screenshot")
-
-    def test_the_guest_shot_goes_through_a_stand_in_serve(self) -> None:
-        with tempfile.TemporaryDirectory() as tmp:
-            now_s = time.time()
-            fixture = shots.build_fixture(Path(tmp).resolve(), "guest-page", now_s)
-            svc = shots.start_service(
-                fixture, now_s, guest_dir=support.guest_socket_path(self).parent.parent)
-            serve = None
-            try:
-                serve = shots._Serve(shots.guest_door(svc))
-
-                def get(address, path):
-                    connection = http.client.HTTPConnection(*address, timeout=5)
-                    try:
-                        connection.request("GET", path)
-                        response = connection.getresponse()
-                        return response.status, response.read()
-                    finally:
-                        connection.close()
-
-                status, body = get(serve.address, "/api/state")
-                self.assertEqual(status, 200)
-                state = json.loads(body)
-                self.assertNotIn("sharing", state)
-                self.assertIn("owner/web", body.decode())
-                self.assertNotIn("owner/api", body.decode())
-
-                def at(seconds):
-                    return datetime.fromtimestamp(int(now_s) + seconds, timezone.utc).isoformat()
-
-                rows = state["pool"]["accounts"]
-                self.assertEqual([r["label"] for r in rows], ["yours", "Account 2", "Account 3"])
-                self.assertEqual(
-                    [(r["week_left"], r["five_hour_left"], r["week_reset"], r["five_hour_reset"])
-                     for r in rows],
-                    [(5, 50, at(2 * 86400), at(3 * 3600)), (60, 75, at(3 * 86400), at(2 * 3600)),
-                     (10, 40, at(5 * 86400), at(4 * 3600))])
-                labelled = [s["account_label"] for s in all_sprints(state)
-                            if s.get("account_label") is not None]
-                self.assertEqual(labelled, ["Account 2"])
-                self.assertNotIn(b"colleague-1", body)
-                self.assertNotIn(b"work-main", body)
-                self.assertNotIn(b"work-spare", body)
-                status, body = get(serve.address, "/")
-                self.assertEqual(status, 200)
-                self.assertIn(service.DOOR_GUEST, body)
-                status, body = get(svc.address, "/api/state")
-                self.assertEqual(status, 200)
-                self.assertEqual(json.loads(body)["sharing"]["colleagues"],
-                                 [{"login": shots.COLLEAGUE, "projects": ["owner/web"]}])
-                profiles = json.loads(body)["capacity"]["profiles"]
-                self.assertEqual([p["profile"] for p in profiles],
-                                 ["colleague-1", "work-main", "work-spare"])
-                self.assertEqual(profiles[0]["owner"], shots.COLLEAGUE)
-                self.assertEqual(min(profiles, key=lambda p: p["week_left"])["profile"], "colleague-1")
-            finally:
-                if serve is not None:
-                    serve.close()
-                svc.close()
 
     def test_the_sharing_shots_read_on_off_and_unreadable(self) -> None:
         cases = (("sharing-panel", True, True, shots.TAILNET, "serving"),
@@ -5023,69 +4918,6 @@ class ScreenshotReadingTest(unittest.TestCase):
 
 class ScreenshotStatesTest(unittest.TestCase):
     """The owner's own login's pictures through the guest socket (issue 2903)."""
-
-    def test_the_owner_away_states_are_shot_through_the_guest_socket_as_the_owner_login(self) -> None:
-        self.assertTrue(shots.OWNER_LOGIN.endswith(".invalid"))
-        self.assertEqual(shots.AWAY_STATES, ("away-home", "away-sprint"))
-        sprint = f"/project/owner%2Fweb?sprint={shots.AWAY_SPRINT}"
-        listed = shots.shoot_list(shots.AWAY_STATES)
-        self.assertEqual(listed, [("away-home", 1440, "/"), ("away-home", 390, "/"),
-                                  ("away-sprint", 1440, sprint), ("away-sprint", 390, sprint)])
-        self.assertFalse(set(shots.AWAY_STATES) & set(shots.STATES))
-        with tempfile.TemporaryDirectory() as tmp:
-            now_s = time.time()
-            fixture = shots.build_fixture(Path(tmp).resolve(), "away-sprint", now_s)
-            owners = [json.loads(row[4]) for row in support.log_rows(fixture.store) if row[2] == "sharing.owner"]
-        self.assertEqual(owners, [{"login": shots.OWNER_LOGIN}])
-
-        class Browser:
-            def close(self):
-                pass
-
-        class Playwright:
-            chromium = types.SimpleNamespace(launch=lambda args=None: Browser())
-
-            def __enter__(self):
-                return self
-
-            def __exit__(self, *exc):
-                return False
-
-        api = types.ModuleType("playwright.sync_api")
-        api.Error = type("Error", (Exception,), {})
-        api.sync_playwright = Playwright
-        seen = []
-
-        def fake(browser, url, state, width, out, **kwargs):
-            host, port = url.split("//")[1].split("/")[0].split(":")
-            got = {}
-            for path in ("/", "/api/state"):
-                connection = http.client.HTTPConnection(host, int(port))
-                try:
-                    connection.request("GET", path)
-                    response = connection.getresponse()
-                    got[path] = (response.status, response.read())
-                finally:
-                    connection.close()
-            seen.append((state, width, "/" + url.split("//")[1].split("/", 1)[1], got))
-
-        with tempfile.TemporaryDirectory() as tmp, \
-                mock.patch.dict(sys.modules, {"playwright": types.ModuleType("playwright"),
-                                              "playwright.sync_api": api}), \
-                mock.patch.object(shots, "_shoot", side_effect=fake):
-            shots.capture(Path(tmp), states=shots.AWAY_STATES, widths=(1440,), home=Path(tmp) / "home")
-        self.assertEqual([(state, path) for state, _, path, _ in seen], [("away-home", "/"), ("away-sprint", sprint)])
-        for state, _, _, got in seen:
-            with self.subTest(state=state):
-                page_status, page = got["/"]
-                self.assertEqual(page_status, 200)
-                self.assertIn(b'<meta name="console-reach" id="console-reach" content="away">', page)
-                status, body = got["/api/state"]
-                self.assertEqual(status, 200)
-                view = json.loads(body)
-                self.assertEqual(view["sharing"]["owner"], shots.OWNER_LOGIN)  # the owner's own view, not the guest's scoped one
-                (brief,) = [i for i in view["inbox"]["open"] if i["reason"] == "brief"]
-                self.assertNotIn("steer", brief)
 
     def test_the_owner_away_shots_wait_for_the_away_page_and_the_answerable_decision(self) -> None:
         for state in shots.AWAY_STATES:

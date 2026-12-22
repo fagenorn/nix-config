@@ -439,31 +439,3 @@ class GuestPermissionTest(GuestWriteCase):
         asked = self.hook(svc, sid, "ask", session, command=COMMAND, description=WORDS)
         self.assertEqual(asked["state"], "open")
         return sid, asked["prompt"]
-
-    def test_the_starter_sees_and_answers_their_sprints_permission_card_only(self):
-        self.seed(colleagues={COLLEAGUE: ["owner/p01"], SECOND: ["owner/p01"]})
-        svc = self.start(slug_of=lambda root: "p01",
-                         branch_pattern_of=lambda root: "issue-<num>-<slug>")
-        mine, mine_n = self.held(svc, ACTOR, "s-1")
-        owners, owners_n = self.held(svc, None, "s-2")
-        theirs, theirs_n = self.held(svc, THEIRS, "s-3")
-        view = json.loads(svc.guest_view_bytes(COLLEAGUE))
-        self.assertEqual([item["key"] for item in view["inbox"]["open"]
-                          if item["reason"] == "permission"], [f"permission/{mine_n}"])
-        self.assertIs(inbox_item(view, f"permission/{mine_n}")["steer"], True)
-        for name, sid, n in (("the owner's", owners, owners_n), ("another colleague's", theirs, theirs_n)):
-            with self.subTest(whose=name):
-                status, text = self.still(svc, lambda: self.guest_post(
-                    svc, "/api/permission-answer", {"prompt": n, "answer": "allow"}))
-                self.assertEqual((status, text), (409, guest.NOT_YOUR_SPRINT_TEXT.encode() + b"\n"))
-                self.assertEqual(self.hook(svc, sid, "wait", f"s-{2 if sid == owners else 3}",
-                                           prompt=n)["state"], "open")
-        self.assertEqual(self.rows(event_log.PROMPT_ANSWERED), [])
-        self.assertEqual(self.guest_post(svc, "/api/permission-answer",
-                                         {"prompt": mine_n, "answer": "allow"}), (204, b""))
-        self.assertEqual(self.rows(event_log.PROMPT_ANSWERED),
-                         [{"prompt": mine_n, "answer": "allow", "by": COLLEAGUE}])
-        self.assertEqual(self.hook(svc, mine, "wait", "s-1", prompt=mine_n),
-                         {"prompt": mine_n, "state": "allowed", "mac": mock.ANY})
-        view = json.loads(svc.guest_view_bytes(COLLEAGUE))
-        self.assertEqual([i for i in view["inbox"]["open"] if i["reason"] == "permission"], [])

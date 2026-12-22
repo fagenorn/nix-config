@@ -165,42 +165,6 @@ class SelfNameTest(unittest.TestCase):
                 self.assertIsNone(guest.status_reader("/x/bin/tailscale", run=row)())
 
 
-class AdmissionTest(unittest.TestCase):
-    def test_the_admission_table(self):
-        access = guest.Access(True, MappingProxyType({COLLEAGUE: frozenset({"owner/p01"})}))
-        local = "localhost"
-        rows = [
-            (access, TAILNET, [local], [TAILNET], [COLLEAGUE], (COLLEAGUE, None)),
-            (access, TAILNET, ["LOCALHOST"], [TAILNET.upper()], [COLLEAGUE], (COLLEAGUE, None)),
-            (access, TAILNET, [local], [TAILNET], [COLLEAGUE.upper()], (COLLEAGUE, None)),
-            (guest.NO_ACCESS, TAILNET, [local], [TAILNET], [COLLEAGUE],
-             (None, guest.SHARING_OFF_TEXT)),
-            (guest.NO_ACCESS, None, [local], [TAILNET], [COLLEAGUE],
-             (None, guest.SHARING_OFF_TEXT)),
-            (access, None, [local], [TAILNET], [COLLEAGUE], (None, guest.NAME_UNREAD_TEXT)),
-            (access, TAILNET, [local], [OTHER_HOST], [COLLEAGUE], (None, guest.HOST_TEXT)),
-            (access, OTHER_HOST, [local], [TAILNET], [COLLEAGUE], (None, guest.HOST_TEXT)),
-        ]
-        for hosts in ([TAILNET], ["localhost:80"], ["127.0.0.1"], [], [local, local]):
-            rows.append((access, TAILNET, hosts, [TAILNET], [COLLEAGUE], (None, guest.HOST_TEXT)))
-        for forwarded in ([], [TAILNET, TAILNET], [TAILNET + ":443"], [OTHER_HOST],
-                          [TAILNET + ", " + OTHER_HOST]):
-            rows.append((access, TAILNET, [local], forwarded, [COLLEAGUE],
-                         (None, guest.HOST_TEXT)))
-        for logins in ([], [COLLEAGUE, COLLEAGUE], [STRANGER], ["colleague@exämple.invalid"],
-                       ["colleague@example.invalid x"]):
-            rows.append((access, TAILNET, [local], [TAILNET], logins,
-                         (None, guest.NOT_SHARED_TEXT)))
-        for row_access, name, hosts, forwarded, logins, expected in rows:
-            with self.subTest(name=name, hosts=hosts, forwarded=forwarded, logins=logins):
-                self.assertEqual(guest.admit(row_access, name, hosts, forwarded, logins), expected)
-        self.assertEqual(guest.REASON_CODES[guest.NAME_UNREAD_TEXT], "name_unread")
-        for text in (guest.SHARING_OFF_TEXT, guest.NAME_UNREAD_TEXT, guest.HOST_TEXT,
-                     guest.NOT_SHARED_TEXT):
-            for secret in ("owner/p0", COLLEAGUE, STRANGER, TAILNET):
-                self.assertNotIn(secret, text)
-
-
 class OwnerLoginTest(unittest.TestCase):
     def test_only_the_exact_owner_login_is_the_owner(self):
         access = Access(True, MappingProxyType({}), OWNER_LOGIN)
@@ -1662,3 +1626,23 @@ class GuestWriteRuleTest(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+class ListedLoginAdmissionTest(unittest.TestCase):
+    """Every listed login is admitted as an owner (issue 2908)."""
+
+    def test_a_listed_login_is_an_owner_and_an_unlisted_one_is_refused(self):
+        access = guest.Access(True, {"colleague@example.invalid": ("p1",)})
+        name, hosts = "desk.invented-tailnet.ts.net", ["localhost"]
+        for login in ("colleague@example.invalid", "Colleague@Example.invalid"):
+            with self.subTest(login=login):
+                self.assertEqual(guest.admit(access, name, hosts, [name], [login]), (guest.OWNER_ROLE, None))
+                self.assertEqual(guest.owner_login(access, [login]), "colleague@example.invalid")
+        self.assertTrue(guest.holds_owner(access, "colleague@example.invalid"))
+        self.assertFalse(guest.holds_owner(access, "stranger@example.invalid"))
+        for logins in ([], ["stranger@example.invalid"], ["colleague@example.invalid", "colleague@example.invalid"]):
+            with self.subTest(logins=logins):
+                self.assertEqual(guest.admit(access, name, hosts, [name], logins), (None, guest.NOT_SHARED_TEXT))
+                self.assertIsNone(guest.owner_login(access, logins))
+        self.assertEqual(guest.admit(guest.Access(False, access.colleagues), name, hosts, [name], ["colleague@example.invalid"]),
+                         (None, guest.SHARING_OFF_TEXT))

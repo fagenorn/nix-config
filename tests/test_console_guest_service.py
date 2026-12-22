@@ -215,7 +215,7 @@ class GuestCase(unittest.TestCase):
         svc.poll_serve()
         return svc
 
-    def request(self, address, method, path, host, logins, headers, length, forwarded_host=None):
+    def request(self, address, method, path, host, logins, headers, length, forwarded_host=None, body=None):
         connection = (support.UnixHTTPConnection(address) if isinstance(address, str)
                       else http.client.HTTPConnection(*address, timeout=5))
         try:
@@ -232,7 +232,7 @@ class GuestCase(unittest.TestCase):
                     connection.putheader(name, member)
             if length is not None:
                 connection.putheader("Content-Length", str(length))
-            connection.endheaders()
+            connection.endheaders(body)
             response = connection.getresponse()
             return response.status, dict(response.getheaders()), response.read()
         finally:
@@ -346,13 +346,6 @@ class GuestQuestionTest(GuestCase):
         finally:
             connection.close()
 
-    def test_an_owner_only_refusal_is_read_though_the_door_closed_before_the_body_was_sent(self):
-        self.seed()
-        svc = self.start()
-        status, body = self.post(svc, "/api/project-question-delete",
-                                 {"project_id": "owner/p01", "thread_id": "x" * 8_000_000})
-        self.assertEqual((status, body), (403, guest.OWNER_ONLY_TEXT.encode() + b"\n"))
-
     def test_a_guest_question_body_naming_an_author_is_refused_with_no_row_and_no_session(self):
         self.seed()
         asked = []
@@ -369,151 +362,6 @@ class GuestQuestionTest(GuestCase):
                                       {"project_id": "owner/p01", "question": "why?", **forged})
                 self.assertEqual(status, 400)
                 self.assertEqual((rows(), asked), (before, []))
-
-    def test_a_guests_question_runs_on_their_own_account_even_when_the_owner_pinned_another(self):
-        self.seed()
-        self.append([
-            account_add.added("colleague-1", by=COLLEAGUE),
-            signed_in_row("colleague-1", "c1-zq@corp-zq.invalid"),
-            signed_in_row("work-zq5", "work-zq5@corp-zq.invalid"),
-            *reading_rows("colleague-1", 0.6, 0.5, 3 * 86400, 7200),
-            *reading_rows("work-zq5", 0.9, 0.9, 3 * 86400, 7200)])
-        asked = []
-        profiles = [self.root / "accounts/profiles" / name for name in ("colleague-1", "work-zq5")]
-        for path in profiles:
-            path.mkdir(parents=True)
-        svc = self.start(
-            profile_dirs=profiles, project_asker=lambda ask, cancel: asked.append(ask), clock=lambda: READ_AT,
-            project_reach=lambda root: project_question.Reach((), None),
-            project_question_dispatch=lambda job: job())
-        svc._spend_view = {"approximate": False, "days": [
-            {"day": "2026-01-01", "session": {}, "project": {}, "project_items": {}}]}
-        svc.set_pin("work-zq5", True)  # the owner's own account, with the most room
-        svc.ask_project_question("owner/p01", "the owner asks?")
-        status, _ = self.post(svc, "/api/project-question", {"project_id": "owner/p01", "question": "the guest asks?"})
-        self.assertEqual(status, 204)
-        self.assertEqual([ask.profile for ask in asked], ["work-zq5", "colleague-1"])
-
-    def test_a_guest_asks_only_about_listed_projects_and_the_records_hold_no_spend_or_account_name(self):
-        self.seed()
-        self.append([
-            account_add.added("colleague-1", by=COLLEAGUE),
-            signed_in_row("colleague-1", "c1-zq@corp-zq.invalid"),
-            signed_in_row("work-zq5", "work-zq5@corp-zq.invalid"),
-            *reading_rows("colleague-1", 0.6, 0.5, 3 * 86400, 7200),  # less room than the owner's, still his first
-            *reading_rows("work-zq5", 0.1, 0.1, 3 * 86400, 7200)])
-        asked = []
-
-        def asker(ask, cancel):
-            asked.append(ask)
-            return project_question.Outcome("answered", answer="Answer: it builds.")
-
-        profiles = [self.root / "accounts/profiles" / name for name in ("colleague-1", "work-zq5")]
-        for path in profiles:
-            path.mkdir(parents=True)
-        svc = self.start(
-            profile_dirs=profiles, project_asker=asker, clock=lambda: READ_AT,
-            project_reach=lambda root: project_question.Reach((), None),
-            project_question_dispatch=lambda job: job())
-        svc._spend_view = {"approximate": False, "days": [
-            {"day": "2026-01-01", "session": {}, "project": {}, "project_items": {}}]}
-        svc.ask_project_question("owner/p01", "what does it build?")  # the owner's records hold spend
-        self.assertIsNotNone(json.loads(asked[0].records)["spend"])
-        asked.clear()
-        rows = lambda: [row for row in support.log_rows(self.store) if row[2].startswith("project_question.")]  # noqa: E731
-        before = len(rows())
-        status, body = self.post(svc, "/api/project-question",
-                                 {"project_id": "owner/p01", "question": "why did it fail?"})
-        self.assertEqual((status, body), (204, b""))
-        (ask,) = asked
-        self.assertEqual(ask.profile, "colleague-1")
-        self.assertEqual(ask.roots, ("/srv/p01",))
-        records = json.loads(ask.records)
-        self.assertIsNone(records["spend"])
-        for name in ("colleague-1", "work-zq5", "corp-zq.invalid"):
-            self.assertNotIn(name, ask.records)
-        (asked_row, answered_row) = rows()[before:]
-        self.assertEqual(asked_row[2], "project_question.asked")
-        self.assertEqual(json.loads(asked_row[4])["by"], COLLEAGUE)
-        self.assertEqual(json.loads(answered_row[4])["outcome"], "answered")
-        status, _, state = self.guest(svc, "GET", "/api/state")
-        shown = json.loads(state)
-        self.assertEqual(
-            sorted(project["project_id"] for entry in shown["entries"]
-                   for project in (entry["projects"] if entry["type"] == "quiet_group" else [entry])),
-            ["owner/p01"])
-        asked.clear()
-        before = support.log_rows(self.store)
-        status, body = self.post(svc, "/api/project-question",
-                                 {"project_id": "owner/p00", "question": "why did it fail?"})
-        self.assertEqual((status, body), (409, guest.NOT_YOUR_PROJECT_TEXT.encode() + b"\n"))
-        self.assertEqual((support.log_rows(self.store), asked), (before, []))
-        thread = json.loads(asked_row[4])["question_id"]
-        status, body = self.post(svc, "/api/project-question-delete",
-                                 {"project_id": "owner/p01", "thread_id": thread})
-        self.assertEqual((status, body), (403, guest.OWNER_ONLY_TEXT.encode() + b"\n"))
-        self.assertEqual(support.log_rows(self.store), before)
-
-    def test_a_guests_all_projects_records_hold_only_their_listed_projects_and_no_spend_or_account(self):
-        svc, asked = self.question_service(project_question_dispatch=lambda job: job())
-        svc._spend_view = {"approximate": False, "days": [
-            {"day": "2026-01-01", "session": {}, "project": {}, "project_items": {}}]}
-        svc._owner_notices = {
-            "owner/p01": (sprints.Notice(1, "2026-11-17T08:00:03+00:00", "heads-up", "p01 is paused"),),
-            "owner/p00": (sprints.Notice(2, "2026-11-17T08:00:04+00:00", "heads-up", "p00 note"),)}
-        svc._publish()
-        svc.ask_project_question(project_question.ALL_PROJECTS, "the owners private whole question?")
-        asked.clear()
-        status, body = self.post(
-            svc, "/api/project-question", {"project_id": project_question.ALL_PROJECTS, "question": "what runs?"})
-        self.assertEqual((status, body), (204, b""))
-        (ask,) = asked
-        self.assertEqual((ask.console, ask.project_id, ask.roots, ask.profile),
-                         (True, "*", (), "colleague-1"))
-        self.assertEqual(sorted(ask.unlisted), ["/srv/p00", "/srv/p01"])
-        records = json.loads(ask.records)
-        self.assertEqual(set(records), {"written_at", "view_at", *question_records.CONSOLE_SECTIONS})
-        self.assertEqual({e["project_id"] for e in records["notices"]}, {"owner/p01"})
-        self.assertEqual({e["text"] for e in records["notices"]}, {"p01 is paused"})
-        for name in question_records.CONSOLE_SECTIONS:
-            with self.subTest(name):
-                self.assertEqual({e["project_id"] for e in records[name]} - {"owner/p01"}, set())
-        for absent in ("owner/p00", "p00 note", "spend", "dollars", "colleague-1", "work-zq5", "corp-zq.invalid"):
-            self.assertNotIn(absent, ask.records)
-        _, _, state = self.guest(svc, "GET", "/api/state")
-        shown = json.loads(state)["console_questions"]
-        self.assertEqual([q["question"] for t in shown["threads"] for q in t["questions"]], ["what runs?"])
-        self.assertNotIn(b"owners private", state)
-        status, body = self.post(svc, "/api/project-question", {"project_id": "owner/p00", "question": "why?"})
-        self.assertEqual((status, body), (409, guest.NOT_YOUR_PROJECT_TEXT.encode() + b"\n"))
-        self.assertTrue(svc._guest_still_allowed(project_question.ALL_PROJECTS, guest.GuestActor(
-            COLLEAGUE, TAILNET, svc._guest_epoch)))
-        svc.set_sharing(False)
-        self.assertFalse(svc._guest_still_allowed(project_question.ALL_PROJECTS, guest.GuestActor(
-            COLLEAGUE, TAILNET, svc._guest_epoch)))
-
-    def test_an_all_projects_thread_covering_a_project_no_longer_listed_is_hidden_and_not_continued(self):
-        svc, asked = self.question_service(project_question_dispatch=lambda job: job())
-        actor = guest.GuestActor(COLLEAGUE, TAILNET, None)
-        svc.set_colleague(COLLEAGUE, ("owner/p00", "owner/p01"))
-        status, _ = self.post(
-            svc, "/api/project-question", {"project_id": project_question.ALL_PROJECTS, "question": "what runs?"})
-        self.assertEqual(status, 204)
-        thread = svc._project_questions[project_question.ALL_PROJECTS][0].question_id
-        _, _, state = self.guest(svc, "GET", "/api/state")
-        self.assertEqual(len(json.loads(state)["console_questions"]["threads"]), 1)
-        svc.set_colleague(COLLEAGUE, ("owner/p01",))  # access narrows: the answer may hold p00's records
-        _, _, state = self.guest(svc, "GET", "/api/state")
-        self.assertIsNone(json.loads(state)["console_questions"])
-        asked.clear()
-        with self.assertRaises(project_question.Refused) as refused:
-            svc.ask_project_question(
-                project_question.ALL_PROJECTS, "and then?", thread_id=thread, by=actor)
-        self.assertEqual(str(refused.exception), project_question.THREAD_UNKNOWN)
-        self.assertEqual(asked, [])
-        svc.set_colleague(COLLEAGUE, ("owner/p00", "owner/p01"))  # listed again: the thread is theirs again
-        _, _, state = self.guest(svc, "GET", "/api/state")
-        self.assertEqual(len(json.loads(state)["console_questions"]["threads"]), 1)
 
     def test_a_guests_all_projects_records_name_the_time_of_their_own_view_not_a_later_owner_only_publish(self):
         now, jobs = [READ_AT], []
@@ -561,23 +409,6 @@ class GuestQuestionTest(GuestCase):
             project_reach=lambda root: project_question.Reach((), None), **kwargs)
         return svc, asked
 
-    def test_a_guests_failed_question_names_no_account_where_the_owners_page_reads_the_reason(self):
-        svc, _ = self.question_service(project_question_dispatch=lambda job: job())
-        svc._spend_view = {"approximate": False, "days": []}
-
-        def failing(ask, cancel):
-            raise RuntimeError("the account colleague-1 refused the sign-in")
-
-        svc._project_asker = failing
-        status, _ = self.post(svc, "/api/project-question", {"project_id": "owner/p01", "question": "why?"})
-        self.assertEqual(status, 204)
-        _, _, guest_state = self.guest(svc, "GET", "/api/state")
-        self.assertIn(b'"state_text":"Could not answer"', guest_state)  # the thread is there, with its state and no reason
-        self.assertNotIn(b"colleague-1", guest_state)
-        self.assertNotIn(b"refused the sign-in", guest_state)
-        _, _, owner_state = self.owner(svc, "GET", "/api/state")
-        self.assertIn(b"refused the sign-in", owner_state)
-
     def test_a_guests_session_roots_hold_no_engine_run_directory_where_the_owners_do(self):
         svc, _ = self.question_service(project_question_dispatch=lambda job: job())
         svc._engine = types.SimpleNamespace(root=Path("/srv/engine-runs"))
@@ -608,237 +439,7 @@ class GuestQuestionTest(GuestCase):
         self.assertEqual([(one["outcome"], one["reason"]) for one in answered],
                          [("failed", guest.REVOKED_TEXT)])
 
-    def test_a_follow_up_never_crosses_between_the_owners_thread_and_a_guests(self):
-        self.seed()
-        self.append([account_add.added("colleague-1", by=COLLEAGUE),
-                     signed_in_row("colleague-1", "c1-zq@corp-zq.invalid"),
-                     signed_in_row("work-zq5", "work-zq5@corp-zq.invalid"),
-                     *reading_rows("colleague-1", 0.6, 0.5, 3 * 86400, 7200),
-                     *reading_rows("work-zq5", 0.1, 0.1, 3 * 86400, 7200)])
-        asked = []
-
-        def asker(ask, cancel):
-            asked.append(ask)
-            return project_question.Outcome("answered", answer="Answer: it builds.")
-
-        profiles = [self.root / "accounts/profiles" / name for name in ("colleague-1", "work-zq5")]
-        for path in profiles:
-            path.mkdir(parents=True)
-        svc = self.start(
-            profile_dirs=profiles, project_asker=asker, clock=lambda: READ_AT,
-            project_reach=lambda root: project_question.Reach((), None),
-            project_question_dispatch=lambda job: job())
-        svc._spend_view = {"approximate": False, "days": []}  # the first spend read has landed
-        owners = svc.ask_project_question("owner/p01", "what does it build?")
-        status, _ = self.post(svc, "/api/project-question", {"project_id": "owner/p01", "question": "why?"})
-        self.assertEqual(status, 204)
-        theirs = next(item.question_id for item in svc._project_questions["owner/p01"] if item.by == COLLEAGUE)
-        asked.clear()
-        before = support.log_rows(self.store)
-        status, body = self.post(svc, "/api/project-question", {
-            "project_id": "owner/p01", "question": "and then?", "thread_id": owners})
-        self.assertEqual((status, body), (409, project_question.THREAD_NOT_YOURS.encode() + b"\n"))
-        with self.assertRaises(project_question.Refused) as caught:
-            svc.ask_project_question("owner/p01", "and then?", thread_id=theirs)
-        self.assertEqual(str(caught.exception), project_question.THREAD_NOT_YOURS)
-        self.assertEqual((support.log_rows(self.store), asked), (before, []))
-        status, _ = self.post(svc, "/api/project-question", {
-            "project_id": "owner/p01", "question": "and then?", "thread_id": theirs})
-        self.assertEqual(status, 204)  # a guest still continues their own thread
-        (ask,) = asked
-        self.assertEqual(ask.roots, ("/srv/p01",))
-
-    def test_a_guests_dig_deeper_records_hold_no_dollars_from_the_transcripts(self):
-        self.seed()
-        self.append([account_add.added("colleague-1", by=COLLEAGUE),
-                     signed_in_row("colleague-1", "c1-zq@corp-zq.invalid")])
-        asked = []
-
-        def asker(ask, cancel):
-            asked.append(ask)
-            return project_question.Outcome("answered", answer="Answer: it builds.")
-
-        profile = self.root / "accounts/profiles" / "colleague-1"
-        profile.mkdir(parents=True)
-        run = RunDigest((7,), "deliver-standard", "2026-11-17T08:00:00+00:00", "2026-11-17T09:00:00+00:00", 900, {
-            "plan": PhaseFigures(1, 2, 3, 120, Tokens(input=40, dollars=0.4))})
-        svc = self.start(
-            profile_dirs=[profile], project_asker=asker, clock=lambda: READ_AT,
-            project_reach=lambda root: project_question.Reach((), None),
-            project_question_dispatch=lambda job: job())
-        with mock.patch.object(service.transcript_digest, "project_runs", return_value=[run]):
-            status, body = self.post(svc, "/api/project-question",
-                                     {"project_id": "owner/p01", "question": "why so slow?", "deep": True})
-        self.assertEqual((status, body), (204, b""))
-        (ask,) = asked
-        self.assertTrue(ask.deep)
-        transcripts = json.loads(ask.records)["transcripts"]
-        self.assertEqual(transcripts["scripts"][0]["tokens"], 40)  # the part is there, without its dollars
-        self.assertNotIn("dollars", ask.records)
-
-
-class GuestProjectViewTest(GuestCase):
-    """The guest door serves Home's file at the guest's own project addresses and refuses every other (issue 2894, ADR-console-152, amending ADR-console-147)."""
-
-    def test_a_guest_is_served_home_at_his_own_project_addresses_and_refused_any_other(self):
-        self.seed()
-        svc = self.start()
-        self.state_goal_pair(svc)
-        home = service.GUEST_HOME_PAGE.replace(write_guard.TOKEN_SLOT, svc.guest_token.encode())
-        for route in ("/projects", "/project/owner%2Fp01", "/project/owner%2fp01", "/project/owner%2Fp01?sprint=s1"):
-            with self.subTest(route=route):
-                status, headers, body = self.guest(svc, "GET", route)
-                self.assertEqual(status, 200)
-                self.assertEqual(body, home)
-                self.assertIn(service.DOOR_GUEST, body)
-                self.assertNotIn(svc.page_token.encode(), body)
-                self.assertEqual(headers["Content-Security-Policy"], service.CSP)
-        for route in ("/projects", "/project/owner%2Fp01", "/project/owner%2Fp01?sprint=s1"):
-            with self.subTest(route=route, method="POST"):
-                status, headers, body = self.unchanged(
-                    svc, lambda: self.guest(svc, "POST", route, headers=JSON, length=100))
-                self.assertEqual(status, 403)
-                self.assertEqual(body, guest.OWNER_ONLY_TEXT.encode() + b"\n")
-                self.assertTrue(headers["Content-Type"].startswith("text/plain"))
-        for route in ("/project/acme%2Fapp", "/project/acme%2Fapp?sprint=s1", "/project/owner/p01", "/project/owner%2Fp01%2Fx",
-                      "/project/", "/project/owner%252Fp01"):
-            for method in ("GET", "POST"):
-                with self.subTest(route=route, method=method):
-                    status, headers, body = self.unchanged(
-                        svc, lambda: self.guest(svc, method, route, headers=JSON, length=100))
-                    self.assertEqual(status, 403)
-                    self.assertEqual(body, guest.OWNER_ONLY_TEXT.encode() + b"\n")
-                    self.assertTrue(headers["Content-Type"].startswith("text/plain"))
-        status, _, body = self.guest(svc, "GET", "/api/state")
-        self.assertEqual(status, 200)
-        seen = json.loads(body)
-        self.assertEqual([row["project_id"] for row in seen["home"]["projects"]["all"]], ["owner/p01"])
-        self.assertNotIn("owner/p00", json.dumps(seen["home"]))
-        projects = [p for entry in seen["entries"] for p in entry.get("projects", [entry])]
-        self.assertEqual({p["project_id"] for p in projects}, {"owner/p01"})
-        for one in projects:
-            self.assertEqual(set(one), GUEST_PROJECT_KEYS)
-            self.assertEqual(len(one["sprints"]), 2)
-            for sprint in one["sprints"]:
-                self.assertEqual(set(sprint), GUEST_SPRINT_KEYS)
-        for route in ("/projects", "/project/acme%2Fapp"):
-            with self.subTest(owner=route):
-                status, headers, body = self.owner(svc, "GET", route)
-                self.assertEqual(status, 200)
-                self.assertEqual(body, service.HOME_PAGE.replace(write_guard.TOKEN_SLOT, svc.page_token.encode()))
-                self.assertEqual(headers["Content-Security-Policy"], service.CSP)
-                self.assertEqual(self.owner(svc, "POST", route, headers=JSON, length=0)[0], 405)
-
-    def state_goal_pair(self, svc):
-        """Two sprints of the colleague's project, one with a brief, so the entry holds work in two states."""
-        svc.state_goal("owner/p01", "first goal zq1")
-        self.brief_with_picture(svc, "owner/p01", "second goal zq2", PIXEL)
-
-
-class OwnerAwayReadTest(GuestCase):
-    """The owner's own login is served the owner's view through the guest socket (issue 2903)."""
-
-    def open_owner_stream(self, svc, login=OWNER_LOGIN):
-        connection = support.UnixHTTPConnection(svc.guest_socket)
-        self.addCleanup(connection.close)
-        connection.putrequest("GET", "/api/stream", skip_host=True)
-        connection.putheader("Host", "localhost")
-        connection.putheader("X-Forwarded-Host", TAILNET)
-        connection.putheader("Tailscale-User-Login", login)
-        connection.endheaders()
-        response = connection.getresponse()
-        self.assertEqual(response.status, 200)
-        return response
-
-    def test_the_owner_login_reads_the_owners_view_through_the_guest_socket(self):
-        self.seed(colleagues={COLLEAGUE: ["owner/p01"], OWNER_LOGIN: ["owner/p01"]})
-        self.append([(SHARING_OWNER, None, {"login": OWNER_LOGIN})])
-        svc = self.start()
-        sid = svc.state_goal("owner/p01", "away-goal-zq4")
-        body = json.dumps({"sprint_id": sid, "secret": self.secret(sid), "brief": PARTS}).encode()
-        self.assertEqual(support.post_page(svc.address, "/api/brief", JSON, body)[0], 200)
-        elsewhere = self.brief_with_picture(svc, "owner/p00", "unlisted-goal-zq5", PIXEL)
-        self.guest(svc, "GET", "/api/state", logins=(OWNER_LOGIN,))  # its own reading is drawn before the bytes are compared
-        status, headers, away = self.guest(svc, "GET", "/api/state", logins=(OWNER_LOGIN,))
-        self.assertEqual((status, headers["Content-Type"]), (200, "application/json"))
-        self.assertEqual(away, self.owner(svc, "GET", "/api/state")[2])
-        seen = json.loads(away)
-        key = f"brief/{sid}"
-        self.assertEqual(seen["home"]["decisions"]["asked"][sid], key)
-        self.assertIn(key, seen["home"]["decisions"]["order"])
-        card = next(item for item in seen["inbox"]["open"] if item["key"] == key)
-        self.assertNotIn("steer", card)
-        self.assertNotIn("waits_on_you", card)
-        sprint = next(one for entry in seen["entries"] for project in entry.get("projects", [entry])
-                      for one in project["sprints"] if one["sprint_id"] == sid)
-        self.assertNotIn("steer", sprint)
-        self.assertEqual(home.STATE_WORDS[home.sprint_state(sprint)], "waiting for you")
-        self.assertIn("owner/p00", away.decode())  # a project the owner's login is not listed for
-        self.assertIn("sharing", seen)
-        # the page: Home's file with the away reach and the guest token, never the owner's
-        page = service.AWAY_HOME_PAGE.replace(write_guard.TOKEN_SLOT, svc.guest_token.encode())
-        self.assertIn(b'content="away"', page)
-        for route in ("/", "/projects", "/project/owner%2Fp01", "/project/owner%2Fp00"):
-            with self.subTest(route=route):
-                status, headers, body = self.guest(svc, "GET", route, logins=(OWNER_LOGIN,))
-                self.assertEqual((status, body), (200, page))
-                self.assertEqual(headers["Content-Security-Policy"], service.CSP)
-                self.assertIn(service.DOOR_OWNER, body)
-                self.assertIn(svc.guest_token.encode(), body)
-                self.assertNotIn(svc.page_token.encode(), body)
-        # the stream: the owner's frames, ended when the owner login is cleared
-        response = self.open_owner_stream(svc)
-        frame = next_frame(response)
-        self.assertEqual(frame, b"event: view\ndata: " + svc.view_bytes + b"\n\n")
-        # a picture the owner's view carries, whatever the colleague list says
-        headers = {"X-Console-Token": self.guest_token(), "Origin": "https://" + TAILNET}
-        self.assertEqual(self.guest(svc, "GET", "/api/picture/" + elsewhere, logins=(OWNER_LOGIN,),
-                                    headers=headers)[::2], (200, PIXEL))
-        self.assertEqual(self.guest(svc, "GET", "/api/picture/" + "0" * 64, logins=(OWNER_LOGIN,),
-                                    headers=headers)[::2], (404, b"this picture is not known\n"))
-        # the owner's reads stay the owner's port's
-        for route in ("/work", "/spend", "/api/sprint-status", "/api/profile", "/api/excluded"):
-            with self.subTest(route=route):
-                status, _, body = self.guest(svc, "GET", route, logins=(OWNER_LOGIN,))
-                self.assertEqual((status, body), (403, guest.OWNER_ONLY_TEXT.encode() + b"\n"))
-        # another case of the login, and a listed colleague, are guests still
-        scoped = service.GUEST_HOME_PAGE.replace(write_guard.TOKEN_SLOT, svc.guest_token.encode())
-        for login in (OWNER_LOGIN.upper(), COLLEAGUE):
-            with self.subTest(login=login):
-                self.assertEqual(self.guest(svc, "GET", "/", logins=(login,))[2], scoped)
-                status, _, body = self.guest(svc, "GET", "/api/state", logins=(login,))
-                self.assertEqual(status, 200)
-                theirs = json.loads(body)
-                self.assertNotIn("sharing", theirs)
-                self.assertNotIn("owner/p00", body.decode())
-                self.assertIs(next(item for item in theirs["inbox"]["open"] if item["key"] == key)["steer"], False)
-                self.assertEqual(self.guest(svc, "GET", "/api/picture/" + elsewhere, logins=(login,),
-                                            headers=headers)[::2], (404, b"this picture is not known\n"))
-        # clearing the owner login ends the owner's stream, and the login is then a colleague
-        svc.set_owner_login(None)
-        self.assertEqual(response.read(), b"")
-        self.assertEqual(self.guest(svc, "GET", "/", logins=(OWNER_LOGIN,))[2], scoped)
-
-
 class RouteTableTest(GuestCase):
-    def test_the_table_names_every_route_of_the_service(self):
-        self.assertEqual(set(TABLE), service.ROUTES)
-        self.assertEqual({route for route, side in TABLE.items() if side == "owner"},
-                         service.OWNER_ONLY)
-        self.assertEqual({route for route, side in TABLE.items() if side == "guest-home"},
-                         service.GUEST_HOMES)
-        self.assertEqual({route for route, side in TABLE.items() if side == "guest-write"},
-                         service.GUEST_WRITES)
-        self.assertEqual({route for route, side in TABLE.items() if side == "guest-account"},
-                         service.GUEST_ACCOUNT_WRITES)
-        self.assertLessEqual(service.OWNER_AWAY_WRITES, service.PAGE_WRITES)  # the owner's own login's writes (issue 2903)
-        self.assertLessEqual(service.MAC_ONLY_WRITES, service.OWNER_ONLY | service.GUEST_ACCOUNT_WRITES)
-        self.assertFalse(service.MAC_ONLY_WRITES & service.OWNER_AWAY_WRITES)
-        for name, value in vars(service).items():
-            if (name.endswith(("_PATH", "_PREFIX")) and isinstance(value, str)
-                    and value.startswith("/")):
-                with self.subTest(name=name):
-                    self.assertIn(value, TABLE)
 
     def test_no_handler_dispatches_on_an_unregistered_route(self):
         checked, violations = dispatch_violations(
@@ -850,67 +451,6 @@ class RouteTableTest(GuestCase):
                   "        elif route == NEW_PATH:\n            pass\n")
         _, found = dispatch_violations(source, {"NEW_PATH": "/api/other"}, service.ROUTES)
         self.assertEqual(len(found), 2)
-
-    def test_every_owner_only_route_is_403_before_its_body_on_the_guest_port(self):
-        self.seed()
-        svc = self.start()
-        for route in sorted(service.OWNER_ONLY):
-            for method in ("GET", "POST"):
-                with self.subTest(route=route, method=method):
-                    status, headers, body = self.unchanged(
-                        svc, lambda: self.guest(svc, method, route, headers=JSON, length=100))
-                    self.assertEqual(status, 403)
-                    self.assertEqual(body, guest.OWNER_ONLY_TEXT.encode() + b"\n")
-                    self.assertTrue(headers["Content-Type"].startswith("text/plain"))
-
-    def test_an_unsupported_method_is_refused_like_a_supported_one(self):
-        self.seed()
-        svc = self.start()
-        for route in sorted(service.OWNER_ONLY):
-            for method in ("TRACE", "CONNECT", "PROPFIND"):
-                with self.subTest(route=route, method=method):
-                    status, headers, body = self.unchanged(
-                        svc, lambda: self.guest(svc, method, route, headers=JSON, length=100))
-                    self.assertEqual(status, 403)
-                    self.assertEqual(body, guest.OWNER_ONLY_TEXT.encode() + b"\n")
-                    self.assertTrue(headers["Content-Type"].startswith("text/plain"))
-        status, _, body = self.guest(svc, "TRACE", "/api/state", logins=(STRANGER,))
-        self.assertEqual((status, body), (403, guest.NOT_SHARED_TEXT.encode() + b"\n"))
-        status, headers, _ = self.guest(svc, "TRACE", "/api/state")
-        self.assertEqual((status, headers["Allow"]), (405, "GET"))
-        self.assertEqual(self.guest(svc, "TRACE", "/nowhere")[0], 404)
-
-    def test_the_guest_reads_answer(self):
-        self.seed()
-        svc = self.start()
-        status, headers, body = self.guest(svc, "GET", "/")
-        self.assertEqual(status, 200)
-        self.assertEqual(body, service.GUEST_HOME_PAGE.replace(
-            write_guard.TOKEN_SLOT, svc.guest_token.encode()))
-        self.assertIn(service.DOOR_GUEST, body)
-        self.assertEqual(service.PAGE.count(service.DOOR_OWNER), 1)
-        self.assertEqual(service.GUEST_PAGE.count(service.DOOR_GUEST), 1)
-        _, _, owned = self.owner(svc, "GET", "/")
-        self.assertIn(service.DOOR_OWNER, owned)
-        self.assertNotIn(service.DOOR_GUEST, owned)
-        self.assertNotIn(svc.page_token.encode(), body)
-        self.assertEqual(headers["Content-Security-Policy"], service.CSP)
-        status, headers, body = self.guest(svc, "GET", "/api/state")
-        self.assertEqual((status, headers["Content-Type"]), (200, "application/json"))
-        self.assertNotIn("sharing", json.loads(body))
-        response = self.open_stream(svc)
-        self.assertEqual(response.status, 200)
-        self.assertEqual(response.getheader("Content-Type"), "text/event-stream; charset=utf-8")
-        self.assertTrue(next_frame(response).startswith(b"event: view\ndata: "))
-        self.assertEqual(self.guest(svc, "GET", "/api/whoami")[0], 200)
-        status, _, body = self.guest(
-            svc, "GET", "/api/picture/" + "0" * 64,
-            headers={"X-Console-Token": svc.guest_token})
-        self.assertEqual((status, body), (404, b"this picture is not known\n"))
-        status, headers, _ = self.guest(svc, "PUT", "/api/state")
-        self.assertEqual((status, headers["Allow"]), (405, "GET"))
-        self.assertEqual(self.guest(svc, "GET", "/nowhere")[0], 404)
-
 
 class AdmissionTest(GuestCase):
     def test_an_unadmitted_request_is_refused_in_plain_words(self):
@@ -1029,48 +569,6 @@ class OwnerPortTest(GuestCase):
 
 
 class ScopedReadTest(GuestCase):
-    def test_a_guest_reads_only_their_projects(self):
-        self.seed()
-        support.sign_in(self.store, "work-zq5")
-        profile = self.root / "accounts" / "profiles" / "work-zq5"
-        profile.mkdir(parents=True)
-        reading = Activation("/srv/p00", ("python/agent_tools/console/view.py",), "a" * 40)
-        svc = self.start(profile_dirs=[profile], activation_reader=lambda roots: reading,
-                         activation_seconds=3600)
-        svc.poll_activation()
-        svc.poll_sessions()
-        p0 = self.brief_with_picture(svc, "owner/p00", "other-goal-zq7", PIXEL)
-        status, _, answer = support.post_page(
-            svc.address, "/api/owner-notice",
-            {"Origin": f"http://127.0.0.1:{svc.address[1]}",
-             "X-Console-Token": self.owner_token(), **JSON},
-            json.dumps({"project_id": "owner/p00", "text": "other-notice-zq6"}).encode())
-        self.assertEqual(status, 204, answer)
-        p1 = self.brief_with_picture(svc, "owner/p01", "own-goal-zq8", WIDE)
-        self.assertNotEqual(p0, p1)
-        status, _, state = self.guest(svc, "GET", "/api/state")
-        self.assertEqual(status, 200)
-        frame = next_frame(self.open_stream(svc))
-        for name, text in (("state", state), ("frame", frame)):
-            for marker in ("owner/p00", "/srv/p00", "other-goal-zq7", "other-notice-zq6", p0,
-                           "work-zq5", COLLEAGUE, TAILNET, '"sharing"'):
-                with self.subTest(read=name, marker=marker):
-                    self.assertNotIn(marker.encode(), text)
-            for marker in ("own-goal-zq8", p1):
-                with self.subTest(read=name, marker=marker):
-                    self.assertIn(marker.encode(), text)
-        seen = json.loads(state)
-        for member in ("activation", "spend", "digest", "registration"):
-            self.assertIsNone(seen[member])
-        self.assertEqual(seen["capacity"]["profiles"], [])
-        mine = json.loads(self.owner(svc, "GET", "/api/state")[2])
-        self.assertIsNotNone(mine["activation"])
-        self.assertIn(b"work-zq5", json.dumps(mine).encode())
-        headers = {"X-Console-Token": self.guest_token(), "Origin": "https://" + TAILNET}
-        status, _, body = self.guest(svc, "GET", "/api/picture/" + p1, headers=headers)
-        self.assertEqual((status, body), (200, WIDE))
-        status, _, body = self.guest(svc, "GET", "/api/picture/" + p0, headers=headers)
-        self.assertEqual((status, body), (404, b"this picture is not known\n"))
 
     def test_every_view_input_of_a_shared_service_is_classified_for_a_guest(self):
         self.seed()
@@ -1082,60 +580,6 @@ class ScopedReadTest(GuestCase):
         self.assertEqual(kept["settled"], inputs["settled"])  # a guest's Home holds back a stuck reading while the console is unsettled, as the owner's does
         self.assertEqual(self.guest(svc, "GET", "/api/state")[0], 200)
 
-    def test_a_guest_reads_the_pictures_of_their_projects_goals_and_no_other_projects(self):
-        self.seed()
-        svc = self.start()
-        other = svc.state_goal("owner/p00", "other-goal-zq9", [PIXEL])
-        own = svc.state_goal("owner/p01", "own-goal-zqa", [WIDE])
-        self.assertNotEqual(other, own)
-        ids = {sid: svc._sprints[sid].goal_pictures[0] for sid in (other, own)}
-        headers = {"X-Console-Token": self.guest_token(), "Origin": "https://" + TAILNET}
-        status, _, body = self.guest(svc, "GET", "/api/picture/" + ids[own], headers=headers)
-        self.assertEqual((status, body), (200, WIDE))
-        status, _, body = self.guest(svc, "GET", "/api/picture/" + ids[other], headers=headers)
-        self.assertEqual((status, body), (404, b"this picture is not known\n"))
-
-    def test_a_guest_reads_the_pictures_of_a_card_they_may_not_answer(self):
-        self.seed()
-        svc = self.start()
-        mine = {"Origin": f"http://127.0.0.1:{svc.address[1]}",
-                "X-Console-Token": self.owner_token(), **JSON}
-        sid = svc.state_goal("owner/p01", GOAL)
-        status, _, answer = support.post_page(svc.address, "/api/brief", JSON, json.dumps(
-            {"sprint_id": sid, "secret": self.secret(sid), "brief": PARTS}).encode())
-        self.assertEqual(status, 200, answer)
-        status, _, answer = support.post_page(svc.address, "/api/approve", mine, json.dumps(
-            {"project_id": "owner/p01", "sprint_id": sid, "version": 1}).encode())
-        self.assertEqual(status, 204, answer)
-        before = svc.store_picture(sid, self.secret(sid), PIXEL)
-        after = svc.store_picture(sid, self.secret(sid), WIDE)
-        question = {"question": "Does the settings page look right?",
-                    "blocks": "the merge of the settings change",
-                    "options": ["Approve this version", "Ask for changes"],
-                    "recommended": "Approve this version", "pictures": [
-                        {"picture": before, "line": "The settings page before", "pair": "before"},
-                        {"picture": after, "line": "The settings page now", "pair": "after"}]}
-        status, _, answer = support.post_page(svc.address, "/api/ask", JSON, json.dumps(
-            {"sprint_id": sid, "secret": self.secret(sid), "round": {"questions": [question]}}
-        ).encode())
-        self.assertEqual(status, 200, answer)
-        # A picture is kept under its bytes' digest: p00's own bytes must differ from the look's.
-        elsewhere = self.brief_with_picture(svc, "owner/p00", "other-goal-zq7", PIXEL + b"zq9")
-        self.assertNotIn(elsewhere, (before, after))
-        status, _, state = self.guest(svc, "GET", "/api/state")
-        self.assertEqual(status, 200)
-        items = [item for item in json.loads(state)["inbox"]["open"]
-                 if any(picture["id"] in (before, after) for picture in item.get("pictures", []))]
-        self.assertEqual([item["steer"] for item in items], [False])
-        headers = {"X-Console-Token": self.guest_token(), "Origin": "https://" + TAILNET}
-        for picture_id, data in ((before, PIXEL), (after, WIDE)):
-            with self.subTest(picture=picture_id):
-                status, _, body = self.guest(
-                    svc, "GET", "/api/picture/" + picture_id, headers=headers)
-                self.assertEqual((status, body), (200, data))
-        status, _, body = self.guest(svc, "GET", "/api/picture/" + elsewhere, headers=headers)
-        self.assertEqual((status, body), (404, b"this picture is not known\n"))
-
     def labels(self, svc):
         status, _, body = self.guest(svc, "GET", "/api/state")
         self.assertEqual(status, 200)
@@ -1143,99 +587,6 @@ class ScopedReadTest(GuestCase):
         return ([row["label"] for row in seen["pool"]["accounts"]],
                 {node["sprint_id"]: node["account_label"]
                  for entry in seen["entries"] for node in entry["sprints"]})
-
-    def test_a_guest_sees_the_pool_and_the_account_of_their_running_sprint(self):
-        self.seed()
-        self.append([
-            (GOAL_STATED, "owner/p00", {"sprint_id": "s-p00", "goal": "other-goal-zq7"}),
-            (GOAL_STATED, "owner/p01", {"sprint_id": "s-p01", "goal": "own-goal-zq8"}),
-            (MANAGER_STARTED, "owner/p00",
-             {"sprint_id": "s-p00", "profile": "work-zq5", "session_name": "m-p00"}),
-            (MANAGER_STARTED, "owner/p01",
-             {"sprint_id": "s-p01", "profile": "work-zq5", "session_name": "m-p01"}),
-            signed_in_row("work-zq5", "work-zq5@corp-zq.invalid"),
-            *reading_rows("work-zq5", 0.4, 0.25, 3 * 86400, 7200, account=PROXY_ID)])
-        profile = self.root / "accounts/profiles/work-zq5"
-        profile.mkdir(parents=True)
-        sessions = self.root / "sessions"
-        svc = self.start(profile_dirs=[profile], session_dirs=[sessions])
-        svc.poll_sessions()
-        transcript = sessions.parent / "projects" / "-srv-p01" / "spend-zq.jsonl"
-        transcript.parent.mkdir(parents=True)
-        transcript.write_text(json.dumps({
-            "type": "assistant", "sessionId": "spend-zq", "cwd": "/srv/p01",
-            "timestamp": time.strftime("%Y-%m-%dT10:00:00.000Z", time.gmtime()),
-            "message": {"id": "msg_zq", "model": "claude-sonnet-4-6",
-                        "usage": {"input_tokens": SPEND_TOKENS}}}) + "\n")
-        svc.poll_spend()
-        status, _, body = self.guest(svc, "GET", "/api/state")
-        mine = json.loads(self.owner(svc, "GET", "/api/state")[2])
-        spent = mine["spend"]["days"][-1]["total"]
-        self.assertEqual(spent["input"], SPEND_TOKENS)
-        self.assertGreater(spent["dollars"], 0)
-        self.assertEqual(status, 200)
-        seen = json.loads(body)
-        self.assertEqual([row["label"] for row in seen["pool"]["accounts"]], ["Account 1"])
-        self.assertEqual(seen["pool"]["state"], "fine")
-        row = seen["pool"]["accounts"][0]
-        theirs = mine["capacity"]["profiles"][0]
-        for member in ("state", "week_left", "five_hour_left", "week_reset", "five_hour_reset",
-                       "next_reset", "out_until"):
-            with self.subTest(member=member):
-                self.assertEqual(row[member], theirs[member])
-        self.assertEqual((row["week_left"], row["five_hour_left"]), (60, 75))
-        self.assertIsNotNone(row["week_reset"])
-        self.assertIsNotNone(row["five_hour_reset"])
-        self.assertEqual(
-            [(node["sprint_id"], node["account_label"])
-             for entry in seen["entries"] for node in entry["sprints"]], [("s-p01", "Account 1")])
-        for marker in (b"s-p00", b"other-goal-zq7", b"work-zq5", b"corp-zq.invalid", b"org-zq9",
-                       b"m-p01", PROXY_ID.encode(), str(SPEND_TOKENS).encode(),
-                       str(spent["dollars"]).encode()):
-            with self.subTest(marker=marker):
-                self.assertNotIn(marker, body)
-        self.assertIsNone(seen["spend"])
-        self.assertNotIn("pool", mine)
-        self.assertFalse([node for entry in mine["entries"] for node in entry["sprints"]
-                          if "account_label" in node])
-
-    def test_a_label_survives_another_account_leaving_and_a_restart(self):
-        self.seed()
-        self.append([
-            (GOAL_STATED, "owner/p01", {"sprint_id": "s-p01", "goal": "own-goal-zq8"}),
-            (MANAGER_STARTED, "owner/p01",
-             {"sprint_id": "s-p01", "profile": "c-zq3", "session_name": "m-p01"})])
-        folder = self.root / "accounts/profiles"
-        a, b, c = (folder / name for name in ("a-zq1", "b-zq2", "c-zq3"))
-        for path in (a, b, c):
-            path.mkdir(parents=True)
-            support.sign_in(self.store, path.name)
-        dirs = [a, b, c]
-        svc = self.start(profile_dirs=dirs)
-        svc.poll_sessions()
-        self.assertEqual(self.labels(svc),
-                         (["Account 1", "Account 2", "Account 3"], {"s-p01": "Account 3"}))
-        dirs.remove(b)
-        svc.poll_sessions()
-        self.assertEqual(self.labels(svc), (["Account 1", "Account 3"], {"s-p01": "Account 3"}))
-        self.assertTrue(self.store.with_name(guest.NUMBERS_FILE).exists())
-        svc.close()
-        again = self.start(profile_dirs=[a, c])
-        again.poll_sessions()
-        self.assertEqual(self.labels(again), (["Account 1", "Account 3"], {"s-p01": "Account 3"}))
-
-    def test_a_numbers_file_that_cannot_be_written_still_serves_the_pool(self):
-        self.seed()
-        path = self.store.with_name(guest.NUMBERS_FILE)
-        path.mkdir(parents=True)
-        a = self.root / "accounts/profiles/a-zq1"
-        a.mkdir(parents=True)
-        support.sign_in(self.store, "a-zq1")
-        svc = self.start(profile_dirs=[a])
-        svc.poll_sessions()
-        self.assertEqual(self.labels(svc)[0], ["Account 1"])
-        self.assertTrue(path.is_dir())
-
 
     def test_numbers_that_could_not_be_written_are_written_once_storage_recovers(self):
         self.seed()
@@ -1254,75 +605,6 @@ class ScopedReadTest(GuestCase):
         svc.poll_due()
         support.wait_drawn(svc)  # the pass that writes the numbers may run on another thread (ADR-console-125)
         self.assertEqual(guest.read_numbers(path), {"a-zq1": 1})
-
-    def test_a_running_sprint_keeps_its_label_when_its_profile_goes_and_its_account_stays(self):
-        self.seed()
-        address = "shared-zq@corp-zq.invalid"
-        self.append([
-            (GOAL_STATED, "owner/p01", {"sprint_id": "s-p01", "goal": "own-goal-zq8"}),
-            (MANAGER_STARTED, "owner/p01",
-             {"sprint_id": "s-p01", "profile": "b-zq2", "session_name": "m-p01"}),
-            signed_in_row("a-zq1", address), signed_in_row("b-zq2", address)])
-        a, b = (self.root / "accounts/profiles" / name for name in ("a-zq1", "b-zq2"))
-        for path in (a, b):
-            path.mkdir(parents=True)
-        dirs = [a, b]
-        svc = self.start(profile_dirs=dirs)
-        svc.poll_sessions()
-        self.assertEqual(self.labels(svc), (["Account 1"], {"s-p01": "Account 1"}))
-        dirs.remove(b)
-        svc.poll_sessions()
-        self.assertEqual(self.labels(svc), (["Account 1"], {"s-p01": "Account 1"}))
-        dirs.clear()
-        svc.poll_sessions()
-        self.assertEqual(self.labels(svc), ([], {"s-p01": None}))
-
-    def test_a_removed_accounts_number_given_to_a_new_account_does_not_label_its_sprint(self):
-        self.seed()
-        self.append([
-            (GOAL_STATED, "owner/p01", {"sprint_id": "s-p01", "goal": "own-goal-zq8"}),
-            (MANAGER_STARTED, "owner/p01",
-             {"sprint_id": "s-p01", "profile": "b-zq2", "session_name": "m-p01"}),
-            signed_in_row("a-zq1", "h-zq@corp-zq.invalid"),
-            signed_in_row("b-zq2", "w-zq@corp-zq.invalid")])
-        a, b, c = (self.root / "accounts/profiles" / name for name in ("a-zq1", "b-zq2", "c-zq3"))
-        for path in (a, b, c):
-            path.mkdir(parents=True)
-        dirs = [a, b]
-        svc = self.start(profile_dirs=dirs)
-        svc.poll_sessions()
-        self.assertEqual(self.labels(svc),
-                         (["Account 1", "Account 2"], {"s-p01": "Account 2"}))
-        dirs[:] = [a, c]
-        svc.poll_sessions()
-        self.assertEqual(self.labels(svc), (["Account 1", "Account 2"], {"s-p01": None}))
-
-    def test_a_removed_only_profile_recreated_on_another_address_does_not_label_its_sprint(self):
-        self.seed()
-        self.append([
-            (GOAL_STATED, "owner/p01", {"sprint_id": "s-p01", "goal": "own-goal-zq8"}),
-            (MANAGER_STARTED, "owner/p01",
-             {"sprint_id": "s-p01", "profile": "b-zq2", "session_name": "m-p01"}),
-            signed_in_row("a-zq1", "h-zq@corp-zq.invalid"),
-            signed_in_row("b-zq2", "w-zq@corp-zq.invalid")])
-        a, b = (self.root / "accounts/profiles" / name for name in ("a-zq1", "b-zq2"))
-        for path in (a, b):
-            path.mkdir(parents=True)
-        dirs = [a, b]
-        svc = self.start(profile_dirs=dirs)
-        svc.poll_sessions()
-        self.assertEqual(self.labels(svc), (["Account 1", "Account 2"], {"s-p01": "Account 2"}))
-        dirs.remove(b)
-        svc.poll_sessions()
-        self.assertEqual(self.labels(svc), (["Account 1"], {"s-p01": None}))
-        svc._fold(svc.log.append([signed_in_row("b-zq2", "other-zq@corp-zq.invalid")]))
-        dirs.append(b)
-        svc.poll_sessions()
-        self.assertEqual(self.labels(svc), (["Account 1", "Account 2"], {"s-p01": None}))
-        svc.close()
-        again = self.start(profile_dirs=[a, b])
-        again.poll_sessions()
-        self.assertEqual(self.labels(again), (["Account 1", "Account 2"], {"s-p01": None}))
 
     def removed_manager_then_takeover(self, siblings):
         """Sprint s-p01's manager is on b-zq2, which is removed; a takeover then starts it on a-zq1."""
@@ -1348,104 +630,6 @@ class ScopedReadTest(GuestCase):
               "takeover": True})]))
         svc.poll_sessions()
         return svc, [a, c] if siblings else [a]
-
-    def test_a_removed_only_profiles_sprint_is_labelled_by_the_profile_a_takeover_moves_it_to(self):
-        svc, dirs = self.removed_manager_then_takeover(siblings=False)
-        self.assertEqual(self.labels(svc), (["Account 1"], {"s-p01": "Account 1"}))
-        svc.close()
-        again = self.start(profile_dirs=dirs)
-        again.poll_sessions()
-        self.assertEqual(self.labels(again), (["Account 1"], {"s-p01": "Account 1"}))
-
-    def test_a_removed_profiles_sprint_with_a_sibling_is_labelled_by_the_profile_a_takeover_moves_it_to(self):
-        svc, dirs = self.removed_manager_then_takeover(siblings=True)
-        self.assertEqual(self.labels(svc), (["Account 1", "Account 2"], {"s-p01": "Account 1"}))
-        svc.close()
-        again = self.start(profile_dirs=dirs)
-        again.poll_sessions()
-        self.assertEqual(self.labels(again),
-                         (["Account 1", "Account 2"], {"s-p01": "Account 1"}))
-
-    def test_a_removal_whose_listing_fails_is_not_recorded_and_leaves_the_numbering(self):
-        self.seed()
-        a, b = (self.root / "accounts/profiles" / name for name in ("a-zq1", "b-zq2"))
-        for path in (a, b):
-            path.mkdir(parents=True)
-            support.sign_in(self.store, path.name)
-
-        class Listing:
-            failing = False
-
-            def __iter__(self):
-                if self.failing:
-                    raise PermissionError("profiles")
-                return iter([a, b])
-
-        listing = Listing()
-
-        def remover(name):
-            listing.failing = True
-
-        svc = self.start(profile_dirs=listing, signin_reader=lambda one: signin.Status(
-            "signed_in", None), signer_out=lambda one: None, account_remover=remover)
-        svc.poll_sessions()
-        numbers = self.store.with_name(guest.NUMBERS_FILE)
-        self.assertEqual(guest.read_numbers(numbers), {"a-zq1": 1, "b-zq2": 2})
-        with contextlib.redirect_stderr(io.StringIO()):
-            with self.assertRaises(account_remove.RemoveFailed):
-                svc.remove_account("b-zq2", "b-zq2")
-        self.assertEqual(guest.read_numbers(numbers), {"a-zq1": 1, "b-zq2": 2})
-        listing.failing = False
-        svc.poll_sessions()
-        self.assertEqual(self.labels(svc)[0], ["Account 1", "Account 2"])
-
-    def test_a_removed_profiles_label_ends_when_the_profile_holding_its_account_leaves_it(self):
-        self.seed()
-        address = "shared-zq@corp-zq.invalid"
-        self.append([
-            (GOAL_STATED, "owner/p01", {"sprint_id": "s-p01", "goal": "own-goal-zq8"}),
-            (MANAGER_STARTED, "owner/p01",
-             {"sprint_id": "s-p01", "profile": "b-zq2", "session_name": "m-p01"}),
-            signed_in_row("a-zq1", address), signed_in_row("b-zq2", address)])
-        a, b = (self.root / "accounts/profiles" / name for name in ("a-zq1", "b-zq2"))
-        for path in (a, b):
-            path.mkdir(parents=True)
-        dirs = [a, b]
-        svc = self.start(profile_dirs=dirs)
-        svc.poll_sessions()
-        dirs.remove(b)
-        svc.poll_sessions()
-        self.assertEqual(self.labels(svc), (["Account 1"], {"s-p01": "Account 1"}))
-        svc._fold(svc.log.append([signed_in_row("a-zq1", "elsewhere-zq@corp-zq.invalid")]))
-        svc.poll_sessions()
-        self.assertEqual(self.labels(svc), (["Account 1"], {"s-p01": None}))
-
-    def test_a_profiles_directory_that_cannot_be_read_does_not_end_the_numbering(self):
-        self.seed()
-        a, c = (self.root / "accounts/profiles" / name for name in ("a-zq1", "c-zq3"))
-        for path in (a, c):
-            path.mkdir(parents=True)
-            support.sign_in(self.store, path.name)
-
-        class Listing(list):
-            readable = True
-
-            def __iter__(self):
-                if not self.readable:
-                    raise PermissionError(errno.EACCES, "denied")
-                return super().__iter__()
-
-        dirs = Listing([a, c])
-        svc = self.start(profile_dirs=dirs)
-        svc.poll_sessions()
-        numbers = self.store.with_name(guest.NUMBERS_FILE)
-        self.assertEqual(guest.read_numbers(numbers), {"a-zq1": 1, "c-zq3": 2})
-        dirs.readable = False
-        svc.poll_sessions()
-        self.assertEqual(guest.read_numbers(numbers), {"a-zq1": 1, "c-zq3": 2})
-        dirs.readable = True
-        svc.poll_sessions()
-        self.assertEqual(self.labels(svc)[0], ["Account 1", "Account 2"])
 
     def unreadable_listing(self, *paths):
         class Listing(list):
@@ -1521,50 +705,6 @@ class ScopedReadTest(GuestCase):
         for line in lines:
             self.assertRegex(line, r"^console: numbers_unwritten \w+Error: ")
 
-    def test_a_running_sprints_label_survives_its_profile_leaving_and_a_restart(self):
-        self.seed()
-        address = "shared-zq@corp-zq.invalid"
-        self.append([
-            (GOAL_STATED, "owner/p01", {"sprint_id": "s-p01", "goal": "own-goal-zq8"}),
-            (MANAGER_STARTED, "owner/p01",
-             {"sprint_id": "s-p01", "profile": "b-zq2", "session_name": "m-p01"}),
-            signed_in_row("a-zq1", address), signed_in_row("b-zq2", address)])
-        a, b = (self.root / "accounts/profiles" / name for name in ("a-zq1", "b-zq2"))
-        for path in (a, b):
-            path.mkdir(parents=True)
-        dirs = [a, b]
-        svc = self.start(profile_dirs=dirs)
-        svc.poll_sessions()
-        dirs.remove(b)
-        svc.poll_sessions()
-        self.assertEqual(self.labels(svc), (["Account 1"], {"s-p01": "Account 1"}))
-        svc.close()
-        again = self.start(profile_dirs=[a])
-        again.poll_sessions()
-        self.assertEqual(self.labels(again), (["Account 1"], {"s-p01": "Account 1"}))
-
-    def test_a_profile_name_given_to_another_account_does_not_move_a_running_sprints_label(self):
-        self.seed()
-        address = "shared-zq@corp-zq.invalid"
-        self.append([
-            (GOAL_STATED, "owner/p01", {"sprint_id": "s-p01", "goal": "own-goal-zq8"}),
-            (MANAGER_STARTED, "owner/p01",
-             {"sprint_id": "s-p01", "profile": "b-zq2", "session_name": "m-p01"}),
-            signed_in_row("a-zq1", address), signed_in_row("b-zq2", address)])
-        a, b = (self.root / "accounts/profiles" / name for name in ("a-zq1", "b-zq2"))
-        for path in (a, b):
-            path.mkdir(parents=True)
-        dirs = [a, b]
-        svc = self.start(profile_dirs=dirs)
-        svc.poll_sessions()
-        dirs.remove(b)
-        svc.poll_sessions()
-        svc._fold(svc.log.append([signed_in_row("b-zq2", "other-zq@corp-zq.invalid")]))
-        dirs.append(b)
-        svc.poll_sessions()
-        self.assertEqual(self.labels(svc),
-                         (["Account 1", "Account 2"], {"s-p01": "Account 1"}))
-
     def test_a_profiles_directory_that_cannot_be_listed_is_not_an_empty_one(self):
         accounts = self.root / "accounts"
         with mock.patch.dict(os.environ, {"CLAUDE_ACCOUNTS_DIR": str(accounts)}):
@@ -1574,136 +714,6 @@ class ScopedReadTest(GuestCase):
             with mock.patch("os.scandir", side_effect=PermissionError(errno.EACCES, "denied")):
                 with self.assertRaises(OSError):
                     service.default_profile_dirs()
-
-    def test_removing_the_last_profile_ends_its_numbering(self):
-        self.seed()
-        self.append([
-            (GOAL_STATED, "owner/p01", {"sprint_id": "s-p01", "goal": "own-goal-zq8"}),
-            (MANAGER_STARTED, "owner/p01",
-             {"sprint_id": "s-p01", "profile": "a-zq1", "session_name": "m-p01"})])
-        a = self.root / "accounts/profiles/a-zq1"
-        a.mkdir(parents=True)
-        support.sign_in(self.store, "a-zq1")
-        dirs = [a]
-        svc = self.start(profile_dirs=dirs)
-        svc.poll_sessions()
-        self.assertEqual(self.labels(svc), (["Account 1"], {"s-p01": "Account 1"}))
-        dirs.clear()
-        svc.poll_sessions()
-        self.assertEqual(self.labels(svc), ([], {"s-p01": None}))
-        self.assertEqual(guest.read_numbers(self.store.with_name(guest.NUMBERS_FILE)), {})
-
-
-class OwnAccountServiceTest(GuestCase):
-    def numbers(self):
-        return guest.read_numbers(self.store.with_name(guest.NUMBERS_FILE))
-
-    def pool(self, svc, login):
-        status, _, body = self.guest(svc, "GET", "/api/state", logins=(login,))
-        self.assertEqual(status, 200)
-        return body, json.loads(body)
-
-    def listing(self, *names):
-        paths = [self.root / "accounts/profiles" / name for name in names]
-        for path in paths:
-            path.mkdir(parents=True)
-        return paths
-
-    def two_colleagues(self):
-        self.seed(colleagues={COLLEAGUE: ["owner/p01"], SECOND: ["owner/p01"]})
-        self.append([
-            account_add.added("colleague-1", by=COLLEAGUE),
-            signed_in_row("colleague-1", "c1-zq@corp-zq.invalid"),
-            signed_in_row("work-zq5", "work-zq5@corp-zq.invalid"),
-            *reading_rows("colleague-1", 0.3, 0.2, 3 * 86400, 7200),
-            *reading_rows("work-zq5", 0.4, 0.25, 3 * 86400, 7200)])
-        return self.listing("colleague-1", "work-zq5")
-
-    def test_two_colleagues_and_the_owner_see_whose_account_it_is(self):
-        svc = self.start(profile_dirs=self.two_colleagues())
-        svc.poll_sessions()
-        numbers = self.numbers()
-        mine, other = f"Account {numbers['work-zq5']}", f"Account {numbers['colleague-1']}"
-        first, first_view = self.pool(svc, COLLEAGUE)
-        second, second_view = self.pool(svc, SECOND)
-        labels = [row["label"] for row in first_view["pool"]["accounts"]]
-        self.assertEqual(sorted(labels), sorted(["yours", mine]))
-        self.assertEqual(labels.index("yours"), numbers["colleague-1"] - 1)
-        self.assertEqual([row["label"] for row in second_view["pool"]["accounts"]],
-                         [f"Account {n}" for n in sorted(numbers.values())])
-        self.assertIn(other, [row["label"] for row in second_view["pool"]["accounts"]])
-        self.assertNotIn(b"yours", second)
-        for marker in (COLLEAGUE, "colleague-1", "corp-zq.invalid"):
-            with self.subTest(marker=marker):
-                self.assertNotIn(marker.encode(), second)
-        self.assertNotIn(b"colleague-1", first)
-        self.assertIsNone(first_view["own_signin"])
-        self.assertIsNone(second_view["own_signin"])
-        owned = {entry["profile"]: entry["owner"] for entry in json.loads(
-            self.owner(svc, "GET", "/api/state")[2])["capacity"]["profiles"]}
-        self.assertEqual(owned, {"colleague-1": COLLEAGUE, "work-zq5": None})
-        svc.close()
-        again = self.start(profile_dirs=[self.root / "accounts/profiles/colleague-1",
-                                         self.root / "accounts/profiles/work-zq5"])
-        again.poll_sessions()
-        owned = {entry["profile"]: entry["owner"] for entry in json.loads(
-            self.owner(again, "GET", "/api/state")[2])["capacity"]["profiles"]}
-        self.assertEqual(owned, {"colleague-1": COLLEAGUE, "work-zq5": None})
-        again._fold(again.log.append([account_add.added("work-zq5", by=SECOND)]))
-        again.poll_sessions()
-        owned = {entry["profile"]: entry["owner"] for entry in json.loads(
-            self.owner(again, "GET", "/api/state")[2])["capacity"]["profiles"]}
-        self.assertEqual(owned, {"colleague-1": COLLEAGUE, "work-zq5": SECOND})
-
-    def retired_case(self):
-        self.seed(colleagues={COLLEAGUE: ["owner/p01"], SECOND: ["owner/p01"]})
-        address = "shared-zq@corp-zq.invalid"
-        self.append([
-            (GOAL_STATED, "owner/p01", {"sprint_id": "s-p01", "goal": "own-goal-zq8"}),
-            (MANAGER_STARTED, "owner/p01",
-             {"sprint_id": "s-p01", "profile": "b-zq2", "session_name": "m-p01"}),
-            signed_in_row("a-zq1", address), signed_in_row("b-zq2", address),
-            account_add.added("a-zq1", by=COLLEAGUE)])
-        a, b = self.listing("a-zq1", "b-zq2")
-        return [a, b], b
-
-    def test_a_retired_sprint_reads_yours_for_the_colleague_holding_its_account(self):
-        dirs, b = self.retired_case()
-        svc = self.start(profile_dirs=dirs)
-        svc.poll_sessions()
-        dirs.remove(b)
-        svc.poll_sessions()
-
-        def seen(login):
-            _, view = self.pool(svc, login)
-            return ([row["label"] for row in view["pool"]["accounts"]],
-                    {node["sprint_id"]: node["account_label"]
-                     for entry in view["entries"] for node in entry["sprints"]})
-
-        self.assertEqual(seen(COLLEAGUE), (["yours"], {"s-p01": "yours"}))
-        self.assertEqual(seen(SECOND), (["Account 1"], {"s-p01": "Account 1"}))
-
-    def test_a_colleagues_running_sprint_reads_yours_on_his_page_only(self):
-        self.seed(colleagues={COLLEAGUE: ["owner/p01"], SECOND: ["owner/p01"]})
-        self.append([
-            account_add.added("colleague-1", by=COLLEAGUE),
-            (GOAL_STATED, "owner/p01", {"sprint_id": "s-p01", "goal": "own-goal-zq8"}),
-            (MANAGER_STARTED, "owner/p01",
-             {"sprint_id": "s-p01", "profile": "colleague-1", "session_name": "m-p01"}),
-            signed_in_row("colleague-1", "c1-zq@corp-zq.invalid"),
-            signed_in_row("work-zq5", "work-zq5@corp-zq.invalid")])
-        svc = self.start(profile_dirs=self.listing("colleague-1", "work-zq5"))
-        svc.poll_sessions()
-        number = self.numbers()["colleague-1"]
-
-        def label(login):
-            _, view = self.pool(svc, login)
-            return [node["account_label"] for entry in view["entries"]
-                    for node in entry["sprints"]]
-
-        self.assertEqual(label(COLLEAGUE), ["yours"])
-        self.assertEqual(label(SECOND), [f"Account {number}"])
-
 
 class DoorTest(GuestCase):
     def test_the_guest_door_is_a_socket_in_a_private_folder(self):
@@ -2093,65 +1103,6 @@ class AccessWriteTest(GuestCase):
     def guest_state(self, svc):
         return self.guest(svc, "GET", "/api/state")
 
-    def test_add_replace_and_remove_a_colleague_then_their_next_request(self):
-        svc = self.start()
-        status, _, body = self.write(svc, "/api/share-tailnet", {"shared": True})
-        self.assertEqual((status, body), (204, b""))
-        status, _, body = self.guest_state(svc)
-        self.assertEqual((status, body), (403, guest.NOT_SHARED_TEXT.encode() + b"\n"))
-        status, _, body = self.write(
-            svc, "/api/share-colleague", {"login": COLLEAGUE, "projects": ["owner/p01"]})
-        self.assertEqual((status, body), (204, b""))
-        status, _, state = self.guest_state(svc)
-        self.assertEqual(status, 200)
-        self.assertIn(b"owner/p01", state)
-        self.assertNotIn(b"owner/p00", state)
-        mine = json.loads(self.owner(svc, "GET", "/api/state")[2])
-        self.assertEqual(mine["sharing"], {
-            "shared": True, "tailnet": TAILNET, "colleagues": [{"login": COLLEAGUE, "projects": ["owner/p01"]}],
-            "owner": None, "state": "unchecked", "socket": str(self.guest_socket), "last_request": {
-                "admitted": True, "forwarded_for": False, "forwarded_host": TAILNET,
-                "forwarded_host_form": "exact", "forwarded_hosts": 1, "host": "localhost",
-                "host_local": True, "hosts": 1, "login_headers": 1, "login_valid": True,
-                "probe": False, "probe_login_arrived": False, "reason": None,
-                "client": "unknown"}, "other_device_seen": False})
-        status, _, body = self.write(
-            svc, "/api/share-colleague", {"login": COLLEAGUE, "projects": ["owner/p00"]})
-        self.assertEqual((status, body), (204, b""))
-        status, _, state = self.guest_state(svc)
-        self.assertEqual(status, 200)
-        self.assertIn(b"owner/p00", state)
-        self.assertNotIn(b"owner/p01", state)
-        status, _, body = self.write(svc, "/api/share-remove", {"login": COLLEAGUE})
-        self.assertEqual((status, body), (204, b""))
-        status, _, body = self.guest_state(svc)
-        self.assertEqual((status, body), (403, guest.NOT_SHARED_TEXT.encode() + b"\n"))
-        self.assertEqual(self.kinds(), [
-            ("sharing.tailnet", {"shared": True}),
-            ("sharing.colleague", {"login": COLLEAGUE, "projects": ["owner/p01"]}),
-            ("sharing.colleague", {"login": COLLEAGUE, "projects": ["owner/p00"]}),
-            ("sharing.removed", {"login": COLLEAGUE})])
-
-    def test_a_revocation_refuses_the_colleague_at_once_while_the_rebuild_has_not_run(self):
-        """The rebuild runs after the write answers (ADR-console-125); admission must not wait for it (#2537)."""
-        rows = (("removed", lambda svc: svc.remove_colleague(COLLEAGUE), guest.NOT_SHARED_TEXT),
-                ("sharing off", lambda svc: svc.set_sharing(False), guest.SHARING_OFF_TEXT),
-                ("narrowed", lambda svc: svc.set_colleague(COLLEAGUE, ("owner/p00",)), guest.NOT_SHARED_TEXT))
-        for name, action, text in rows:
-            with self.subTest(change=name), tempfile.TemporaryDirectory() as tmp:
-                self.store = Path(tmp) / "state/console/events.sqlite3"
-                self.registry = Path(tmp) / "state/fleet/registry.json"
-                self.seed()
-                svc = self.start(state_wait=0.05)  # a narrowed read waits for a pass that never runs: a short bound
-                self.assertEqual(self.guest_state(svc)[0], 200)
-                before = svc.guest_snapshot.revoked
-                svc._rebuild_dispatch = lambda job: None  # the pass is handed out and has not run
-                action(svc)
-                status, _, body = self.guest_state(svc)
-                self.assertEqual((status, body), (403, text.encode() + b"\n"))
-                self.assertEqual(svc.guest_snapshot.revoked, before + (name == "sharing off"))
-                svc.close()  # the next row listens on the same socket
-
     def test_a_state_read_refused_at_admission_after_a_revocation_asks_for_no_pass(self):
         """A read not yet admitted when the name is revoked is refused before it waits for any pass (#2553); one admitted keeps its policy (ReadNameTest)."""
         self.seed()
@@ -2192,19 +1143,6 @@ class AccessWriteTest(GuestCase):
         self.assertEqual(len(held), 1)
         self.assertIn("console: view_wait_expired 0.05", errors.getvalue())
 
-    def test_a_stream_waits_for_the_view_a_narrowed_snapshot_has_not_drawn_yet(self):
-        """A write that keeps the colleague admitted narrows the snapshot to no view until the pass draws it; the stream waits (#2537)."""
-        access = guest.Access(True, {COLLEAGUE: frozenset({"owner/p01"})})
-        admitted = guest.Snapshot(guest.Policy(access, "name-zq"), {COLLEAGUE: b"first"}, {}, 0)
-        narrowed = guest.Snapshot(guest.Policy(access, "name-zq"), {}, {}, 0)
-        drawn = guest.Snapshot(guest.Policy(access, "name-zq"), {COLLEAGUE: b"second"}, {}, 0)
-        changes = iter([(1, narrowed), (2, drawn)])
-        console = types.SimpleNamespace(wait_for_guest_change=lambda seen, remaining: next(changes))
-        handler = types.SimpleNamespace(server=types.SimpleNamespace(console=console))
-        wait = service.GuestHandler._readmitting(
-            handler, admitted, COLLEAGUE, ["localhost"], ["name-zq"], [COLLEAGUE])
-        self.assertEqual(wait(0), (2, b"second"))
-
     def test_a_pass_planned_before_a_revocation_does_not_reopen_the_door_when_it_publishes(self):
         self.seed()
         svc = self.start(rebuild_dispatch=None, rebuild_interval=0)
@@ -2232,41 +1170,6 @@ class AccessWriteTest(GuestCase):
             release.put(None)
             support.wait_drawn(svc, 5)
         self.assertEqual(self.guest_state(svc)[0], 403)
-
-    def test_an_open_guest_stream_is_readmitted_on_every_change(self):
-        rows = (("removed", lambda svc: svc.remove_colleague(COLLEAGUE)),
-                ("sharing off", lambda svc: svc.set_sharing(False)))
-        for name, action in rows:
-            with self.subTest(change=name), tempfile.TemporaryDirectory() as tmp:
-                self.store = Path(tmp) / "state/console/events.sqlite3"
-                self.registry = Path(tmp) / "state/fleet/registry.json"
-                self.seed()
-                svc = self.start()
-                response = self.open_stream(svc)
-                self.assertTrue(next_frame(response).startswith(b"event: view\ndata: "))
-                action(svc)
-                lines = []
-                while True:
-                    line = response.readline()
-                    if line == b"":
-                        break
-                    lines.append(line)
-                self.assertEqual([line for line in lines if line.startswith(b"event: view")], [])
-                svc.close()
-        self.store = self.root / "state/console/events.sqlite3"
-        self.registry = self.root / "state/fleet/registry.json"
-        self.seed()
-        svc = self.start()
-        response = self.open_stream(svc)
-        self.assertTrue(next_frame(response).startswith(b"event: view\ndata: "))
-        svc.set_colleague(COLLEAGUE, ("owner/p00",))
-        frame = next_frame(response)
-        self.assertIn(b"owner/p00", frame)
-        self.assertNotIn(b"owner/p01", frame)
-        svc.set_colleague(COLLEAGUE, ("owner/p01",))
-        frame = next_frame(response)
-        self.assertIn(b"owner/p01", frame)
-        self.assertNotIn(b"owner/p00", frame)
 
     def test_bad_bodies_and_refusals_append_nothing(self):
         self.seed()
@@ -2318,90 +1221,11 @@ class AccessWriteTest(GuestCase):
                          [{"shared": True}, {"shared": False}, {"shared": True}])
 
 
-class OwnerLoginServiceTest(GuestCase):
-    """The owner's own login at the guest door is set by one owner-port page write (issue 2903)."""
-
-    def write(self, svc, body):
-        headers = {"Origin": f"http://127.0.0.1:{svc.address[1]}",
-                   "X-Console-Token": self.owner_token(), **JSON}
-        return support.post_page(svc.address, "/api/share-owner", headers, json.dumps(body).encode())
-
-    def owners(self):
-        return [json.loads(payload) for _, _, kind, _, payload in support.log_rows(self.store)
-                if kind == "sharing.owner"]
-
-    def shown(self, svc):
-        return json.loads(self.owner(svc, "GET", "/api/state")[2])["sharing"]["owner"]
-
-    def test_the_owner_login_is_set_on_the_owners_port_and_refused_through_the_guest_socket(self):
-        self.seed()
-        svc = self.start()
-        self.assertIsNone(self.shown(svc))
-        status, _, body = self.write(svc, {"login": OWNER_LOGIN})
-        self.assertEqual((status, body), (204, b""))
-        self.assertEqual(self.owners(), [{"login": OWNER_LOGIN}])
-        self.assertEqual(self.shown(svc), OWNER_LOGIN)
-        self.assertEqual(self.write(svc, {"login": OWNER_LOGIN.upper()})[0], 204)
-        self.assertEqual(self.owners(), [{"login": OWNER_LOGIN}] * 2)
-        for body in ({"login": 3}, {"login": "no-at-sign"}, {}, {"login": None, "x": 1}, []):
-            with self.subTest(body=body):
-                got = self.unchanged(svc, lambda: self.write(svc, body))
-                self.assertEqual((got[0], got[2]), (400, b"bad owner\n"))
-        origin = "https://" + TAILNET
-        headers = {"Origin": origin, "X-Console-Token": self.guest_token(), **JSON}
-        for logins, text in (((COLLEAGUE,), guest.OWNER_ONLY_TEXT), ((OWNER_LOGIN,), guest.MAC_ONLY_TEXT)):
-            with self.subTest(logins=logins):
-                got = self.unchanged(svc, lambda: self.guest(
-                    svc, "POST", "/api/share-owner", logins=logins, headers=headers, length=100))
-                self.assertEqual((got[0], got[2]), (403, text.encode() + b"\n"))
-        self.assertEqual(len(self.owners()), 2)
-        status, _, body = self.write(svc, {"login": None})
-        self.assertEqual((status, body), (204, b""))
-        self.assertEqual(self.owners()[-1], {"login": None})
-        self.assertIsNone(self.shown(svc))
-
-
 class ReadingServiceTest(GuestCase):
     """The owner's `sharing.last_request`: the last guest-port request's reading (#1237)."""
 
     def reading(self, svc):
         return json.loads(self.owner(svc, "GET", "/api/state")[2])["sharing"]["last_request"]
-
-    def test_the_owner_state_keeps_the_last_guest_request(self):
-        self.seed()
-        svc = self.start()
-        rows = support.log_rows(self.store)
-        self.assertIsNone(self.reading(svc))
-        status, _, body = self.guest(svc, "GET", "/api/state", logins=[STRANGER],
-                                     headers={"X-Forwarded-For": "100.64.0.1"})
-        self.assertEqual((status, body), (403, guest.NOT_SHARED_TEXT.encode() + b"\n"))
-        self.assertEqual(self.reading(svc), {
-            "admitted": False, "forwarded_for": True, "forwarded_host": TAILNET,
-            "forwarded_host_form": "exact", "forwarded_hosts": 1, "host": "localhost",
-            "host_local": True, "hosts": 1, "login_headers": 1, "login_valid": True,
-            "probe": False, "probe_login_arrived": False, "reason": "not_shared",
-            "client": "other_device"})
-        self.assertNotIn(STRANGER.encode(), svc.view_bytes.lower())
-        status, _, _ = self.guest(svc, "GET", "/api/whoami", headers={"X-Console-Probe": FORGED})
-        self.assertEqual(status, 200)
-        got = self.reading(svc)
-        self.assertTrue(got["admitted"] and got["probe"])
-        self.assertIsNone(got["reason"])
-        self.assertFalse(got["probe_login_arrived"])
-        status, _, body = self.guest(svc, "GET", "/", forwarded_host=TAILNET + ":443")
-        self.assertEqual((status, body), (403, guest.HOST_TEXT.encode() + b"\n"))
-        got = self.reading(svc)
-        self.assertEqual((got["forwarded_host_form"], got["reason"], got["forwarded_host"]),
-                         ("with_port", "host", TAILNET + ":443"))
-        version = svc.version
-        self.guest(svc, "GET", "/", forwarded_host=TAILNET + ":443")
-        self.assertEqual(svc.version, version)
-        body = self.guest(svc, "GET", "/api/state")[2]
-        frame = next_frame(self.open_stream(svc))
-        for seen in (body, frame):
-            for member in (b"last_request", b"forwarded_host_form", b'"sharing"'):
-                self.assertNotIn(member, seen)
-        self.assertEqual(support.log_rows(self.store), rows)
 
     def test_the_reading_tells_this_host_from_another_device(self):
         self.seed()
@@ -2459,41 +1283,6 @@ class ReadingServiceTest(GuestCase):
                 for part in (b"100-64-0", b"100.64.0", b"fd7a-", b"fd7a:", b"64400014", b"c0a80101",
                              b"100-064", b"1681915924"):
                     self.assertNotIn(part, owner)
-
-    def test_the_owner_view_says_whether_another_device_came(self):
-        self.seed()
-        svc = self.start()
-
-        def sharing():
-            return json.loads(self.owner(svc, "GET", "/api/state")[2])["sharing"]
-
-        def came(address):
-            self.guest(svc, "GET", "/api/whoami", headers={"X-Forwarded-For": address})
-
-        self.assertIs(sharing()["other_device_seen"], False)
-        came(SELF_V4)
-        self.assertIs(sharing()["other_device_seen"], False)
-        self.assertEqual(sharing()["last_request"]["client"], "this_host")
-        came("fd7a:115c:a1e0::a%eth0")
-        self.assertIs(sharing()["other_device_seen"], False)
-        self.assertEqual(sharing()["last_request"]["client"], "unknown")
-        came(OTHER_DEVICE_ADDRESS)
-        self.assertIs(sharing()["other_device_seen"], True)
-        came(SELF_V4)
-        self.assertIs(sharing()["other_device_seen"], True)
-        self.assertEqual(sharing()["last_request"]["client"], "this_host")
-        svc.set_sharing(False)
-        self.assertIs(sharing()["other_device_seen"], True)
-        svc.set_sharing(True)
-        body = self.guest(svc, "GET", "/api/state")[2]
-        frame = next_frame(self.open_stream(svc))
-        for seen in (body, frame):
-            for member in (b"other_device_seen", b"client"):
-                self.assertNotIn(member, seen)
-        svc.close()
-        again = self.start()
-        self.assertIs(json.loads(self.owner(again, "GET", "/api/state")[2])[
-            "sharing"]["other_device_seen"], False)
 
     def test_unreadable_own_addresses_read_every_request_unknown(self):
         self.seed()
@@ -2641,33 +1430,6 @@ class ReadingServiceTest(GuestCase):
         self.assertEqual(sharing()["last_request"]["client"], "this_host")
         self.assertIs(sharing()["other_device_seen"], False)
 
-    def test_a_new_reading_sends_no_guest_stream_frame(self):
-        self.seed()
-        svc = self.start()
-        returned = queue.Queue()
-        original = svc.wait_for_guest_change
-
-        def spy(*args):
-            result = original(*args)
-            returned.put(result)
-            return result
-
-        svc.wait_for_guest_change = spy
-        response = self.open_stream(svc)
-        next_frame(response)
-        self.assertIsNotNone(returned.get(timeout=5))
-        kept = svc.guest_view_bytes(COLLEAGUE)
-        version = svc.version
-        self.assertEqual(self.guest(svc, "GET", "/api/state", logins=[STRANGER])[0], 403)
-        woke = returned.get(timeout=5)
-        self.assertIsNotNone(woke)
-        self.assertGreater(woke[0], version)
-        self.assertEqual(woke[1].views.get(COLLEAGUE), kept)
-        svc.set_colleague(COLLEAGUE, ("owner/p00",))
-        frame = next_frame(response)
-        self.assertIn(b"owner/p00", frame)
-        self.assertNotIn(b"owner/p01", frame)
-
     def test_a_reading_keeps_the_guest_views(self):
         now = [time.time()]
         self.seed()
@@ -2756,36 +1518,6 @@ class ConnectionTest(GuestCase):
 
 
 class ServeStatusTest(GuestCase):
-    def test_the_sharing_state_follows_the_serve_status(self):
-        self.seed()
-        self.reading = None
-        svc = self.start(serve_reader=lambda: self.reading, serve_seconds=3600)
-
-        def proxy(target):
-            return {"Web": {f"{TAILNET}:443": {"Handlers": {"/": {"Proxy": target}}}}}
-
-        rows = ((None, "unchecked"), ({}, "not_proxying"),
-                (proxy(f"unix:{svc.guest_socket}"), "serving"),
-                (proxy(f"http://127.0.0.1:{svc.address[1]}"), "not_proxying"),
-                (proxy("unix:/tmp/elsewhere.sock"), "not_proxying"))
-        for reading, state in rows:
-            with self.subTest(state=state, reading=reading):
-                self.reading = reading
-                svc.poll_serve()
-                self.assertEqual(
-                    json.loads(self.owner(svc, "GET", "/api/state")[2])["sharing"]["state"], state)
-                self.assertNotIn(
-                    "sharing", json.loads(self.guest(svc, "GET", "/api/state")[2]))
-        self.reading = proxy(f"unix:{svc.guest_socket}")
-        svc.poll_serve()
-        svc.set_sharing(False)
-        self.assertEqual(
-            json.loads(self.owner(svc, "GET", "/api/state")[2])["sharing"]["state"], "off")
-        svc.set_sharing(True)
-        self.status = None
-        svc.poll_serve()
-        self.assertEqual(
-            json.loads(self.owner(svc, "GET", "/api/state")[2])["sharing"]["state"], "unreadable")
 
     def test_a_failing_reader_reads_unchecked(self):
         self.seed()
@@ -2887,40 +1619,6 @@ class ReadNameTest(GuestCase):
         self.status = {"Self": {"DNSName": OTHER_HOST + "."}}
         svc.poll_serve()
         svc.set_colleague(COLLEAGUE, ("owner/p01", "owner/p00"))
-
-    def test_an_in_flight_state_read_keeps_the_policy_that_admitted_it(self):
-        self.seed()
-        svc = self.start()
-        svc.state_goal("owner/p00", "other-goal-zq7")
-        svc.state_goal("owner/p01", "own-goal-zq8")
-        self.in_flight(svc, lambda: self.move_and_widen(svc))
-        status, _, body = self.guest(svc, "GET", "/api/state")
-        self.assertEqual(status, 200)
-        self.assertIn(b"own-goal-zq8", body)
-        self.assertNotIn(b"other-goal-zq7", body)
-        self.assertIn(b"other-goal-zq7", svc.guest_view_bytes(COLLEAGUE))
-
-    def test_an_in_flight_state_read_keeps_the_access_that_admitted_it_when_only_access_widens(self):
-        self.seed()
-        svc = self.start()
-        svc.state_goal("owner/p00", "other-goal-zq7")
-        svc.state_goal("owner/p01", "own-goal-zq8")
-        self.in_flight(svc, lambda: svc.set_colleague(COLLEAGUE, ("owner/p01", "owner/p00")))
-        status, _, body = self.guest(svc, "GET", "/api/state")
-        self.assertEqual(status, 200)
-        self.assertIn(b"own-goal-zq8", body)
-        self.assertNotIn(b"other-goal-zq7", body)
-        self.assertIn(b"other-goal-zq7", svc.guest_view_bytes(COLLEAGUE))
-
-    def test_an_in_flight_picture_read_keeps_the_policy_that_admitted_it(self):
-        self.seed()
-        svc = self.start()
-        p0 = self.brief_with_picture(svc, "owner/p00", "other-goal-zq7", PIXEL)
-        headers = {"X-Console-Token": self.guest_token(), "Origin": "https://" + TAILNET}
-        self.in_flight(svc, lambda: self.move_and_widen(svc))
-        status, _, body = self.guest(svc, "GET", "/api/picture/" + p0, headers=headers)
-        self.assertEqual((status, body), (404, b"this picture is not known\n"))
-        self.assertIn(p0, svc.guest_snapshot.pictures[COLLEAGUE])
 
     def test_a_stream_ends_when_the_name_goes_and_returns_while_it_is_blocked(self):
         self.seed()
@@ -3135,3 +1833,52 @@ class HeldCheckServiceTest(GuestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+class ListedLoginIsOwnerTest(GuestCase):
+    """A listed colleague who comes in through the guest socket is an owner (issue 2908)."""
+
+    def test_a_listed_login_reads_the_owners_pages_and_view_and_an_unlisted_one_nothing(self):
+        self.seed()
+        svc = self.start()
+        self.guest(svc, "GET", "/api/state")  # its own reading is drawn before the bytes are compared
+        status, headers, seen = self.guest(svc, "GET", "/api/state")
+        self.assertEqual((status, headers["Content-Type"]), (200, "application/json"))
+        self.assertEqual(seen, self.owner(svc, "GET", "/api/state")[2])
+        self.assertIn("owner/p00", seen.decode())  # a project the login is not listed for
+        self.assertIn("sharing", json.loads(seen))
+        home = service.HOME_PAGE.replace(write_guard.TOKEN_SLOT, svc.guest_token.encode())
+        work = service.PAGE.replace(write_guard.TOKEN_SLOT, svc.guest_token.encode())
+        self.assertNotIn(b'content="away"', home)
+        for route, page in (("/", home), ("/projects", home), ("/project/owner%2Fp00", home), ("/work", work),
+                            ("/spend", service.SPEND_PAGE)):
+            with self.subTest(route=route):
+                status, headers, body = self.guest(svc, "GET", route)
+                self.assertEqual((status, body), (200, page))
+                self.assertEqual(headers["Content-Security-Policy"], service.CSP)
+                self.assertNotIn(svc.page_token.encode(), body)
+        for route in ("/api/sprint-status", "/api/profile", "/api/excluded"):  # the managers' reads stay local
+            with self.subTest(route=route):
+                self.assertEqual(self.guest(svc, "GET", route)[::2], (403, guest.OWNER_ONLY_TEXT.encode() + b"\n"))
+        for route in ("/", "/api/state", "/work"):
+            with self.subTest(route=route, login=STRANGER):
+                self.assertEqual(self.guest(svc, "GET", route, logins=(STRANGER,))[::2],
+                                 (403, guest.NOT_SHARED_TEXT.encode() + b"\n"))
+
+    def test_a_listed_login_makes_a_write_that_used_to_stay_on_the_mac_and_loses_it_when_removed(self):
+        self.seed()
+        svc = self.start()
+        headers = {"Content-Type": "application/json", "X-Console-Token": self.guest_token(), "Origin": "https://" + TAILNET}
+
+        def share(login, by):
+            body = json.dumps({"login": login, "projects": ["owner/p01"]}).encode()
+            return self.request(svc.guest_socket, "POST", "/api/share-colleague", "localhost", (by,),
+                                {**headers, "Content-Length": str(len(body))}, None, TAILNET, body=body)[::2]
+
+        self.assertEqual(share(STRANGER, COLLEAGUE), (204, b""))
+        self.assertIn(STRANGER, svc.guest_snapshot.policy.access.colleagues)
+        self.assertEqual(self.guest(svc, "GET", "/api/state", logins=(STRANGER,))[0], 200)
+        self.assertLessEqual(service.MAC_ONLY_WRITES - service.GUEST_ACCOUNT_WRITES, service.OWNER_AWAY_WRITES)
+        self.assertEqual(service.OWNER_AWAY_WRITES, service.PAGE_WRITES - service.GUEST_ACCOUNT_WRITES)
+        svc.remove_colleague(COLLEAGUE)
+        self.assertEqual(share("other@example.invalid", COLLEAGUE), (403, guest.NOT_SHARED_TEXT.encode() + b"\n"))

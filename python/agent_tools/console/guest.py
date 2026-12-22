@@ -71,9 +71,9 @@ order: sharing is off (`SHARING_OFF_TEXT`); the name is unread (`NAME_UNREAD_TEX
 carries exactly one `Host` that, lowercased, is `LOCAL_HOST` (`localhost`, no port) and exactly one
 `X-Forwarded-Host` (`FORWARDED_HOST_HEADER`) that, lowercased, is the read name exactly, with no port
 form (`HOST_TEXT`); it carries exactly one login header (`LOGIN_HEADER`) whose normal form is a
-listed colleague (`NOT_SHARED_TEXT`). After the host checks and before the login check, a request that is the owner's
-(`owner_of`) is admitted whether or not its login is listed, and `admit` returns `(OWNER_ROLE, None)` in place of a
-colleague's login (`OWNER_ROLE` is `owner`, never a login, which holds an `@`). The owner's own login is refused a write that stays on the Mac (`MAC_ONLY_TEXT`, `service.MAC_ONLY_WRITES`) with that fixed text. No text names a project or echoes a login or a host. Each text
+listed colleague (`NOT_SHARED_TEXT`). Every admitted request is an owner's (issue 2908, ADR-console-156): `owner_login` names the login it holds the
+role under (the owner login byte for byte, or a listed colleague's normal form) and `admit` returns `(OWNER_ROLE, None)`
+(`OWNER_ROLE` is `owner`, never a login, which holds an `@`); the door refuses an owner no page write. No text names a project or echoes a login or a host. Each text
 is answered as `403 text/plain` with a trailing newline.
 
 The guest door is a Unix socket (ADR-console-077). `door_refusal(folder, sock, owner_uid)` takes the
@@ -562,12 +562,26 @@ def parse_owner(body: bytes) -> str | None:
     return None if login is None else _login(login)
 
 
-def owner_of(access: Access, logins: Sequence[str]) -> bool:
-    """Whether a request is the owner's own: exactly one login header, byte-equal to `access.owner`.
+def owner_login(access: Access, logins: Sequence[str]) -> str | None:
+    """The login a request holds the owner role under, or None (issue 2908): exactly one login header that is the owner login
+    byte for byte, or whose normal form is a listed colleague. Every listed colleague is an owner: the door draws no line
+    between the owner at the Mac and a listed person who comes in over the tailnet."""
+    if len(logins) != 1:
+        return None
+    if access.owner is not None and logins[0] == access.owner:
+        return access.owner
+    login = normal_login(logins[0])
+    return login if login is not None and login in access.colleagues else None
 
-    No case folding or trimming: a header that differs by case, a trailing dot, padding or a look-alike character is not
-    the owner's."""
-    return access.owner is not None and len(logins) == 1 and logins[0] == access.owner
+
+def holds_owner(access: Access, login: str) -> bool:
+    """Whether `login`, as `owner_login` returned it, still holds the owner role under `access`."""
+    return login == access.owner or login in access.colleagues
+
+
+def owner_of(access: Access, logins: Sequence[str]) -> bool:
+    """Whether a request is an owner's: `owner_login` names a login for it."""
+    return owner_login(access, logins) is not None
 
 
 def admit(access: Access, name: str | None, hosts: Sequence[str], forwarded_hosts: Sequence[str],
