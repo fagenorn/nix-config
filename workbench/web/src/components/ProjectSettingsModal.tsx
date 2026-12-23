@@ -17,6 +17,8 @@ export function ProjectSettingsModal({ project, backends, onClose, onUpdated, on
   const [verifyCmd, setVerifyCmd] = useState(project.verify_cmd);
   const [deployCmd, setDeployCmd] = useState(project.deploy_cmd);
   const [shipMode, setShipMode] = useState<Project["ship_mode"]>(project.ship_mode);
+  const [releaseBranch, setReleaseBranch] = useState(project.release_branch || "");
+  const [releaseMode, setReleaseMode] = useState<"auto" | "manual" | "none">(project.release_mode || "none");
   const [defaultBackend, setDefaultBackend] = useState(project.default_backend);
   const [defaultModel, setDefaultModel] = useState(project.default_model);
   const [instructions, setInstructions] = useState(project.instructions);
@@ -33,6 +35,8 @@ export function ProjectSettingsModal({ project, backends, onClose, onUpdated, on
         verify_cmd: verifyCmd,
         deploy_cmd: deployCmd,
         ship_mode: shipMode,
+        release_branch: releaseBranch.trim(),
+        release_mode: releaseBranch.trim() ? releaseMode : "none",
         default_backend: defaultBackend,
         default_model: defaultModel,
         instructions,
@@ -99,6 +103,31 @@ export function ProjectSettingsModal({ project, backends, onClose, onUpdated, on
               <option value="pr">Open GitHub PR (wait for manual merge)</option>
               <option value="manual">Manual 1-click Ship (pause in Ready)</option>
             </select>
+          </div>
+
+          <div className="grid grid-cols-2 gap-3">
+            <div className="space-y-1">
+              <label className="text-xs font-medium text-zinc-400">Production Release Branch</label>
+              <input
+                value={releaseBranch}
+                onChange={(e) => setReleaseBranch(e.target.value)}
+                placeholder="e.g. main (blank for single-branch)"
+                className="w-full rounded-lg border border-zinc-800 bg-zinc-950 px-3 py-1.5 text-sm text-zinc-100 font-mono placeholder-zinc-600"
+              />
+            </div>
+            <div className="space-y-1">
+              <label className="text-xs font-medium text-zinc-400">Production Release Policy</label>
+              <select
+                value={releaseMode}
+                onChange={(e) => setReleaseMode(e.target.value as "auto" | "manual" | "none")}
+                disabled={!releaseBranch.trim()}
+                className="w-full rounded-lg border border-zinc-800 bg-zinc-950 px-3 py-1.5 text-sm text-zinc-100 disabled:opacity-40"
+              >
+                <option value="auto">Auto-release (smart batching)</option>
+                <option value="manual">Manual 1-click Release button</option>
+                <option value="none">Disabled</option>
+              </select>
+            </div>
           </div>
 
           <div className="space-y-1">

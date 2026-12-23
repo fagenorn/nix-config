@@ -46,6 +46,13 @@ export interface Project {
   verify_cmd: string;
   deploy_cmd: string;
   ship_mode: "manual" | "auto_merge" | "auto_pr" | "pr";
+  release_branch?: string;
+  release_mode?: "auto" | "manual" | "none";
+  release_status?: string;
+  release_pr_url?: string;
+  release_pending_count?: number;
+  release_last_at?: string;
+  release_error?: string;
   default_backend: string;
   default_model: string;
   default_effort: string;
@@ -94,6 +101,7 @@ export interface Task {
   base_commit: string;
   head_commit: string;
   plan_text: string;
+  summary_json?: string;
   diff_summary: string;
   pr_url: string;
   error: string;

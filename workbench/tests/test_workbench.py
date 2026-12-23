@@ -316,7 +316,9 @@ class WorkbenchEndToEndTest(unittest.TestCase):
             def list_models(self) -> list[dict[str, str]]:
                 return []
 
-            def run_turn(self, *, cwd: Path, prompt: str, session_id: str = "", **kwargs: Any) -> TurnResult:
+            def run_turn(self, *, cwd: Path, prompt: str, json_schema=None, session_id: str = "", **kwargs: Any) -> TurnResult:
+                if json_schema is not None:
+                    return TurnResult(ok=True, session_id="sum", structured={"headline": "Merged cleanly", "what_changed": ["Updated shared file"], "why_it_matters": "Preserves both changes", "status_note": "Published"})
                 if "git rebase conflict" in prompt:
                     # Resolve conflict cleanly preserving both edits and finish rebase
                     (cwd / "shared.txt").write_text("line1\nfrom-task-A\nfrom-task-B\n")
@@ -435,6 +437,8 @@ class WorkbenchEndToEndTest(unittest.TestCase):
                 return []
 
             def run_turn(self, *, cwd: Path, prompt: str, json_schema=None, session_id: str = "", **kwargs: Any) -> TurnResult:
+                if json_schema is not None:
+                    return TurnResult(ok=True, session_id="sum-s", structured={"headline": "Done", "what_changed": ["Updated feature"], "why_it_matters": "Improves quality", "status_note": "Published"})
                 self.turns += 1
                 if "CI failed" in prompt:
                     (cwd / "feature.txt").write_text("fixed-for-ci\n")
@@ -522,6 +526,8 @@ class WorkbenchEndToEndTest(unittest.TestCase):
                 return []
 
             def run_turn(self, *, cwd: Path, prompt: str, json_schema=None, session_id: str = "", **kwargs: Any) -> TurnResult:
+                if json_schema is not None:
+                    return TurnResult(ok=True, session_id="sum-s", structured={"headline": "Done", "what_changed": ["Added file"], "why_it_matters": "Improves workflow", "status_note": "Published"})
                 seen_prompts.append(prompt)
                 idx = len(seen_prompts)
                 (cwd / f"file{idx}.txt").write_text(f"v{idx}\n")
@@ -556,6 +562,7 @@ class WorkbenchEndToEndTest(unittest.TestCase):
         self.assertIn("Always run migrations via devenv shell before tests.", seen_prompts[1])
         self.assertIn("Never mock the logger; use NullLogger.", seen_prompts[1])
 
+<<<<<<< Updated upstream
     def test_repo_standards_and_progressive_disclosure_prompt(self) -> None:
         """Modernized repo standards, AGENTS.md consolidation, and prompt injection stay consistent."""
         repo_root = Path(__file__).resolve().parents[2]
@@ -585,6 +592,79 @@ class WorkbenchEndToEndTest(unittest.TestCase):
         self.assertIn("docs/standards/", prompt)
         self.assertIn("docs/learnings.md", prompt)
 
+||||||| Stash base
+=======
+    def test_layman_summary_and_smart_batched_release(self) -> None:
+        """Dedicated layman translator persists jargon-free summary_json, and auto-release promotes dev -> main."""
+        repo = _init_repo(self.tmp / "rel-repo")
+        # Create dev branch ahead of main
+        subprocess.run(["git", "-C", str(repo), "checkout", "-b", "dev"], check=True, capture_output=True)
+
+        class SummaryBackend(AgentBackend):
+            id = "agy"
+            label = "Summary Fake"
+
+            def binary(self) -> str | None:
+                return "/usr/bin/true"
+
+            def status(self) -> dict[str, Any]:
+                return {"id": "agy", "label": "Summary Fake", "installed": True, "authenticated": True, "version": "1", "auth_detail": "ok", "binary": "/usr/bin/true", "models": []}
+
+            def list_models(self) -> list[dict[str, str]]:
+                return []
+
+            def run_turn(self, *, cwd: Path, prompt: str, json_schema=None, session_id: str = "", **kwargs: Any) -> TurnResult:
+                if json_schema is not None and "what_changed" in (json_schema.get("properties") or {}):
+                    return TurnResult(
+                        ok=True,
+                        session_id="sum-s",
+                        structured={
+                            "headline": "Added customer invoice downloads to the billing page.",
+                            "what_changed": ["Customers can download PDF receipts for every payment."],
+                            "why_it_matters": "Eliminates manual support requests for receipts.",
+                            "status_note": "Tested and ready for production.",
+                        },
+                    )
+                (cwd / "invoice.txt").write_text("pdf support\n")
+                subprocess.run(["git", "-C", str(cwd), "add", "invoice.txt"], check=True)
+                subprocess.run(["git", "-C", str(cwd), "commit", "-m", "Add invoice PDF", "--no-gpg-sign"], check=True, capture_output=True)
+                return TurnResult(ok=True, session_id="eng-s", text="Committed 9f8e7d6 on wb/foo in worktree.")
+
+        self.backends._map["agy"] = SummaryBackend()
+        proj = onboard_local_project(self.db, path=str(repo), name="rel-demo", verify_cmd="", ship_mode="auto_merge")
+        self.db.update_project(proj["id"], {"release_branch": "main", "release_mode": "auto"})
+        self.runner._release_debounce_seconds = 0.0
+
+        tid = self._post("/api/tasks", {"project_id": proj["id"], "prompt": "Add invoice PDF downloads", "skip_clarify": True})["task"]["id"]
+        self._wait_status(tid, {"shipped"}, timeout=10.0)
+
+        # Wait for async layman summary translation
+        deadline = time.time() + 5.0
+        summary_json = ""
+        while time.time() < deadline:
+            summary_json = self._get(f"/api/tasks/{tid}")["task"].get("summary_json", "")
+            if summary_json:
+                break
+            time.sleep(0.1)
+        self.assertTrue(summary_json)
+        parsed = json.loads(summary_json)
+        self.assertEqual(parsed["headline"], "Added customer invoice downloads to the billing page.")
+        self.assertNotIn("worktree", summary_json.lower())
+
+        # Trigger release poll -> promotes local dev -> main cleanly!
+        self.runner.poll_releases_once()
+        deadline = time.time() + 5.0
+        while time.time() < deadline:
+            p = self.db.get_project(proj["id"])
+            if p and p["release_status"] == "released":
+                break
+            time.sleep(0.1)
+        p = self.db.get_project(proj["id"])
+        assert p is not None
+        self.assertEqual(p["release_status"], "released")
+        self.assertEqual(p["release_pending_count"], 0)
+
+>>>>>>> Stashed changes
 
 if __name__ == "__main__":
     unittest.main()

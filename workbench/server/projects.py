@@ -136,6 +136,24 @@ def onboard_local_project(
     resolved_ship_mode = ship_mode
     if not resolved_ship_mode:
         resolved_ship_mode = "auto_pr" if is_branch_protected(repo_slug, default_branch) else "auto_merge"
+    # Auto-detect dev -> main production release flow when default_branch is 'dev' and 'main' exists
+    release_branch = ""
+    release_mode = "none"
+    if default_branch == "dev":
+        chk_main = subprocess.run(
+            ["git", "-C", str(p), "rev-parse", "--verify", "origin/main"],
+            capture_output=True,
+            text=True,
+        )
+        if chk_main.returncode != 0:
+            chk_main = subprocess.run(
+                ["git", "-C", str(p), "rev-parse", "--verify", "refs/heads/main"],
+                capture_output=True,
+                text=True,
+            )
+        if chk_main.returncode == 0:
+            release_branch = "main"
+            release_mode = "manual"
     return db.create_project(
         {
             "name": name.strip() or p.name,
@@ -146,6 +164,8 @@ def onboard_local_project(
             "verify_cmd": detected["verify_cmd"] if verify_cmd is None else verify_cmd,
             "deploy_cmd": deploy_cmd,
             "ship_mode": resolved_ship_mode,
+            "release_branch": release_branch,
+            "release_mode": release_mode,
             "default_backend": default_backend,
             "default_model": default_model,
             "instructions": instructions,

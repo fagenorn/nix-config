@@ -512,7 +512,7 @@ def fetch_failed_run_logs(repo_or_wt: Path, run_id: str) -> str:
         return ""
 
 
-def merge_pull_request(repo_or_wt: Path, pr_ref: str) -> dict[str, Any]:
+def merge_pull_request(repo_or_wt: Path, pr_ref: str, *, delete_branch: bool = True) -> dict[str, Any]:
     """Merge a green GitHub PR via `gh`, adapting to the repo's allowed merge strategy."""
     gh = shutil.which("gh")
     if not gh:
@@ -520,8 +520,11 @@ def merge_pull_request(repo_or_wt: Path, pr_ref: str) -> dict[str, Any]:
     env = _gh_env()
     last_err = ""
     for flag in ("--merge", "--squash", "--rebase"):
+        cmd = [gh, "pr", "merge", pr_ref, flag]
+        if delete_branch:
+            cmd.append("--delete-branch")
         r = subprocess.run(
-            [gh, "pr", "merge", pr_ref, flag, "--delete-branch"],
+            cmd,
             cwd=str(repo_or_wt),
             capture_output=True,
             text=True,
@@ -534,6 +537,109 @@ def merge_pull_request(repo_or_wt: Path, pr_ref: str) -> dict[str, Any]:
         if "not allowed" not in last_err.lower() and "method" not in last_err.lower():
             break
     return {"ok": False, "error": last_err or "gh pr merge failed"}
+
+
+def count_unreleased_commits(repo: Path, default_branch: str, release_branch: str) -> tuple[int, list[str]]:
+    """Return (count, recent_subjects) of commits on default_branch not yet in release_branch."""
+    if not repo.is_dir() or not release_branch or release_branch == default_branch:
+        return 0, []
+    has_origin = _git(repo, "remote", "get-url", "origin", check=False).returncode == 0
+    if has_origin:
+        _git(repo, "fetch", "origin", default_branch, release_branch, check=False, timeout=45)
+        src = f"origin/{default_branch}"
+        dst = f"origin/{release_branch}"
+    else:
+        src = default_branch
+        dst = release_branch
+    if _git(repo, "rev-parse", "--verify", src, check=False).returncode != 0:
+        return 0, []
+    if _git(repo, "rev-parse", "--verify", dst, check=False).returncode != 0:
+        return 0, []
+    r = _git(repo, "log", f"{dst}..{src}", "--pretty=format:%s", "--max-count=30", check=False)
+    subjects = [ln.strip() for ln in r.stdout.splitlines() if ln.strip()]
+    cnt_r = _git(repo, "rev-list", "--count", f"{dst}..{src}", check=False)
+    try:
+        cnt = int(cnt_r.stdout.strip() or "0")
+    except ValueError:
+        cnt = len(subjects)
+    return cnt, subjects
+
+
+def ensure_release_pr(
+    *,
+    repo: Path,
+    default_branch: str,
+    release_branch: str,
+    title: str,
+    body: str,
+) -> dict[str, Any]:
+    """Find an existing open release PR (default_branch -> release_branch) or create one."""
+    gh = shutil.which("gh")
+    if not gh:
+        return {"ok": False, "error": "gh CLI not installed"}
+    env = _gh_env()
+    chk = subprocess.run(
+        [
+            gh,
+            "pr",
+            "list",
+            "--base",
+            release_branch,
+            "--head",
+            default_branch,
+            "--state",
+            "open",
+            "--json",
+            "number,url,title",
+            "--limit",
+            "1",
+        ],
+        cwd=str(repo),
+        capture_output=True,
+        text=True,
+        env=env,
+        timeout=30,
+    )
+    if chk.returncode == 0:
+        try:
+            items = json.loads(chk.stdout or "[]")
+            if items and items[0].get("url"):
+                return {"ok": True, "pr_url": items[0]["url"], "pr_number": items[0].get("number"), "existing": True}
+        except Exception:
+            pass
+
+    safe_title = redact_secrets(title).strip()[:120] or f"Release {default_branch} to {release_branch}"
+    safe_body = redact_secrets(body).strip()[:8000] or f"Automated release from `{default_branch}` to `{release_branch}`."
+    cr = subprocess.run(
+        [gh, "pr", "create", "--base", release_branch, "--head", default_branch, "--title", safe_title, "--body", safe_body],
+        cwd=str(repo),
+        capture_output=True,
+        text=True,
+        env=env,
+        timeout=45,
+    )
+    if cr.returncode != 0:
+        return {"ok": False, "error": (cr.stderr or cr.stdout).strip()}
+    pr_url = cr.stdout.strip().splitlines()[-1]
+    return {"ok": True, "pr_url": pr_url, "existing": False}
+
+
+def release_direct_push(repo: Path, default_branch: str, release_branch: str) -> dict[str, Any]:
+    """Attempt direct push of origin/<default_branch> to origin/<release_branch> (for unprotected release branches)."""
+    has_origin = _git(repo, "remote", "get-url", "origin", check=False).returncode == 0
+    if not has_origin:
+        r = _git(repo, "branch", "-f", release_branch, default_branch, check=False)
+        if r.returncode != 0:
+            return {"ok": False, "error": (r.stderr or r.stdout).strip()}
+        return {"ok": True}
+    _git(repo, "fetch", "origin", default_branch, release_branch, check=False, timeout=45)
+    ps = _git(repo, "push", "origin", f"origin/{default_branch}:refs/heads/{release_branch}", check=False, timeout=90)
+    if ps.returncode != 0:
+        err = (ps.stderr or ps.stdout).strip()
+        low = err.lower()
+        protected = any(k in low for k in ("gh006", "protected branch", "required status check", "hook declined"))
+        return {"ok": False, "protected": protected, "error": err}
+    return {"ok": True}
 
 
 def remove_worktree(repo: Path, wt_dir: Path, branch: str = "") -> None:

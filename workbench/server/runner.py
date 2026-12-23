@@ -19,14 +19,18 @@ from .git_ops import (
     abort_rebase,
     commit_wip_if_dirty,
     complete_merge_and_push,
+    count_unreleased_commits,
     create_pull_request,
+    ensure_release_pr,
     ensure_worktree,
     fetch_failed_run_logs,
     get_diff_info,
     inspect_pull_request,
+    is_branch_protected,
     is_rebase_in_progress,
     merge_pull_request,
     redact_secrets,
+    release_direct_push,
     remove_worktree,
     start_rebase_onto_target,
     sync_local_default_branch,
@@ -65,6 +69,47 @@ CLARIFY_SCHEMA: dict[str, Any] = {
     },
     "required": ["clear", "title", "plan_summary", "scope", "subtasks", "questions"],
 }
+
+SUMMARY_SCHEMA: dict[str, Any] = {
+    "type": "object",
+    "properties": {
+        "headline": {"type": "string"},
+        "what_changed": {"type": "array", "items": {"type": "string"}},
+        "why_it_matters": {"type": "string"},
+        "status_note": {"type": "string"},
+    },
+    "required": ["headline", "what_changed", "why_it_matters", "status_note"],
+}
+
+_TECH_JARGON_RE = re.compile(
+    r"(?i)(\b[0-9a-f]{7,40}\b|wb/[a-z0-9-]+|file://|/users/|worktree|origin/|HEAD\b|rebase|cherry-pick|devenv|commit\s+[0-9a-f])"
+)
+
+
+def _extract_raw_summary_block(text: str) -> dict[str, Any] | None:
+    m = re.search(r"```summary\s*(\{[\s\S]*?\})\s*```", text or "")
+    if not m:
+        return None
+    try:
+        data = json.loads(m.group(1))
+        if isinstance(data, dict) and data.get("headline"):
+            what = data.get("what_changed") or data.get("highlights") or []
+            return {
+                "headline": str(data["headline"]).strip(),
+                "what_changed": [str(x).strip() for x in what if str(x).strip()][:4],
+                "why_it_matters": str(data.get("why_it_matters") or "").strip(),
+                "status_note": str(data.get("status_note") or data.get("verified") or "").strip(),
+            }
+    except Exception:
+        pass
+    return None
+
+
+def _is_clean_layman_summary(s: dict[str, Any] | None) -> bool:
+    if not s or not s.get("headline") or not s.get("what_changed"):
+        return False
+    blob = " ".join([s.get("headline", ""), s.get("why_it_matters", ""), *s.get("what_changed", [])])
+    return not bool(_TECH_JARGON_RE.search(blob))
 
 
 def _repo_tree_summary(repo: Path, max_entries: int = 80) -> str:
@@ -338,8 +383,9 @@ class TaskRunner:
         self._pending: deque[tuple[str, bool, str]] = deque()
         self._pending_ids: set[str] = set()
         self._merge_locks: dict[str, threading.Lock] = {}
-        # Autonomous CI watcher state
+        # Autonomous CI watcher & ReleaseManager state
         self._ci_poll_interval = max(0.5, ci_poll_interval)
+        self._release_debounce_seconds = 45.0
         self._ci_stop = threading.Event()
         self._ci_wake = threading.Event()
         self._ci_fix_attempts: dict[str, int] = {}
@@ -347,6 +393,10 @@ class TaskRunner:
         self._ci_handled_head: dict[str, str] = {}
         self._ci_remediating: set[str] = set()
         self._post_merge_done: set[str] = set()
+        self._release_last_ship_ts: dict[str, float] = {}
+        self._release_busy: set[str] = set()
+        self._release_fixed_heads: dict[str, str] = {}
+        self._release_last_poll_ts: float = 0.0
         self._ci_thread = threading.Thread(target=self._ci_watch_loop, name="wb-ci-watch", daemon=True)
         self._ci_thread.start()
 
@@ -687,14 +737,15 @@ class TaskRunner:
         self.db.update_task(task_id, {"status": "running", "error": ""})
         task = self.db.get_task(task_id) or task
 
-        wt_dir, branch, base_commit = ensure_worktree(
-            repo=repo,
-            worktrees_root=self.worktrees_root,
-            project_id=project["id"],
-            task_id=task_id,
-            title=task["title"],
-            default_branch=project["default_branch"],
-        )
+        with self._merge_lock_for(project["id"]):
+            wt_dir, branch, base_commit = ensure_worktree(
+                repo=repo,
+                worktrees_root=self.worktrees_root,
+                project_id=project["id"],
+                task_id=task_id,
+                title=task["title"],
+                default_branch=project["default_branch"],
+            )
         task = (
             self.db.update_task(
                 task_id,
@@ -904,6 +955,7 @@ class TaskRunner:
                 )
         else:
             self.db.update_task(task_id, {"status": "ready", "finished_at": utcnow()})
+            self._schedule_layman_summary(task_id, res.text)
 
     def _run_shell_step(
         self,
@@ -1127,7 +1179,319 @@ class TaskRunner:
             project_id=project["id"],
         )
         self._sync_parent_mission(task_id)
+        self._schedule_layman_summary(task_id, "")
+        # Notify smart release batching if project has a separate production release branch
+        if project.get("release_branch") and project.get("release_mode") in ("auto", "manual"):
+            self._release_last_ship_ts[project["id"]] = time.monotonic()
+            self._ci_wake.set()
         return {"ok": True, "head": head}
+
+    # --- Layman Executive Summary Translator ---
+
+    def _schedule_layman_summary(self, task_id: str, latest_text: str = "") -> None:
+        raw = _extract_raw_summary_block(latest_text)
+        if _is_clean_layman_summary(raw):
+            self.db.update_task(task_id, {"summary_json": json.dumps(raw)})
+            return
+        self._pool.submit(self.summarize_task_sync, task_id, False)
+
+    def summarize_task_sync(self, task_id: str, force: bool = False) -> dict[str, Any]:
+        """Generate a crystal-clear, zero-jargon Executive Summary for non-technical readers."""
+        task = self.db.get_task(task_id)
+        if not task:
+            return {"ok": False, "error": "Task not found"}
+        if not force and task.get("summary_json"):
+            try:
+                existing = json.loads(task["summary_json"])
+                if _is_clean_layman_summary(existing):
+                    return {"ok": True, "summary": existing}
+            except Exception:
+                pass
+        project = self.db.get_project(task["project_id"])
+        if not project:
+            return {"ok": False, "error": "Project not found"}
+
+        msgs = self.db.list_messages(task_id)
+        user_req = redact_secrets(task.get("prompt") or "")[:1500]
+        assistant_notes = "\n\n---\n\n".join(
+            _strip_control_blocks(m["content"])[:1800]
+            for m in msgs
+            if m.get("role") == "assistant" and m.get("content")
+        )[-4500:]
+        if not assistant_notes:
+            return {"ok": False, "error": "No assistant output to summarize yet"}
+
+        # Check if the latest assistant message already contains a clean structured summary
+        if not force:
+            for m in reversed(msgs):
+                if m.get("role") == "assistant":
+                    raw = _extract_raw_summary_block(m.get("content", ""))
+                    if _is_clean_layman_summary(raw):
+                        self.db.update_task(task_id, {"summary_json": json.dumps(raw)})
+                        return {"ok": True, "summary": raw}
+
+        repo = Path(project["path"])
+        backend_id, model, _ = self._resolve_backend_model(project, task)
+        backend = self.backends.get(backend_id)
+
+        stage_label = (
+            "Published to staging"
+            if (task.get("status") == "shipped" and project.get("release_branch"))
+            else "Published"
+            if task.get("status") == "shipped"
+            else "Ready to publish"
+            if task.get("status") == "ready"
+            else task.get("status", "")
+        )
+        prompt = f"""You are writing a concise, standalone product update for a NON-TECHNICAL business colleague who knows NOTHING about software engineering, git, branches, commits, worktrees, or CI.
+
+Project: {project['name']}
+Task title: {task['title']}
+Current state: {stage_label}
+
+Original request:
+{user_req}
+
+Engineer's notes:
+{assistant_notes}
+
+Write a crystal-clear JSON summary that makes complete sense on its own:
+- `headline`: ONE crisp plain-English sentence stating what was built, fixed, or improved (e.g. "Added Wokey.ai as a new AI provider so JarBird can route requests through it.").
+- `what_changed`: 2 to 4 short, easy-to-scan plain-English bullets explaining the concrete user-facing or operational changes (under 18 words each).
+- `why_it_matters`: ONE short plain sentence explaining why this helps the business, users, or team.
+- `status_note`: ONE short plain phrase on verification & readiness (e.g. "All automated tests passed — ready for production release.").
+
+STRICT RULES (never violate):
+- ZERO commit hashes (never write 7-character hex codes).
+- ZERO git/branch/worktree jargon (never mention `wb/...`, `dev`, `HEAD`, `worktree`, `rebase`, `diff`, `PR #...`, `local-only merge`, or file paths like `Foo.cs`).
+- ZERO raw secrets, API keys, or passwords.
+- Focus ONLY on what was actually built/accomplished and why — ignore any meta-chatter about rechecks or environment quirks.
+"""
+        res = backend.run_turn(
+            cwd=repo if repo.is_dir() else self.data_dir,
+            prompt=prompt,
+            model=model,
+            effort="low",
+            json_schema=SUMMARY_SCHEMA,
+            read_only=True,
+            timeout_seconds=90,
+        )
+        self._record_usage(task_id, res)
+        if res.ok and isinstance(res.structured, dict) and res.structured.get("headline"):
+            clean = {
+                "headline": redact_secrets(str(res.structured["headline"])).strip(),
+                "what_changed": [
+                    redact_secrets(str(x)).strip()
+                    for x in (res.structured.get("what_changed") or [])
+                    if str(x).strip()
+                ][:4],
+                "why_it_matters": redact_secrets(str(res.structured.get("why_it_matters") or "")).strip(),
+                "status_note": redact_secrets(str(res.structured.get("status_note") or "")).strip(),
+            }
+            self.db.update_task(task_id, {"summary_json": json.dumps(clean)})
+            return {"ok": True, "summary": clean}
+        return {"ok": False, "error": res.error or "Summary generation failed"}
+
+    # --- Production Release Manager (Smart Auto-Batching + 1-Click Manual) ---
+
+    def trigger_release_sync(self, project_id: str) -> dict[str, Any]:
+        """Promote default_branch (e.g. dev) to release_branch (e.g. main) cleanly via PR+CI or direct push."""
+        project = self.db.get_project(project_id)
+        if not project:
+            return {"ok": False, "error": "Project not found"}
+        rel_branch = (project.get("release_branch") or "").strip()
+        def_branch = (project.get("default_branch") or "main").strip()
+        if not rel_branch or rel_branch == def_branch:
+            return {"ok": False, "error": "No separate production release branch configured for this project"}
+
+        repo = Path(project["path"])
+        with self._lock:
+            if project_id in self._release_busy:
+                return {"ok": False, "error": "Release is already in progress"}
+            self._release_busy.add(project_id)
+
+        try:
+            cnt, subjects = count_unreleased_commits(repo, def_branch, rel_branch)
+            if cnt == 0:
+                self.db.update_project(
+                    project_id,
+                    {"release_pending_count": 0, "release_status": "", "release_error": ""},
+                )
+                return {"ok": True, "already_up_to_date": True, "pending_count": 0}
+
+            self.db.update_project(
+                project_id,
+                {"release_pending_count": cnt, "release_status": "releasing", "release_error": ""},
+            )
+
+            protected = is_branch_protected(project.get("repo_slug", ""), rel_branch)
+            if not protected:
+                dr = release_direct_push(repo, def_branch, rel_branch)
+                if dr.get("ok"):
+                    self.db.update_project(
+                        project_id,
+                        {
+                            "release_pending_count": 0,
+                            "release_status": "released",
+                            "release_pr_url": "",
+                            "release_last_at": utcnow(),
+                            "release_error": "",
+                        },
+                    )
+                    return {"ok": True, "released": True, "count": cnt}
+                if not dr.get("protected"):
+                    err = dr.get("error", "Release push failed")
+                    self.db.update_project(project_id, {"release_status": "needs_attention", "release_error": err})
+                    return {"ok": False, "error": err}
+
+            # Protected production branch (e.g. jarbird/main, nodocom/main): open/reuse release PR and watch CI!
+            bullets = "\n".join(f"- {s}" for s in subjects[:15])
+            title = f"Release to {rel_branch} ({cnt} {'update' if cnt == 1 else 'updates'})"
+            body = f"### Changes included in this release ({cnt})\n\n{bullets}"
+            pr = ensure_release_pr(
+                repo=repo,
+                default_branch=def_branch,
+                release_branch=rel_branch,
+                title=title,
+                body=body,
+            )
+            if not pr.get("ok"):
+                err = pr.get("error", "Could not create release PR")
+                self.db.update_project(project_id, {"release_status": "needs_attention", "release_error": err})
+                return {"ok": False, "error": err}
+
+            self.db.update_project(
+                project_id,
+                {
+                    "release_pending_count": cnt,
+                    "release_status": "watching_ci",
+                    "release_pr_url": pr["pr_url"],
+                    "release_error": "",
+                },
+            )
+            self._ci_wake.set()
+            return {"ok": True, "watching_ci": True, "pr_url": pr["pr_url"], "count": cnt}
+        finally:
+            with self._lock:
+                self._release_busy.discard(project_id)
+
+    def poll_releases_once(self) -> None:
+        """Poll projects with release_branch configured: refresh pending counts, batch auto-releases, merge green release PRs."""
+        projects = self.db.list_projects()
+        now_m = time.monotonic()
+        for proj in projects:
+            if self._ci_stop.is_set():
+                return
+            pid = proj["id"]
+            rel_branch = (proj.get("release_branch") or "").strip()
+            rel_mode = (proj.get("release_mode") or "none").strip()
+            def_branch = (proj.get("default_branch") or "main").strip()
+            if not rel_branch or rel_mode == "none" or rel_branch == def_branch:
+                continue
+            with self._lock:
+                if pid in self._release_busy:
+                    continue
+            repo = Path(proj["path"])
+            if not repo.is_dir():
+                continue
+
+            cnt, _ = count_unreleased_commits(repo, def_branch, rel_branch)
+            patch: dict[str, Any] = {}
+            if cnt != int(proj.get("release_pending_count") or 0):
+                patch["release_pending_count"] = cnt
+
+            cur_status = proj.get("release_status") or ""
+            pr_url = proj.get("release_pr_url") or ""
+
+            if cnt == 0:
+                if cur_status in ("batching", "watching_ci", "needs_attention") or pr_url:
+                    patch.update({"release_status": "released" if cur_status == "watching_ci" else "", "release_pr_url": "", "release_error": ""})
+                if patch:
+                    self.db.update_project(pid, patch)
+                continue
+
+            if patch:
+                self.db.update_project(pid, patch)
+
+            # 1. Watch an active release PR -> auto-merge when CI turns green!
+            if cur_status == "watching_ci" and pr_url:
+                info = inspect_pull_request(repo, pr_url)
+                if not info.get("ok"):
+                    continue
+                st = info.get("state", "")
+                if st == "MERGED":
+                    self.db.update_project(
+                        pid,
+                        {
+                            "release_status": "released",
+                            "release_pending_count": 0,
+                            "release_pr_url": "",
+                            "release_last_at": utcnow(),
+                            "release_error": "",
+                        },
+                    )
+                    continue
+                if st == "CLOSED":
+                    self.db.update_project(pid, {"release_status": "", "release_pr_url": ""})
+                    continue
+                pending = info.get("checks_pending") or []
+                failed = info.get("checks_failed") or []
+                merge_state = info.get("merge_state", "UNKNOWN")
+                if not pending and not failed and not info.get("is_draft") and merge_state in ("CLEAN", "HAS_HOOKS"):
+                    mres = merge_pull_request(repo, pr_url, delete_branch=False)
+                    if mres.get("ok"):
+                        self.db.update_project(
+                            pid,
+                            {
+                                "release_status": "released",
+                                "release_pending_count": 0,
+                                "release_pr_url": "",
+                                "release_last_at": utcnow(),
+                                "release_error": "",
+                            },
+                        )
+                    continue
+                if failed and not pending:
+                    names = ", ".join(f["name"] for f in failed[:3])
+                    self.db.update_project(
+                        pid,
+                        {"release_status": "needs_attention", "release_error": f"Release check failed: {names}"},
+                    )
+                    # In auto mode, spawn ONE automatic fix task per failing head commit on default_branch!
+                    if rel_mode == "auto":
+                        head_r = subprocess.run(
+                            ["git", "-C", str(repo), "rev-parse", f"origin/{def_branch}"],
+                            capture_output=True,
+                            text=True,
+                        )
+                        head_sha = head_r.stdout.strip()
+                        if head_sha and self._release_fixed_heads.get(pid) != head_sha:
+                            self._release_fixed_heads[pid] = head_sha
+                            run_id = failed[0].get("run_id") or ""
+                            log_txt = fetch_failed_run_logs(repo, run_id) if run_id else ""
+                            fix_task = self.db.create_task(
+                                project_id=pid,
+                                title=f"Fix release check failure ({names})",
+                                prompt=(
+                                    f"Production release PR ({pr_url}) from `{def_branch}` to `{rel_branch}` failed CI checks ({names}).\n\n"
+                                    f"Failed log excerpt:\n```\n{log_txt or '(inspect failing workflow run via gh)'}\n```\n\n"
+                                    "Fix the root cause cleanly, verify locally, and commit so the release PR turns green and deploys automatically."
+                                ),
+                                mode="ship",
+                                created_by="swarm-release",
+                            )
+                            self.enqueue(fix_task["id"], skip_clarify=True)
+                continue
+
+            # 2. Smart Auto-Release with Batching: wait for in-flight project tasks + short quiet window
+            if rel_mode == "auto" and cur_status not in ("releasing", "watching_ci", "needs_attention"):
+                active_on_proj = int(proj.get("active_count") or 0)
+                last_ship = self._release_last_ship_ts.get(pid, 0.0)
+                if active_on_proj > 0 or (last_ship > 0 and (now_m - last_ship) < self._release_debounce_seconds):
+                    if cur_status != "batching":
+                        self.db.update_project(pid, {"release_status": "batching"})
+                else:
+                    self._pool.submit(self.trigger_release_sync, pid)
 
     def _enter_auto_pr_mode(self, task_id: str, *, pr_body: str = "") -> dict[str, Any]:
         """Push branch, create/update secret-safe PR, and hand off to zero-slot-cost CIWatcher."""
@@ -1180,6 +1544,9 @@ class TaskRunner:
         while not self._ci_stop.is_set():
             try:
                 self.poll_ci_once()
+                if (time.monotonic() - self._release_last_poll_ts) >= max(self._ci_poll_interval, 20.0):
+                    self._release_last_poll_ts = time.monotonic()
+                    self.poll_releases_once()
             except Exception:
                 pass
             self._ci_wake.wait(timeout=self._ci_poll_interval)

@@ -51,6 +51,11 @@ export const api = {
     req<{ ok: boolean; project: Project }>(`/api/projects/${id}`, { method: "PATCH", body: JSON.stringify(patch) }),
   deleteProject: (id: string) =>
     req<{ ok: boolean }>(`/api/projects/${id}`, { method: "DELETE" }),
+  releaseProject: (id: string) =>
+    req<{ ok: boolean; released?: boolean; watching_ci?: boolean; pr_url?: string; already_up_to_date?: boolean; error?: string }>(
+      `/api/projects/${id}/release`,
+      { method: "POST", body: "{}" }
+    ),
 
   // Tasks
   createTask: (payload: Record<string, unknown>) =>
@@ -71,6 +76,11 @@ export const api = {
     req<{ ok: boolean; head?: string; error?: string }>(`/api/tasks/${taskId}/ship`, { method: "POST", body: JSON.stringify(opts) }),
   createPr: (taskId: string) =>
     req<{ ok: boolean; pr_url?: string; error?: string }>(`/api/tasks/${taskId}/pr`, { method: "POST", body: "{}" }),
+  summarizeTask: (taskId: string, force = true) =>
+    req<{ ok: boolean; summary?: Record<string, unknown>; error?: string }>(`/api/tasks/${taskId}/summarize`, {
+      method: "POST",
+      body: JSON.stringify({ force }),
+    }),
   deleteTask: (taskId: string) =>
     req<{ ok: boolean }>(`/api/tasks/${taskId}`, { method: "DELETE" }),
 

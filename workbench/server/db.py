@@ -37,6 +37,13 @@ CREATE TABLE IF NOT EXISTS projects (
     verify_cmd TEXT NOT NULL DEFAULT '',
     deploy_cmd TEXT NOT NULL DEFAULT '',
     ship_mode TEXT NOT NULL DEFAULT 'auto_merge',
+    release_branch TEXT NOT NULL DEFAULT '',
+    release_mode TEXT NOT NULL DEFAULT 'none',
+    release_status TEXT NOT NULL DEFAULT '',
+    release_pr_url TEXT NOT NULL DEFAULT '',
+    release_pending_count INTEGER NOT NULL DEFAULT 0,
+    release_last_at TEXT NOT NULL DEFAULT '',
+    release_error TEXT NOT NULL DEFAULT '',
     default_backend TEXT NOT NULL DEFAULT '',
     default_model TEXT NOT NULL DEFAULT '',
     default_effort TEXT NOT NULL DEFAULT '',
@@ -63,6 +70,7 @@ CREATE TABLE IF NOT EXISTS tasks (
     base_commit TEXT NOT NULL DEFAULT '',
     head_commit TEXT NOT NULL DEFAULT '',
     plan_text TEXT NOT NULL DEFAULT '',
+    summary_json TEXT NOT NULL DEFAULT '',
     diff_summary TEXT NOT NULL DEFAULT '',
     pr_url TEXT NOT NULL DEFAULT '',
     error TEXT NOT NULL DEFAULT '',
@@ -173,10 +181,24 @@ class Database:
         self._conn.row_factory = sqlite3.Row
         with self._lock:
             self._conn.executescript(SCHEMA_SQL)
-            # Lightweight forward migration for existing DBs
-            cols = {r[1] for r in self._conn.execute("PRAGMA table_info(tasks)").fetchall()}
-            if "parent_task_id" not in cols:
+            # Lightweight forward migrations for existing DBs
+            tcols = {r[1] for r in self._conn.execute("PRAGMA table_info(tasks)").fetchall()}
+            if "parent_task_id" not in tcols:
                 self._conn.execute("ALTER TABLE tasks ADD COLUMN parent_task_id TEXT NOT NULL DEFAULT ''")
+            if "summary_json" not in tcols:
+                self._conn.execute("ALTER TABLE tasks ADD COLUMN summary_json TEXT NOT NULL DEFAULT ''")
+            pcols = {r[1] for r in self._conn.execute("PRAGMA table_info(projects)").fetchall()}
+            for col, ddl in [
+                ("release_branch", "TEXT NOT NULL DEFAULT ''"),
+                ("release_mode", "TEXT NOT NULL DEFAULT 'none'"),
+                ("release_status", "TEXT NOT NULL DEFAULT ''"),
+                ("release_pr_url", "TEXT NOT NULL DEFAULT ''"),
+                ("release_pending_count", "INTEGER NOT NULL DEFAULT 0"),
+                ("release_last_at", "TEXT NOT NULL DEFAULT ''"),
+                ("release_error", "TEXT NOT NULL DEFAULT ''"),
+            ]:
+                if col not in pcols:
+                    self._conn.execute(f"ALTER TABLE projects ADD COLUMN {col} {ddl}")
             now = utcnow()
             for key, val in DEFAULT_SETTINGS.items():
                 self._conn.execute(
@@ -344,7 +366,9 @@ class Database:
             "stack": data.get("stack", ""),
             "verify_cmd": data.get("verify_cmd", ""),
             "deploy_cmd": data.get("deploy_cmd", ""),
-            "ship_mode": data.get("ship_mode", "manual"),
+            "ship_mode": data.get("ship_mode", "auto_merge"),
+            "release_branch": data.get("release_branch", ""),
+            "release_mode": data.get("release_mode", "none"),
             "default_backend": data.get("default_backend", ""),
             "default_model": data.get("default_model", ""),
             "default_effort": data.get("default_effort", ""),
@@ -358,12 +382,12 @@ class Database:
                 """
                 INSERT INTO projects (
                     id, name, path, repo_slug, default_branch, stack, verify_cmd, deploy_cmd,
-                    ship_mode, default_backend, default_model, default_effort, instructions,
-                    archived, created_at, updated_at
+                    ship_mode, release_branch, release_mode, default_backend, default_model,
+                    default_effort, instructions, archived, created_at, updated_at
                 ) VALUES (
                     :id, :name, :path, :repo_slug, :default_branch, :stack, :verify_cmd, :deploy_cmd,
-                    :ship_mode, :default_backend, :default_model, :default_effort, :instructions,
-                    :archived, :created_at, :updated_at
+                    :ship_mode, :release_branch, :release_mode, :default_backend, :default_model,
+                    :default_effort, :instructions, :archived, :created_at, :updated_at
                 )
                 """,
                 row,
@@ -380,6 +404,13 @@ class Database:
             "verify_cmd",
             "deploy_cmd",
             "ship_mode",
+            "release_branch",
+            "release_mode",
+            "release_status",
+            "release_pr_url",
+            "release_pending_count",
+            "release_last_at",
+            "release_error",
             "default_backend",
             "default_model",
             "default_effort",
@@ -542,6 +573,7 @@ class Database:
             "base_commit",
             "head_commit",
             "plan_text",
+            "summary_json",
             "diff_summary",
             "pr_url",
             "error",

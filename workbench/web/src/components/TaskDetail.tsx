@@ -540,11 +540,23 @@ export function TaskDetail({
             {/* Clean Executive Summary Card (Scannable in 3 Seconds) */}
             {summary && (
               <div className="rounded-xl border border-zinc-800 bg-[#111114] p-4 sm:p-5 space-y-3.5">
-                <div className="space-y-1">
-                  <div className="text-[11px] font-medium text-zinc-500">Summary</div>
-                  <p className="text-[15px] font-medium text-zinc-100 leading-snug">
-                    {summary.headline}
-                  </p>
+                <div className="flex items-start justify-between gap-2">
+                  <div className="space-y-1">
+                    <div className="text-[11px] font-medium text-zinc-500">Summary</div>
+                    <p className="text-[15px] font-medium text-zinc-100 leading-snug">
+                      {summary.headline}
+                    </p>
+                  </div>
+                  {!isActive && (
+                    <button
+                      onClick={() => runAction("summarize", () => api.summarizeTask(taskId, true))}
+                      disabled={busy === "summarize"}
+                      className="text-[11px] text-zinc-500 hover:text-zinc-200 transition shrink-0"
+                      title="Regenerate plain-English summary"
+                    >
+                      {busy === "summarize" ? "Summarizing…" : summary.structured ? "Refresh" : "Summarize"}
+                    </button>
+                  )}
                 </div>
 
                 {summary.highlights.length > 0 && (
@@ -556,6 +568,13 @@ export function TaskDetail({
                       </li>
                     ))}
                   </ul>
+                )}
+
+                {summary.whyItMatters && (
+                  <p className="text-xs text-zinc-400 leading-relaxed pt-0.5">
+                    <span className="text-zinc-500 font-medium">Why it matters: </span>
+                    {summary.whyItMatters}
+                  </p>
                 )}
 
                 {(summary.verified || humanizedDiff) && (

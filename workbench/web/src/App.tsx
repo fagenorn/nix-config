@@ -55,6 +55,7 @@ export default function App() {
   const [showNewProject, setShowNewProject] = useState(false);
   const [editingProject, setEditingProject] = useState<Project | null>(null);
   const [showPalette, setShowPalette] = useState(false);
+  const [releasingId, setReleasingId] = useState<string>("");
 
   // Live streaming buffers keyed by taskId
   const [liveTextByTask, setLiveTextByTask] = useState<Record<string, string>>({});
@@ -585,12 +586,70 @@ export default function App() {
                 </div>
 
                 {activeProject && (
-                  <button
-                    onClick={() => setEditingProject(activeProject)}
-                    className="inline-flex items-center gap-1.5 rounded-lg border border-zinc-800 bg-zinc-900 px-3 py-1.5 text-xs text-zinc-300 hover:bg-zinc-800"
-                  >
-                    <SlidersHorizontal className="w-3.5 h-3.5" /> Project Settings
-                  </button>
+                  <div className="flex items-center gap-2 flex-wrap">
+                    {activeProject.release_branch && activeProject.release_mode !== "none" && (() => {
+                      const pending = activeProject.release_pending_count || 0;
+                      const rStatus = activeProject.release_status || "";
+                      const isRel = releasingId === activeProject.id || rStatus === "releasing";
+                      if (rStatus === "watching_ci" || isRel) {
+                        return (
+                          <a
+                            href={activeProject.release_pr_url || undefined}
+                            target={activeProject.release_pr_url ? "_blank" : undefined}
+                            rel="noreferrer"
+                            className="inline-flex items-center gap-1.5 rounded-lg border border-zinc-700 bg-zinc-900 px-3 py-1.5 text-xs text-zinc-200 hover:bg-zinc-800"
+                          >
+                            <Loader2 className="w-3.5 h-3.5 animate-spin text-emerald-400" />
+                            Releasing to production…
+                          </a>
+                        );
+                      }
+                      if (rStatus === "batching" && pending > 0) {
+                        return (
+                          <span className="inline-flex items-center gap-1.5 rounded-lg border border-zinc-800 bg-zinc-900/70 px-3 py-1.5 text-xs text-zinc-300">
+                            <Loader2 className="w-3 h-3 animate-spin text-zinc-400" />
+                            Batching {pending} {pending === 1 ? "update" : "updates"} for release…
+                          </span>
+                        );
+                      }
+                      if (pending > 0 || rStatus === "needs_attention") {
+                        return (
+                          <button
+                            onClick={async () => {
+                              setReleasingId(activeProject.id);
+                              try {
+                                await api.releaseProject(activeProject.id);
+                                await refresh();
+                              } finally {
+                                setReleasingId("");
+                              }
+                            }}
+                            className={`inline-flex items-center gap-1.5 rounded-lg px-3 py-1.5 text-xs font-semibold transition ${
+                              rStatus === "needs_attention"
+                                ? "border border-rose-500/40 bg-rose-500/10 text-rose-200 hover:bg-rose-500/20"
+                                : "bg-zinc-100 text-zinc-950 hover:bg-white"
+                            }`}
+                            title={activeProject.release_error || `Promote ${activeProject.default_branch} to ${activeProject.release_branch}`}
+                          >
+                            {rStatus === "needs_attention"
+                              ? "Retry Release"
+                              : `Release to Production${pending > 0 ? ` (${pending})` : ""}`}
+                          </button>
+                        );
+                      }
+                      return (
+                        <span className="rounded-lg border border-zinc-800/80 bg-zinc-950/60 px-2.5 py-1.5 text-xs text-zinc-500">
+                          Production up to date
+                        </span>
+                      );
+                    })()}
+                    <button
+                      onClick={() => setEditingProject(activeProject)}
+                      className="inline-flex items-center gap-1.5 rounded-lg border border-zinc-800 bg-zinc-900 px-3 py-1.5 text-xs text-zinc-300 hover:bg-zinc-800"
+                    >
+                      <SlidersHorizontal className="w-3.5 h-3.5" /> Settings
+                    </button>
+                  </div>
                 )}
               </div>
 

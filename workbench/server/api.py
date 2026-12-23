@@ -382,6 +382,22 @@ def _make_handler(app: WorkbenchApp) -> type[BaseHTTPRequestHandler]:
                     self._send_json({"ok": True, "task": task}, 201)
                     return
 
+                if path == "/api/tasks/summarize-all":
+                    summarized = []
+                    for t in app.db.list_tasks(limit=50):
+                        if t["status"] in ("ready", "shipped") and (body.get("force") or not t.get("summary_json")):
+                            res = app.runner.summarize_task_sync(t["id"], force=bool(body.get("force", False)))
+                            summarized.append({"id": t["id"], "ok": bool(res.get("ok"))})
+                    self._send_json({"ok": True, "results": summarized})
+                    return
+
+                # Project actions: /api/projects/<id>/release
+                pparts = [p for p in path.split("/") if p]
+                if len(pparts) == 4 and pparts[0] == "api" and pparts[1] == "projects" and pparts[3] == "release":
+                    res = app.runner.trigger_release_sync(pparts[2])
+                    self._send_json(res, 200 if res.get("ok") else 400)
+                    return
+
                 # Task actions: /api/tasks/<id>/<action>
                 parts = [p for p in path.split("/") if p]
                 if len(parts) == 4 and parts[0] == "api" and parts[1] == "tasks":
@@ -461,6 +477,11 @@ def _make_handler(app: WorkbenchApp) -> type[BaseHTTPRequestHandler]:
 
                     if action == "pr":
                         res = app.runner.open_pr_sync(tid)
+                        self._send_json(res, 200 if res.get("ok") else 400)
+                        return
+
+                    if action == "summarize":
+                        res = app.runner.summarize_task_sync(tid, force=bool(body.get("force", True)))
                         self._send_json(res, 200 if res.get("ok") else 400)
                         return
 
