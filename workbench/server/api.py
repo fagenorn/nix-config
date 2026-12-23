@@ -37,7 +37,7 @@ from .projects import (
     onboard_local_project,
     scan_local_repos,
 )
-from .runner import TaskRunner
+from .runner import TaskRunner, build_sprint_from_ask_thread
 from .transcribe import (
     MAX_AUDIO_BYTES,
     TranscriptionError,
@@ -518,14 +518,56 @@ def _make_handler(app: WorkbenchApp) -> type[BaseHTTPRequestHandler]:
                     return
 
                 aparts = [p for p in path.split("/") if p]
-                if len(aparts) == 4 and aparts[0] == "api" and aparts[1] == "ask" and aparts[3] == "stop":
-                    aid = aparts[2]
-                    if not app.db.get_ask_thread(aid, include_messages=False):
-                        self._send_json({"error": "Ask thread not found"}, 404)
+                if len(aparts) == 4 and aparts[0] == "api" and aparts[1] == "ask":
+                    aid, action = aparts[2], aparts[3]
+                    if action == "stop":
+                        if not app.db.get_ask_thread(aid, include_messages=False):
+                            self._send_json({"error": "Ask thread not found"}, 404)
+                            return
+                        stopped = app.runner.stop_ask(aid)
+                        self._send_json({"ok": True, "stopped": stopped})
                         return
-                    stopped = app.runner.stop_ask(aid)
-                    self._send_json({"ok": True, "stopped": stopped})
-                    return
+
+                    if action == "to-sprint":
+                        thread = app.db.get_ask_thread(aid, include_messages=True)
+                        if not thread:
+                            self._send_json({"error": "Ask thread not found"}, 404)
+                            return
+                        opts = body if isinstance(body, dict) else {}
+                        instructions = str(opts.get("instructions") or "").strip()
+                        title, sprint_prompt = build_sprint_from_ask_thread(
+                            thread,
+                            instructions=instructions,
+                        )
+                        proj = app.db.get_project(thread["project_id"]) or {}
+                        req_backend = str(opts.get("backend") or "").strip()
+                        req_model = str(opts.get("model") or "").strip()
+                        if req_backend:
+                            sprint_backend = req_backend
+                            sprint_model = req_model
+                        else:
+                            sprint_backend = str(
+                                thread.get("backend") or proj.get("default_backend") or ""
+                            ).strip()
+                            sprint_model = (
+                                req_model
+                                or str(thread.get("model") or proj.get("default_model") or "").strip()
+                            )
+                        task = app.db.create_task(
+                            project_id=thread["project_id"],
+                            prompt=sprint_prompt,
+                            title=title,
+                            mode="ship",
+                            backend=sprint_backend,
+                            model=sprint_model,
+                            created_by=self._actor(),
+                        )
+                        app.runner.enqueue(
+                            task["id"],
+                            skip_clarify=bool(opts.get("skip_clarify", False)),
+                        )
+                        self._send_json({"ok": True, "task": task}, 201)
+                        return
 
                 if path == "/api/tasks":
                     pid = str(body.get("project_id", ""))

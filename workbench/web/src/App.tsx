@@ -42,7 +42,6 @@ import {
   timeAgo,
 } from "./components/StatusBadge";
 import { TaskComposer } from "./components/TaskComposer";
-import { buildSprintDraftFromAskThread, type ComposerDraft } from "./components/composerHandoff";
 import { TaskDetail } from "./components/TaskDetail";
 import { humanizeDiffSummary } from "./components/humanize";
 import {
@@ -126,11 +125,6 @@ export default function App() {
   const [askLiveTextById, setAskLiveTextById] = useState<Record<string, string>>({});
   const [askLiveToolsById, setAskLiveToolsById] = useState<Record<string, AskTool[]>>({});
   const [askLiveStatusById, setAskLiveStatusById] = useState<Record<string, AskLiveStatus>>({});
-  const [composerDraft, setComposerDraft] = useState<ComposerDraft | null>(null);
-  const draftNonceRef = useRef(0);
-  const consumeComposerDraftInApp = useCallback((nonce: number) => {
-    setComposerDraft((cur) => (cur?.nonce === nonce ? null : cur));
-  }, []);
 
   // Inline quick-answer state for open questions
   const [inlineAnswers, setInlineAnswers] = useState<Record<string, string>>({});
@@ -968,19 +962,17 @@ export default function App() {
     setActiveAsk((prev) => (prev && prev.id === threadId ? null : prev));
   }
 
-  function turnAskIntoSprint(thread: AskThread) {
-    const nextNonce = Math.max(Date.now(), draftNonceRef.current + 1);
-    draftNonceRef.current = nextNonce;
-    const draft = buildSprintDraftFromAskThread(thread, nextNonce);
-
+  async function turnAskIntoSprint(thread: AskThread, instructions?: string) {
+    const res = await api.turnAskIntoSprint(thread.id, {
+      instructions: instructions?.trim() || undefined,
+    });
     setAskOpen(false);
-    const hasThreadProject = projects.some((p) => p.id === thread.project_id);
-    if (nav === "all" || !hasThreadProject) {
-      navigate(HOME_ROUTE);
-    } else {
-      navigate({ nav: "project", selectedProjectId: thread.project_id, selectedTaskId: null });
-    }
-    setComposerDraft(draft);
+    refresh();
+    const projectCtx =
+      nav === "project" && selectedProjectId === res.task.project_id
+        ? selectedProjectId
+        : null;
+    openTask(res.task.id, projectCtx);
   }
 
   const sidebarContent = (
@@ -1590,8 +1582,6 @@ export default function App() {
                   selectedProjectId={activeProject?.id || null}
                   backends={data.backends}
                   settings={data.settings}
-                  draft={composerDraft}
-                  onDraftConsumed={consumeComposerDraftInApp}
                   onCreated={() => {
                     refresh();
                   }}

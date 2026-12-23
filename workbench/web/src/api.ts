@@ -151,6 +151,19 @@ export const api = {
   }) => req<{ ok: boolean; ask: AskThread }>("/api/ask", { method: "POST", body: JSON.stringify(payload) }),
   stopAsk: (id: string) =>
     req<{ ok: boolean; stopped: boolean }>(`/api/ask/${id}/stop`, { method: "POST", body: "{}" }),
+  turnAskIntoSprint: (
+    id: string,
+    opts: {
+      instructions?: string;
+      backend?: string;
+      model?: string;
+      skip_clarify?: boolean;
+    } = {}
+  ) =>
+    req<{ ok: boolean; task: Task }>(`/api/ask/${id}/to-sprint`, {
+      method: "POST",
+      body: JSON.stringify(opts),
+    }),
   deleteAsk: (id: string) => req<{ ok: boolean }>(`/api/ask/${id}`, { method: "DELETE" }),
 
   // Local Voice-to-Text (oMLX Parakeet v3)

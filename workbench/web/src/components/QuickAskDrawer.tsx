@@ -47,7 +47,7 @@ interface Props {
   onSubmitQuestion: (question: string, projectId: string, threadId?: string) => Promise<void>;
   onStop: (threadId: string) => Promise<void>;
   onDeleteThread: (threadId: string) => Promise<void>;
-  onTurnIntoSprint: (thread: AskThread) => void;
+  onTurnIntoSprint: (thread: AskThread, instructions?: string) => Promise<void>;
 }
 
 function formatDurationSeconds(sec?: number): string {
@@ -102,9 +102,13 @@ export function QuickAskDrawer({
   const [error, setError] = useState("");
   const [elapsedMs, setElapsedMs] = useState(0);
   const [dictationPhase, setDictationPhase] = useState<DictationPhase>("idle");
+  const [showSprintConfirm, setShowSprintConfirm] = useState(false);
+  const [sprintInstructions, setSprintInstructions] = useState("");
+  const [startingSprint, setStartingSprint] = useState(false);
 
   const scrollRef = useRef<HTMLDivElement>(null);
   const inputRef = useRef<HTMLTextAreaElement>(null);
+  const sprintInputRef = useRef<HTMLInputElement>(null);
   const inputValRef = useRef(input);
   inputValRef.current = input;
   const dictationRef = useRef<DictationHandle>(null);
@@ -154,7 +158,22 @@ export function QuickAskDrawer({
     };
   }, []);
 
-  // Escape closes the drawer unless voice dictation is actively recording (Esc cancels recording first)
+  // Reset inline sprint confirmation when closing drawer or switching threads
+  useEffect(() => {
+    setShowSprintConfirm(false);
+    setSprintInstructions("");
+    setStartingSprint(false);
+  }, [open, activeThread?.id]);
+
+  // Focus inline sprint direction input when confirmation bar opens
+  useEffect(() => {
+    if (showSprintConfirm) {
+      const id = window.setTimeout(() => sprintInputRef.current?.focus(), 40);
+      return () => window.clearTimeout(id);
+    }
+  }, [showSprintConfirm]);
+
+  // Escape closes the drawer unless voice dictation or inline sprint confirm is active first
   useEffect(() => {
     if (!open) return;
     const onKey = (e: KeyboardEvent) => {
@@ -164,12 +183,18 @@ export function QuickAskDrawer({
           dictationRef.current.cancel();
           return;
         }
+        if (showSprintConfirm && !startingSprint) {
+          e.preventDefault();
+          setShowSprintConfirm(false);
+          setSprintInstructions("");
+          return;
+        }
         onClose();
       }
     };
     window.addEventListener("keydown", onKey);
     return () => window.removeEventListener("keydown", onKey);
-  }, [open, onClose]);
+  }, [open, onClose, showSprintConfirm, startingSprint]);
 
   // Focus input when opened or switching threads
   useEffect(() => {
@@ -296,6 +321,21 @@ export function QuickAskDrawer({
       setInput(q);
     } finally {
       setSubmitting(false);
+    }
+  }
+
+  async function handleStartSprint() {
+    if (!activeThread || startingSprint || isRunning) return;
+    setStartingSprint(true);
+    setError("");
+    try {
+      await onTurnIntoSprint(activeThread, sprintInstructions.trim() || undefined);
+      setShowSprintConfirm(false);
+      setSprintInstructions("");
+    } catch (e: unknown) {
+      setError(e instanceof Error ? e.message : "Failed to start sprint");
+    } finally {
+      setStartingSprint(false);
     }
   }
 
@@ -708,15 +748,90 @@ export function QuickAskDrawer({
                   if (dictationRef.current?.isRecording()) {
                     dictationRef.current.cancel();
                   }
-                  onTurnIntoSprint(activeThread);
+                  setError("");
+                  setShowSprintConfirm((v) => {
+                    if (v) setSprintInstructions("");
+                    return !v;
+                  });
                 }}
-                disabled={isRunning || dictationUi.isLocked}
-                className="inline-flex items-center gap-1.5 rounded-md border border-zinc-800 bg-[#111114] px-2.5 py-1 text-xs font-medium text-zinc-200 hover:bg-zinc-900 hover:border-zinc-700 hover:text-white disabled:opacity-40 transition"
-                title="Draft a sprint from this Q&A thread"
+                disabled={isRunning || startingSprint || dictationUi.isLocked}
+                className={`inline-flex items-center gap-1.5 rounded-md border px-2.5 py-1 text-xs font-medium disabled:opacity-40 transition ${
+                  showSprintConfirm
+                    ? "border-zinc-600 bg-zinc-800/90 text-white"
+                    : "border-zinc-800 bg-[#111114] text-zinc-200 hover:bg-zinc-900 hover:border-zinc-700 hover:text-white"
+                }`}
+                title="Start a sprint directly with the full Q&A context"
               >
                 Turn into sprint
                 <ArrowRight className="w-3 h-3" />
               </button>
+            </div>
+          )}
+
+          {showSprintConfirm && activeThread && (
+            <div
+              data-quick-ask-sprint-bar="true"
+              className="rounded-xl border border-zinc-700/90 bg-[#111114] p-2.5 space-y-2"
+            >
+              <div className="flex items-center justify-between gap-2">
+                <span className="inline-flex items-center gap-1.5 rounded-full border border-emerald-500/25 bg-emerald-500/10 px-2 py-0.5 text-[11px] font-medium text-emerald-300">
+                  <Check className="w-3 h-3 shrink-0" />
+                  Full Q&A context attached
+                </span>
+                <span className="text-[10px] text-zinc-500">
+                  Launches sprint directly
+                </span>
+              </div>
+
+              <div className="flex items-center gap-1.5">
+                <input
+                  ref={sprintInputRef}
+                  type="text"
+                  value={sprintInstructions}
+                  disabled={startingSprint}
+                  onChange={(e) => setSprintInstructions(e.target.value)}
+                  onKeyDown={(e) => {
+                    if (e.key === "Enter") {
+                      e.preventDefault();
+                      handleStartSprint();
+                    } else if (e.key === "Escape") {
+                      e.preventDefault();
+                      e.stopPropagation();
+                      if (!startingSprint) {
+                        setShowSprintConfirm(false);
+                        setSprintInstructions("");
+                      }
+                    }
+                  }}
+                  placeholder="Add extra direction (optional) — or press Enter to start sprint"
+                  className="flex-1 min-w-0 rounded-lg border border-zinc-800 bg-[#0a0a0d] px-2.5 py-1.5 text-xs text-zinc-100 placeholder-zinc-500 focus:outline-none focus:border-zinc-600 disabled:opacity-50"
+                />
+                <button
+                  type="button"
+                  onClick={() => {
+                    setShowSprintConfirm(false);
+                    setSprintInstructions("");
+                  }}
+                  disabled={startingSprint}
+                  className="rounded-md border border-zinc-800 bg-zinc-900/90 px-2.5 py-1.5 text-xs font-medium text-zinc-400 hover:text-zinc-200 hover:border-zinc-700 disabled:opacity-40 transition shrink-0"
+                >
+                  Cancel
+                </button>
+                <button
+                  type="button"
+                  onClick={handleStartSprint}
+                  disabled={startingSprint || isRunning}
+                  data-quick-ask-start-sprint="true"
+                  className="inline-flex items-center gap-1.5 rounded-md bg-zinc-100 px-3 py-1.5 text-xs font-medium text-zinc-950 hover:bg-white disabled:opacity-40 disabled:cursor-not-allowed transition shrink-0"
+                >
+                  {startingSprint ? (
+                    <Loader2 className="w-3.5 h-3.5 animate-spin" />
+                  ) : (
+                    <ArrowUp className="w-3.5 h-3.5" />
+                  )}
+                  Start sprint
+                </button>
+              </div>
             </div>
           )}
 

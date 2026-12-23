@@ -590,6 +590,211 @@ HARD SAFETY RULES (NEVER VIOLATE):
 """
 
 
+ASK_TO_SPRINT_MAX_CHARS = 32_000
+
+_ASK_TITLE_FILLER_RE = re.compile(
+    r"^(?:"
+    r"what\s+is\s+the\s+best\s+way\s+to\s+"
+    r"|what\s+should\s+we\s+do\s+(?:about|for|to)\s+"
+    r"|what(?:'s|\s+is)\s+wrong\s+with\s+"
+    r"|how\s+(?:should|can|do|would|could)\s+(?:we|i|you)\s+"
+    r"|how\s+to\s+"
+    r"|how\s+(?:does|do|did|is|are|many|much)\s+"
+    r"|why\s+(?:does|do|did|is|are|won't|isn't|aren't|doesn't)\s+"
+    r"|what\s+(?:does|do|did|is|are|changed\s+in|changed)\s+"
+    r"|where\s+(?:does|do|did|is|are)\s+"
+    r"|when\s+(?:does|do|did|is|are)\s+"
+    r"|can\s+(?:we|you|i)\s+"
+    r"|could\s+(?:we|you|i)\s+"
+    r"|should\s+(?:we|i)\s+"
+    r"|would\s+(?:we|you)\s+"
+    r"|please\s+"
+    r"|tell\s+me\s+(?:about\s+)?"
+    r"|show\s+me\s+"
+    r"|explain\s+"
+    r"|list\s+"
+    r"|is\s+there\s+"
+    r"|are\s+there\s+"
+    r"|is\s+"
+    r"|are\s+"
+    r"|does\s+"
+    r"|did\s+"
+    r")",
+    re.IGNORECASE,
+)
+
+_ASK_IMPERATIVE_VERBS = frozenset(
+    {
+        "add",
+        "apply",
+        "audit",
+        "build",
+        "clean",
+        "cleanup",
+        "configure",
+        "consolidate",
+        "convert",
+        "create",
+        "debug",
+        "delete",
+        "deploy",
+        "disable",
+        "drop",
+        "enable",
+        "enforce",
+        "ensure",
+        "extract",
+        "fix",
+        "harden",
+        "implement",
+        "improve",
+        "integrate",
+        "introduce",
+        "make",
+        "merge",
+        "migrate",
+        "move",
+        "optimize",
+        "prevent",
+        "redesign",
+        "reduce",
+        "refactor",
+        "remove",
+        "rename",
+        "replace",
+        "resolve",
+        "restrict",
+        "rewrite",
+        "ship",
+        "simplify",
+        "split",
+        "streamline",
+        "support",
+        "switch",
+        "tighten",
+        "unblock",
+        "update",
+        "upgrade",
+        "use",
+        "verify",
+        "wire",
+    }
+)
+
+
+def _truncate_sprint_title(text: str, limit: int = 80) -> str:
+    clean = " ".join((text or "").split()).strip()
+    if len(clean) <= limit:
+        return clean
+    clipped = clean[: limit - 1].rstrip()
+    if " " in clipped and clipped.rfind(" ") >= limit // 2:
+        clipped = clipped[: clipped.rfind(" ")].rstrip(" ,;:-")
+    return f"{clipped}…"
+
+
+def _clean_title_candidate(raw: str) -> str:
+    line = ""
+    for candidate in (raw or "").splitlines():
+        stripped = candidate.strip().lstrip("#-*>`\"' ").strip()
+        if stripped:
+            line = stripped
+            break
+    line = " ".join(line.split()).rstrip("? \t").strip()
+    for _ in range(3):
+        updated = _ASK_TITLE_FILLER_RE.sub("", line).lstrip(" ,:;-").strip()
+        if updated == line:
+            break
+        line = updated
+    return line.rstrip("? \t").strip()
+
+
+def derive_sprint_title_from_ask(thread: dict[str, Any], instructions: str = "") -> str:
+    """Derive a clean, imperative sprint title from optional instructions or a Quick Ask thread."""
+    if (instructions or "").strip():
+        cleaned = _clean_title_candidate(instructions)
+        if cleaned:
+            return _truncate_sprint_title(cleaned[:1].upper() + cleaned[1:])
+
+    raw_source = str(thread.get("title") or "").strip()
+    if not raw_source or raw_source.lower() == "quick ask":
+        for msg in thread.get("messages") or []:
+            if str(msg.get("role") or "").lower() == "user" and str(msg.get("content") or "").strip():
+                raw_source = str(msg["content"]).strip()
+                break
+
+    cleaned = _clean_title_candidate(raw_source)
+    if not cleaned or cleaned.lower() == "quick ask":
+        return "Implement Quick Ask findings"
+
+    capped = cleaned[:1].upper() + cleaned[1:]
+    first_word = re.match(r"([a-z]+)", cleaned.lower())
+    if first_word and first_word.group(1) in _ASK_IMPERATIVE_VERBS:
+        return _truncate_sprint_title(capped)
+    return _truncate_sprint_title(f"Implement: {capped}")
+
+
+def build_sprint_from_ask_thread(
+    thread: dict[str, Any],
+    *,
+    instructions: str = "",
+    max_context_chars: int = ASK_TO_SPRINT_MAX_CHARS,
+) -> tuple[str, str]:
+    """Build a full-context (title, prompt) pair for turning a Quick Ask thread into a sprint.
+
+    Preserves all messages from SQLite without 1,600-char client truncation (capping only at a
+    generous 32,000-char safety ceiling) and explicitly frames the sprint for implementation.
+    """
+    clean_instructions = (instructions or "").strip()
+    title = derive_sprint_title_from_ask(thread, clean_instructions)
+
+    messages = thread.get("messages") or []
+    transcript_blocks: list[str] = []
+    for msg in messages:
+        content = str(msg.get("content") or "").strip()
+        if not content:
+            continue
+        role = str(msg.get("role") or "user").strip().lower()
+        speaker = "User" if role == "user" else "Assistant"
+        transcript_blocks.append(f"### {speaker}\n{content}")
+
+    if not transcript_blocks:
+        fallback_topic = str(thread.get("title") or "").strip()
+        if fallback_topic:
+            transcript_blocks.append(f"### User\n{fallback_topic}")
+
+    transcript = "\n\n".join(transcript_blocks).strip()
+    if max_context_chars > 0 and len(transcript) > max_context_chars:
+        notice = "\n\n[... earlier middle context omitted to stay within the 32,000-character limit ...]\n\n"
+        head_budget = min(6_000, max_context_chars // 4)
+        tail_budget = max(0, max_context_chars - head_budget - len(notice))
+        if tail_budget > 0:
+            transcript = transcript[:head_budget].rstrip() + notice + transcript[-tail_budget:].lstrip()
+        else:
+            transcript = transcript[:max_context_chars]
+
+    sections: list[str] = []
+    if clean_instructions:
+        sections.append(f"## Sprint Instructions\n{clean_instructions}")
+
+    sections.append(
+        "## Execution Directive\n"
+        "Implement the actionable changes and recommendations identified in the completed Quick Ask "
+        "investigation below. Do NOT re-answer the original question — execute the concrete plan, "
+        "verify tests, and ship cleanly."
+    )
+
+    thread_title = str(thread.get("title") or "").strip()
+    header = "## Completed Quick Ask Investigation"
+    if thread_title:
+        header += f"\nTopic: {thread_title}"
+    if transcript:
+        sections.append(f"{header}\n\n{transcript}")
+    else:
+        sections.append(header)
+
+    return title, "\n\n".join(sections).strip()
+
+
 def _extract_needs_input(text: str) -> list[dict[str, Any]]:
     m = re.search(r"```needs_input\s*(\{.*?\})\s*```", text, re.DOTALL)
     if not m:

@@ -12,24 +12,25 @@ import {
 } from "../audio/voiceCapture";
 import type { Attachment, BackendStatus, Project, Settings, Task } from "../types";
 import { DictationButton, type DictationHandle } from "./DictationButton";
-import {
-  type ComposerDraft,
-  consumeComposerDraft,
-  looksLikeQuestion,
-  resolveComposerRouting,
-  resolveComposerShortcutAction,
-  type SprintHandoffContext,
-} from "./composerHandoff";
 
-export { looksLikeQuestion, type ComposerDraft };
+const QUESTION_PREFIX_RE =
+  /^(?:how\s+many|show\s+me|tell\s+me|how|what|who|where|when|why|is|are|does|did|explain|list)(?:'s)?(?:\s|$)/i;
+
+const ACTION_MUTATION_RE =
+  /\b(?:fix|add|build|implement|change|update|create|remove|delete|refactor|redesign|deploy|ship|migrate|make\s+it)\b/i;
+
+export function looksLikeQuestion(text: string): boolean {
+  const trimmed = (text || "").trim();
+  if (!trimmed) return false;
+  if (ACTION_MUTATION_RE.test(trimmed)) return false;
+  return trimmed.endsWith("?") || QUESTION_PREFIX_RE.test(trimmed);
+}
 
 interface Props {
   projects: Project[];
   selectedProjectId: string | null;
   backends: BackendStatus[];
   settings: Settings;
-  draft?: ComposerDraft | null;
-  onDraftConsumed?: (nonce: number) => void;
   onCreated: (taskId: string, mode: Task["mode"]) => void;
   onQuickAsk: (opts: { projectId: string; question: string; backend: string; model: string }) => void;
 }
@@ -39,8 +40,6 @@ export function TaskComposer({
   selectedProjectId,
   backends,
   settings,
-  draft,
-  onDraftConsumed,
   onCreated,
   onQuickAsk,
 }: Props) {
@@ -49,7 +48,6 @@ export function TaskComposer({
   const activeProject = projects.find((p) => p.id === effectiveProjectId);
 
   const [prompt, setPrompt] = useState("");
-  const [sprintHandoff, setSprintHandoff] = useState<SprintHandoffContext | null>(null);
   const [overrideBackend, setOverrideBackend] = useState<string | null>(null);
   const [overrideModel, setOverrideModel] = useState<string | null>(null);
   const [showModelPicker, setShowModelPicker] = useState(false);
@@ -64,42 +62,10 @@ export function TaskComposer({
   const promptRef = useRef(prompt);
   promptRef.current = prompt;
   const errorTimerRef = useRef<number | null>(null);
-  const focusTimerRef = useRef<number | null>(null);
-  const lastConsumedDraftNonceRef = useRef<number | null>(null);
-
-  useEffect(() => {
-    const res = consumeComposerDraft(draft, lastConsumedDraftNonceRef.current, selectedProjectId);
-    if (!res.applied || !draft) return;
-
-    lastConsumedDraftNonceRef.current = res.nextConsumedNonce;
-    if (res.nextProjectId) {
-      setProjectId(res.nextProjectId);
-    }
-    const nextText = res.nextPrompt ?? "";
-    promptRef.current = nextText;
-    setPrompt(nextText);
-    setError("");
-    setSprintHandoff(res.nextHandoff ?? null);
-    onDraftConsumed?.(draft.nonce);
-
-    if (focusTimerRef.current !== null) {
-      window.clearTimeout(focusTimerRef.current);
-    }
-    focusTimerRef.current = window.setTimeout(() => {
-      focusTimerRef.current = null;
-      const el = textareaRef.current;
-      if (el) {
-        el.scrollIntoView?.({ behavior: "smooth", block: "center" });
-        el.focus();
-        el.setSelectionRange(el.value.length, el.value.length);
-      }
-    }, 50);
-  }, [draft, selectedProjectId, onDraftConsumed]);
 
   useEffect(() => {
     return () => {
       if (errorTimerRef.current !== null) window.clearTimeout(errorTimerRef.current);
-      if (focusTimerRef.current !== null) window.clearTimeout(focusTimerRef.current);
     };
   }, []);
 
@@ -196,23 +162,8 @@ export function TaskComposer({
   const models = activeBackendObj?.models || [];
   const activeModelLabel = models.find((m) => m.id === model)?.label || model;
   const hasCustomOverride = overrideBackend !== null || overrideModel !== null;
-  const routing = resolveComposerRouting({
-    prompt,
-    attachmentCount: attachments.length,
-    sprintLocked: Boolean(sprintHandoff),
-  });
-  const questionDetected = routing.questionDetected;
-
-  function clearSprintDraft() {
-    promptRef.current = "";
-    setPrompt("");
-    setSprintHandoff(null);
-    setError("");
-  }
-
-  function dismissSprintHandoff() {
-    setSprintHandoff(null);
-  }
+  const questionDetected = attachments.length === 0 && looksLikeQuestion(prompt);
+  const primaryAction = questionDetected ? "ask" : "sprint";
 
   async function handleFiles(files: FileList | File[]) {
     for (const file of Array.from(files)) {
@@ -249,7 +200,6 @@ export function TaskComposer({
       promptRef.current = "";
       setPrompt("");
       setAttachments([]);
-      setSprintHandoff(null);
       onCreated(res.task.id, "ship");
     } catch (e: unknown) {
       setError(e instanceof Error ? e.message : "Failed to start task");
@@ -265,7 +215,6 @@ export function TaskComposer({
       promptRef.current = "";
       setPrompt("");
     }
-    setSprintHandoff(null);
     setError("");
     onQuickAsk({ projectId: effectiveProjectId, question: q, backend, model });
   }
@@ -279,15 +228,12 @@ export function TaskComposer({
     <div
       data-dictation-phase={dictationPhase}
       data-dictation-locked={dictationUi.isLocked ? "true" : undefined}
-      data-composer-primary-action={routing.primaryAction}
-      data-sprint-handoff={sprintHandoff?.source}
+      data-composer-primary-action={primaryAction}
       className={`relative rounded-xl border transition-all duration-200 ${
         dictationPhase === "recording"
           ? "border-rose-500/45 bg-zinc-900/60 ring-1 ring-rose-500/20 shadow-[0_0_24px_-12px_rgba(244,63,94,0.45)]"
           : dictationPhase === "transcribing"
           ? "border-rose-400/35 bg-zinc-900/60 ring-1 ring-rose-400/15"
-          : sprintHandoff
-          ? "border-zinc-700/90 bg-[#111114] focus-within:border-zinc-600"
           : "border-zinc-800/90 bg-[#111114] focus-within:border-zinc-700"
       }`}
       onDragOver={(e) => e.preventDefault()}
@@ -297,44 +243,6 @@ export function TaskComposer({
         if (e.dataTransfer.files?.length) handleFiles(e.dataTransfer.files);
       }}
     >
-      {sprintHandoff && (
-        <div
-          data-sprint-handoff-banner={sprintHandoff.source}
-          className="flex items-center justify-between gap-2 border-b border-zinc-800/80 bg-zinc-900/60 px-3.5 py-2 rounded-t-xl text-xs"
-        >
-          <div className="flex items-center gap-2 min-w-0">
-            <MessageSquare className="w-3.5 h-3.5 text-zinc-400 shrink-0" />
-            <span className="font-medium text-zinc-200 shrink-0">
-              Sprint draft from Quick Ask
-            </span>
-            <span className="text-[11px] text-zinc-500 truncate hidden sm:inline">
-              Edit if needed, then start sprint
-            </span>
-          </div>
-          <div className="flex items-center gap-1 shrink-0">
-            <button
-              type="button"
-              onClick={clearSprintDraft}
-              disabled={submitting || dictationUi.isLocked}
-              className="inline-flex items-center gap-1 rounded-md px-1.5 py-0.5 text-[11px] text-zinc-400 hover:text-zinc-100 hover:bg-zinc-800/90 disabled:opacity-40 transition"
-              title="Clear draft and return to normal mode"
-            >
-              Clear
-            </button>
-            <button
-              type="button"
-              onClick={dismissSprintHandoff}
-              disabled={submitting || dictationUi.isLocked}
-              data-sprint-handoff-dismiss="true"
-              aria-label="Dismiss Quick Ask handoff"
-              className="inline-flex items-center justify-center rounded-md p-1 text-zinc-400 hover:text-zinc-100 hover:bg-zinc-800/90 disabled:opacity-40 transition"
-              title="Dismiss handoff lock and keep draft text"
-            >
-              <X className="w-3 h-3" />
-            </button>
-          </div>
-        </div>
-      )}
       <div className="p-3.5 pb-2">
         <textarea
           ref={textareaRef}
@@ -346,9 +254,6 @@ export function TaskComposer({
             const nextVal = e.target.value;
             promptRef.current = nextVal;
             setPrompt(nextVal);
-            if (sprintHandoff && !nextVal.trim()) {
-              setSprintHandoff(null);
-            }
           }}
           onPaste={(e) => {
             if (dictationUi.isLocked) {
@@ -377,7 +282,8 @@ export function TaskComposer({
             }
             if ((e.metaKey || e.ctrlKey) && e.key === "Enter") {
               e.preventDefault();
-              if (resolveComposerShortcutAction(routing, e.shiftKey) === "ask") {
+              const runAsk = e.shiftKey ? primaryAction !== "ask" : primaryAction === "ask";
+              if (runAsk) {
                 triggerAsk();
               } else {
                 submit();
@@ -537,7 +443,7 @@ export function TaskComposer({
         </div>
 
         <div className="flex items-center gap-1.5">
-          {routing.primaryAction === "ask" ? (
+          {primaryAction === "ask" ? (
             <>
               <button
                 type="button"
@@ -592,15 +498,11 @@ export function TaskComposer({
                 onClick={submit}
                 disabled={!prompt.trim() || !effectiveProjectId || submitting || dictationUi.isLocked}
                 data-composer-primary-button="sprint"
-                title={
-                  routing.sprintLocked
-                    ? "Start a sprint from this Quick Ask draft (⌘Enter)"
-                    : "Start a sprint (⌘Enter)"
-                }
+                title="Start a sprint (⌘Enter)"
                 className="inline-flex items-center gap-1.5 rounded-md bg-zinc-100 px-3 py-1.5 text-xs font-medium text-zinc-950 hover:bg-white disabled:opacity-35 disabled:cursor-not-allowed transition"
               >
                 {submitting ? <Loader2 className="w-3.5 h-3.5 animate-spin" /> : <ArrowUp className="w-3.5 h-3.5" />}
-                {routing.sprintLocked ? "Start sprint" : "Run"}
+                Run
               </button>
             </>
           )}

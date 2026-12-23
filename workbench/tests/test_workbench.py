@@ -2283,7 +2283,7 @@ class WorkbenchEndToEndTest(unittest.TestCase):
         )
 
     def test_quick_ask_to_sprint_handoff_bundle_and_behavior(self) -> None:
-        """Built frontend locks converted Quick Ask drafts into sprint mode and passes handoff JS tests."""
+        """Built frontend uses inline Quick Ask -> /to-sprint bar (no composer dump) and passes JS unit tests."""
         import re
         import shutil
 
@@ -2299,13 +2299,25 @@ class WorkbenchEndToEndTest(unittest.TestCase):
             js_bundle = resp.read().decode("utf-8")
 
         for marker in (
-            "data-sprint-handoff-banner",
-            "data-composer-primary-action",
-            "data-composer-primary-button",
-            "Sprint draft from Quick Ask",
+            "/to-sprint",
+            "data-quick-ask-sprint-bar",
+            "data-quick-ask-start-sprint",
+            "Full Q&A context attached",
+            "Add extra direction (optional) — or press Enter to start sprint",
             "Start sprint",
         ):
             self.assertIn(marker, js_bundle, f"Expected compiled bundle to contain {marker!r}")
+
+        for removed_marker in (
+            "data-sprint-handoff-banner",
+            "Sprint draft from Quick Ask",
+            "Context from Quick Ask:",
+        ):
+            self.assertNotIn(
+                removed_marker,
+                js_bundle,
+                f"Expected legacy composer-dump marker {removed_marker!r} to be removed from bundle",
+            )
 
         node_bin = shutil.which("node")
         if node_bin:
@@ -2313,12 +2325,12 @@ class WorkbenchEndToEndTest(unittest.TestCase):
             if ver.returncode == 0 and int(ver.stdout.strip() or "0") >= 22:
                 web_dir = self.static_dir.parent
                 res = subprocess.run(
-                    [node_bin, "--test", "tests/composerHandoff.test.mjs"],
+                    [node_bin, "--test", "tests/voiceCapture.test.mjs"],
                     cwd=str(web_dir),
                     capture_output=True,
                     text=True,
                 )
-                self.assertEqual(res.returncode, 0, f"composerHandoff.test.mjs failed:\n{res.stdout}\n{res.stderr}")
+                self.assertEqual(res.returncode, 0, f"voiceCapture.test.mjs failed:\n{res.stdout}\n{res.stderr}")
 
     def test_spa_deep_link_fallback_and_missing_asset_404(self) -> None:
         """SPA deep-link routes serve index.html with 200 while missing /assets/* and /api/* return 404."""
@@ -4191,7 +4203,7 @@ class WorkbenchEndToEndTest(unittest.TestCase):
 
         self.assertIn("Swarm updated — Refresh", js_bundle)
         self.assertIn("data-ui-update-banner", js_bundle)
-        self.assertIn("data-sprint-handoff-dismiss", js_bundle)
+        self.assertIn("data-quick-ask-sprint-bar", js_bundle)
 
         # SSE stream announces ui_version in initial server.hello frame
         with urllib.request.urlopen(self.base + "/api/events", timeout=5) as resp:
@@ -4206,6 +4218,116 @@ class WorkbenchEndToEndTest(unittest.TestCase):
                     break
             else:
                 self.fail(f"Did not receive server.hello SSE event: {lines!r}")
+
+    def test_quick_ask_to_sprint_endpoint_preserves_full_context_and_enqueues(self) -> None:
+        """POST /api/ask/<id>/to-sprint creates and enqueues a full-context ship sprint without creating a new ask thread."""
+        repo = _init_repo(self.tmp / "ask-to-sprint-repo")
+        proj = onboard_local_project(
+            self.db,
+            path=str(repo),
+            name="ask-to-sprint-demo",
+            verify_cmd="true",
+            ship_mode="review",
+        )
+
+        # Build a realistic multi-turn Quick Ask thread with a >3,000-char assistant analysis
+        long_answer = (
+            "Detailed investigation findings:\n"
+            + ("- Concrete step: refactor retry queue and preserve full payload context.\n" * 60)
+            + "TAIL_SENTINEL_BEYOND_3000_CHARS_PRESERVED_INTACT"
+        )
+        self.assertGreater(len(long_answer), 3500)
+
+        thread = self.db.create_ask_thread(
+            project_id=proj["id"],
+            question="How should we fix the retry backoff and timeout behavior?",
+            backend="agy",
+            model="neon-high",
+        )
+        self.db.add_ask_message(thread["id"], "assistant", "Initial look: retries currently use a fixed 2s sleep.")
+        self.db.add_ask_message(thread["id"], "user", "What concrete plan should we implement?")
+        self.db.add_ask_message(thread["id"], "assistant", long_answer)
+        self.db.update_ask_thread(thread["id"], {"status": "done", "error": ""})
+
+        ask_count_before = len(self.db.list_ask_threads(project_id=proj["id"]))
+        self.fake.calls.clear()
+
+        # 1. Convert with explicit extra instructions + skip_clarify=True
+        instructions = "Ship exponential backoff with jitter and add regression coverage"
+        req = urllib.request.Request(
+            f"{self.base}/api/ask/{thread['id']}/to-sprint",
+            data=json.dumps({"instructions": instructions, "skip_clarify": True}).encode("utf-8"),
+            headers={"Content-Type": "application/json"},
+            method="POST",
+        )
+        with urllib.request.urlopen(req, timeout=10) as resp:
+            self.assertEqual(resp.status, 201)
+            payload = json.loads(resp.read().decode("utf-8"))
+
+        self.assertTrue(payload["ok"])
+        task = payload["task"]
+        self.assertEqual(task["mode"], "ship")
+        self.assertEqual(task["project_id"], proj["id"])
+        self.assertEqual(task["title"], instructions)
+        self.assertFalse(task["title"].endswith("?"))
+
+        # Full untruncated answer (>3,500 chars), all turns, user instructions, and execution directive present
+        sprint_prompt = task["prompt"]
+        self.assertIn(instructions, sprint_prompt)
+        self.assertLess(
+            sprint_prompt.index(instructions),
+            sprint_prompt.index("Do NOT re-answer"),
+            "User sprint instructions must appear before the execution directive",
+        )
+        self.assertIn("Implement the actionable changes", sprint_prompt)
+        self.assertIn("Do NOT re-answer", sprint_prompt)
+        self.assertIn("Initial look: retries currently use a fixed 2s sleep.", sprint_prompt)
+        self.assertIn("What concrete plan should we implement?", sprint_prompt)
+        self.assertIn(long_answer, sprint_prompt)
+        self.assertIn("TAIL_SENTINEL_BEYOND_3000_CHARS_PRESERVED_INTACT", sprint_prompt)
+
+        # Wait for the enqueued sprint to actually execute and verify the runner received the full prompt
+        done_task = self._wait_status(task["id"], {"ready", "shipped"})
+        self.assertEqual(done_task["mode"], "ship")
+        self.assertTrue(
+            any("TAIL_SENTINEL_BEYOND_3000_CHARS_PRESERVED_INTACT" in c["prompt"] for c in self.fake.calls),
+            "Enqueued runner execution must receive the full untruncated Quick Ask answer",
+        )
+
+        # Must NOT have created any new Quick Ask thread
+        self.assertEqual(len(self.db.list_ask_threads(project_id=proj["id"])), ask_count_before)
+
+        # 2. Convert with empty JSON body -> derives clean imperative title from question thread (no trailing '?')
+        req2 = urllib.request.Request(
+            f"{self.base}/api/ask/{thread['id']}/to-sprint",
+            data=b"{}",
+            headers={"Content-Type": "application/json"},
+            method="POST",
+        )
+        with urllib.request.urlopen(req2, timeout=10) as resp2:
+            self.assertEqual(resp2.status, 201)
+            payload2 = json.loads(resp2.read().decode("utf-8"))
+
+        task2 = payload2["task"]
+        self.assertEqual(task2["mode"], "ship")
+        self.assertEqual(task2["title"], "Fix the retry backoff and timeout behavior")
+        self.assertFalse(task2["title"].endswith("?"))
+        self.assertIn(long_answer, task2["prompt"])
+        self._wait_status(task2["id"], {"ready", "shipped"})
+        self.assertEqual(len(self.db.list_ask_threads(project_id=proj["id"])), ask_count_before)
+
+        # 3. Unknown thread ID returns HTTP 404 without creating a task
+        task_count_before = len(self.db.list_tasks(project_id=proj["id"]))
+        req_missing = urllib.request.Request(
+            f"{self.base}/api/ask/ask_nonexistent_id/to-sprint",
+            data=b"{}",
+            headers={"Content-Type": "application/json"},
+            method="POST",
+        )
+        with self.assertRaises(urllib.error.HTTPError) as ctx:
+            urllib.request.urlopen(req_missing, timeout=5)
+        self.assertEqual(ctx.exception.code, 404)
+        self.assertEqual(len(self.db.list_tasks(project_id=proj["id"])), task_count_before)
 
 
 if __name__ == "__main__":
