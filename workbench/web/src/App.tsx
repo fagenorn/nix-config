@@ -52,6 +52,8 @@ import {
   type RouteState,
 } from "./router";
 import type {
+  AskLiveStatus,
+  AskPhase,
   AskThread,
   AskTool,
   BootstrapData,
@@ -105,6 +107,7 @@ export default function App() {
   const [askHistory, setAskHistory] = useState<AskThread[]>([]);
   const [askLiveTextById, setAskLiveTextById] = useState<Record<string, string>>({});
   const [askLiveToolsById, setAskLiveToolsById] = useState<Record<string, AskTool[]>>({});
+  const [askLiveStatusById, setAskLiveStatusById] = useState<Record<string, AskLiveStatus>>({});
   const [composerDraft, setComposerDraft] = useState<ComposerDraft | null>(null);
 
   // Inline quick-answer state for open questions
@@ -204,11 +207,34 @@ export default function App() {
     const handleEvent = (raw: MessageEvent) => {
       try {
         const ev = JSON.parse(raw.data) as SwarmEvent;
+        if (ev.kind === "ask.status") {
+          const tid = String(ev.payload.thread_id || "");
+          const phase = String(ev.payload.phase || "searching") as AskPhase;
+          const startedAt = String(ev.payload.started_at || "");
+          if (tid) {
+            setAskLiveStatusById((prev) => ({
+              ...prev,
+              [tid]: {
+                phase,
+                started_at: startedAt || prev[tid]?.started_at || new Date().toISOString(),
+              },
+            }));
+          }
+          return;
+        }
         if (ev.kind === "ask.delta") {
           const tid = String(ev.payload.thread_id || "");
           const delta = String(ev.payload.delta || "");
+          const startedAt = String(ev.payload.started_at || "");
           if (tid && delta) {
             setAskLiveTextById((prev) => ({ ...prev, [tid]: (prev[tid] || "") + delta }));
+            setAskLiveStatusById((prev) => ({
+              ...prev,
+              [tid]: {
+                phase: "answering",
+                started_at: prev[tid]?.started_at || startedAt || new Date().toISOString(),
+              },
+            }));
           }
           return;
         }
@@ -216,10 +242,38 @@ export default function App() {
           const tid = String(ev.payload.thread_id || "");
           if (tid) {
             const tool = ev.payload as unknown as AskTool;
-            setAskLiveToolsById((prev) => ({
-              ...prev,
-              [tid]: [...(prev[tid] || []).slice(-12), tool],
-            }));
+            if (tool.phase || tool.started_at) {
+              setAskLiveStatusById((prev) => ({
+                ...prev,
+                [tid]: {
+                  phase: (tool.phase || prev[tid]?.phase || "searching") as AskPhase,
+                  started_at: prev[tid]?.started_at || tool.started_at || new Date().toISOString(),
+                },
+              }));
+            }
+            setAskLiveToolsById((prev) => {
+              const cur = [...(prev[tid] || [])];
+              const incomingSig = `${tool.name}:${JSON.stringify(tool.parameters || {})}`;
+              if (tool.state === "DONE") {
+                for (let i = cur.length - 1; i >= 0; i -= 1) {
+                  const sig = `${cur[i].name}:${JSON.stringify(cur[i].parameters || {})}`;
+                  if (cur[i].state !== "DONE" && (sig === incomingSig || cur[i].name === tool.name)) {
+                    cur[i] = { ...cur[i], ...tool, state: "DONE" };
+                    return { ...prev, [tid]: cur.slice(-16) };
+                  }
+                }
+              } else {
+                const last = cur[cur.length - 1];
+                if (
+                  last &&
+                  last.state !== "DONE" &&
+                  `${last.name}:${JSON.stringify(last.parameters || {})}` === incomingSig
+                ) {
+                  return prev;
+                }
+              }
+              return { ...prev, [tid]: [...cur, tool].slice(-16) };
+            });
           }
           return;
         }
@@ -233,6 +287,11 @@ export default function App() {
               return next;
             });
             setAskLiveToolsById((prev) => {
+              const next = { ...prev };
+              delete next[tid];
+              return next;
+            });
+            setAskLiveStatusById((prev) => {
               const next = { ...prev };
               delete next[tid];
               return next;
@@ -299,6 +358,7 @@ export default function App() {
     };
 
     const kinds = [
+      "ask.status",
       "ask.delta",
       "ask.tool",
       "ask.done",
@@ -798,6 +858,10 @@ export default function App() {
     setActiveAsk(res.ask);
     setAskLiveTextById((prev) => ({ ...prev, [res.ask.id]: "" }));
     setAskLiveToolsById((prev) => ({ ...prev, [res.ask.id]: [] }));
+    setAskLiveStatusById((prev) => ({
+      ...prev,
+      [res.ask.id]: { phase: "searching", started_at: new Date().toISOString() },
+    }));
     refreshAskHistory();
   }
 
@@ -1668,6 +1732,7 @@ export default function App() {
         history={askHistory}
         streamingText={activeAsk ? askLiveTextById[activeAsk.id] || "" : ""}
         liveTools={activeAsk ? askLiveToolsById[activeAsk.id] || [] : []}
+        liveStatus={activeAsk ? askLiveStatusById[activeAsk.id] || null : null}
         onClose={() => setAskOpen(false)}
         onChangeProject={(pid) => {
           setAskProjectId(pid);

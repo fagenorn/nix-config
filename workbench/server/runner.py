@@ -472,6 +472,61 @@ User request:
 """
 
 
+_VALID_ASK_EFFORTS = {"low", "medium", "high", "xhigh"}
+
+_ASK_PARAM_KEYS = (
+    "Path",
+    "path",
+    "file_path",
+    "TargetFile",
+    "target",
+    "DirectoryPath",
+    "CommandLine",
+    "command",
+    "cmd",
+    "Query",
+    "query",
+    "pattern",
+    "Pattern",
+    "url",
+    "URL",
+)
+
+
+def _sanitize_ask_tool_params(params: Any) -> dict[str, Any]:
+    """Return a clean, secret-redacted, size-bounded tool parameter dict for Quick Ask SSE/UI."""
+    if not isinstance(params, dict):
+        return {}
+    clean: dict[str, Any] = {}
+    for k in _ASK_PARAM_KEYS:
+        if k in params and params[k] is not None and params[k] != "":
+            val = params[k]
+            clean[k] = redact_secrets(str(val))[:240] if isinstance(val, str) else val
+    if not clean:
+        for k, val in list(params.items())[:3]:
+            if val is None or val == "":
+                continue
+            if isinstance(val, (str, int, float, bool)):
+                clean[str(k)] = redact_secrets(str(val))[:240] if isinstance(val, str) else val
+    return clean
+
+
+def _classify_ask_phase(tool_name: str, parameters: dict[str, Any]) -> str:
+    """Map a Quick Ask tool call to a user-facing phase: reading | querying | searching."""
+    name = (tool_name or "").lower()
+    if any(tok in name for tok in ("read", "view", "cat", "open")):
+        return "reading"
+    if any(tok in name for tok in ("command", "bash", "shell", "exec", "run", "sql", "query", "web", "fetch", "http")):
+        return "querying"
+    if any(parameters.get(k) for k in ("CommandLine", "command", "cmd", "url", "URL")):
+        return "querying"
+    if any(tok in name for tok in ("grep", "search", "find", "glob", "list", "ls")):
+        return "searching"
+    if any(parameters.get(k) for k in ("Path", "path", "file_path", "TargetFile")):
+        return "reading"
+    return "searching"
+
+
 def _build_ask_prompt(
     project: dict[str, Any],
     question: str,
@@ -484,9 +539,9 @@ def _build_ask_prompt(
         return f"""Follow-up question about "{project['name']}":
 {clean_q}
 
-Reminders (read-only Quick Ask):
-- Answer directly in clear, concise, non-technical plain English (use clean markdown tables or short bullets for counts or records).
-- You may inspect the repo or run strictly read-only operational/analytics commands documented in the repo if needed for live answers.
+Speed & clarity rules (strictly read-only Quick Ask):
+- Be fast and surgical: answer in 1–2 targeted read-only calls (never scan the whole repo).
+- Lead with the direct answer in concise, non-technical plain English (clean markdown tables or short bullets for counts or records).
 - HARD SAFETY RULE: NEVER edit files, NEVER run destructive or mutating production/DB commands, NEVER print secrets/keys/passwords.
 """
 
@@ -504,10 +559,11 @@ Reminders (read-only Quick Ask):
 {history_block}User question:
 {clean_q}
 
-How to answer:
-- Answer directly in clear, concise, non-technical plain English with clean markdown tables or short bullets when presenting counts, lists, or records.
-- For codebase or architecture questions: inspect the repository files directly (including `AGENTS.md`, `README.md`, and docs) and explain clearly without unnecessary jargon.
-- For live operational, user, analytics, or status questions (e.g. signups, active users, user lookup, metrics): read `AGENTS.md`, `README.md`, and repo docs to discover any **strictly read-only** operational or analytics commands configured on this host (such as `jarbird-readonly`, `jb`, `gh`, or read-only SQL/analytics CLIs) and run ONLY read-only queries to get real live answers.
+How to answer FAST (target 1–3 tool calls max):
+- Go straight to the exact file, symbol, or read-only command needed — do NOT wander across unrelated directories or exhaustively scan the repo.
+- Lead with the direct answer in clear, concise, non-technical plain English; use clean markdown tables or short bullets for counts, lists, or records.
+- For codebase or architecture questions: open the single most relevant file (or `AGENTS.md` / `README.md` first if unsure) and answer directly without unnecessary jargon.
+- For live operational, user, analytics, or status questions (e.g. signups, active users, lookup, metrics): check `AGENTS.md` / `README.md` for configured **strictly read-only** operational or analytics commands (such as `jarbird-readonly`, `jb`, `gh`, or read-only SQL/analytics CLIs) and run ONLY read-only queries to return real live numbers.
 
 HARD SAFETY RULES (NEVER VIOLATE):
 1. NEVER edit, create, or delete any files, and NEVER modify git state (no commits, checkouts, branches, or pushes).
@@ -3148,7 +3204,14 @@ STRICT RULES (never violate):
             return True
         return bool(ev)
 
-    def start_ask(self, thread_id: str, question: str, *, is_follow_up: bool = False) -> bool:
+    def start_ask(
+        self,
+        thread_id: str,
+        question: str,
+        *,
+        is_follow_up: bool = False,
+        effort: str = "",
+    ) -> bool:
         """Run a read-only Quick Ask turn directly in project['path'] with live SSE streaming."""
         # If an earlier turn on the same thread is still active, stop it cleanly first.
         with self._ask_lock:
@@ -3171,7 +3234,17 @@ STRICT RULES (never violate):
             self._ask_cancels[thread_id] = cancel_ev
             self._ask_procs[thread_id] = proc_holder
 
-        self._ask_pool.submit(self._run_ask_safe, thread_id, question, is_follow_up, cancel_ev, proc_holder)
+        started_at = utcnow()
+        self._ask_pool.submit(
+            self._run_ask_safe,
+            thread_id,
+            question,
+            is_follow_up,
+            effort,
+            started_at,
+            cancel_ev,
+            proc_holder,
+        )
         return True
 
     def _run_ask_safe(
@@ -3179,10 +3252,13 @@ STRICT RULES (never violate):
         thread_id: str,
         question: str,
         is_follow_up: bool,
+        explicit_effort: str,
+        started_at: str,
         cancel_ev: threading.Event,
         proc_holder: dict[str, Any],
     ) -> None:
         project_id = ""
+        started_mono = time.monotonic()
         try:
             thread = self.db.get_ask_thread(thread_id, include_messages=True)
             if not thread:
@@ -3193,7 +3269,14 @@ STRICT RULES (never violate):
                 self.db.update_ask_thread(thread_id, {"status": "error", "error": "Project not found"})
                 self.db.emit(
                     "ask.done",
-                    {"thread_id": thread_id, "status": "error", "error": "Project not found", "message": None},
+                    {
+                        "thread_id": thread_id,
+                        "status": "error",
+                        "error": "Project not found",
+                        "message": None,
+                        "started_at": started_at,
+                        "duration_seconds": round(max(0.0, time.monotonic() - started_mono), 2),
+                    },
                     project_id=project_id,
                     persist=False,
                 )
@@ -3203,8 +3286,9 @@ STRICT RULES (never violate):
             cwd = repo if repo.is_dir() else self.data_dir
             backend_id = thread.get("backend") or project.get("default_backend") or self.db.get_setting("default_backend", "agy")
             model = thread.get("model") or project.get("default_model") or self.db.get_setting("default_model", "")
-            base_effort = project.get("default_effort") or self.db.get_setting("default_effort", "medium")
-            effort = "low" if base_effort == "low" else "medium"
+            # Default to fast "low" effort for Quick Ask unless caller explicitly requested a higher effort.
+            clean_explicit = (explicit_effort or "").strip().lower()
+            effort = clean_explicit if clean_explicit in _VALID_ASK_EFFORTS else "low"
             backend = self.backends.get(backend_id)
 
             existing_sid = str(thread.get("session_id") or "")
@@ -3219,8 +3303,27 @@ STRICT RULES (never violate):
             )
 
             recorded_tools: list[dict[str, Any]] = []
+            pending_tool_idx: dict[str, int] = {}
+            current_phase = "searching"
+
+            def _emit_status(phase: str, status: str = "running") -> None:
+                self.db.emit(
+                    "ask.status",
+                    {
+                        "thread_id": thread_id,
+                        "status": status,
+                        "phase": phase,
+                        "started_at": started_at,
+                    },
+                    project_id=project_id,
+                    persist=False,
+                )
+
+            # Emit immediate initial status so the UI shows live progress with zero dead silence.
+            _emit_status(current_phase)
 
             def _on_ask_event(ev: dict[str, Any]) -> None:
+                nonlocal current_phase
                 etype = ev.get("type")
                 if etype == "init":
                     sid = ev.get("session_id")
@@ -3229,35 +3332,67 @@ STRICT RULES (never violate):
                 elif etype == "text_delta":
                     delta = str(ev.get("delta") or "")
                     if delta:
+                        if current_phase != "answering":
+                            current_phase = "answering"
+                            _emit_status("answering")
                         self.db.emit(
                             "ask.delta",
-                            {"thread_id": thread_id, "delta": delta, "state": ev.get("state", "")},
+                            {
+                                "thread_id": thread_id,
+                                "delta": delta,
+                                "state": ev.get("state", ""),
+                                "started_at": started_at,
+                            },
                             project_id=project_id,
                             persist=False,
                         )
                 elif etype == "tool":
                     name = str(ev.get("name") or "tool")
-                    state = str(ev.get("state") or "")
-                    params = ev.get("parameters") or {}
+                    state = str(ev.get("state") or "ACTIVE")
+                    clean_params = _sanitize_ask_tool_params(ev.get("parameters"))
+                    phase = _classify_ask_phase(name, clean_params)
                     dur = ev.get("duration_seconds")
                     safe_out = redact_secrets(str(ev.get("output") or "")[:1000])
+                    if phase != current_phase:
+                        current_phase = phase
+                        _emit_status(phase)
+
+                    sig = f"{name}:{json.dumps(clean_params, sort_keys=True)}"
                     if state == "DONE":
-                        recorded_tools.append(
-                            {
-                                "name": name,
-                                "parameters": params if isinstance(params, dict) else {},
-                                "duration_seconds": dur,
-                            }
-                        )
+                        idx = pending_tool_idx.pop(sig, None)
+                        entry = {
+                            "name": name,
+                            "parameters": clean_params,
+                            "phase": phase,
+                            "duration_seconds": dur,
+                        }
+                        if idx is not None and 0 <= idx < len(recorded_tools):
+                            recorded_tools[idx] = entry
+                        else:
+                            recorded_tools.append(entry)
+                    else:
+                        if sig not in pending_tool_idx:
+                            pending_tool_idx[sig] = len(recorded_tools)
+                            recorded_tools.append(
+                                {
+                                    "name": name,
+                                    "parameters": clean_params,
+                                    "phase": phase,
+                                    "duration_seconds": dur,
+                                }
+                            )
+
                     self.db.emit(
                         "ask.tool",
                         {
                             "thread_id": thread_id,
                             "name": name,
                             "state": state,
-                            "parameters": params if isinstance(params, dict) else {},
+                            "phase": phase,
+                            "parameters": clean_params,
                             "output": safe_out,
                             "duration_seconds": dur,
+                            "started_at": started_at,
                         },
                         project_id=project_id,
                         persist=False,
@@ -3286,12 +3421,22 @@ STRICT RULES (never violate):
             if res.session_id:
                 self.db.update_ask_thread(thread_id, {"session_id": res.session_id})
 
+            duration_seconds = round(max(0.0, time.monotonic() - started_mono), 2)
+
             if cancel_ev.is_set():
                 self.db.update_ask_thread(thread_id, {"status": "stopped", "error": ""})
                 updated = self.db.get_ask_thread(thread_id, include_messages=True)
                 self.db.emit(
                     "ask.done",
-                    {"thread_id": thread_id, "status": "stopped", "error": "", "message": None, "thread": updated},
+                    {
+                        "thread_id": thread_id,
+                        "status": "stopped",
+                        "error": "",
+                        "message": None,
+                        "thread": updated,
+                        "started_at": started_at,
+                        "duration_seconds": duration_seconds,
+                    },
                     project_id=project_id,
                     persist=False,
                 )
@@ -3299,12 +3444,26 @@ STRICT RULES (never violate):
 
             if res.ok:
                 answer = redact_secrets((res.text or "").strip()) or "No answer returned."
-                msg = self.db.add_ask_message(thread_id, "assistant", answer, tools=recorded_tools)
+                msg = self.db.add_ask_message(
+                    thread_id,
+                    "assistant",
+                    answer,
+                    tools=recorded_tools,
+                    duration_seconds=duration_seconds,
+                )
                 self.db.update_ask_thread(thread_id, {"status": "done", "error": ""})
                 updated = self.db.get_ask_thread(thread_id, include_messages=True)
                 self.db.emit(
                     "ask.done",
-                    {"thread_id": thread_id, "status": "done", "error": "", "message": msg, "thread": updated},
+                    {
+                        "thread_id": thread_id,
+                        "status": "done",
+                        "error": "",
+                        "message": msg,
+                        "thread": updated,
+                        "started_at": started_at,
+                        "duration_seconds": duration_seconds,
+                    },
                     project_id=project_id,
                     persist=False,
                 )
@@ -3314,7 +3473,15 @@ STRICT RULES (never violate):
                 updated = self.db.get_ask_thread(thread_id, include_messages=True)
                 self.db.emit(
                     "ask.done",
-                    {"thread_id": thread_id, "status": "error", "error": err, "message": None, "thread": updated},
+                    {
+                        "thread_id": thread_id,
+                        "status": "error",
+                        "error": err,
+                        "message": None,
+                        "thread": updated,
+                        "started_at": started_at,
+                        "duration_seconds": duration_seconds,
+                    },
                     project_id=project_id,
                     persist=False,
                 )
@@ -3326,7 +3493,14 @@ STRICT RULES (never violate):
                 self.db.update_ask_thread(thread_id, {"status": "error", "error": err})
             self.db.emit(
                 "ask.done",
-                {"thread_id": thread_id, "status": "error", "error": err, "message": None},
+                {
+                    "thread_id": thread_id,
+                    "status": "error",
+                    "error": err,
+                    "message": None,
+                    "started_at": started_at,
+                    "duration_seconds": round(max(0.0, time.monotonic() - started_mono), 2),
+                },
                 project_id=project_id,
                 persist=False,
             )

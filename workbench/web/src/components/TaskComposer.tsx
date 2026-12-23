@@ -12,6 +12,24 @@ import {
 import type { Attachment, BackendStatus, Project, Settings, Task } from "../types";
 import { DictationButton, type DictationHandle } from "./DictationButton";
 
+const QUESTION_PREFIX_RE =
+  /^(?:how\s+many|show\s+me|tell\s+me|how|what|who|where|when|why|is|are|does|did|explain|list)(?:'s)?(?:\s|$)/i;
+
+const ACTION_MUTATION_RE =
+  /\b(?:fix|add|build|implement|change|update|create|remove|delete|refactor|redesign|deploy|ship|migrate|make\s+it)\b/i;
+
+/**
+ * Deterministic read-only question detector for smart composer routing.
+ * Returns true when the prompt clearly asks a read-only question and does NOT
+ * request code modifications or deployments.
+ */
+export function looksLikeQuestion(text: string): boolean {
+  const trimmed = (text || "").trim();
+  if (!trimmed) return false;
+  if (ACTION_MUTATION_RE.test(trimmed)) return false;
+  return trimmed.endsWith("?") || QUESTION_PREFIX_RE.test(trimmed);
+}
+
 export interface ComposerDraft {
   text: string;
   projectId?: string;
@@ -168,6 +186,7 @@ export function TaskComposer({
   const models = activeBackendObj?.models || [];
   const activeModelLabel = models.find((m) => m.id === model)?.label || model;
   const hasCustomOverride = overrideBackend !== null || overrideModel !== null;
+  const questionDetected = attachments.length === 0 && looksLikeQuestion(prompt);
 
   async function handleFiles(files: FileList | File[]) {
     for (const file of Array.from(files)) {
@@ -254,7 +273,13 @@ export function TaskComposer({
           onKeyDown={(e) => {
             if ((e.metaKey || e.ctrlKey) && e.key === "Enter") {
               e.preventDefault();
-              if (e.shiftKey) {
+              if (questionDetected) {
+                if (e.shiftKey) {
+                  submit();
+                } else {
+                  triggerAsk();
+                }
+              } else if (e.shiftKey) {
                 triggerAsk();
               } else {
                 submit();
@@ -298,6 +323,12 @@ export function TaskComposer({
                 </button>
               </div>
             ))}
+          </div>
+        )}
+        {questionDetected && (
+          <div className="flex items-center gap-1.5 mt-1.5 text-[11px] text-zinc-500">
+            <MessageSquare className="w-3 h-3 text-zinc-500 shrink-0" />
+            <span>Question detected — will answer without starting a sprint</span>
           </div>
         )}
         {error && <p className="text-xs text-rose-400 mt-1.5">{error}</p>}
@@ -410,30 +441,66 @@ export function TaskComposer({
         </div>
 
         <div className="flex items-center gap-1.5">
-          <button
-            type="button"
-            onClick={triggerAsk}
-            disabled={!effectiveProjectId || submitting}
-            title={
-              activeProject
-                ? `Quick read-only question about ${activeProject.name} (⌘⇧Enter)`
-                : "Quick read-only question (⌘⇧Enter)"
-            }
-            className="inline-flex items-center gap-1.5 rounded-md border border-zinc-800 bg-zinc-900/90 px-2.5 py-1.5 text-xs font-medium text-zinc-300 hover:text-zinc-100 hover:bg-zinc-800 hover:border-zinc-700 disabled:opacity-35 disabled:cursor-not-allowed transition"
-          >
-            <MessageSquare className="w-3.5 h-3.5 text-zinc-400" />
-            Ask
-          </button>
+          {questionDetected ? (
+            <>
+              <button
+                type="button"
+                onClick={submit}
+                disabled={!prompt.trim() || !effectiveProjectId || submitting}
+                title="Launch a full sprint instead (⌘⇧Enter)"
+                className="inline-flex items-center gap-1.5 rounded-md border border-zinc-800 bg-zinc-900/90 px-2.5 py-1.5 text-xs font-medium text-zinc-300 hover:text-zinc-100 hover:bg-zinc-800 hover:border-zinc-700 disabled:opacity-35 disabled:cursor-not-allowed transition"
+              >
+                {submitting ? (
+                  <Loader2 className="w-3.5 h-3.5 animate-spin" />
+                ) : (
+                  <ArrowUp className="w-3.5 h-3.5 text-zinc-400" />
+                )}
+                Run sprint
+              </button>
 
-          <button
-            type="button"
-            onClick={submit}
-            disabled={!prompt.trim() || !effectiveProjectId || submitting}
-            className="inline-flex items-center gap-1.5 rounded-md bg-zinc-100 px-3 py-1.5 text-xs font-medium text-zinc-950 hover:bg-white disabled:opacity-35 disabled:cursor-not-allowed transition"
-          >
-            {submitting ? <Loader2 className="w-3.5 h-3.5 animate-spin" /> : <ArrowUp className="w-3.5 h-3.5" />}
-            Run
-          </button>
+              <button
+                type="button"
+                onClick={triggerAsk}
+                disabled={!effectiveProjectId || submitting}
+                title={
+                  activeProject
+                    ? `Answer directly about ${activeProject.name} (⌘Enter)`
+                    : "Answer directly in Quick Ask (⌘Enter)"
+                }
+                className="inline-flex items-center gap-1.5 rounded-md bg-zinc-100 px-3 py-1.5 text-xs font-medium text-zinc-950 hover:bg-white disabled:opacity-35 disabled:cursor-not-allowed transition"
+              >
+                <MessageSquare className="w-3.5 h-3.5" />
+                Ask
+              </button>
+            </>
+          ) : (
+            <>
+              <button
+                type="button"
+                onClick={triggerAsk}
+                disabled={!effectiveProjectId || submitting}
+                title={
+                  activeProject
+                    ? `Quick read-only question about ${activeProject.name} (⌘⇧Enter)`
+                    : "Quick read-only question (⌘⇧Enter)"
+                }
+                className="inline-flex items-center gap-1.5 rounded-md border border-zinc-800 bg-zinc-900/90 px-2.5 py-1.5 text-xs font-medium text-zinc-300 hover:text-zinc-100 hover:bg-zinc-800 hover:border-zinc-700 disabled:opacity-35 disabled:cursor-not-allowed transition"
+              >
+                <MessageSquare className="w-3.5 h-3.5 text-zinc-400" />
+                Ask
+              </button>
+
+              <button
+                type="button"
+                onClick={submit}
+                disabled={!prompt.trim() || !effectiveProjectId || submitting}
+                className="inline-flex items-center gap-1.5 rounded-md bg-zinc-100 px-3 py-1.5 text-xs font-medium text-zinc-950 hover:bg-white disabled:opacity-35 disabled:cursor-not-allowed transition"
+              >
+                {submitting ? <Loader2 className="w-3.5 h-3.5 animate-spin" /> : <ArrowUp className="w-3.5 h-3.5" />}
+                Run
+              </button>
+            </>
+          )}
         </div>
       </div>
     </div>

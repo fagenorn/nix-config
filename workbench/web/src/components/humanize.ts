@@ -144,15 +144,20 @@ function basename(path: string): string {
   return parts[parts.length - 1] || path;
 }
 
+export interface HumanizableTool {
+  name?: string;
+  parameters?: Record<string, unknown>;
+}
+
 /**
  * Translate raw agent tool calls into calm, plain-English activity lines
  * readable by both business stakeholders and engineers.
  */
-export function humanizeTool(tool: ToolEvent): string {
+export function humanizeTool(tool: ToolEvent | HumanizableTool): string {
   const name = (tool.name || "").toLowerCase();
   const p = tool.parameters || {};
   const cmd = String(p.CommandLine || p.command || p.cmd || "").trim();
-  const file = String(p.Path || p.file_path || p.path || p.TargetFile || p.target || "").trim();
+  const file = String(p.Path || p.file_path || p.path || p.TargetFile || p.target || p.DirectoryPath || "").trim();
   const query = String(p.query || p.Query || p.pattern || p.Pattern || "").trim();
 
   if (name === "verify" || name === "verify-after-rebase") {
@@ -163,7 +168,7 @@ export function humanizeTool(tool: ToolEvent): string {
   }
 
   if (name.includes("read") || name.includes("view") || name === "cat") {
-    return file ? `Reviewing ${basename(file)}` : "Reviewing project files";
+    return file ? `Reading ${basename(file)}` : "Reading project files";
   }
   if (name.includes("edit") || name.includes("replace") || name.includes("patch")) {
     return file ? `Updating ${basename(file)}` : "Updating code";
@@ -171,9 +176,12 @@ export function humanizeTool(tool: ToolEvent): string {
   if (name.includes("write") || name.includes("create")) {
     return file ? `Creating ${basename(file)}` : "Creating files";
   }
-  if (name.includes("grep") || name.includes("find") || name.includes("search") || name.includes("list")) {
+  if (name.includes("grep") || name.includes("find") || name.includes("search") || name.includes("glob")) {
     if (query) return `Searching for "${query.slice(0, 36)}"`;
-    return "Exploring the codebase";
+    return file ? `Searching ${basename(file)}` : "Searching codebase";
+  }
+  if (name.includes("list") || name === "ls") {
+    return file ? `Inspecting ${basename(file)}` : "Exploring project layout";
   }
   if (name.includes("web") || name.includes("fetch") || name.includes("browser")) {
     return "Checking documentation & live preview";
@@ -181,6 +189,12 @@ export function humanizeTool(tool: ToolEvent): string {
 
   if (cmd) {
     const low = cmd.toLowerCase();
+    if (low.includes("jarbird-readonly") || /(?:^|\s)jb\s/.test(low)) {
+      return "Running read-only JarBird query";
+    }
+    if (/\b(psql|sqlite3|mysql|duckdb|clickhouse-client)\b/.test(low)) {
+      return "Running read-only database query";
+    }
     if (low.includes("test") || low.includes("pytest") || low.includes("vitest") || low.includes("playwright") || low.includes("unittest")) {
       return "Running automated tests";
     }
@@ -193,16 +207,46 @@ export function humanizeTool(tool: ToolEvent): string {
     if (low.includes("git commit") || low.includes("git add")) {
       return "Saving progress checkpoint";
     }
+    if (low.includes("git log") || low.includes("git status") || low.includes("git diff") || low.includes("git show")) {
+      return "Checking recent git history";
+    }
     if (low.includes("git ") || low.includes("gh ")) {
       return "Checking project history & pull requests";
+    }
+    if (/^(rg|grep|ag|fd|find)\b/.test(low)) {
+      return "Searching codebase";
+    }
+    if (/^(cat|head|tail|sed|awk|wc)\b/.test(low)) {
+      return "Reading project files";
+    }
+    if (/^(ls|tree)\b/.test(low)) {
+      return "Inspecting project layout";
+    }
+    if (/^(curl|http|wget)\b/.test(low)) {
+      return "Checking live endpoint";
     }
     if (low.includes("install") || low.includes("restore") || low.includes("npm") || low.includes("pnpm")) {
       return "Preparing dependencies";
     }
-    return "Running project command";
+    return "Running read-only command";
   }
 
-  return "Working on your request";
+  return "Checking project context";
+}
+
+export function humanizeAskPhase(phase?: string): string {
+  switch (phase) {
+    case "searching":
+      return "Searching project…";
+    case "reading":
+      return "Reading files…";
+    case "querying":
+      return "Running read-only query…";
+    case "answering":
+      return "Writing answer…";
+    default:
+      return "Inspecting project…";
+  }
 }
 
 export function humanizePhase(status: TaskStatus): string {

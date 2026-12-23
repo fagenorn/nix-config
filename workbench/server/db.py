@@ -179,6 +179,7 @@ CREATE TABLE IF NOT EXISTS ask_messages (
     role TEXT NOT NULL,
     content TEXT NOT NULL,
     tools_json TEXT NOT NULL DEFAULT '[]',
+    duration_seconds REAL NOT NULL DEFAULT 0.0,
     created_at TEXT NOT NULL
 );
 
@@ -225,6 +226,9 @@ class Database:
             qcols = {r[1] for r in self._conn.execute("PRAGMA table_info(questions)").fetchall()}
             if "why" not in qcols:
                 self._conn.execute("ALTER TABLE questions ADD COLUMN why TEXT NOT NULL DEFAULT ''")
+            amcols = {r[1] for r in self._conn.execute("PRAGMA table_info(ask_messages)").fetchall()}
+            if "duration_seconds" not in amcols:
+                self._conn.execute("ALTER TABLE ask_messages ADD COLUMN duration_seconds REAL NOT NULL DEFAULT 0.0")
             pcols = {r[1] for r in self._conn.execute("PRAGMA table_info(projects)").fetchall()}
             for col, ddl in [
                 ("release_branch", "TEXT NOT NULL DEFAULT ''"),
@@ -1132,14 +1136,16 @@ class Database:
         content: str,
         *,
         tools: list[dict[str, Any]] | None = None,
+        duration_seconds: float = 0.0,
     ) -> dict[str, Any]:
         now = utcnow()
         mid = new_id("amsg_")
         clean_tools = tools or []
+        dur = round(max(0.0, float(duration_seconds or 0.0)), 2)
         with self.tx() as conn:
             conn.execute(
-                "INSERT INTO ask_messages (id, thread_id, role, content, tools_json, created_at) VALUES (?, ?, ?, ?, ?, ?)",
-                (mid, thread_id, role, content, json.dumps(clean_tools), now),
+                "INSERT INTO ask_messages (id, thread_id, role, content, tools_json, duration_seconds, created_at) VALUES (?, ?, ?, ?, ?, ?, ?)",
+                (mid, thread_id, role, content, json.dumps(clean_tools), dur, now),
             )
             conn.execute("UPDATE ask_threads SET updated_at = ? WHERE id = ?", (now, thread_id))
         return {
@@ -1148,6 +1154,7 @@ class Database:
             "role": role,
             "content": content,
             "tools": clean_tools,
+            "duration_seconds": dur,
             "created_at": now,
         }
 

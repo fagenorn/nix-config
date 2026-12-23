@@ -467,7 +467,12 @@ def _make_handler(app: WorkbenchApp) -> type[BaseHTTPRequestHandler]:
                         if body.get("model") is not None and str(body.get("model", "")).strip():
                             patch["model"] = str(body["model"]).strip()
                         app.db.update_ask_thread(thread_id, patch)
-                        app.runner.start_ask(thread_id, question, is_follow_up=True)
+                        app.runner.start_ask(
+                            thread_id,
+                            question,
+                            is_follow_up=True,
+                            effort=str(body.get("effort") or "").strip().lower(),
+                        )
                         thread = app.db.get_ask_thread(thread_id, include_messages=True)
                         self._send_json({"ok": True, "ask": thread}, 200)
                         return
@@ -487,7 +492,12 @@ def _make_handler(app: WorkbenchApp) -> type[BaseHTTPRequestHandler]:
                         model=str(body.get("model") or proj.get("default_model") or ""),
                         created_by=self._actor(),
                     )
-                    app.runner.start_ask(thread["id"], question, is_follow_up=False)
+                    app.runner.start_ask(
+                        thread["id"],
+                        question,
+                        is_follow_up=False,
+                        effort=str(body.get("effort") or "").strip().lower(),
+                    )
                     self._send_json({"ok": True, "ask": thread}, 201)
                     return
 

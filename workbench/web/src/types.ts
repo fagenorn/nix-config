@@ -207,12 +207,21 @@ export interface SwarmEvent {
   created_at: string;
 }
 
+export type AskPhase = "searching" | "reading" | "querying" | "answering";
+
+export interface AskLiveStatus {
+  phase: AskPhase;
+  started_at: string;
+}
+
 export interface AskTool {
   name: string;
   state?: string;
+  phase?: AskPhase;
   parameters?: Record<string, unknown>;
   output?: string;
   duration_seconds?: number;
+  started_at?: string;
 }
 
 export interface AskMessage {
@@ -221,6 +230,7 @@ export interface AskMessage {
   role: "user" | "assistant";
   content: string;
   tools?: AskTool[];
+  duration_seconds?: number;
   created_at: string;
 }
 

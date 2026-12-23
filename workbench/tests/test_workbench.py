@@ -1351,23 +1351,23 @@ class WorkbenchEndToEndTest(unittest.TestCase):
             self.assertNotIn("sk-ad72ca9106932a133eb11ec5b359321a", cur["messages"][1]["content"])
             self.assertEqual(cur["messages"][1]["tools"][0]["name"], "read_file")
 
-            # Verify read-only execution directly in project path, medium/low effort, NO worktree, NO task row
+            # Verify read-only execution directly in project path, low effort by default, NO worktree, NO task row
             self.assertEqual(len(ask_backend.calls), 1)
             c1 = ask_backend.calls[0]
             self.assertEqual(Path(c1["cwd"]).resolve(), repo.resolve())
             self.assertTrue(c1["read_only"])
-            self.assertIn(c1["effort"], ("low", "medium"))
+            self.assertEqual(c1["effort"], "low")
             self.assertIn("NEVER edit", c1["prompt"])
             self.assertEqual(list(self.runner.worktrees_root.iterdir()), [])
             self.assertEqual(self._get("/api/tasks")["tasks"], [])
 
-            # Verify SSE events were emitted
+            # Verify SSE events were emitted (including ask.status)
             seen_kinds: set[str] = set()
             while not ev_q.empty():
                 ev = ev_q.get_nowait()
                 if ev["payload"].get("thread_id") == aid:
                     seen_kinds.add(ev["kind"])
-            self.assertTrue({"ask.delta", "ask.tool", "ask.done"}.issubset(seen_kinds))
+            self.assertTrue({"ask.status", "ask.delta", "ask.tool", "ask.done"}.issubset(seen_kinds))
 
             # Turn 2: multi-turn follow-up reusing session_id
             followed = self._post(
@@ -1405,6 +1405,176 @@ class WorkbenchEndToEndTest(unittest.TestCase):
             with self.assertRaises(urllib.error.HTTPError) as ctx:
                 self._get(f"/api/ask/{aid}")
             self.assertEqual(ctx.exception.code, 404)
+        finally:
+            self.db.unsubscribe(ev_q)
+
+    def test_quick_ask_low_effort_default_and_live_progress_events(self) -> None:
+        """Quick Ask defaults to low effort (unless explicitly overridden), deduplicates tool traces, and emits live phase progress SSE events."""
+        import queue
+
+        repo = _init_repo(self.tmp / "ask-progress-repo")
+        (repo / "AGENTS.md").write_text("# Demo\nRead-only CLI: `jarbird-readonly stats`\n")
+
+        class ProgressAskBackend(AgentBackend):
+            id = "agy"
+            label = "Progress Ask Fake"
+
+            def __init__(self) -> None:
+                self.calls: list[dict[str, Any]] = []
+
+            def binary(self) -> str | None:
+                return "/usr/bin/true"
+
+            def status(self) -> dict[str, Any]:
+                return {
+                    "id": "agy",
+                    "label": "Progress Ask Fake",
+                    "installed": True,
+                    "authenticated": True,
+                    "version": "1.0",
+                    "auth_detail": "ok",
+                    "binary": "/usr/bin/true",
+                    "models": [],
+                }
+
+            def list_models(self) -> list[dict[str, str]]:
+                return []
+
+            def run_turn(
+                self,
+                *,
+                cwd: Path,
+                prompt: str,
+                session_id: str = "",
+                model: str = "",
+                effort: str = "",
+                json_schema=None,
+                read_only: bool = False,
+                timeout_seconds: int = 1800,
+                on_event=None,
+                cancel_event=None,
+                proc_holder=None,
+            ) -> TurnResult:
+                self.calls.append({"effort": effort, "read_only": read_only, "prompt": prompt})
+                sid = session_id or "ask-prog-1"
+                if on_event:
+                    on_event({"type": "init", "session_id": sid})
+                    on_event(
+                        {
+                            "type": "tool",
+                            "state": "ACTIVE",
+                            "name": "read_file",
+                            "parameters": {"Path": str(repo / "AGENTS.md"), "unused_blob": "x" * 500},
+                            "output": "",
+                        }
+                    )
+                    on_event(
+                        {
+                            "type": "tool",
+                            "state": "DONE",
+                            "name": "read_file",
+                            "parameters": {"Path": str(repo / "AGENTS.md")},
+                            "output": "ok",
+                            "duration_seconds": 0.12,
+                        }
+                    )
+                    on_event(
+                        {
+                            "type": "tool",
+                            "state": "ACTIVE",
+                            "name": "run_command",
+                            "parameters": {"CommandLine": "jarbird-readonly stats --token sk-ad72ca9106932a133eb11ec5b359321a"},
+                            "output": "",
+                        }
+                    )
+                    on_event(
+                        {
+                            "type": "tool",
+                            "state": "DONE",
+                            "name": "run_command",
+                            "parameters": {"CommandLine": "jarbird-readonly stats --token sk-ad72ca9106932a133eb11ec5b359321a"},
+                            "output": "128 active users",
+                            "duration_seconds": 0.25,
+                        }
+                    )
+                    on_event({"type": "text_delta", "delta": "128 active users today.", "state": "ACTIVE"})
+                return TurnResult(ok=True, session_id=sid, text="128 active users today.")
+
+        prog_backend = ProgressAskBackend()
+        self.backends._map["agy"] = prog_backend
+        proj = onboard_local_project(self.db, path=str(repo), name="jarbird-live", verify_cmd="", ship_mode="manual")
+        # Even when project & global default effort is "high", Quick Ask MUST default to "low"
+        self.db.update_project(proj["id"], {"default_effort": "high"})
+        self.db.set_setting("default_effort", "high")
+
+        ev_q: queue.Queue[dict[str, Any]] = queue.Queue()
+        self.db.subscribe(ev_q)
+        try:
+            created = self._post(
+                "/api/ask",
+                {"project_id": proj["id"], "question": "How many active users today?"},
+            )
+            aid = created["ask"]["id"]
+
+            deadline = time.monotonic() + 5.0
+            while time.monotonic() < deadline:
+                cur = self._get(f"/api/ask/{aid}")["ask"]
+                if cur["status"] == "done":
+                    break
+                time.sleep(0.05)
+
+            cur = self._get(f"/api/ask/{aid}")["ask"]
+            self.assertEqual(cur["status"], "done")
+            self.assertEqual(prog_backend.calls[0]["effort"], "low")
+            self.assertIn("1–3 tool calls", prog_backend.calls[0]["prompt"])
+
+            # Verify ACTIVE -> DONE pairs deduplicated cleanly to 2 persisted tools & duration recorded
+            assistant_msg = cur["messages"][1]
+            self.assertEqual(len(assistant_msg["tools"]), 2)
+            self.assertEqual(assistant_msg["tools"][0]["name"], "read_file")
+            self.assertEqual(assistant_msg["tools"][1]["name"], "run_command")
+            self.assertGreaterEqual(assistant_msg.get("duration_seconds", 0.0), 0.0)
+            self.assertNotIn("sk-ad72ca9106932a133eb11ec5b359321a", json.dumps(assistant_msg["tools"]))
+
+            # Collect SSE lifecycle events for this thread
+            thread_events: list[dict[str, Any]] = []
+            while not ev_q.empty():
+                ev = ev_q.get_nowait()
+                if ev["payload"].get("thread_id") == aid:
+                    thread_events.append(ev)
+
+            status_events = [e for e in thread_events if e["kind"] == "ask.status"]
+            phases = [e["payload"].get("phase") for e in status_events]
+            self.assertEqual(phases, ["searching", "reading", "querying", "answering"])
+            for se in status_events:
+                self.assertTrue(se["payload"].get("started_at"), f"Missing started_at in {se}")
+
+            tool_events = [e for e in thread_events if e["kind"] == "ask.tool"]
+            self.assertEqual(len(tool_events), 4)
+            # Clean parameters: secret redacted & irrelevant oversized keys stripped
+            self.assertNotIn("unused_blob", tool_events[0]["payload"]["parameters"])
+            self.assertNotIn("sk-ad72ca9106932a133eb11ec5b359321a", json.dumps(tool_events))
+            self.assertEqual(tool_events[0]["payload"]["phase"], "reading")
+            self.assertEqual(tool_events[2]["payload"]["phase"], "querying")
+
+            done_events = [e for e in thread_events if e["kind"] == "ask.done"]
+            self.assertEqual(len(done_events), 1)
+            self.assertTrue(done_events[0]["payload"].get("started_at"))
+            self.assertGreaterEqual(done_events[0]["payload"].get("duration_seconds", -1), 0.0)
+
+            # Explicit higher effort override is honored when user requests it
+            self._post(
+                "/api/ask",
+                {"thread_id": aid, "question": "Deep dive on retention cohorts", "effort": "high"},
+            )
+            deadline = time.monotonic() + 5.0
+            while time.monotonic() < deadline:
+                cur2 = self._get(f"/api/ask/{aid}")["ask"]
+                if cur2["status"] == "done" and len(cur2["messages"]) == 4:
+                    break
+                time.sleep(0.05)
+            self.assertEqual(len(prog_backend.calls), 2)
+            self.assertEqual(prog_backend.calls[1]["effort"], "high")
         finally:
             self.db.unsubscribe(ev_q)
 

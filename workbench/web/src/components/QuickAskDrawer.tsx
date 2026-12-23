@@ -10,14 +10,25 @@ import {
   Loader2,
   MessageSquare,
   Plus,
+  RefreshCw,
   RotateCcw,
   Square,
   Trash2,
   X,
 } from "lucide-react";
-import type { AskThread, AskTool, Project } from "../types";
+import {
+  adjustSessionForUserEdit,
+  applyLiveSegment,
+  commitLiveSegment,
+  createDictationSession,
+  type LiveDictationSession,
+  revertDictationSession,
+} from "../audio/voiceCapture";
+import type { AskLiveStatus, AskThread, AskTool, Project } from "../types";
+import { DictationButton, type DictationHandle } from "./DictationButton";
 import { MarkdownView } from "./MarkdownView";
 import { timeAgo } from "./StatusBadge";
+import { humanizeAskPhase, humanizeTool } from "./humanize";
 
 interface Props {
   open: boolean;
@@ -27,6 +38,7 @@ interface Props {
   history: AskThread[];
   streamingText: string;
   liveTools: AskTool[];
+  liveStatus: AskLiveStatus | null;
   onClose: () => void;
   onChangeProject: (projectId: string) => void;
   onSelectThread: (threadId: string) => void;
@@ -37,25 +49,30 @@ interface Props {
   onTurnIntoSprint: (thread: AskThread) => void;
 }
 
-function summarizeTool(t: AskTool): string {
-  const name = (t.name || "tool").toLowerCase();
-  const params = t.parameters || {};
-  const pathVal = String(params.Path || params.path || params.file_path || params.DirectoryPath || "");
-  const base = pathVal ? pathVal.split("/").pop() || pathVal : "";
-  const cmd = String(params.CommandLine || params.command || "");
-  const query = String(params.Query || params.pattern || "");
+function formatDurationSeconds(sec?: number): string {
+  if (typeof sec !== "number" || !Number.isFinite(sec) || sec <= 0) return "";
+  if (sec < 60) return `${sec.toFixed(1)}s`;
+  const mins = Math.floor(sec / 60);
+  const rem = Math.round(sec % 60);
+  return `${mins}m ${rem}s`;
+}
 
-  if (name.includes("read") || name.includes("view")) {
-    return base ? `Read ${base}` : "Read file";
+function getStarterQuestions(project: Project | null): string[] {
+  const name = project?.name || "this project";
+  const stackLow = `${project?.stack || ""} ${name}`.toLowerCase();
+
+  let third = "Check live status, metrics, or open pull requests (read-only)";
+  if (stackLow.includes("nix") || stackLow.includes("darwin")) {
+    third = `Which services, hosts, and commands are configured in ${name}?`;
+  } else if (stackLow.includes("jarbird")) {
+    third = "How many users signed up this week? (read-only query)";
   }
-  if (name.includes("grep") || name.includes("search") || name.includes("find") || name.includes("glob")) {
-    return query ? `Searched "${query.slice(0, 32)}"` : "Searched codebase";
-  }
-  if (name.includes("command") || name.includes("bash") || name.includes("shell") || name.includes("exec")) {
-    const first = cmd.trim().split(/\s+/)[0] || "";
-    return first ? `Ran ${first}` : "Ran read-only command";
-  }
-  return t.name;
+
+  return [
+    `How is ${name} structured and where does the core logic live?`,
+    `What changed most recently in ${name}?`,
+    third,
+  ];
 }
 
 export function QuickAskDrawer({
@@ -66,6 +83,7 @@ export function QuickAskDrawer({
   history,
   streamingText,
   liveTools,
+  liveStatus,
   onClose,
   onChangeProject,
   onSelectThread,
@@ -81,9 +99,16 @@ export function QuickAskDrawer({
   const [expandedTools, setExpandedTools] = useState<Record<string, boolean>>({});
   const [copied, setCopied] = useState(false);
   const [error, setError] = useState("");
+  const [elapsedMs, setElapsedMs] = useState(0);
 
   const scrollRef = useRef<HTMLDivElement>(null);
   const inputRef = useRef<HTMLTextAreaElement>(null);
+  const inputValRef = useRef(input);
+  inputValRef.current = input;
+  const dictationRef = useRef<DictationHandle>(null);
+  const dictationSessionRef = useRef<LiveDictationSession | null>(null);
+  const errorTimerRef = useRef<number | null>(null);
+  const fallbackStartMsRef = useRef<number>(Date.now());
 
   const effectiveProjectId = activeThread?.project_id || projectId || projects[0]?.id || "";
   const activeProject = projects.find((p) => p.id === effectiveProjectId) || null;
@@ -94,46 +119,168 @@ export function QuickAskDrawer({
   const lastAssistantMsg = [...messages].reverse().find((m) => m.role === "assistant");
   const lastUserMsg = [...messages].reverse().find((m) => m.role === "user");
 
-  // Escape closes the drawer
+  // Track live ticking elapsed timer while running (updates smoothly every 100ms)
+  useEffect(() => {
+    if (!isRunning) {
+      setElapsedMs(0);
+      return;
+    }
+    const parsedStart = liveStatus?.started_at ? Date.parse(liveStatus.started_at) : Number.NaN;
+    const baseMs = Number.isNaN(parsedStart) ? fallbackStartMsRef.current : parsedStart;
+    setElapsedMs(Math.max(0, Date.now() - baseMs));
+    const timer = window.setInterval(() => {
+      setElapsedMs(Math.max(0, Date.now() - baseMs));
+    }, 100);
+    return () => window.clearInterval(timer);
+  }, [isRunning, liveStatus?.started_at, activeThread?.id]);
+
+  useEffect(() => {
+    if (isRunning) {
+      fallbackStartMsRef.current = Date.now();
+    }
+  }, [isRunning, activeThread?.id, messages.length]);
+
+  useEffect(() => {
+    return () => {
+      if (errorTimerRef.current !== null) window.clearTimeout(errorTimerRef.current);
+    };
+  }, []);
+
+  // Escape closes the drawer unless voice dictation is actively recording (Esc cancels recording first)
   useEffect(() => {
     if (!open) return;
     const onKey = (e: KeyboardEvent) => {
-      if (e.key === "Escape") onClose();
+      if (e.key === "Escape") {
+        if (dictationRef.current?.isRecording()) {
+          e.preventDefault();
+          dictationRef.current.cancel();
+          return;
+        }
+        onClose();
+      }
     };
     window.addEventListener("keydown", onKey);
     return () => window.removeEventListener("keydown", onKey);
   }, [open, onClose]);
 
-  // Focus input when opened or switching to new thread
+  // Focus input when opened or switching threads
   useEffect(() => {
     if (open && !isRunning) {
-      const id = setTimeout(() => inputRef.current?.focus(), 60);
-      return () => clearTimeout(id);
+      const id = window.setTimeout(() => inputRef.current?.focus(), 70);
+      return () => window.clearTimeout(id);
     }
   }, [open, activeThread?.id, isRunning]);
 
-  // Smooth auto-scroll on new messages or streaming deltas
+  // Smooth auto-scroll on new messages, tool progress, or streaming deltas
   useEffect(() => {
     if (!open) return;
     const el = scrollRef.current;
     if (el) {
       el.scrollTop = el.scrollHeight;
     }
-  }, [open, messages.length, streamingText, liveTools.length]);
+  }, [open, messages.length, streamingText, liveTools.length, liveStatus?.phase]);
 
   if (!open) return null;
 
+  function showTransientError(msg: string) {
+    if (errorTimerRef.current !== null) {
+      window.clearTimeout(errorTimerRef.current);
+      errorTimerRef.current = null;
+    }
+    setError(msg);
+    if (msg) {
+      errorTimerRef.current = window.setTimeout(() => {
+        setError((cur) => (cur === msg ? "" : cur));
+        errorTimerRef.current = null;
+      }, 4500);
+    }
+  }
+
+  function startDictationSession() {
+    const el = inputRef.current;
+    const curVal = el ? el.value : inputValRef.current;
+    const start = el?.selectionStart ?? curVal.length;
+    const end = el?.selectionEnd ?? start;
+    dictationSessionRef.current = createDictationSession(curVal, start, end);
+  }
+
+  function handleLiveTranscript(text: string) {
+    const prev = inputValRef.current;
+    const curSession =
+      dictationSessionRef.current ?? createDictationSession(prev, prev.length, prev.length);
+    const el = inputRef.current;
+    const wasAtLiveEnd =
+      !el ||
+      document.activeElement !== el ||
+      (el.selectionStart === el.selectionEnd &&
+        Math.abs((el.selectionStart ?? curSession.lastCursor) - curSession.lastCursor) <= 1);
+
+    const { nextValue, nextSession, nextCursor } = applyLiveSegment(prev, curSession, text);
+    dictationSessionRef.current = nextSession;
+    inputValRef.current = nextValue;
+    setInput(nextValue);
+
+    requestAnimationFrame(() => {
+      const target = inputRef.current;
+      if (target && wasAtLiveEnd && document.activeElement === target) {
+        target.setSelectionRange(nextCursor, nextCursor);
+      }
+    });
+  }
+
+  function handleCommitSegment() {
+    if (dictationSessionRef.current) {
+      dictationSessionRef.current = commitLiveSegment(dictationSessionRef.current);
+    }
+  }
+
+  function handleSessionEnd() {
+    const session = dictationSessionRef.current;
+    dictationSessionRef.current = null;
+    requestAnimationFrame(() => {
+      const el = inputRef.current;
+      if (el && session) {
+        el.focus();
+        const pos = Math.min(session.lastCursor, el.value.length);
+        el.setSelectionRange(pos, pos);
+      }
+    });
+  }
+
+  function handleCancelDictation() {
+    const session = dictationSessionRef.current;
+    dictationSessionRef.current = null;
+    if (!session) return;
+    const { nextValue, selStart, selEnd } = revertDictationSession(inputValRef.current, session);
+    inputValRef.current = nextValue;
+    setInput(nextValue);
+    requestAnimationFrame(() => {
+      const el = inputRef.current;
+      if (el) {
+        el.focus();
+        el.setSelectionRange(selStart, selEnd);
+      }
+    });
+  }
+
   async function send(text?: string) {
-    const q = (text ?? input).trim();
+    const q = (text ?? inputValRef.current).trim();
     if (!q || !effectiveProjectId || submitting || isRunning) return;
+    if (dictationRef.current?.isRecording()) {
+      dictationRef.current.cancel();
+    }
+    dictationSessionRef.current = null;
     setSubmitting(true);
     setError("");
     setShowHistory(false);
+    fallbackStartMsRef.current = Date.now();
     try {
+      inputValRef.current = "";
       setInput("");
       await onSubmitQuestion(q, effectiveProjectId, activeThread?.id);
     } catch (e: unknown) {
       setError(e instanceof Error ? e.message : "Failed to send question");
+      inputValRef.current = q;
       setInput(q);
     } finally {
       setSubmitting(false);
@@ -145,29 +292,34 @@ export function QuickAskDrawer({
     try {
       await navigator.clipboard.writeText(lastAssistantMsg.content);
       setCopied(true);
-      setTimeout(() => setCopied(false), 1600);
+      window.setTimeout(() => setCopied(false), 1600);
     } catch {
       // ignore clipboard errors
     }
   }
 
-  const latestLiveTool = liveTools[liveTools.length - 1];
+  const starters = getStarterQuestions(activeProject);
+  const livePhaseLabel = streamingText
+    ? "Writing answer…"
+    : humanizeAskPhase(liveStatus?.phase);
+  const elapsedLabel = `${(elapsedMs / 1000).toFixed(1)}s`;
+  const isAnsweringPhase = Boolean(streamingText) || liveStatus?.phase === "answering";
 
   return (
     <div
-      className="fixed inset-0 z-40 flex justify-end bg-black/55 backdrop-blur-[1px]"
+      className="fixed inset-0 z-40 flex justify-end bg-black/60 backdrop-blur-[2px] animate-backdrop-fade-in"
       onClick={onClose}
     >
       <div
-        className="w-full max-w-xl h-full bg-[#0e0e11] border-l border-zinc-800/90 shadow-2xl flex flex-col"
+        className="w-full max-w-xl h-full bg-[#0a0a0d] border-l border-zinc-800/80 shadow-2xl flex flex-col animate-drawer-slide-in"
         onClick={(e) => e.stopPropagation()}
       >
         {/* Header */}
-        <div className="flex items-center justify-between gap-2 px-4 py-3 border-b border-zinc-800/80 bg-[#0c0c0f] shrink-0">
+        <div className="flex items-center justify-between gap-2 px-4 py-3 border-b border-zinc-800/80 bg-[#0a0a0d] shrink-0">
           <div className="flex items-center gap-2 min-w-0">
             <MessageSquare className="w-4 h-4 text-zinc-400 shrink-0" />
             <span className="text-sm font-semibold tracking-[-0.01em] text-zinc-100">Quick Ask</span>
-            <span className="rounded border border-zinc-800 bg-zinc-900/80 px-1.5 py-0.5 text-[10px] font-mono text-zinc-500">
+            <span className="rounded-md border border-zinc-800/80 bg-[#111114] px-1.5 py-0.5 text-[10px] font-mono text-zinc-500">
               read-only
             </span>
           </div>
@@ -181,7 +333,7 @@ export function QuickAskDrawer({
                   setShowHistory(false);
                 }}
                 disabled={isRunning}
-                className="rounded-md border border-zinc-800 bg-zinc-900 px-2 py-1 text-xs text-zinc-300 max-w-[140px] focus:outline-none focus:border-zinc-700 disabled:opacity-50"
+                className="rounded-md border border-zinc-800/80 bg-[#111114] px-2 py-1 text-xs text-zinc-300 max-w-[140px] focus:outline-none focus:border-zinc-700 disabled:opacity-50"
                 title="Project scope"
               >
                 {projects.map((p) => (
@@ -197,10 +349,10 @@ export function QuickAskDrawer({
               onClick={() => setShowHistory((v) => !v)}
               className={`inline-flex items-center gap-1 rounded-md border px-2 py-1 text-xs transition ${
                 showHistory
-                  ? "border-zinc-700 bg-zinc-800 text-zinc-100"
-                  : "border-zinc-800 bg-zinc-900 text-zinc-400 hover:text-zinc-200 hover:border-zinc-700"
+                  ? "border-zinc-700 bg-zinc-800/90 text-zinc-100"
+                  : "border-zinc-800/80 bg-[#111114] text-zinc-400 hover:text-zinc-200 hover:border-zinc-700"
               }`}
-              title="Recent Quick Ask history"
+              title="Recent Quick Ask threads"
             >
               <History className="w-3.5 h-3.5" />
               {projectHistory.length > 0 && (
@@ -215,7 +367,7 @@ export function QuickAskDrawer({
                 setShowHistory(false);
                 setError("");
               }}
-              className="inline-flex items-center gap-1 rounded-md border border-zinc-800 bg-zinc-900 px-2 py-1 text-xs text-zinc-400 hover:text-zinc-200 hover:border-zinc-700 transition"
+              className="inline-flex items-center gap-1 rounded-md border border-zinc-800/80 bg-[#111114] px-2 py-1 text-xs text-zinc-400 hover:text-zinc-200 hover:border-zinc-700 transition"
               title="New Quick Ask"
             >
               <Plus className="w-3.5 h-3.5" />
@@ -225,7 +377,7 @@ export function QuickAskDrawer({
             <button
               type="button"
               onClick={onClose}
-              className="rounded-md p-1 text-zinc-500 hover:text-zinc-200 hover:bg-zinc-800/80 transition"
+              className="rounded-md p-1 text-zinc-500 hover:text-zinc-200 hover:bg-zinc-900 transition"
               title="Close (Esc)"
             >
               <X className="w-4 h-4" />
@@ -233,15 +385,15 @@ export function QuickAskDrawer({
           </div>
         </div>
 
-        {/* Collapsible Recent History Panel */}
+        {/* Thread History Switcher */}
         {showHistory && (
-          <div className="border-b border-zinc-800/80 bg-[#111115] max-h-60 overflow-y-auto shrink-0">
-            <div className="px-4 py-2 text-[10px] font-semibold uppercase tracking-wider text-zinc-500 flex items-center justify-between">
-              <span>Recent Q&A · {activeProject?.name || "All projects"}</span>
-              <span>{projectHistory.length} saved</span>
+          <div className="border-b border-zinc-800/80 bg-[#111114] max-h-64 overflow-y-auto shrink-0">
+            <div className="px-4 py-2 text-[10px] font-medium uppercase tracking-wider text-zinc-500 flex items-center justify-between border-b border-zinc-800/60">
+              <span>Threads · {activeProject?.name || "All projects"}</span>
+              <span className="font-mono tabular-nums">{projectHistory.length}</span>
             </div>
             {projectHistory.length === 0 ? (
-              <div className="px-4 pb-4 text-xs text-zinc-500">
+              <div className="px-4 py-4 text-xs text-zinc-500">
                 No previous questions for {activeProject?.name || "this project"} yet.
               </div>
             ) : (
@@ -251,8 +403,8 @@ export function QuickAskDrawer({
                   return (
                     <div
                       key={item.id}
-                      className={`flex items-center justify-between gap-2 px-4 py-2 text-xs transition group ${
-                        selected ? "bg-zinc-800/70 text-zinc-100" : "hover:bg-zinc-900/80 text-zinc-300"
+                      className={`flex items-center justify-between gap-2 px-4 py-2.5 text-xs transition group ${
+                        selected ? "bg-zinc-800/60 text-zinc-100" : "hover:bg-zinc-900/70 text-zinc-300"
                       }`}
                     >
                       <button
@@ -261,14 +413,21 @@ export function QuickAskDrawer({
                           onSelectThread(item.id);
                           setShowHistory(false);
                         }}
-                        className="min-w-0 flex-1 text-left"
+                        className="min-w-0 flex-1 text-left flex items-start gap-2"
                       >
-                        <div className="truncate font-medium">{item.title}</div>
-                        <div className="flex items-center gap-2 text-[10px] text-zinc-500 mt-0.5">
-                          <span>{timeAgo(item.updated_at)}</span>
-                          {item.message_count ? (
-                            <span>· {Math.max(1, Math.ceil(item.message_count / 2))} turns</span>
-                          ) : null}
+                        <span
+                          className={`mt-1.5 w-1.5 h-1.5 rounded-full shrink-0 ${
+                            selected ? "bg-zinc-100" : "bg-zinc-700"
+                          }`}
+                        />
+                        <div className="min-w-0 flex-1">
+                          <div className="truncate font-medium">{item.title}</div>
+                          <div className="flex items-center gap-2 text-[10px] text-zinc-500 mt-0.5">
+                            <span>{timeAgo(item.updated_at)}</span>
+                            {item.message_count ? (
+                              <span>· {Math.max(1, Math.ceil(item.message_count / 2))} turns</span>
+                            ) : null}
+                          </div>
                         </div>
                       </button>
                       <button
@@ -278,7 +437,7 @@ export function QuickAskDrawer({
                           onDeleteThread(item.id);
                         }}
                         className="rounded p-1 text-zinc-600 opacity-0 group-hover:opacity-100 hover:text-rose-400 hover:bg-zinc-800 transition"
-                        title="Delete Q&A"
+                        title="Delete thread"
                       >
                         <Trash2 className="w-3.5 h-3.5" />
                       </button>
@@ -291,32 +450,28 @@ export function QuickAskDrawer({
         )}
 
         {/* Conversation Body */}
-        <div ref={scrollRef} className="flex-1 overflow-y-auto px-4 py-4 space-y-4">
+        <div ref={scrollRef} className="flex-1 overflow-y-auto px-4 py-5 space-y-4">
           {messages.length === 0 && !isRunning ? (
-            <div className="py-10 space-y-5">
+            <div className="py-10 space-y-6">
               <div className="space-y-1.5">
-                <p className="text-sm font-medium text-zinc-200">
+                <p className="text-sm font-medium text-zinc-100 tracking-[-0.01em]">
                   Ask anything about {activeProject?.name || "your project"}
                 </p>
                 <p className="text-xs text-zinc-500 leading-relaxed">
-                  Instant read-only answers from the codebase and configured read-only tools — never edits files, never opens PRs, and stays out of your Activity feed.
+                  Fast, strictly read-only answers from your codebase and live read-only tools. Never edits files, never launches a sprint.
                 </p>
               </div>
-              <div className="space-y-1.5">
-                {[
-                  `How does ${activeProject?.name || "this project"} work at a high level?`,
-                  "What changed recently and what are the main components?",
-                  "Check live status or key metrics using read-only tools",
-                ].map((suggestion) => (
+              <div className="space-y-2">
+                {starters.map((suggestion) => (
                   <button
                     key={suggestion}
                     type="button"
                     onClick={() => send(suggestion)}
                     disabled={!effectiveProjectId}
-                    className="w-full text-left rounded-lg border border-zinc-800/80 bg-[#121216] hover:bg-zinc-900 hover:border-zinc-700 px-3 py-2 text-xs text-zinc-300 transition flex items-center justify-between gap-2 disabled:opacity-40"
+                    className="w-full text-left rounded-xl border border-zinc-800/80 bg-[#111114] hover:bg-zinc-900/90 hover:border-zinc-700 px-3.5 py-2.5 text-xs text-zinc-300 hover:text-zinc-100 transition flex items-center justify-between gap-3 disabled:opacity-40 group"
                   >
-                    <span>{suggestion}</span>
-                    <ArrowRight className="w-3 h-3 text-zinc-600 shrink-0" />
+                    <span className="leading-relaxed">{suggestion}</span>
+                    <ArrowRight className="w-3.5 h-3.5 text-zinc-600 group-hover:text-zinc-300 shrink-0 transition" />
                   </button>
                 ))}
               </div>
@@ -327,7 +482,7 @@ export function QuickAskDrawer({
                 if (m.role === "user") {
                   return (
                     <div key={m.id} className="flex justify-end">
-                      <div className="max-w-[88%] rounded-xl border border-zinc-800/90 bg-zinc-900/90 px-3.5 py-2.5 text-[13px] text-zinc-100 leading-relaxed whitespace-pre-wrap">
+                      <div className="max-w-[88%] rounded-xl border border-zinc-800/80 bg-[#16161b] px-3.5 py-2.5 text-[13px] text-zinc-100 leading-relaxed whitespace-pre-wrap">
                         {m.content}
                       </div>
                     </div>
@@ -336,57 +491,143 @@ export function QuickAskDrawer({
 
                 const msgTools = m.tools || [];
                 const toolsOpen = Boolean(expandedTools[m.id]);
+                const durLabel = formatDurationSeconds(m.duration_seconds);
+                const hasTrace = msgTools.length > 0;
+                const pillLabel = hasTrace
+                  ? `Checked ${msgTools.length} ${msgTools.length === 1 ? "source" : "sources"}${
+                      durLabel ? ` · ${durLabel}` : ""
+                    }`
+                  : durLabel
+                  ? `Answered in ${durLabel}`
+                  : "";
 
                 return (
                   <div key={m.id} className="space-y-2">
-                    {msgTools.length > 0 && (
+                    {pillLabel && (
                       <div>
-                        <button
-                          type="button"
-                          onClick={() =>
-                            setExpandedTools((prev) => ({ ...prev, [m.id]: !prev[m.id] }))
-                          }
-                          className="inline-flex items-center gap-1 text-[11px] text-zinc-500 hover:text-zinc-300 transition"
-                        >
-                          {toolsOpen ? (
-                            <ChevronDown className="w-3 h-3" />
-                          ) : (
-                            <ChevronRight className="w-3 h-3" />
-                          )}
-                          Checked {msgTools.length} {msgTools.length === 1 ? "source" : "sources"}
-                        </button>
-                        {toolsOpen && (
-                          <div className="mt-1.5 flex flex-wrap gap-1.5">
-                            {msgTools.map((t, idx) => (
-                              <span
-                                key={idx}
-                                className="rounded border border-zinc-800/80 bg-zinc-950 px-2 py-0.5 text-[10px] font-mono text-zinc-400"
-                              >
-                                {summarizeTool(t)}
-                              </span>
-                            ))}
+                        {hasTrace ? (
+                          <button
+                            type="button"
+                            onClick={() =>
+                              setExpandedTools((prev) => ({ ...prev, [m.id]: !prev[m.id] }))
+                            }
+                            className="inline-flex items-center gap-1.5 rounded-full border border-zinc-800/80 bg-[#111114] hover:border-zinc-700 px-2.5 py-1 text-[11px] text-zinc-400 hover:text-zinc-200 transition tabular-nums"
+                          >
+                            <Check className="w-3 h-3 text-emerald-400/80 shrink-0" />
+                            <span>{pillLabel}</span>
+                            {toolsOpen ? (
+                              <ChevronDown className="w-3 h-3 text-zinc-500" />
+                            ) : (
+                              <ChevronRight className="w-3 h-3 text-zinc-500" />
+                            )}
+                          </button>
+                        ) : (
+                          <span className="inline-flex items-center gap-1.5 rounded-full border border-zinc-800/70 bg-[#111114]/70 px-2.5 py-1 text-[11px] text-zinc-500 tabular-nums">
+                            <Check className="w-3 h-3 text-emerald-400/70 shrink-0" />
+                            <span>{pillLabel}</span>
+                          </span>
+                        )}
+
+                        {hasTrace && toolsOpen && (
+                          <div className="mt-2 rounded-lg border border-zinc-800/80 bg-[#0d0d10] px-3 py-2 space-y-1.5">
+                            {msgTools.map((t, idx) => {
+                              const stepDur = formatDurationSeconds(t.duration_seconds);
+                              return (
+                                <div
+                                  key={idx}
+                                  className="flex items-center justify-between gap-2 text-[11px] text-zinc-400"
+                                >
+                                  <span className="inline-flex items-center gap-2 min-w-0">
+                                    <Check className="w-3 h-3 text-emerald-400/75 shrink-0" />
+                                    <span className="truncate">{humanizeTool(t)}</span>
+                                  </span>
+                                  {stepDur && (
+                                    <span className="font-mono text-[10px] text-zinc-500 tabular-nums shrink-0">
+                                      {stepDur}
+                                    </span>
+                                  )}
+                                </div>
+                              );
+                            })}
                           </div>
                         )}
                       </div>
                     )}
-                    <div className="rounded-xl border border-zinc-800/70 bg-[#121216] px-4 py-3.5">
+
+                    <div className="rounded-xl border border-zinc-800/80 bg-[#111114] px-4 py-3.5">
                       <MarkdownView content={m.content} />
                     </div>
                   </div>
                 );
               })}
 
-              {/* Live Streaming Turn */}
+              {/* Live Transparent Progress Feed + Streaming Answer */}
               {isRunning && (
-                <div className="space-y-2">
-                  <div className="flex items-center gap-2 text-[11px] text-zinc-400">
-                    <Loader2 className="w-3 h-3 animate-spin text-emerald-400 shrink-0" />
-                    <span className="truncate">
-                      {latestLiveTool ? `${summarizeTool(latestLiveTool)}…` : "Inspecting project (read-only)…"}
-                    </span>
+                <div className="space-y-2.5">
+                  <div className="rounded-xl border border-zinc-800/80 bg-[#111114] overflow-hidden">
+                    <div className="flex items-center justify-between gap-2 px-3.5 py-2.5">
+                      <div className="flex items-center gap-2 min-w-0">
+                        <Loader2 className="w-3.5 h-3.5 animate-spin text-zinc-200 shrink-0" />
+                        <span className="text-xs font-medium text-zinc-200 truncate">
+                          {livePhaseLabel}
+                        </span>
+                      </div>
+                      <span className="font-mono text-[11px] tabular-nums text-zinc-400 shrink-0">
+                        {elapsedLabel}
+                      </span>
+                    </div>
+
+                    <div className="border-t border-zinc-800/70 bg-[#0d0d10]/80 px-3.5 py-2 space-y-1.5">
+                      {liveTools.length === 0 && !isAnsweringPhase ? (
+                        <div className="flex items-center gap-2 text-[11px] text-zinc-300">
+                          <Loader2 className="w-3 h-3 animate-spin text-zinc-400 shrink-0" />
+                          <span>Inspecting {activeProject?.name || "project"} context…</span>
+                        </div>
+                      ) : (
+                        <>
+                          {liveTools.map((t, idx) => {
+                            const isLast = idx === liveTools.length - 1;
+                            const stepDone =
+                              isAnsweringPhase || t.state === "DONE" || !isLast;
+                            const stepDur = formatDurationSeconds(t.duration_seconds);
+                            return (
+                              <div
+                                key={`${t.name}-${idx}`}
+                                className="flex items-center justify-between gap-2 text-[11px]"
+                              >
+                                <span
+                                  className={`inline-flex items-center gap-2 min-w-0 ${
+                                    stepDone ? "text-zinc-400" : "text-zinc-200"
+                                  }`}
+                                >
+                                  {stepDone ? (
+                                    <Check className="w-3 h-3 text-emerald-400/80 shrink-0" />
+                                  ) : (
+                                    <Loader2 className="w-3 h-3 animate-spin text-zinc-300 shrink-0" />
+                                  )}
+                                  <span className="truncate">{humanizeTool(t)}</span>
+                                </span>
+                                {stepDur && (
+                                  <span className="font-mono text-[10px] text-zinc-500 tabular-nums shrink-0">
+                                    {stepDur}
+                                  </span>
+                                )}
+                              </div>
+                            );
+                          })}
+                          {isAnsweringPhase && (
+                            <div className="flex items-center gap-2 text-[11px] text-zinc-200">
+                              <Loader2 className="w-3 h-3 animate-spin text-zinc-300 shrink-0" />
+                              <span>Writing answer…</span>
+                            </div>
+                          )}
+                        </>
+                      )}
+                    </div>
                   </div>
+
                   {streamingText ? (
-                    <div className="rounded-xl border border-zinc-800/80 bg-[#121216] px-4 py-3.5">
+                    <div className="rounded-xl border border-zinc-800/80 bg-[#111114] px-4 py-3.5">
                       <MarkdownView content={streamingText} />
                     </div>
                   ) : null}
@@ -412,19 +653,31 @@ export function QuickAskDrawer({
           )}
         </div>
 
-        {/* Footer: Actions + Follow-up Input */}
-        <div className="border-t border-zinc-800/80 bg-[#0c0c0f] p-3 space-y-2.5 shrink-0">
+        {/* Footer: Actions + Voice-Enabled Follow-up Input */}
+        <div className="border-t border-zinc-800/80 bg-[#0a0a0d] p-3 space-y-2.5 shrink-0">
           {activeThread && messages.length > 0 && (
             <div className="flex items-center justify-between gap-2">
-              <div className="flex items-center gap-1.5">
+              <div className="flex items-center gap-1">
                 {lastAssistantMsg && (
                   <button
                     type="button"
                     onClick={copyLastAnswer}
-                    className="inline-flex items-center gap-1 rounded-md px-2 py-1 text-[11px] text-zinc-500 hover:text-zinc-200 hover:bg-zinc-900 transition"
+                    className="inline-flex items-center gap-1 rounded-md px-2 py-1 text-[11px] text-zinc-400 hover:text-zinc-100 hover:bg-zinc-900 transition"
                   >
                     {copied ? <Check className="w-3 h-3 text-emerald-400" /> : <Copy className="w-3 h-3" />}
                     {copied ? "Copied" : "Copy"}
+                  </button>
+                )}
+                {lastUserMsg && (
+                  <button
+                    type="button"
+                    onClick={() => send(lastUserMsg.content)}
+                    disabled={isRunning || submitting}
+                    className="inline-flex items-center gap-1 rounded-md px-2 py-1 text-[11px] text-zinc-400 hover:text-zinc-100 hover:bg-zinc-900 disabled:opacity-40 transition"
+                    title="Re-run the last question"
+                  >
+                    <RefreshCw className="w-3 h-3" />
+                    Regenerate
                   </button>
                 )}
                 <button
@@ -432,7 +685,8 @@ export function QuickAskDrawer({
                   onClick={() => onDeleteThread(activeThread.id)}
                   className="inline-flex items-center gap-1 rounded-md px-2 py-1 text-[11px] text-zinc-500 hover:text-rose-400 hover:bg-zinc-900 transition"
                 >
-                  <Trash2 className="w-3 h-3" /> Delete
+                  <Trash2 className="w-3 h-3" />
+                  Delete
                 </button>
               </div>
 
@@ -440,8 +694,8 @@ export function QuickAskDrawer({
                 type="button"
                 onClick={() => onTurnIntoSprint(activeThread)}
                 disabled={isRunning}
-                className="inline-flex items-center gap-1.5 rounded-md border border-zinc-700/90 bg-zinc-900 px-2.5 py-1 text-xs font-medium text-zinc-200 hover:bg-zinc-800 hover:text-white disabled:opacity-40 transition"
-                title="Pre-fill a real sprint from this Q&A thread"
+                className="inline-flex items-center gap-1.5 rounded-md border border-zinc-800 bg-[#111114] px-2.5 py-1 text-xs font-medium text-zinc-200 hover:bg-zinc-900 hover:border-zinc-700 hover:text-white disabled:opacity-40 transition"
+                title="Pre-fill a sprint from this Q&A thread"
               >
                 Turn into sprint
                 <ArrowRight className="w-3 h-3" />
@@ -449,48 +703,97 @@ export function QuickAskDrawer({
             </div>
           )}
 
-          <div className="flex items-end gap-2 rounded-xl border border-zinc-800 bg-[#111114] px-3 py-2 focus-within:border-zinc-700 transition">
-            <textarea
-              ref={inputRef}
-              value={input}
-              onChange={(e) => setInput(e.target.value)}
-              onKeyDown={(e) => {
-                if (e.key === "Enter" && !e.shiftKey) {
-                  e.preventDefault();
-                  send();
+          <div className="rounded-xl border border-zinc-800/80 bg-[#111114] focus-within:border-zinc-700 transition-colors">
+            <div className="px-3 pt-2.5 pb-1.5">
+              <textarea
+                ref={inputRef}
+                value={input}
+                onChange={(e) => {
+                  const nextVal = e.target.value;
+                  if (dictationSessionRef.current) {
+                    dictationSessionRef.current = adjustSessionForUserEdit(
+                      inputValRef.current,
+                      nextVal,
+                      dictationSessionRef.current
+                    );
+                  }
+                  inputValRef.current = nextVal;
+                  setInput(nextVal);
+                }}
+                onKeyDown={(e) => {
+                  if (e.key === "Enter" && !e.shiftKey) {
+                    e.preventDefault();
+                    send();
+                    return;
+                  }
+                  if (e.altKey && e.code === "Space") {
+                    e.preventDefault();
+                    dictationRef.current?.toggle();
+                    return;
+                  }
+                  if (e.key === "Escape" && dictationRef.current?.isRecording()) {
+                    e.preventDefault();
+                    e.stopPropagation();
+                    dictationRef.current.cancel();
+                  }
+                }}
+                rows={2}
+                disabled={!effectiveProjectId}
+                placeholder={
+                  activeThread
+                    ? "Ask a follow-up…"
+                    : activeProject
+                    ? `Ask anything about ${activeProject.name}…`
+                    : "Select a project…"
                 }
-              }}
-              rows={2}
-              disabled={!effectiveProjectId}
-              placeholder={
-                activeThread
-                  ? "Ask a follow-up…"
-                  : activeProject
-                  ? `Ask anything about ${activeProject.name}…`
-                  : "Select a project…"
-              }
-              className="flex-1 resize-none bg-transparent text-xs text-zinc-100 placeholder-zinc-500 focus:outline-none leading-relaxed max-h-32"
-            />
-            {isRunning && activeThread ? (
-              <button
-                type="button"
-                onClick={() => onStop(activeThread.id)}
-                className="inline-flex items-center justify-center rounded-lg border border-zinc-700 bg-zinc-900 p-2 text-zinc-300 hover:text-white hover:bg-zinc-800 transition shrink-0"
-                title="Stop"
-              >
-                <Square className="w-3.5 h-3.5 fill-current" />
-              </button>
-            ) : (
-              <button
-                type="button"
-                onClick={() => send()}
-                disabled={!input.trim() || !effectiveProjectId || submitting}
-                className="inline-flex items-center justify-center rounded-lg bg-zinc-100 p-2 text-zinc-950 hover:bg-white disabled:opacity-35 disabled:cursor-not-allowed transition shrink-0"
-                title="Send (Enter)"
-              >
-                {submitting ? <Loader2 className="w-3.5 h-3.5 animate-spin" /> : <ArrowUp className="w-3.5 h-3.5" />}
-              </button>
-            )}
+                className="w-full resize-none bg-transparent text-[13px] text-zinc-100 placeholder-zinc-500 focus:outline-none leading-relaxed max-h-32"
+              />
+            </div>
+
+            <div className="flex items-center justify-between gap-2 border-t border-zinc-800/70 bg-[#0d0d10] px-2.5 py-1.5 rounded-b-xl">
+              <div className="flex items-center gap-2">
+                <DictationButton
+                  ref={dictationRef}
+                  onBeforeStart={startDictationSession}
+                  onLiveTranscript={handleLiveTranscript}
+                  onCommitSegment={handleCommitSegment}
+                  onSessionEnd={handleSessionEnd}
+                  onCancel={handleCancelDictation}
+                  onError={showTransientError}
+                  disabled={submitting || isRunning || !effectiveProjectId}
+                />
+                <span className="text-[10px] text-zinc-600 hidden sm:inline">
+                  Enter to ask · ⌥Space dictate
+                </span>
+              </div>
+
+              {isRunning && activeThread ? (
+                <button
+                  type="button"
+                  onClick={() => onStop(activeThread.id)}
+                  className="inline-flex items-center gap-1.5 rounded-md border border-zinc-700 bg-zinc-900 px-2.5 py-1 text-xs font-medium text-zinc-200 hover:text-white hover:bg-zinc-800 transition shrink-0"
+                  title="Stop"
+                >
+                  <Square className="w-3 h-3 fill-current" />
+                  Stop
+                </button>
+              ) : (
+                <button
+                  type="button"
+                  onClick={() => send()}
+                  disabled={!input.trim() || !effectiveProjectId || submitting}
+                  className="inline-flex items-center gap-1 rounded-md bg-zinc-100 px-2.5 py-1 text-xs font-medium text-zinc-950 hover:bg-white disabled:opacity-35 disabled:cursor-not-allowed transition shrink-0"
+                  title="Send (Enter)"
+                >
+                  {submitting ? (
+                    <Loader2 className="w-3.5 h-3.5 animate-spin" />
+                  ) : (
+                    <ArrowUp className="w-3.5 h-3.5" />
+                  )}
+                  Ask
+                </button>
+              )}
+            </div>
           </div>
         </div>
       </div>
