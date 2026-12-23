@@ -85,11 +85,19 @@ in
   options.ownerServices.atBoot = lib.mkOption {
     type = lib.types.bool;
     default = false;
-    description = "Run the owner's services (console, secrets decryption, cache proxy, verify-pending) as boot-time launchd daemons of the owner instead of login-session agents, for a Mac the owner reaches only over SSH (issue 1290).";
+    description = "Run the owner's services (console, secrets decryption) as boot-time launchd daemons of the owner instead of login-session agents, for a Mac the owner reaches only over SSH (issue 1290).";
+  };
+
+  options.ownerServices.claudeCacheProxy = lib.mkOption {
+    type = lib.types.bool;
+    default = false;
+    description = "Enable the legacy Anthropic claude-cache-proxy daemon (off by default now that Workbench is model-agnostic).";
   };
 
   config = lib.mkIf atBoot {
-    launchd.daemons.claude-cache-proxy = daemonOf "org.nixos.claude-cache-proxy" user.launchd.agents.claude-cache-proxy;
+    launchd.daemons.claude-cache-proxy = lib.mkIf config.ownerServices.claudeCacheProxy (
+      daemonOf "org.nixos.claude-cache-proxy" user.launchd.agents.claude-cache-proxy
+    );
     launchd.daemons.sops-nix = daemonOf "org.nixos.sops-nix" user.launchd.agents.sops-nix;
 
     home-manager.users.${username} = {

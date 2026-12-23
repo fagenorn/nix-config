@@ -1,0 +1,83 @@
+import type {
+  Attachment,
+  BackendStatus,
+  BootstrapData,
+  DiffInfo,
+  Project,
+  ScannedRepo,
+  Settings,
+  StackTemplate,
+  Task,
+  TaskDetailData,
+} from "./types";
+
+async function req<T>(url: string, init?: RequestInit): Promise<T> {
+  const res = await fetch(url, {
+    ...init,
+    headers: {
+      "Content-Type": "application/json",
+      ...(init?.headers || {}),
+    },
+  });
+  const data = await res.json().catch(() => ({}));
+  if (!res.ok) {
+    throw new Error(data.error || `HTTP ${res.status}`);
+  }
+  return data as T;
+}
+
+export const api = {
+  bootstrap: () => req<BootstrapData>("/api/bootstrap"),
+  backends: () => req<{ backends: BackendStatus[] }>("/api/backends"),
+  scanRepos: () => req<{ repos: ScannedRepo[]; templates: Record<string, StackTemplate> }>("/api/projects/scan"),
+  updateSettings: (patch: Partial<Settings>) =>
+    req<{ ok: boolean; settings: Settings }>("/api/settings", { method: "POST", body: JSON.stringify(patch) }),
+
+  // agy Auth
+  agyStartLogin: () => req<{ ok: boolean; url: string; output: string; error?: string }>("/api/backends/agy/login/start", { method: "POST", body: "{}" }),
+  agySubmitCode: (code: string) =>
+    req<{ ok: boolean; output: string; error?: string }>("/api/backends/agy/login/code", { method: "POST", body: JSON.stringify({ code }) }),
+  agySetApiKey: (api_key: string) =>
+    req<{ ok: boolean }>("/api/backends/agy/api-key", { method: "POST", body: JSON.stringify({ api_key }) }),
+
+  // Projects
+  onboardProject: (payload: Record<string, unknown>) =>
+    req<{ ok: boolean; project: Project }>("/api/projects/onboard", { method: "POST", body: JSON.stringify(payload) }),
+  cloneProject: (payload: Record<string, unknown>) =>
+    req<{ ok: boolean; project: Project }>("/api/projects/clone", { method: "POST", body: JSON.stringify(payload) }),
+  bootstrapProject: (payload: Record<string, unknown>) =>
+    req<{ ok: boolean; project: Project; task: Task | null }>("/api/projects/bootstrap", { method: "POST", body: JSON.stringify(payload) }),
+  updateProject: (id: string, patch: Partial<Project>) =>
+    req<{ ok: boolean; project: Project }>(`/api/projects/${id}`, { method: "PATCH", body: JSON.stringify(patch) }),
+  deleteProject: (id: string) =>
+    req<{ ok: boolean }>(`/api/projects/${id}`, { method: "DELETE" }),
+
+  // Tasks
+  createTask: (payload: Record<string, unknown>) =>
+    req<{ ok: boolean; task: Task }>("/api/tasks", { method: "POST", body: JSON.stringify(payload) }),
+  getTask: (id: string) => req<TaskDetailData>(`/api/tasks/${id}`),
+  getDiff: (id: string) => req<DiffInfo>(`/api/tasks/${id}/diff`),
+  answerQuestions: (taskId: string, answers: Record<string, string>) =>
+    req<{ ok: boolean; open_questions: number }>(`/api/tasks/${taskId}/answer`, { method: "POST", body: JSON.stringify({ answers }) }),
+  approvePlan: (taskId: string) =>
+    req<{ ok: boolean }>(`/api/tasks/${taskId}/approve`, { method: "POST", body: "{}" }),
+  sendMessage: (taskId: string, content: string) =>
+    req<{ ok: boolean }>(`/api/tasks/${taskId}/message`, { method: "POST", body: JSON.stringify({ content }) }),
+  stopTask: (taskId: string) =>
+    req<{ ok: boolean; stopped: boolean }>(`/api/tasks/${taskId}/stop`, { method: "POST", body: "{}" }),
+  retryTask: (taskId: string, skip_clarify = true) =>
+    req<{ ok: boolean }>(`/api/tasks/${taskId}/retry`, { method: "POST", body: JSON.stringify({ skip_clarify }) }),
+  shipTask: (taskId: string, opts: { push?: boolean; run_deploy?: boolean } = {}) =>
+    req<{ ok: boolean; head?: string; error?: string }>(`/api/tasks/${taskId}/ship`, { method: "POST", body: JSON.stringify(opts) }),
+  createPr: (taskId: string) =>
+    req<{ ok: boolean; pr_url?: string; error?: string }>(`/api/tasks/${taskId}/pr`, { method: "POST", body: "{}" }),
+  deleteTask: (taskId: string) =>
+    req<{ ok: boolean }>(`/api/tasks/${taskId}`, { method: "DELETE" }),
+
+  // Attachments
+  uploadAttachment: (filename: string, mime: string, data_base64: string, task_id = "") =>
+    req<{ ok: boolean; attachment: Attachment }>("/api/attachments", {
+      method: "POST",
+      body: JSON.stringify({ filename, mime, data_base64, task_id }),
+    }),
+};

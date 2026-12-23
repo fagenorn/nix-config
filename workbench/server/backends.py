@@ -1,0 +1,966 @@
+"""Model-agnostic coding agent backends: agy (Antigravity CLI), claude, codex."""
+
+from __future__ import annotations
+
+import json
+import os
+import re
+import shutil
+import subprocess
+import tempfile
+import threading
+import time
+from dataclasses import dataclass, field
+from pathlib import Path
+from typing import Any, Callable
+
+
+@dataclass
+class TokenUsage:
+    input_tokens: int = 0
+    output_tokens: int = 0
+    cache_read_tokens: int = 0
+    thinking_tokens: int = 0
+    cost_usd: float = 0.0
+
+
+@dataclass
+class TurnResult:
+    ok: bool
+    session_id: str = ""
+    text: str = ""
+    structured: dict[str, Any] | None = None
+    error: str = ""
+    usage: TokenUsage = field(default_factory=TokenUsage)
+    duration_seconds: float = 0.0
+    exit_code: int = 0
+
+
+StreamCallback = Callable[[dict[str, Any]], None]
+
+
+def find_binary(name: str, extra_dirs: list[str] | None = None) -> str | None:
+    found = shutil.which(name)
+    if found:
+        return found
+    home = Path.home()
+    candidates = [
+        home / ".local" / "bin" / name,
+        Path("/etc/profiles/per-user") / os.environ.get("USER", "anis") / "bin" / name,
+        Path("/run/current-system/sw/bin") / name,
+        Path("/opt/homebrew/bin") / name,
+        Path("/usr/local/bin") / name,
+    ]
+    for d in extra_dirs or []:
+        candidates.insert(0, Path(d) / name)
+    for c in candidates:
+        if c.is_file() and os.access(c, os.X_OK):
+            return str(c)
+    return None
+
+
+def _clean_env(extra: dict[str, str] | None = None) -> dict[str, str]:
+    env = dict(os.environ)
+    local_bin = str(Path.home() / ".local" / "bin")
+    path_parts = env.get("PATH", "").split(os.pathsep)
+    if local_bin not in path_parts:
+        env["PATH"] = local_bin + os.pathsep + env.get("PATH", "")
+    # Never inherit legacy Claude lifecycle-guard/account-proxy env vars.
+    for drop in (
+        "CLAUDE_ACCOUNT_ANSWER",
+        "CLAUDE_ACCOUNT_HOST_SETTINGS",
+        "CLAUDE_CACHE_PROXY",
+        "ANTHROPIC_BASE_URL",
+        "CLAUDECODE",
+    ):
+        env.pop(drop, None)
+    if extra:
+        env.update(extra)
+    return env
+
+
+class AgentBackend:
+    """Common interface implemented by every model-agnostic CLI backend."""
+
+    id: str = "base"
+    label: str = "Base"
+
+    def binary(self) -> str | None:
+        raise NotImplementedError
+
+    def status(self) -> dict[str, Any]:
+        raise NotImplementedError
+
+    def list_models(self) -> list[dict[str, str]]:
+        raise NotImplementedError
+
+    def run_turn(
+        self,
+        *,
+        cwd: Path,
+        prompt: str,
+        session_id: str = "",
+        model: str = "",
+        effort: str = "",
+        json_schema: dict[str, Any] | None = None,
+        read_only: bool = False,
+        timeout_seconds: int = 1800,
+        on_event: StreamCallback | None = None,
+        cancel_event: threading.Event | None = None,
+        proc_holder: dict[str, Any] | None = None,
+    ) -> TurnResult:
+        raise NotImplementedError
+
+
+def _spawn_and_stream(
+    cmd: list[str],
+    *,
+    cwd: Path,
+    env: dict[str, str],
+    timeout_seconds: int,
+    on_line: Callable[[str], None],
+    cancel_event: threading.Event | None = None,
+    proc_holder: dict[str, Any] | None = None,
+    stdin_text: str | None = None,
+) -> tuple[int, str, float]:
+    t0 = time.monotonic()
+    proc = subprocess.Popen(
+        cmd,
+        cwd=str(cwd),
+        env=env,
+        stdin=subprocess.PIPE if stdin_text is not None else subprocess.DEVNULL,
+        stdout=subprocess.PIPE,
+        stderr=subprocess.PIPE,
+        text=True,
+        bufsize=1,
+        start_new_session=True,
+    )
+    if proc_holder is not None:
+        proc_holder["proc"] = proc
+
+    stderr_chunks: list[str] = []
+
+    def _read_stderr() -> None:
+        assert proc.stderr is not None
+        for line in proc.stderr:
+            stderr_chunks.append(line)
+
+    err_thread = threading.Thread(target=_read_stderr, daemon=True)
+    err_thread.start()
+
+    if stdin_text is not None and proc.stdin is not None:
+        try:
+            proc.stdin.write(stdin_text)
+            proc.stdin.close()
+        except Exception:
+            pass
+
+    def _kill_proc_group() -> None:
+        try:
+            os.killpg(proc.pid, 15)
+        except Exception:
+            try:
+                proc.terminate()
+            except Exception:
+                pass
+        try:
+            proc.wait(timeout=3)
+        except Exception:
+            try:
+                os.killpg(proc.pid, 9)
+            except Exception:
+                try:
+                    proc.kill()
+                except Exception:
+                    pass
+
+    timed_out = False
+    cancelled = False
+
+    def _watchdog() -> None:
+        nonlocal timed_out, cancelled
+        deadline = t0 + timeout_seconds
+        while proc.poll() is None:
+            if cancel_event is not None and cancel_event.is_set():
+                cancelled = True
+                _kill_proc_group()
+                return
+            if time.monotonic() > deadline:
+                timed_out = True
+                _kill_proc_group()
+                return
+            time.sleep(0.25)
+
+    wd_thread = threading.Thread(target=_watchdog, daemon=True)
+    wd_thread.start()
+
+    assert proc.stdout is not None
+    try:
+        for raw in proc.stdout:
+            line = raw.rstrip("\r\n")
+            if line:
+                on_line(line)
+    finally:
+        proc.wait()
+        err_thread.join(timeout=2)
+        for pipe in (proc.stdout, proc.stderr):
+            try:
+                if pipe:
+                    pipe.close()
+            except Exception:
+                pass
+        if proc_holder is not None:
+            proc_holder.pop("proc", None)
+
+    dur = time.monotonic() - t0
+    stderr_text = "".join(stderr_chunks).strip()
+    if cancelled:
+        return -15, "Stopped by user", dur
+    if timed_out:
+        return -9, f"Timed out after {timeout_seconds}s", dur
+    return proc.returncode, stderr_text, dur
+
+
+# ---------------------------------------------------------------------------
+# 1. Antigravity CLI (`agy`) — Primary Default Backend
+# ---------------------------------------------------------------------------
+
+DEFAULT_AGY_MODELS: list[dict[str, str]] = [
+    {"id": "gemini-4-neon-high", "label": "Gemini Neon (High)"},
+    {"id": "gemini-4-neon-xhigh", "label": "Gemini Neon (XHigh)"},
+    {"id": "gemini-4-neon-medium", "label": "Gemini Neon (Medium)"},
+    {"id": "gemini-4-carbon-high", "label": "Gemini Carbon (High)"},
+    {"id": "gemini-4-carbon-medium", "label": "Gemini Carbon (Medium)"},
+    {"id": "gemini-helium-high", "label": "Gemini Helium (High)"},
+    {"id": "gemini-4-hydrogen-medium", "label": "Gemini Hydrogen (Medium)"},
+    {"id": "gemini-pro-orchestrator-neon", "label": "Orchestrator (Neon)"},
+    {"id": "gemini-pro-orchestrator", "label": "Orchestrator (Carbon)"},
+]
+
+
+class AgyBackend(AgentBackend):
+    id = "agy"
+    label = "Antigravity CLI (agy)"
+
+    def __init__(self) -> None:
+        self._models_cache: tuple[float, list[dict[str, str]]] | None = None
+        self._login_lock = threading.Lock()
+        self._login_proc: subprocess.Popen[str] | None = None
+        self._login_url: str = ""
+        self._login_output: list[str] = []
+
+    def binary(self) -> str | None:
+        return find_binary("agy")
+
+    def _settings_path(self) -> Path:
+        return Path.home() / ".gemini" / "antigravity-cli" / "settings.json"
+
+    def _read_agy_settings(self) -> dict[str, Any]:
+        p = self._settings_path()
+        if not p.is_file():
+            return {}
+        try:
+            return json.loads(p.read_text())
+        except Exception:
+            return {}
+
+    def status(self) -> dict[str, Any]:
+        bin_path = self.binary()
+        if not bin_path:
+            return {
+                "id": self.id,
+                "label": self.label,
+                "installed": False,
+                "authenticated": False,
+                "version": "",
+                "auth_detail": "agy binary not found",
+                "binary": "",
+                "models": DEFAULT_AGY_MODELS,
+            }
+
+        version = ""
+        try:
+            v = subprocess.run([bin_path, "--version"], capture_output=True, text=True, timeout=5, env=_clean_env())
+            version = (v.stdout or v.stderr).strip().splitlines()[-1] if (v.stdout or v.stderr).strip() else ""
+        except Exception:
+            pass
+
+        agy_cfg = self._read_agy_settings()
+        has_api_key = agy_cfg.get("modelProvider") == "gemini" and bool(os.environ.get("GEMINI_API_KEY"))
+        authenticated = has_api_key
+        auth_detail = "Authenticated via GEMINI_API_KEY" if has_api_key else ""
+
+        if not authenticated:
+            try:
+                r = subprocess.run([bin_path, "login", "--status"], capture_output=True, text=True, timeout=8, env=_clean_env())
+                authenticated = r.returncode == 0
+                auth_detail = (r.stdout or r.stderr).strip()
+            except Exception as exc:
+                auth_detail = str(exc)
+
+        return {
+            "id": self.id,
+            "label": self.label,
+            "installed": True,
+            "authenticated": authenticated,
+            "version": version,
+            "auth_detail": auth_detail,
+            "binary": bin_path,
+            "login_pending_url": self._login_url if (self._login_proc and self._login_proc.poll() is None) else "",
+            "models": self.list_models() if authenticated else DEFAULT_AGY_MODELS,
+        }
+
+    def list_models(self) -> list[dict[str, str]]:
+        now = time.monotonic()
+        if self._models_cache and now - self._models_cache[0] < 300:
+            return self._models_cache[1]
+        bin_path = self.binary()
+        if not bin_path:
+            return DEFAULT_AGY_MODELS
+        try:
+            r = subprocess.run([bin_path, "models"], capture_output=True, text=True, timeout=10, env=_clean_env())
+            if r.returncode == 0 and r.stdout.strip():
+                parsed: list[dict[str, str]] = []
+                for line in r.stdout.splitlines():
+                    line = line.strip()
+                    if not line or line.startswith("#") or line.startswith("Available"):
+                        continue
+                    parts = re.split(r"\s{2,}", line, maxsplit=1)
+                    if len(parts) == 2 and re.match(r"^[a-z0-9._-]+$", parts[0]):
+                        parsed.append({"id": parts[0], "label": parts[1].strip()})
+                if parsed:
+                    self._models_cache = (now, parsed)
+                    return parsed
+        except Exception:
+            pass
+        return DEFAULT_AGY_MODELS
+
+    def start_oauth_login(self) -> dict[str, Any]:
+        """Start `agy login --no-browser` and return the sign-in URL for the user."""
+        bin_path = self.binary()
+        if not bin_path:
+            return {"ok": False, "error": "agy CLI not installed"}
+        with self._login_lock:
+            if self._login_proc and self._login_proc.poll() is None:
+                try:
+                    self._login_proc.terminate()
+                except Exception:
+                    pass
+            self._login_url = ""
+            self._login_output = []
+            proc = subprocess.Popen(
+                [bin_path, "login", "--no-browser"],
+                stdin=subprocess.PIPE,
+                stdout=subprocess.PIPE,
+                stderr=subprocess.STDOUT,
+                text=True,
+                bufsize=1,
+                env=_clean_env(),
+            )
+            self._login_proc = proc
+
+            found_event = threading.Event()
+
+            def _reader() -> None:
+                assert proc.stdout is not None
+                for line in proc.stdout:
+                    self._login_output.append(line.rstrip())
+                    m = re.search(r"(https://[^\s]+)", line)
+                    if m and not self._login_url:
+                        self._login_url = m.group(1)
+                        found_event.set()
+                found_event.set()
+
+            threading.Thread(target=_reader, daemon=True).start()
+            found_event.wait(timeout=8.0)
+            return {
+                "ok": bool(self._login_url),
+                "url": self._login_url,
+                "output": "\n".join(self._login_output[-15:]),
+            }
+
+    def submit_oauth_code(self, code: str) -> dict[str, Any]:
+        """Send pasted authorization code to the pending `agy login --no-browser` process."""
+        with self._login_lock:
+            proc = self._login_proc
+            if not proc or proc.poll() is not None or not proc.stdin:
+                return {"ok": False, "error": "No active agy login session. Click 'Start Sign-In' first."}
+            try:
+                proc.stdin.write(code.strip() + "\n")
+                proc.stdin.flush()
+                proc.wait(timeout=15)
+            except Exception as exc:
+                return {"ok": False, "error": str(exc), "output": "\n".join(self._login_output[-15:])}
+            ok = proc.returncode == 0
+            self._login_url = ""
+            self._models_cache = None
+            return {
+                "ok": ok,
+                "exit_code": proc.returncode,
+                "output": "\n".join(self._login_output[-20:]),
+            }
+
+    def configure_api_key(self, api_key: str) -> dict[str, Any]:
+        """Configure GEMINI_API_KEY mode in ~/.gemini/antigravity-cli/settings.json."""
+        p = self._settings_path()
+        p.parent.mkdir(parents=True, exist_ok=True)
+        cfg = self._read_agy_settings()
+        if api_key.strip():
+            cfg["modelProvider"] = "gemini"
+            os.environ["GEMINI_API_KEY"] = api_key.strip()
+        else:
+            cfg.pop("modelProvider", None)
+            os.environ.pop("GEMINI_API_KEY", None)
+        p.write_text(json.dumps(cfg, indent=2) + "\n")
+        self._models_cache = None
+        return {"ok": True}
+
+    def run_turn(
+        self,
+        *,
+        cwd: Path,
+        prompt: str,
+        session_id: str = "",
+        model: str = "",
+        effort: str = "",
+        json_schema: dict[str, Any] | None = None,
+        read_only: bool = False,
+        timeout_seconds: int = 1800,
+        on_event: StreamCallback | None = None,
+        cancel_event: threading.Event | None = None,
+        proc_holder: dict[str, Any] | None = None,
+    ) -> TurnResult:
+        bin_path = self.binary()
+        if not bin_path:
+            return TurnResult(ok=False, error="Antigravity CLI (agy) is not installed")
+
+        cmd = [bin_path, "-p", prompt, "--output-format", "stream-json", "--dangerously-skip-permissions"]
+        if model:
+            cmd += ["--model", model]
+        if effort and (not model or not any(model.endswith(f"-{lvl}") for lvl in ("low", "medium", "high", "xhigh"))):
+            cmd += ["--effort", effort]
+        if session_id:
+            cmd += ["--conversation", session_id]
+        if read_only:
+            cmd += ["--mode", "plan"]
+
+        schema_tmp: Path | None = None
+        if json_schema is not None:
+            fd, name = tempfile.mkstemp(prefix="wb-schema-", suffix=".json")
+            os.close(fd)
+            schema_tmp = Path(name)
+            schema_tmp.write_text(json.dumps(json_schema))
+            cmd += ["--json-schema", str(schema_tmp)]
+
+        res_session_id = session_id
+        res_text_parts: list[str] = []
+        final_result: dict[str, Any] | None = None
+
+        def _handle_line(line: str) -> None:
+            nonlocal res_session_id, final_result
+            try:
+                ev = json.loads(line)
+            except Exception:
+                return
+            kind = ev.get("event")
+            if kind == "init":
+                cid = ev.get("conversation_id") or ""
+                if cid:
+                    res_session_id = cid
+                if on_event:
+                    on_event({"type": "init", "session_id": res_session_id, "init": ev.get("init", {})})
+            elif kind == "step_update":
+                su = ev.get("step_update") or {}
+                if su.get("conversation_id"):
+                    res_session_id = su["conversation_id"]
+                stype = su.get("step_type", "")
+                if stype == "agent_response":
+                    delta = su.get("text_delta") or ""
+                    if delta:
+                        res_text_parts.append(delta)
+                        if on_event:
+                            on_event({"type": "text_delta", "delta": delta, "state": su.get("state", "")})
+                elif stype == "tool":
+                    tinfo = su.get("tool_info") or {}
+                    if on_event:
+                        on_event(
+                            {
+                                "type": "tool",
+                                "state": su.get("state", ""),
+                                "name": su.get("tool_name") or tinfo.get("name", "tool"),
+                                "parameters": tinfo.get("parameters", {}),
+                                "output": str(tinfo.get("output", ""))[:4000],
+                                "error": tinfo.get("error"),
+                                "duration_seconds": su.get("duration_seconds"),
+                            }
+                        )
+                elif su.get("subagent_info"):
+                    if on_event:
+                        on_event({"type": "subagent", "state": su.get("state", ""), "info": su["subagent_info"]})
+            elif kind == "result":
+                final_result = ev.get("result") or {}
+                if final_result.get("conversation_id"):
+                    res_session_id = final_result["conversation_id"]
+
+        try:
+            rc, stderr_text, dur = _spawn_and_stream(
+                cmd,
+                cwd=cwd,
+                env=_clean_env(),
+                timeout_seconds=timeout_seconds,
+                on_line=_handle_line,
+                cancel_event=cancel_event,
+                proc_holder=proc_holder,
+            )
+        finally:
+            if schema_tmp:
+                try:
+                    schema_tmp.unlink(missing_ok=True)
+                except Exception:
+                    pass
+
+        usage = TokenUsage()
+        structured = None
+        text = "".join(res_text_parts).strip()
+        error = ""
+        ok = rc == 0
+
+        if final_result:
+            if final_result.get("response"):
+                text = str(final_result["response"]).strip()
+            if isinstance(final_result.get("structured_output"), dict):
+                structured = final_result["structured_output"]
+            u = final_result.get("usage") or {}
+            usage = TokenUsage(
+                input_tokens=int(u.get("input_tokens") or 0),
+                output_tokens=int(u.get("output_tokens") or 0),
+                cache_read_tokens=int(u.get("cache_read_tokens") or 0),
+                thinking_tokens=int(u.get("thinking_tokens") or 0),
+            )
+            st = str(final_result.get("status") or "")
+            if st and st != "SUCCESS":
+                ok = False
+                error = str(final_result.get("error") or f"agy status: {st}")
+
+        if not ok and not error:
+            error = stderr_text or f"agy exited with code {rc}"
+
+        if structured is None and json_schema is not None and text:
+            structured = _extract_json_object(text)
+
+        return TurnResult(
+            ok=ok,
+            session_id=res_session_id,
+            text=text,
+            structured=structured,
+            error=error,
+            usage=usage,
+            duration_seconds=dur,
+            exit_code=rc,
+        )
+
+
+# ---------------------------------------------------------------------------
+# 2. Claude Code CLI (`claude`) — Clean Optional Backend (zero legacy hooks)
+# ---------------------------------------------------------------------------
+
+DEFAULT_CLAUDE_MODELS: list[dict[str, str]] = [
+    {"id": "sonnet", "label": "Claude Sonnet"},
+    {"id": "opus", "label": "Claude Opus"},
+    {"id": "haiku", "label": "Claude Haiku"},
+]
+
+
+class ClaudeBackend(AgentBackend):
+    id = "claude"
+    label = "Claude Code CLI (claude)"
+
+    def binary(self) -> str | None:
+        return find_binary("claude")
+
+    def status(self) -> dict[str, Any]:
+        bin_path = self.binary()
+        if not bin_path:
+            return {
+                "id": self.id,
+                "label": self.label,
+                "installed": False,
+                "authenticated": False,
+                "version": "",
+                "auth_detail": "claude binary not found",
+                "binary": "",
+                "models": DEFAULT_CLAUDE_MODELS,
+            }
+        version = ""
+        try:
+            r = subprocess.run([bin_path, "--version"], capture_output=True, text=True, timeout=5, env=_clean_env())
+            version = (r.stdout or r.stderr).strip()
+        except Exception:
+            pass
+        auth_ok = True
+        auth_detail = "Installed"
+        try:
+            r = subprocess.run([bin_path, "auth", "status", "--json"], capture_output=True, text=True, timeout=8, env=_clean_env())
+            if r.returncode == 0 and r.stdout.strip():
+                info = json.loads(r.stdout)
+                auth_ok = bool(info.get("loggedIn", info.get("authenticated", True)))
+                auth_detail = info.get("email") or info.get("authMethod") or ("Signed in" if auth_ok else "Signed out")
+            else:
+                auth_ok = False
+                auth_detail = (r.stderr or r.stdout).strip()[:160]
+        except Exception:
+            pass
+        return {
+            "id": self.id,
+            "label": self.label,
+            "installed": True,
+            "authenticated": auth_ok,
+            "version": version,
+            "auth_detail": auth_detail,
+            "binary": bin_path,
+            "models": DEFAULT_CLAUDE_MODELS,
+        }
+
+    def list_models(self) -> list[dict[str, str]]:
+        return DEFAULT_CLAUDE_MODELS
+
+    def run_turn(
+        self,
+        *,
+        cwd: Path,
+        prompt: str,
+        session_id: str = "",
+        model: str = "",
+        effort: str = "",
+        json_schema: dict[str, Any] | None = None,
+        read_only: bool = False,
+        timeout_seconds: int = 1800,
+        on_event: StreamCallback | None = None,
+        cancel_event: threading.Event | None = None,
+        proc_holder: dict[str, Any] | None = None,
+    ) -> TurnResult:
+        bin_path = self.binary()
+        if not bin_path:
+            return TurnResult(ok=False, error="Claude CLI is not installed")
+
+        # Clean invocation without legacy lifecycle_guard hooks or 63KB system prompts
+        cmd = [
+            bin_path,
+            "-p",
+            prompt,
+            "--output-format",
+            "stream-json",
+            "--verbose",
+            "--dangerously-skip-permissions",
+            "--setting-sources",
+            "user",
+        ]
+        if model:
+            cmd += ["--model", model]
+        if effort:
+            cmd += ["--effort", effort]
+        if session_id:
+            cmd += ["--resume", session_id]
+        if json_schema is not None:
+            cmd += ["--json-schema", json.dumps(json_schema)]
+        if read_only:
+            cmd += ["--allowedTools", "Read,Glob,Grep"]
+
+        res_session_id = session_id
+        text_parts: list[str] = []
+        final_result: dict[str, Any] | None = None
+
+        def _handle_line(line: str) -> None:
+            nonlocal res_session_id, final_result
+            try:
+                ev = json.loads(line)
+            except Exception:
+                return
+            etype = ev.get("type")
+            if ev.get("session_id"):
+                res_session_id = ev["session_id"]
+            if etype == "system" and ev.get("subtype") == "init":
+                if on_event:
+                    on_event({"type": "init", "session_id": res_session_id})
+            elif etype == "assistant":
+                msg = ev.get("message") or {}
+                for block in msg.get("content") or []:
+                    if not isinstance(block, dict):
+                        continue
+                    btype = block.get("type")
+                    if btype == "text":
+                        t = block.get("text") or ""
+                        if t:
+                            text_parts.append(t)
+                            if on_event:
+                                on_event({"type": "text_delta", "delta": t, "state": "DONE"})
+                    elif btype == "tool_use":
+                        if on_event:
+                            on_event(
+                                {
+                                    "type": "tool",
+                                    "state": "ACTIVE",
+                                    "name": block.get("name", "tool"),
+                                    "parameters": block.get("input", {}),
+                                    "output": "",
+                                }
+                            )
+            elif etype == "result":
+                final_result = ev
+
+        rc, stderr_text, dur = _spawn_and_stream(
+            cmd,
+            cwd=cwd,
+            env=_clean_env(),
+            timeout_seconds=timeout_seconds,
+            on_line=_handle_line,
+            cancel_event=cancel_event,
+            proc_holder=proc_holder,
+        )
+
+        usage = TokenUsage()
+        structured = None
+        text = "\n".join(text_parts).strip()
+        error = ""
+        ok = rc == 0
+
+        if final_result:
+            if final_result.get("result"):
+                text = str(final_result["result"]).strip()
+            if isinstance(final_result.get("structured_output"), dict):
+                structured = final_result["structured_output"]
+            u = final_result.get("usage") or {}
+            usage = TokenUsage(
+                input_tokens=int(u.get("input_tokens") or 0),
+                output_tokens=int(u.get("output_tokens") or 0),
+                cache_read_tokens=int(u.get("cache_read_input_tokens") or 0),
+                cost_usd=float(final_result.get("total_cost_usd") or 0.0),
+            )
+            if final_result.get("is_error"):
+                ok = False
+                error = str(final_result.get("result") or "Claude returned error")
+
+        if not ok and not error:
+            error = stderr_text or f"claude exited with code {rc}"
+        if structured is None and json_schema is not None and text:
+            structured = _extract_json_object(text)
+
+        return TurnResult(
+            ok=ok,
+            session_id=res_session_id,
+            text=text,
+            structured=structured,
+            error=error,
+            usage=usage,
+            duration_seconds=dur,
+            exit_code=rc,
+        )
+
+
+# ---------------------------------------------------------------------------
+# 3. OpenAI Codex CLI (`codex`) — Optional Backend
+# ---------------------------------------------------------------------------
+
+DEFAULT_CODEX_MODELS: list[dict[str, str]] = [
+    {"id": "gpt-6.3-astra", "label": "GPT-6.3 Astra"},
+    {"id": "gpt-5.4", "label": "GPT-5.4"},
+    {"id": "o4-mini", "label": "o4-mini"},
+]
+
+
+class CodexBackend(AgentBackend):
+    id = "codex"
+    label = "Codex CLI (codex)"
+
+    def binary(self) -> str | None:
+        return find_binary("codex")
+
+    def status(self) -> dict[str, Any]:
+        bin_path = self.binary()
+        if not bin_path:
+            return {
+                "id": self.id,
+                "label": self.label,
+                "installed": False,
+                "authenticated": False,
+                "version": "",
+                "auth_detail": "codex binary not found",
+                "binary": "",
+                "models": DEFAULT_CODEX_MODELS,
+            }
+        version = ""
+        try:
+            r = subprocess.run([bin_path, "--version"], capture_output=True, text=True, timeout=5, env=_clean_env())
+            version = (r.stdout or r.stderr).strip()
+        except Exception:
+            pass
+        codex_auth = Path.home() / ".codex" / "auth.json"
+        authed = codex_auth.is_file() or bool(os.environ.get("OPENAI_API_KEY"))
+        return {
+            "id": self.id,
+            "label": self.label,
+            "installed": True,
+            "authenticated": authed,
+            "version": version,
+            "auth_detail": "Signed in (~/.codex/auth.json)" if codex_auth.is_file() else ("OPENAI_API_KEY" if authed else "Run `codex login`"),
+            "binary": bin_path,
+            "models": DEFAULT_CODEX_MODELS,
+        }
+
+    def list_models(self) -> list[dict[str, str]]:
+        return DEFAULT_CODEX_MODELS
+
+    def run_turn(
+        self,
+        *,
+        cwd: Path,
+        prompt: str,
+        session_id: str = "",
+        model: str = "",
+        effort: str = "",
+        json_schema: dict[str, Any] | None = None,
+        read_only: bool = False,
+        timeout_seconds: int = 1800,
+        on_event: StreamCallback | None = None,
+        cancel_event: threading.Event | None = None,
+        proc_holder: dict[str, Any] | None = None,
+    ) -> TurnResult:
+        bin_path = self.binary()
+        if not bin_path:
+            return TurnResult(ok=False, error="Codex CLI is not installed")
+
+        schema_tmp: Path | None = None
+        if session_id:
+            cmd = [bin_path, "exec", "resume", session_id, "--json"]
+        else:
+            cmd = [bin_path, "exec", "--json", "-C", str(cwd)]
+        if read_only:
+            cmd += ["-s", "read-only"]
+        else:
+            cmd += ["--dangerously-bypass-approvals-and-sandbox"]
+        if model:
+            cmd += ["-m", model]
+        if json_schema is not None and not session_id:
+            fd, name = tempfile.mkstemp(prefix="wb-codex-schema-", suffix=".json")
+            os.close(fd)
+            schema_tmp = Path(name)
+            schema_tmp.write_text(json.dumps(json_schema))
+            cmd += ["--output-schema", str(schema_tmp)]
+        cmd.append(prompt)
+
+        res_session_id = session_id
+        text_parts: list[str] = []
+        usage = TokenUsage()
+
+        def _handle_line(line: str) -> None:
+            nonlocal res_session_id
+            try:
+                ev = json.loads(line)
+            except Exception:
+                return
+            etype = ev.get("type", "")
+            if etype == "thread.started" and ev.get("thread_id"):
+                res_session_id = ev["thread_id"]
+                if on_event:
+                    on_event({"type": "init", "session_id": res_session_id})
+            elif etype in ("item.completed", "item.updated"):
+                item = ev.get("item") or {}
+                itype = item.get("type", "")
+                if itype == "agent_message" and item.get("text"):
+                    text_parts.append(item["text"])
+                    if on_event:
+                        on_event({"type": "text_delta", "delta": item["text"], "state": "DONE"})
+                elif itype in ("command_execution", "mcp_tool_call", "file_change"):
+                    if on_event:
+                        on_event(
+                            {
+                                "type": "tool",
+                                "state": "DONE" if etype == "item.completed" else "ACTIVE",
+                                "name": itype,
+                                "parameters": {"command": item.get("command", ""), "changes": item.get("changes")},
+                                "output": str(item.get("aggregated_output", ""))[:4000],
+                            }
+                        )
+            elif etype == "turn.completed":
+                u = ev.get("usage") or {}
+                usage.input_tokens += int(u.get("input_tokens") or 0)
+                usage.output_tokens += int(u.get("output_tokens") or 0)
+                usage.cache_read_tokens += int(u.get("cached_input_tokens") or 0)
+
+        try:
+            rc, stderr_text, dur = _spawn_and_stream(
+                cmd,
+                cwd=cwd,
+                env=_clean_env(),
+                timeout_seconds=timeout_seconds,
+                on_line=_handle_line,
+                cancel_event=cancel_event,
+                proc_holder=proc_holder,
+            )
+        finally:
+            if schema_tmp:
+                try:
+                    schema_tmp.unlink(missing_ok=True)
+                except Exception:
+                    pass
+
+        text = "\n".join(text_parts).strip()
+        structured = _extract_json_object(text) if (json_schema is not None and text) else None
+        ok = rc == 0
+        error = "" if ok else (stderr_text or f"codex exited with code {rc}")
+        return TurnResult(
+            ok=ok,
+            session_id=res_session_id,
+            text=text,
+            structured=structured,
+            error=error,
+            usage=usage,
+            duration_seconds=dur,
+            exit_code=rc,
+        )
+
+
+def _extract_json_object(text: str) -> dict[str, Any] | None:
+    text = text.strip()
+    try:
+        obj = json.loads(text)
+        if isinstance(obj, dict):
+            return obj
+    except Exception:
+        pass
+    m = re.search(r"```(?:json)?\s*(\{.*?\})\s*```", text, re.DOTALL)
+    if m:
+        try:
+            obj = json.loads(m.group(1))
+            if isinstance(obj, dict):
+                return obj
+        except Exception:
+            pass
+    start = text.find("{")
+    end = text.rfind("}")
+    if start != -1 and end > start:
+        try:
+            obj = json.loads(text[start : end + 1])
+            if isinstance(obj, dict):
+                return obj
+        except Exception:
+            pass
+    return None
+
+
+class BackendRegistry:
+    def __init__(self) -> None:
+        self.agy = AgyBackend()
+        self.claude = ClaudeBackend()
+        self.codex = CodexBackend()
+        self._map: dict[str, AgentBackend] = {
+            "agy": self.agy,
+            "claude": self.claude,
+            "codex": self.codex,
+        }
+
+    def get(self, backend_id: str) -> AgentBackend:
+        return self._map.get(backend_id, self.agy)
+
+    def all_statuses(self) -> list[dict[str, Any]]:
+        return [b.status() for b in self._map.values()]

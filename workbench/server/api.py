@@ -1,0 +1,626 @@
+"""Fast, clean dual-listener HTTP + SSE server (TCP localhost + Tailscale Unix socket)."""
+
+from __future__ import annotations
+
+import base64
+import json
+import mimetypes
+
+mimetypes.add_type("image/svg+xml", ".svg")
+mimetypes.add_type("application/javascript", ".js")
+mimetypes.add_type("text/css", ".css")
+import os
+import platform
+import queue
+import shutil
+import socket
+import socketserver
+import stat
+import subprocess
+import threading
+import time
+from http import HTTPStatus
+from http.server import BaseHTTPRequestHandler
+from pathlib import Path
+from typing import Any
+from urllib.parse import parse_qs, urlparse
+
+from .backends import BackendRegistry
+from .db import Database
+from .git_ops import get_diff_info, remove_worktree
+from .projects import (
+    STACK_TEMPLATES,
+    bootstrap_new_project,
+    clone_and_onboard_github,
+    onboard_local_project,
+    scan_local_repos,
+)
+from .runner import TaskRunner
+
+
+class _ThreadingTCPServer(socketserver.ThreadingMixIn, socketserver.TCPServer):
+    allow_reuse_address = True
+    daemon_threads = True
+
+
+class _ThreadingUnixStreamServer(socketserver.ThreadingMixIn, socketserver.UnixStreamServer):
+    daemon_threads = True
+
+
+def _host_health() -> dict[str, Any]:
+    load1, load5, load15 = (0.0, 0.0, 0.0)
+    try:
+        load1, load5, load15 = os.getloadavg()
+    except Exception:
+        pass
+    disk = shutil.disk_usage(str(Path.home()))
+    return {
+        "hostname": socket.gethostname(),
+        "os": f"{platform.system()} {platform.release()}",
+        "arch": platform.machine(),
+        "cpus": os.cpu_count() or 1,
+        "load": [round(load1, 2), round(load5, 2), round(load15, 2)],
+        "disk_free_gb": round(disk.free / (1024**3), 1),
+        "disk_total_gb": round(disk.total / (1024**3), 1),
+        "disk_used_pct": round((disk.used / disk.total) * 100, 1) if disk.total else 0.0,
+    }
+
+
+class WorkbenchApp:
+    def __init__(
+        self,
+        *,
+        db: Database,
+        backends: BackendRegistry,
+        runner: TaskRunner,
+        static_dir: Path,
+        data_dir: Path,
+    ) -> None:
+        self.db = db
+        self.backends = backends
+        self.runner = runner
+        self.static_dir = Path(static_dir)
+        self.data_dir = Path(data_dir)
+        self.attachments_dir = self.data_dir / "attachments"
+        self.attachments_dir.mkdir(parents=True, exist_ok=True)
+        self.started_at = time.time()
+
+
+def _make_handler(app: WorkbenchApp) -> type[BaseHTTPRequestHandler]:
+    class Handler(BaseHTTPRequestHandler):
+        protocol_version = "HTTP/1.1"
+
+        def log_message(self, format: str, *args: Any) -> None:
+            # Keep server stdout clean; only log errors if needed
+            pass
+
+        def _actor(self) -> str:
+            ts_user = self.headers.get("Tailscale-User-Login", "").strip()
+            if ts_user:
+                return ts_user
+            return "owner"
+
+        def _send_json(self, payload: Any, status: int = 200) -> None:
+            body = json.dumps(payload).encode("utf-8")
+            self.send_response(status)
+            self.send_header("Content-Type", "application/json; charset=utf-8")
+            self.send_header("Content-Length", str(len(body)))
+            self.send_header("Cache-Control", "no-store")
+            self.end_headers()
+            self.wfile.write(body)
+
+        def _send_bytes(self, data: bytes, content_type: str, status: int = 200, cache: str = "no-store") -> None:
+            self.send_response(status)
+            self.send_header("Content-Type", content_type)
+            self.send_header("Content-Length", str(len(data)))
+            self.send_header("Cache-Control", cache)
+            self.end_headers()
+            self.wfile.write(data)
+
+        def _read_json(self) -> dict[str, Any]:
+            length = int(self.headers.get("Content-Length") or "0")
+            if length <= 0:
+                return {}
+            if length > 25 * 1024 * 1024:
+                raise ValueError("Request body too large (max 25 MiB)")
+            raw = self.rfile.read(length)
+            return json.loads(raw.decode("utf-8"))
+
+        # --- GET / HEAD ---
+
+        def do_HEAD(self) -> None:
+            self.send_response(200)
+            self.send_header("Content-Type", "text/html; charset=utf-8")
+            self.end_headers()
+
+        def do_GET(self) -> None:
+            parsed = urlparse(self.path)
+            path = parsed.path
+            qs = parse_qs(parsed.query)
+
+            try:
+                if path == "/api/health":
+                    self._send_json(
+                        {
+                            "ok": True,
+                            "uptime_seconds": round(time.time() - app.started_at, 1),
+                            "actor": self._actor(),
+                            "host": _host_health(),
+                        }
+                    )
+                    return
+
+                if path == "/api/bootstrap":
+                    self._send_json(
+                        {
+                            "actor": self._actor(),
+                            "host": _host_health(),
+                            "settings": app.db.get_settings(),
+                            "projects": app.db.list_projects(),
+                            "tasks": app.db.list_tasks(limit=200),
+                            "open_questions": app.db.list_questions(only_open=True),
+                            "backends": app.backends.all_statuses(),
+                            "templates": STACK_TEMPLATES,
+                        }
+                    )
+                    return
+
+                if path == "/api/events":
+                    self._handle_sse()
+                    return
+
+                if path == "/api/backends":
+                    self._send_json({"backends": app.backends.all_statuses()})
+                    return
+
+                if path == "/api/settings":
+                    self._send_json({"settings": app.db.get_settings()})
+                    return
+
+                if path == "/api/projects":
+                    self._send_json({"projects": app.db.list_projects()})
+                    return
+
+                if path == "/api/projects/scan":
+                    existing = {p["path"] for p in app.db.list_projects(include_archived=True)}
+                    found = scan_local_repos()
+                    for item in found:
+                        item["already_added"] = item["path"] in existing
+                    self._send_json({"repos": found, "templates": STACK_TEMPLATES})
+                    return
+
+                if path == "/api/tasks":
+                    pid = qs.get("project_id", [None])[0]
+                    st = qs.get("status", [None])[0]
+                    self._send_json({"tasks": app.db.list_tasks(project_id=pid, status=st)})
+                    return
+
+                if path.startswith("/api/tasks/") and path.endswith("/diff"):
+                    tid = path[len("/api/tasks/") : -len("/diff")].strip("/")
+                    task = app.db.get_task(tid)
+                    if not task:
+                        self._send_json({"error": "Task not found"}, 404)
+                        return
+                    wt = Path(task["worktree_path"]) if task.get("worktree_path") else None
+                    if wt and wt.is_dir():
+                        diff = get_diff_info(wt, task.get("base_commit", ""))
+                    elif task.get("head_commit") and task.get("base_commit") and task.get("project_path"):
+                        # Shipped task: show diff from repo git history
+                        repo = Path(task["project_path"])
+                        diff = _commit_range_diff(repo, task["base_commit"], task["head_commit"])
+                    else:
+                        diff = {"files": [], "stat": "", "diff": "", "commits": [], "additions": 0, "deletions": 0}
+                    self._send_json(diff)
+                    return
+
+                if path.startswith("/api/tasks/"):
+                    tid = path[len("/api/tasks/") :].strip("/")
+                    if "/" not in tid:
+                        task = app.db.get_task(tid)
+                        if not task:
+                            self._send_json({"error": "Task not found"}, 404)
+                            return
+                        self._send_json(
+                            {
+                                "task": task,
+                                "messages": app.db.list_messages(tid),
+                                "questions": app.db.list_questions(task_id=tid),
+                                "attachments": app.db.list_attachments(tid),
+                                "events": app.db.list_events(task_id=tid, limit=150),
+                            }
+                        )
+                        return
+
+                if path.startswith("/api/attachments/"):
+                    aid = path[len("/api/attachments/") :].strip("/")
+                    att = app.db.get_attachment(aid)
+                    if not att or not Path(att["path"]).is_file():
+                        self._send_json({"error": "Attachment not found"}, 404)
+                        return
+                    self._send_bytes(Path(att["path"]).read_bytes(), att["mime"], cache="private, max-age=86400")
+                    return
+
+                # Static SPA files
+                self._serve_static(path)
+            except Exception as exc:
+                self._send_json({"error": str(exc)}, 500)
+
+        # --- POST / PATCH / DELETE ---
+
+        def do_POST(self) -> None:
+            path = urlparse(self.path).path
+            try:
+                body = self._read_json()
+
+                if path == "/api/settings":
+                    for k, v in body.items():
+                        app.db.set_setting(k, v)
+                    self._send_json({"ok": True, "settings": app.db.get_settings()})
+                    return
+
+                if path == "/api/backends/agy/login/start":
+                    self._send_json(app.backends.agy.start_oauth_login())
+                    return
+
+                if path == "/api/backends/agy/login/code":
+                    self._send_json(app.backends.agy.submit_oauth_code(str(body.get("code", ""))))
+                    return
+
+                if path == "/api/backends/agy/api-key":
+                    self._send_json(app.backends.agy.configure_api_key(str(body.get("api_key", ""))))
+                    return
+
+                if path == "/api/projects/onboard":
+                    proj = onboard_local_project(
+                        app.db,
+                        path=str(body.get("path", "")),
+                        name=str(body.get("name", "")),
+                        verify_cmd=body.get("verify_cmd"),
+                        deploy_cmd=str(body.get("deploy_cmd", "")),
+                        ship_mode=body.get("ship_mode"),
+                        default_backend=str(body.get("default_backend", "")),
+                        default_model=str(body.get("default_model", "")),
+                        instructions=str(body.get("instructions", "")),
+                    )
+                    self._send_json({"ok": True, "project": proj}, 201)
+                    return
+
+                if path == "/api/projects/clone":
+                    proj = clone_and_onboard_github(
+                        app.db,
+                        repo_url_or_slug=str(body.get("repo", "")),
+                        name=str(body.get("name", "")),
+                        ship_mode=body.get("ship_mode"),
+                        default_backend=str(body.get("default_backend", "")),
+                        default_model=str(body.get("default_model", "")),
+                    )
+                    self._send_json({"ok": True, "project": proj}, 201)
+                    return
+
+                if path == "/api/projects/bootstrap":
+                    proj = bootstrap_new_project(
+                        app.db,
+                        name=str(body.get("name", "")),
+                        description=str(body.get("description", "")),
+                        template=str(body.get("template", "blank")),
+                        create_github_repo=bool(body.get("create_github_repo", False)),
+                        github_org=str(body.get("github_org", "")),
+                        private=bool(body.get("private", True)),
+                        ship_mode=str(body.get("ship_mode", "auto_merge")),
+                        default_backend=str(body.get("default_backend", "")),
+                        default_model=str(body.get("default_model", "")),
+                    )
+                    initial_task = None
+                    if body.get("initial_prompt") or body.get("description"):
+                        prompt = str(body.get("initial_prompt") or f"Scaffold and implement the initial working version of {proj['name']}:\n\n{body.get('description', '')}")
+                        initial_task = app.db.create_task(
+                            project_id=proj["id"],
+                            prompt=prompt,
+                            title=f"Bootstrap {proj['name']}",
+                            mode="ship",
+                            backend=proj.get("default_backend") or "",
+                            model=proj.get("default_model") or "",
+                            created_by=self._actor(),
+                        )
+                        app.runner.enqueue(initial_task["id"], skip_clarify=True)
+                    self._send_json({"ok": True, "project": proj, "task": initial_task}, 201)
+                    return
+
+                if path == "/api/attachments":
+                    b64 = str(body.get("data_base64", ""))
+                    if "," in b64 and b64.startswith("data:"):
+                        b64 = b64.split(",", 1)[1]
+                    raw = base64.b64decode(b64)
+                    att = app.db.save_attachment(
+                        attachments_dir=app.attachments_dir,
+                        filename=str(body.get("filename", "image.png")),
+                        mime=str(body.get("mime", "image/png")),
+                        data=raw,
+                        task_id=str(body.get("task_id", "")),
+                    )
+                    self._send_json({"ok": True, "attachment": att}, 201)
+                    return
+
+                if path == "/api/tasks":
+                    pid = str(body.get("project_id", ""))
+                    prompt = str(body.get("prompt", "")).strip()
+                    if not pid or not prompt:
+                        self._send_json({"error": "project_id and prompt are required"}, 400)
+                        return
+                    if not app.db.get_project(pid):
+                        self._send_json({"error": "Project not found"}, 404)
+                        return
+                    task = app.db.create_task(
+                        project_id=pid,
+                        prompt=prompt,
+                        title=str(body.get("title", "")),
+                        mode=str(body.get("mode", "ship")),
+                        backend=str(body.get("backend", "")),
+                        model=str(body.get("model", "")),
+                        effort=str(body.get("effort", "")),
+                        created_by=self._actor(),
+                        attachment_ids=body.get("attachment_ids") or [],
+                    )
+                    app.runner.enqueue(task["id"], skip_clarify=bool(body.get("skip_clarify", False)))
+                    self._send_json({"ok": True, "task": task}, 201)
+                    return
+
+                # Task actions: /api/tasks/<id>/<action>
+                parts = [p for p in path.split("/") if p]
+                if len(parts) == 4 and parts[0] == "api" and parts[1] == "tasks":
+                    tid, action = parts[2], parts[3]
+                    task = app.db.get_task(tid)
+                    if not task:
+                        self._send_json({"error": "Task not found"}, 404)
+                        return
+
+                    if action == "answer":
+                        answers: dict[str, str] = body.get("answers") or {}
+                        if body.get("question_id") and body.get("answer") is not None:
+                            answers[str(body["question_id"])] = str(body["answer"])
+                        actor = self._actor()
+                        summary_lines = []
+                        for qid, ans in answers.items():
+                            q = app.db.answer_question(qid, ans, answered_by=actor)
+                            if q:
+                                summary_lines.append(f"**{q['prompt']}** → {ans}")
+                        if summary_lines:
+                            app.db.add_message(
+                                tid,
+                                "user",
+                                "\n".join(summary_lines),
+                                author=actor,
+                                project_id=task["project_id"],
+                            )
+                        still_open = app.db.list_questions(task_id=tid, only_open=True)
+                        if not still_open:
+                            if task.get("session_id"):
+                                follow = "Here are the user's answers to your questions:\n" + "\n".join(summary_lines) + "\n\nPlease proceed cleanly and finish implementing."
+                                app.runner.enqueue(tid, skip_clarify=True, follow_up_prompt=follow)
+                            else:
+                                app.runner.enqueue(tid, skip_clarify=True)
+                        self._send_json({"ok": True, "open_questions": len(still_open)})
+                        return
+
+                    if action == "approve":
+                        app.db.add_message(tid, "user", "Plan approved — proceed!", author=self._actor(), project_id=task["project_id"])
+                        app.runner.enqueue(tid, skip_clarify=True)
+                        self._send_json({"ok": True})
+                        return
+
+                    if action == "message":
+                        content = str(body.get("content", "")).strip()
+                        if not content:
+                            self._send_json({"error": "Message content required"}, 400)
+                            return
+                        app.db.add_message(tid, "user", content, author=self._actor(), project_id=task["project_id"])
+                        # If running, stop current turn first then immediately resume with steering message
+                        if app.runner.is_running(tid):
+                            app.runner.stop_task(tid)
+                            time.sleep(0.3)
+                        app.runner.enqueue(tid, skip_clarify=True, follow_up_prompt=content)
+                        self._send_json({"ok": True})
+                        return
+
+                    if action == "stop":
+                        stopped = app.runner.stop_task(tid)
+                        self._send_json({"ok": True, "stopped": stopped})
+                        return
+
+                    if action == "retry":
+                        app.db.update_task(tid, {"status": "queued", "error": ""})
+                        app.runner.enqueue(tid, skip_clarify=bool(body.get("skip_clarify", True)))
+                        self._send_json({"ok": True})
+                        return
+
+                    if action == "ship":
+                        res = app.runner.ship_task_sync(
+                            tid,
+                            push=bool(body.get("push", True)),
+                            run_deploy=bool(body.get("run_deploy", True)),
+                        )
+                        self._send_json(res, 200 if res.get("ok") else 400)
+                        return
+
+                    if action == "pr":
+                        res = app.runner.open_pr_sync(tid)
+                        self._send_json(res, 200 if res.get("ok") else 400)
+                        return
+
+                self._send_json({"error": "Not found"}, 404)
+            except ValueError as exc:
+                self._send_json({"error": str(exc)}, 400)
+            except Exception as exc:
+                self._send_json({"error": str(exc)}, 500)
+
+        def do_PATCH(self) -> None:
+            path = urlparse(self.path).path
+            try:
+                body = self._read_json()
+                if path.startswith("/api/projects/"):
+                    pid = path[len("/api/projects/") :].strip("/")
+                    proj = app.db.update_project(pid, body)
+                    if not proj:
+                        self._send_json({"error": "Project not found"}, 404)
+                        return
+                    self._send_json({"ok": True, "project": proj})
+                    return
+                self._send_json({"error": "Not found"}, 404)
+            except Exception as exc:
+                self._send_json({"error": str(exc)}, 500)
+
+        def do_DELETE(self) -> None:
+            path = urlparse(self.path).path
+            try:
+                if path.startswith("/api/projects/"):
+                    pid = path[len("/api/projects/") :].strip("/")
+                    ok = app.db.delete_project(pid)
+                    self._send_json({"ok": ok}, 200 if ok else 404)
+                    return
+                if path.startswith("/api/tasks/"):
+                    tid = path[len("/api/tasks/") :].strip("/")
+                    task = app.db.get_task(tid)
+                    if not task:
+                        self._send_json({"error": "Task not found"}, 404)
+                        return
+                    app.runner.stop_task(tid)
+                    if task.get("worktree_path") and task.get("project_path"):
+                        remove_worktree(Path(task["project_path"]), Path(task["worktree_path"]), task.get("branch", ""))
+                    ok = app.db.delete_task(tid)
+                    self._send_json({"ok": ok})
+                    return
+                self._send_json({"error": "Not found"}, 404)
+            except Exception as exc:
+                self._send_json({"error": str(exc)}, 500)
+
+        def _handle_sse(self) -> None:
+            q: queue.Queue[dict[str, Any]] = queue.Queue(maxsize=256)
+            app.db.subscribe(q)
+            self.send_response(HTTPStatus.OK)
+            self.send_header("Content-Type", "text/event-stream; charset=utf-8")
+            self.send_header("Cache-Control", "no-cache")
+            self.send_header("Connection", "keep-alive")
+            self.send_header("X-Accel-Buffering", "no")
+            self.end_headers()
+            try:
+                self.wfile.write(b": connected\n\n")
+                self.wfile.flush()
+                while True:
+                    try:
+                        ev = q.get(timeout=15)
+                        frame = f"event: {ev['kind']}\ndata: {json.dumps(ev)}\n\n".encode("utf-8")
+                        self.wfile.write(frame)
+                        self.wfile.flush()
+                    except queue.Empty:
+                        self.wfile.write(b": ping\n\n")
+                        self.wfile.flush()
+            except (BrokenPipeError, ConnectionResetError, OSError):
+                pass
+            finally:
+                app.db.unsubscribe(q)
+
+        def _serve_static(self, req_path: str) -> None:
+            rel = req_path.lstrip("/")
+            candidate = (app.static_dir / rel).resolve() if rel else (app.static_dir / "index.html").resolve()
+            if not str(candidate).startswith(str(app.static_dir.resolve())) or not candidate.is_file():
+                candidate = app.static_dir / "index.html"
+            if not candidate.is_file():
+                self._send_bytes(
+                    b"<h1>Workbench UI not built yet</h1><p>Run <code>npm run build</code> in <code>workbench/web</code>.</p>",
+                    "text/html; charset=utf-8",
+                    503,
+                )
+                return
+            mime, _ = mimetypes.guess_type(str(candidate))
+            cache = "public, max-age=31536000, immutable" if "/assets/" in str(candidate) else "no-cache"
+            self._send_bytes(candidate.read_bytes(), mime or "application/octet-stream", cache=cache)
+
+    return Handler
+
+
+def _commit_range_diff(repo: Path, base: str, head: str) -> dict[str, Any]:
+    if not repo.is_dir():
+        return {"files": [], "stat": "", "diff": "", "commits": [], "additions": 0, "deletions": 0}
+    numstat = subprocess.run(["git", "-C", str(repo), "diff", "--numstat", f"{base}..{head}"], capture_output=True, text=True).stdout.splitlines()
+    files = []
+    add_t, del_t = 0, 0
+    for line in numstat:
+        parts = line.split("\t")
+        if len(parts) == 3:
+            a = int(parts[0]) if parts[0].isdigit() else 0
+            d = int(parts[1]) if parts[1].isdigit() else 0
+            add_t += a
+            del_t += d
+            files.append({"path": parts[2], "additions": a, "deletions": d})
+    diff_raw = subprocess.run(["git", "-C", str(repo), "diff", f"{base}..{head}"], capture_output=True, text=True).stdout
+    log_raw = subprocess.run(["git", "-C", str(repo), "log", f"{base}..{head}", "--pretty=format:%h|%s|%an|%ar"], capture_output=True, text=True).stdout.splitlines()
+    commits = []
+    for line in log_raw:
+        p = line.split("|", 3)
+        if len(p) == 4:
+            commits.append({"sha": p[0], "subject": p[1], "author": p[2], "when": p[3]})
+    return {
+        "head": head,
+        "base": base,
+        "files": files,
+        "stat": "",
+        "diff": diff_raw[:250_000],
+        "truncated": len(diff_raw) > 250_000,
+        "commits": commits,
+        "additions": add_t,
+        "deletions": del_t,
+    }
+
+
+class WorkbenchServer:
+    """Runs TCP localhost HTTP server and optional Tailscale Unix socket server together."""
+
+    def __init__(
+        self,
+        app: WorkbenchApp,
+        *,
+        host: str = "127.0.0.1",
+        port: int = 27184,
+        unix_socket: Path | None = None,
+    ) -> None:
+        self.app = app
+        self.host = host
+        self.port = port
+        self.unix_socket = Path(unix_socket) if unix_socket else None
+        self._handler_cls = _make_handler(app)
+        self._tcp: _ThreadingTCPServer | None = None
+        self._unix: _ThreadingUnixStreamServer | None = None
+        self._threads: list[threading.Thread] = []
+
+    def start(self) -> None:
+        self._tcp = _ThreadingTCPServer((self.host, self.port), self._handler_cls)
+        self.port = self._tcp.server_address[1]
+        t_tcp = threading.Thread(target=self._tcp.serve_forever, name="wb-tcp", daemon=True)
+        t_tcp.start()
+        self._threads.append(t_tcp)
+
+        if self.unix_socket is not None:
+            self.unix_socket.parent.mkdir(parents=True, exist_ok=True)
+            if self.unix_socket.exists():
+                self.unix_socket.unlink()
+            self._unix = _ThreadingUnixStreamServer(str(self.unix_socket), self._handler_cls)
+            # Tailscale Serve runs as root (`tailscaled`) and connects to this Unix socket.
+            os.chmod(self.unix_socket, stat.S_IRUSR | stat.S_IWUSR | stat.S_IRGRP | stat.S_IWGRP | stat.S_IROTH | stat.S_IWOTH)
+            t_unix = threading.Thread(target=self._unix.serve_forever, name="wb-unix", daemon=True)
+            t_unix.start()
+            self._threads.append(t_unix)
+
+    def stop(self) -> None:
+        if self._tcp:
+            self._tcp.shutdown()
+            self._tcp.server_close()
+        if self._unix:
+            self._unix.shutdown()
+            self._unix.server_close()
+            if self.unix_socket and self.unix_socket.exists():
+                try:
+                    self.unix_socket.unlink()
+                except Exception:
+                    pass
+        self.app.runner.shutdown()
+        self.app.db.close()

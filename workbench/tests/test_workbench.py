@@ -1,0 +1,508 @@
+"""End-to-end tests for Workbench server, runner, git ops, onboarding, and HTTP/SSE API."""
+
+from __future__ import annotations
+
+import base64
+import json
+import socket
+import subprocess
+import tempfile
+import threading
+import time
+import unittest
+from unittest import mock
+import urllib.request
+from pathlib import Path
+from typing import Any
+
+from workbench.server.api import WorkbenchApp, WorkbenchServer
+from workbench.server.backends import AgentBackend, BackendRegistry, TokenUsage, TurnResult
+from workbench.server.db import Database
+from workbench.server.git_ops import redact_secrets
+from workbench.server.projects import bootstrap_new_project, detect_stack_and_commands, onboard_local_project
+from workbench.server.runner import TaskRunner
+
+
+class FakeBackend(AgentBackend):
+    """Deterministic fake CLI backend exercising clarify, question, code edit, and verify-fix."""
+
+    id = "agy"
+    label = "Fake Agy"
+
+    def __init__(self) -> None:
+        self.calls: list[dict[str, Any]] = []
+        self.ask_question_first = False
+        self.fail_first_verify_edit = False
+
+    def binary(self) -> str | None:
+        return "/usr/bin/true"
+
+    def status(self) -> dict[str, Any]:
+        return {
+            "id": self.id,
+            "label": self.label,
+            "installed": True,
+            "authenticated": True,
+            "version": "1.6.2-test",
+            "auth_detail": "test",
+            "binary": "/usr/bin/true",
+            "models": [{"id": "gemini-4-neon-high", "label": "Gemini Neon (High)"}],
+        }
+
+    def list_models(self) -> list[dict[str, str]]:
+        return [{"id": "gemini-4-neon-high", "label": "Gemini Neon (High)"}]
+
+    def run_turn(
+        self,
+        *,
+        cwd: Path,
+        prompt: str,
+        session_id: str = "",
+        model: str = "",
+        effort: str = "",
+        json_schema: dict[str, Any] | None = None,
+        read_only: bool = False,
+        timeout_seconds: int = 1800,
+        on_event=None,
+        cancel_event=None,
+        proc_holder=None,
+    ) -> TurnResult:
+        self.calls.append({"cwd": str(cwd), "prompt": prompt, "session_id": session_id, "read_only": read_only})
+        sid = session_id or "conv-test-123"
+        if on_event:
+            on_event({"type": "init", "session_id": sid})
+
+        if json_schema is not None:
+            if self.ask_question_first:
+                self.ask_question_first = False
+                return TurnResult(
+                    ok=True,
+                    session_id=sid,
+                    structured={
+                        "clear": False,
+                        "title": "Add greeting feature",
+                        "plan_summary": "- Update hello.txt",
+                        "questions": [
+                            {
+                                "question": "Which greeting language?",
+                                "options": ["English", "Spanish"],
+                                "recommended": "English",
+                            }
+                        ],
+                    },
+                    usage=TokenUsage(input_tokens=100, output_tokens=40),
+                )
+            return TurnResult(
+                ok=True,
+                session_id=sid,
+                structured={
+                    "clear": True,
+                    "title": "Add greeting feature",
+                    "plan_summary": "- Create hello.txt with greeting",
+                    "questions": [],
+                },
+                usage=TokenUsage(input_tokens=100, output_tokens=30),
+            )
+
+        # Execution turn: actually write file and commit in worktree
+        if on_event:
+            on_event({"type": "text_delta", "delta": "Implementing greeting...", "state": "ACTIVE"})
+            on_event(
+                {
+                    "type": "tool",
+                    "state": "DONE",
+                    "name": "write_file",
+                    "parameters": {"path": "hello.txt"},
+                    "output": "ok",
+                    "duration_seconds": 0.1,
+                }
+            )
+        if self.fail_first_verify_edit:
+            self.fail_first_verify_edit = False
+            (cwd / "hello.txt").write_text("BROKEN\n")
+        else:
+            (cwd / "hello.txt").write_text("Hello from Workbench!\n")
+        subprocess.run(["git", "-C", str(cwd), "add", "hello.txt"], check=True)
+        subprocess.run(["git", "-C", str(cwd), "commit", "-m", "Add hello.txt", "--no-gpg-sign"], check=True)
+        return TurnResult(
+            ok=True,
+            session_id=sid,
+            text="Created hello.txt and committed cleanly.",
+            usage=TokenUsage(input_tokens=500, output_tokens=120),
+        )
+
+
+def _init_repo(path: Path) -> Path:
+    path.mkdir(parents=True, exist_ok=True)
+    subprocess.run(["git", "-C", str(path), "init", "-b", "main"], check=True, capture_output=True)
+    subprocess.run(["git", "-C", str(path), "config", "user.email", "test@workbench.local"], check=True)
+    subprocess.run(["git", "-C", str(path), "config", "user.name", "Workbench Test"], check=True)
+    (path / "README.md").write_text("# Demo\n")
+    subprocess.run(["git", "-C", str(path), "add", "-A"], check=True)
+    subprocess.run(["git", "-C", str(path), "commit", "-m", "init", "--no-gpg-sign"], check=True, capture_output=True)
+    return path
+
+
+class WorkbenchEndToEndTest(unittest.TestCase):
+    def setUp(self) -> None:
+        self.tmp = Path(tempfile.mkdtemp(prefix="wb-test-"))
+        self.data_dir = self.tmp / "data"
+        self.static_dir = Path(__file__).resolve().parent.parent / "web" / "dist"
+        self.db = Database(self.data_dir / "workbench.db")
+        self.fake = FakeBackend()
+        self.backends = BackendRegistry()
+        self.backends._map["agy"] = self.fake
+        self.runner = TaskRunner(self.db, self.backends, self.data_dir)
+        self.app = WorkbenchApp(
+            db=self.db,
+            backends=self.backends,
+            runner=self.runner,
+            static_dir=self.static_dir,
+            data_dir=self.data_dir,
+        )
+        self.sock_path = self.tmp / "wb.sock"
+        self.server = WorkbenchServer(self.app, host="127.0.0.1", port=0, unix_socket=self.sock_path)
+        self.server.start()
+        self.base = f"http://127.0.0.1:{self.server.port}"
+
+    def tearDown(self) -> None:
+        self.server.stop()
+
+    def _get(self, path: str) -> dict[str, Any]:
+        with urllib.request.urlopen(self.base + path, timeout=5) as r:
+            return json.loads(r.read())
+
+    def _post(self, path: str, body: dict[str, Any]) -> dict[str, Any]:
+        req = urllib.request.Request(
+            self.base + path,
+            data=json.dumps(body).encode("utf-8"),
+            headers={"Content-Type": "application/json"},
+            method="POST",
+        )
+        with urllib.request.urlopen(req, timeout=10) as r:
+            return json.loads(r.read())
+
+    def _wait_status(self, task_id: str, wanted: set[str], timeout: float = 10.0) -> dict[str, Any]:
+        deadline = time.monotonic() + timeout
+        while time.monotonic() < deadline:
+            t = self.db.get_task(task_id)
+            if t and t["status"] in wanted:
+                return t
+            time.sleep(0.05)
+        raise AssertionError(f"Task {task_id} did not reach {wanted}; last={self.db.get_task(task_id)}")
+
+    def test_health_bootstrap_and_unix_socket(self) -> None:
+        h = self._get("/api/health")
+        self.assertTrue(h["ok"])
+        boot = self._get("/api/bootstrap")
+        self.assertIn("projects", boot)
+        self.assertIn("backends", boot)
+
+        # Verify Unix socket serves HTTP cleanly (used by Tailscale Serve)
+        s = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
+        s.connect(str(self.sock_path))
+        s.sendall(b"GET /api/health HTTP/1.1\r\nHost: localhost\r\nTailscale-User-Login: anis@example.com\r\nConnection: close\r\n\r\n")
+        resp = b""
+        while True:
+            chunk = s.recv(4096)
+            if not chunk:
+                break
+            resp += chunk
+        s.close()
+        self.assertIn(b"200 OK", resp)
+        self.assertIn(b"anis@example.com", resp)
+
+    def test_full_clarify_answer_verify_autofix_and_ship(self) -> None:
+        repo = _init_repo(self.tmp / "demo-repo")
+        proj = onboard_local_project(
+            self.db,
+            path=str(repo),
+            name="demo",
+            verify_cmd="grep -q 'Hello from Workbench!' hello.txt",
+            ship_mode="manual",
+        )
+        self.fake.ask_question_first = True
+        self.fake.fail_first_verify_edit = True
+
+        created = self._post("/api/tasks", {"project_id": proj["id"], "prompt": "Add a greeting file", "mode": "ship"})
+        tid = created["task"]["id"]
+
+        # Should pause quickly on needs_input with 1 question
+        t = self._wait_status(tid, {"needs_input"})
+        qs = self.db.list_questions(task_id=tid, only_open=True)
+        self.assertEqual(len(qs), 1)
+        self.assertEqual(qs[0]["recommended"], "English")
+
+        # Answer question -> should run, fail verify once, auto-fix, pass verify, and land in ready
+        self._post(f"/api/tasks/{tid}/answer", {"answers": {qs[0]["id"]: "English"}})
+        t = self._wait_status(tid, {"ready"})
+        self.assertIn("+1 -0", t["diff_summary"])
+
+        # Inspect diff via API
+        diff = self._get(f"/api/tasks/{tid}/diff")
+        self.assertEqual(diff["files"][0]["path"], "hello.txt")
+        self.assertIn("Hello from Workbench!", diff["diff"])
+
+        # 1-click Ship -> merges cleanly into main & cleans worktree
+        ship = self._post(f"/api/tasks/{tid}/ship", {"push": False, "run_deploy": False})
+        self.assertTrue(ship["ok"])
+        t2 = self.db.get_task(tid)
+        self.assertEqual(t2["status"], "shipped")
+        self.assertEqual((repo / "hello.txt").read_text(), "Hello from Workbench!\n")
+        self.assertFalse(Path(t["worktree_path"]).exists())
+
+    def test_bootstrap_new_project_and_attachments(self) -> None:
+        proj = bootstrap_new_project(
+            self.db,
+            name="spark-app",
+            description="A tiny demo service",
+            template="python-api",
+            dest_parent=self.tmp / "bootstrapped",
+            create_github_repo=False,
+        )
+        pdir = Path(proj["path"])
+        self.assertTrue((pdir / ".git").is_dir())
+        self.assertTrue((pdir / "AGENTS.md").is_file())
+
+        # Attachment upload & download
+        payload = base64.b64encode(b"fake-png-bytes").decode("ascii")
+        att = self._post("/api/attachments", {"filename": "shot.png", "mime": "image/png", "data_base64": payload})
+        aid = att["attachment"]["id"]
+        with urllib.request.urlopen(self.base + f"/api/attachments/{aid}", timeout=5) as r:
+            self.assertEqual(r.read(), b"fake-png-bytes")
+
+    def test_real_agy_stream_json_parser(self) -> None:
+        from workbench.server.backends import AgyBackend
+
+        fake_bin = self.tmp / "fake_agy.py"
+        fake_bin.write_text(
+            "#!/usr/bin/env python3\n"
+            "import json, sys\n"
+            "print(json.dumps({'event':'init','conversation_id':'agy-conv-99','init':{'cwd':'.','tools':['run_command']}}))\n"
+            "print(json.dumps({'event':'step_update','step_update':{'conversation_id':'agy-conv-99','step_index':1,'state':'ACTIVE','step_type':'agent_response','text_delta':'Hello '}}))\n"
+            "print(json.dumps({'event':'step_update','step_update':{'conversation_id':'agy-conv-99','step_index':2,'state':'DONE','step_type':'tool','tool_name':'run_command','duration_seconds':0.2,'tool_info':{'name':'run_command','parameters':{'CommandLine':'ls'},'output':'a.py\\n'}}}))\n"
+            "print(json.dumps({'event':'result','result':{'conversation_id':'agy-conv-99','status':'SUCCESS','response':'Hello world','structured_output':{'clear':True,'title':'T','plan_summary':'P','questions':[]},'duration_seconds':1.1,'num_turns':1,'usage':{'input_tokens':120,'output_tokens':45,'thinking_tokens':10,'cache_read_tokens':80}}}))\n"
+        )
+        fake_bin.chmod(0o755)
+        b = AgyBackend()
+        b.binary = lambda: str(fake_bin)  # type: ignore[method-assign]
+        events: list[dict[str, Any]] = []
+        res = b.run_turn(cwd=self.tmp, prompt="hi", json_schema={"type": "object"}, on_event=events.append)
+        self.assertTrue(res.ok)
+        self.assertEqual(res.session_id, "agy-conv-99")
+        self.assertEqual(res.text, "Hello world")
+        self.assertEqual(res.structured["clear"], True)
+        self.assertEqual(res.usage.input_tokens, 120)
+        self.assertEqual(res.usage.thinking_tokens, 10)
+        self.assertTrue(any(e["type"] == "tool" and e["name"] == "run_command" for e in events))
+
+    def test_concurrent_merge_queue_and_conflict_auto_resolve(self) -> None:
+        """Two concurrent tasks modify the SAME file; MergeQueue rebases and auto-resolves conflicts."""
+        repo = _init_repo(self.tmp / "concurrent-repo")
+        (repo / "shared.txt").write_text("line1\n")
+        subprocess.run(["git", "-C", str(repo), "add", "shared.txt"], check=True)
+        subprocess.run(["git", "-C", str(repo), "commit", "-m", "add shared", "--no-gpg-sign"], check=True, capture_output=True)
+
+        class ConflictBackend(AgentBackend):
+            id = "agy"
+            label = "Conflict Fake"
+
+            def binary(self) -> str | None:
+                return "/usr/bin/true"
+
+            def status(self) -> dict[str, Any]:
+                return {"id": "agy", "label": "Conflict Fake", "installed": True, "authenticated": True, "version": "1", "auth_detail": "ok", "binary": "/usr/bin/true", "models": []}
+
+            def list_models(self) -> list[dict[str, str]]:
+                return []
+
+            def run_turn(self, *, cwd: Path, prompt: str, session_id: str = "", **kwargs: Any) -> TurnResult:
+                if "git rebase conflict" in prompt:
+                    # Resolve conflict cleanly preserving both edits and finish rebase
+                    (cwd / "shared.txt").write_text("line1\nfrom-task-A\nfrom-task-B\n")
+                    subprocess.run(["git", "-C", str(cwd), "add", "shared.txt"], check=True)
+                    subprocess.run(
+                        ["git", "-C", str(cwd), "rebase", "--continue"],
+                        check=True,
+                        env={**__import__("os").environ, "GIT_EDITOR": "true"},
+                        capture_output=True,
+                    )
+                    return TurnResult(ok=True, session_id=session_id or "s", text="Resolved conflict cleanly.")
+                tag = "from-task-A" if "TASK_A" in prompt else "from-task-B"
+                (cwd / "shared.txt").write_text(f"line1\n{tag}\n")
+                subprocess.run(["git", "-C", str(cwd), "add", "shared.txt"], check=True)
+                subprocess.run(["git", "-C", str(cwd), "commit", "-m", f"edit {tag}", "--no-gpg-sign"], check=True, capture_output=True)
+                return TurnResult(ok=True, session_id=session_id or "s", text=f"Applied {tag}")
+
+        self.backends._map["agy"] = ConflictBackend()
+        proj = onboard_local_project(self.db, path=str(repo), name="conc", verify_cmd="", ship_mode="manual")
+        t1 = self._post("/api/tasks", {"project_id": proj["id"], "prompt": "TASK_A", "skip_clarify": True})["task"]["id"]
+        t2 = self._post("/api/tasks", {"project_id": proj["id"], "prompt": "TASK_B", "skip_clarify": True})["task"]["id"]
+        self._wait_status(t1, {"ready"})
+        self._wait_status(t2, {"ready"})
+
+        # Ship both concurrently (one will rebase cleanly, the second hits conflict -> auto-resolved!)
+        r1 = self._post(f"/api/tasks/{t1}/ship", {"push": False, "run_deploy": False})
+        r2 = self._post(f"/api/tasks/{t2}/ship", {"push": False, "run_deploy": False})
+        self.assertTrue(r1["ok"])
+        self.assertTrue(r2["ok"])
+        final_text = (repo / "shared.txt").read_text()
+        self.assertIn("from-task-A", final_text)
+        self.assertIn("from-task-B", final_text)
+
+    def test_adaptive_swarm_fanout_and_aggregation(self) -> None:
+        """Large goal automatically fans out into 2 parallel workers and rolls up to parent mission."""
+        repo = _init_repo(self.tmp / "swarm-repo")
+
+        class SwarmFanoutBackend(AgentBackend):
+            id = "agy"
+            label = "Swarm Fake"
+
+            def binary(self) -> str | None:
+                return "/usr/bin/true"
+
+            def status(self) -> dict[str, Any]:
+                return {"id": "agy", "label": "Swarm Fake", "installed": True, "authenticated": True, "version": "1", "auth_detail": "ok", "binary": "/usr/bin/true", "models": []}
+
+            def list_models(self) -> list[dict[str, str]]:
+                return []
+
+            def run_turn(self, *, cwd: Path, prompt: str, json_schema=None, session_id: str = "", **kwargs: Any) -> TurnResult:
+                if json_schema is not None:
+                    return TurnResult(
+                        ok=True,
+                        session_id="parent-s",
+                        structured={
+                            "clear": True,
+                            "title": "Build two independent modules",
+                            "plan_summary": "- Module A\n- Module B",
+                            "scope": "swarm",
+                            "subtasks": [
+                                {"title": "Build module A", "prompt": "Create a.txt"},
+                                {"title": "Build module B", "prompt": "Create b.txt"},
+                            ],
+                            "questions": [],
+                        },
+                    )
+                fname = "a.txt" if "a.txt" in prompt else "b.txt"
+                (cwd / fname).write_text(f"content of {fname}\n")
+                subprocess.run(["git", "-C", str(cwd), "add", fname], check=True)
+                subprocess.run(["git", "-C", str(cwd), "commit", "-m", f"Add {fname}", "--no-gpg-sign"], check=True, capture_output=True)
+                return TurnResult(ok=True, session_id=f"child-{fname}", text=f"Created {fname}")
+
+        self.backends._map["agy"] = SwarmFanoutBackend()
+        proj = onboard_local_project(self.db, path=str(repo), name="swarm-demo", verify_cmd="", ship_mode="auto_merge")
+        parent_id = self._post("/api/tasks", {"project_id": proj["id"], "prompt": "Build module A and module B", "mode": "ship"})["task"]["id"]
+        parent = self._wait_status(parent_id, {"shipped"}, timeout=15.0)
+        self.assertEqual(parent["diff_summary"], "2/2 workers done")
+        self.assertTrue((repo / "a.txt").is_file())
+        self.assertTrue((repo / "b.txt").is_file())
+
+    def test_secret_redaction_and_devenv_detection(self) -> None:
+        """Secrets are redacted from PR text, and devenv.nix repos get devenv-wrapped verify commands."""
+        raw = "Add wokey api key sk-ad72ca9106932a133eb11ec5b359321a password=supersecretvalue123 Bearer abcdefghijklmnopqrstuv"
+        cleaned = redact_secrets(raw)
+        self.assertNotIn("sk-ad72ca9106932a133eb11ec5b359321a", cleaned)
+        self.assertNotIn("supersecretvalue123", cleaned)
+        self.assertNotIn("abcdefghijklmnopqrstuv", cleaned)
+        self.assertIn("[REDACTED_API_KEY]", cleaned)
+
+        repo = _init_repo(self.tmp / "devenv-dotnet")
+        (repo / "devenv.nix").write_text("{ pkgs, ... }: {}\n")
+        (repo / "App.slnx").write_text("<Solution />\n")
+        info = detect_stack_and_commands(repo)
+        self.assertEqual(info["stack"], ".NET")
+        self.assertTrue(info["verify_cmd"].startswith("devenv shell -- dotnet build App.slnx"))
+
+    def test_autonomous_ci_watcher_self_heal_and_auto_merge(self) -> None:
+        """auto_pr opens PR -> watches CI -> self-heals a CI failure -> auto-merges when green -> shipped."""
+        repo = _init_repo(self.tmp / "ci-auto-repo")
+
+        class CiHealBackend(AgentBackend):
+            id = "agy"
+            label = "CI Heal Fake"
+
+            def __init__(self) -> None:
+                self.turns = 0
+
+            def binary(self) -> str | None:
+                return "/usr/bin/true"
+
+            def status(self) -> dict[str, Any]:
+                return {"id": "agy", "label": "CI Heal Fake", "installed": True, "authenticated": True, "version": "1", "auth_detail": "ok", "binary": "/usr/bin/true", "models": []}
+
+            def list_models(self) -> list[dict[str, str]]:
+                return []
+
+            def run_turn(self, *, cwd: Path, prompt: str, json_schema=None, session_id: str = "", **kwargs: Any) -> TurnResult:
+                self.turns += 1
+                if "CI failed" in prompt:
+                    (cwd / "feature.txt").write_text("fixed-for-ci\n")
+                    subprocess.run(["git", "-C", str(cwd), "add", "feature.txt"], check=True)
+                    subprocess.run(["git", "-C", str(cwd), "commit", "-m", "Fix CI lint", "--no-gpg-sign"], check=True, capture_output=True)
+                    return TurnResult(ok=True, session_id="ci-sess", text="Fixed the CI lint failure.")
+                (cwd / "feature.txt").write_text("initial-draft\n")
+                subprocess.run(["git", "-C", str(cwd), "add", "feature.txt"], check=True)
+                subprocess.run(["git", "-C", str(cwd), "commit", "-m", "Add feature", "--no-gpg-sign"], check=True, capture_output=True)
+                return TurnResult(ok=True, session_id="ci-sess", text="Implemented feature cleanly.")
+
+        fake_b = CiHealBackend()
+        self.backends._map["agy"] = fake_b
+        proj = onboard_local_project(self.db, path=str(repo), name="ci-demo", verify_cmd="", ship_mode="auto_pr")
+
+        pr_state = {"stage": "fail_once", "merged": False}
+
+        def fake_create_pr(**kwargs: Any) -> dict[str, Any]:
+            # After self-heal commit is pushed, CI turns green
+            if fake_b.turns >= 2:
+                pr_state["stage"] = "green"
+            return {"ok": True, "pr_url": "https://github.com/example/ci-demo/pull/42"}
+
+        def fake_inspect_pr(cwd: Path, pr_ref: str) -> dict[str, Any]:
+            if pr_state["merged"]:
+                return {"ok": True, "state": "MERGED", "merge_state": "CLEAN", "checks_pending": [], "checks_failed": [], "checks_passed": ["Lint and tests"], "summary": "CI passed", "url": pr_ref}
+            if pr_state["stage"] == "fail_once":
+                return {
+                    "ok": True,
+                    "state": "OPEN",
+                    "is_draft": False,
+                    "merge_state": "UNSTABLE",
+                    "checks_pending": [],
+                    "checks_failed": [{"name": "Lint and tests", "details_url": "https://github.com/example/ci-demo/actions/runs/999", "run_id": "999"}],
+                    "checks_passed": [],
+                    "summary": "CI failed: Lint and tests",
+                    "url": pr_ref,
+                }
+            return {
+                "ok": True,
+                "state": "OPEN",
+                "is_draft": False,
+                "merge_state": "CLEAN",
+                "checks_pending": [],
+                "checks_failed": [],
+                "checks_passed": ["Lint and tests"],
+                "summary": "CI passed (1 checks)",
+                "url": pr_ref,
+            }
+
+        def fake_merge_pr(cwd: Path, pr_ref: str) -> dict[str, Any]:
+            pr_state["merged"] = True
+            return {"ok": True, "strategy": "merge"}
+
+        with (
+            mock.patch("workbench.server.runner.create_pull_request", side_effect=fake_create_pr),
+            mock.patch("workbench.server.runner.inspect_pull_request", side_effect=fake_inspect_pr),
+            mock.patch("workbench.server.runner.fetch_failed_run_logs", return_value="ERROR: whitespace lint failed"),
+            mock.patch("workbench.server.runner.merge_pull_request", side_effect=fake_merge_pr),
+        ):
+            tid = self._post("/api/tasks", {"project_id": proj["id"], "prompt": "Add feature", "skip_clarify": True})["task"]["id"]
+            # Background CIWatcher wakes on PR open, sees CI fail, self-heals via agent turn 2, sees CI pass, auto-merges!
+            final = self._wait_status(tid, {"shipped"}, timeout=15.0)
+            self.assertEqual(fake_b.turns, 2)
+            self.assertTrue(pr_state["merged"])
+            self.assertEqual(final["pr_url"], "https://github.com/example/ci-demo/pull/42")
+            self.assertIn("CI passed", final["diff_summary"])
+
+
+if __name__ == "__main__":
+    unittest.main()

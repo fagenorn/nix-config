@@ -117,6 +117,12 @@
     {
 
       packages = inputs.nixpkgs.lib.genAttrs [ "aarch64-darwin" "x86_64-linux" ] (system: {
+        agy-cli = import ./lib/agy-cli.nix {
+          pkgs = platformPkgs system;
+        };
+        workbench = import ./lib/workbench.nix {
+          pkgs = platformPkgs system;
+        };
         agent-platform = import ./lib/agent-tools.nix {
           pkgs = platformPkgs system;
           agentToolsDotnet = (dotnetSolution system).package;

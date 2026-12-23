@@ -23,49 +23,53 @@
 }:
 let
   atBoot = config.ownerServices.atBoot;
+  enabled = config.ownerServices.verifyPending;
   user = config.home-manager.users.${username};
   vp = user.verifyPending;
   asuser = lib.optionalString (!atBoot) ''launchctl asuser "$(id -u ${username})" '';
 in
 {
-  launchd.user.agents.verify-pending = lib.mkIf (!atBoot) {
-    command = vp.command;
-    serviceConfig = {
-      Label = vp.label;
-      StartInterval = 900;
-      RunAtLoad = true;
-    };
+  options.ownerServices.verifyPending = lib.mkOption {
+    type = lib.types.bool;
+    default = false;
+    description = "Enable the legacy periodic verify-pending runner daemon/agent.";
   };
 
-  launchd.daemons.verify-pending = lib.mkIf atBoot {
-    command = vp.command;
-    serviceConfig = {
-      Label = vp.label;
-      StartInterval = 900;
-      RunAtLoad = true;
-      UserName = username;
-      EnvironmentVariables.HOME = user.home.homeDirectory;
-    };
-  };
+  config = lib.mkMerge [
+    (lib.mkIf enabled {
+      launchd.user.agents.verify-pending = lib.mkIf (!atBoot) {
+        command = vp.command;
+        serviceConfig = {
+          Label = vp.label;
+          StartInterval = 900;
+          RunAtLoad = true;
+        };
+      };
 
-  # The kick (home/common/verify-pending) starts and probes the job in the system domain.
-  home-manager.users.${username}.verifyPending.launchdDomain = lib.mkIf atBoot "system";
+      launchd.daemons.verify-pending = lib.mkIf atBoot {
+        command = vp.command;
+        serviceConfig = {
+          Label = vp.label;
+          StartInterval = 900;
+          RunAtLoad = true;
+          UserName = username;
+          EnvironmentVariables.HOME = user.home.homeDirectory;
+        };
+      };
 
-  # Issue 705: skip nix-darwin's user-agent reload when the gui domain is absent (nobody
-  # logged in at the console), with one log line, instead of aborting the switch. The
-  # guard function is defined at the start of the `userLaunchd` script and removed at its
-  # end; see the guard file.
-  system.activationScripts.userLaunchd.text = lib.mkMerge [
-    (lib.mkBefore (builtins.readFile ./darwin-user-agent-reload-guard.sh))
-    (lib.mkAfter "unset -f launchctl\n")
+      home-manager.users.${username}.verifyPending.launchdDomain = lib.mkIf atBoot "system";
+
+      system.activationScripts.postActivation.text = lib.mkAfter ''
+        ${asuser}sudo -u ${username} --set-home ${vp.kick} "$(readlink -f "$systemConfig")" || true
+      '';
+    })
+    {
+      # Issue 705: skip nix-darwin's user-agent reload when the gui domain is absent (nobody
+      # logged in at the console), with one log line, instead of aborting the switch.
+      system.activationScripts.userLaunchd.text = lib.mkMerge [
+        (lib.mkBefore (builtins.readFile ./darwin-user-agent-reload-guard.sh))
+        (lib.mkAfter "unset -f launchctl\n")
+      ];
+    }
   ];
-
-  # Last postActivation entry (home-manager's activation runs earlier in the same
-  # script). On a login host the `launchctl asuser ... sudo -u ... --set-home` form reaches
-  # the user's GUI domain as home-manager does; a boot host has no GUI domain and its job is
-  # in the system domain, so it runs the kick as the owner directly. `|| true` keeps the
-  # `set -e` activation from failing on it, and the kick returns at once.
-  system.activationScripts.postActivation.text = lib.mkAfter ''
-    ${asuser}sudo -u ${username} --set-home ${vp.kick} "$(readlink -f "$systemConfig")" || true
-  '';
 }

@@ -1,0 +1,793 @@
+"""SQLite WAL state store — single source of truth for Workbench."""
+
+from __future__ import annotations
+
+import json
+import os
+import sqlite3
+import threading
+import uuid
+from contextlib import contextmanager
+from datetime import datetime, timezone
+from pathlib import Path
+from typing import Any, Iterator
+
+
+def utcnow() -> str:
+    return datetime.now(timezone.utc).strftime("%Y-%m-%dT%H:%M:%S.%fZ")
+
+
+def new_id(prefix: str = "") -> str:
+    raw = uuid.uuid4().hex[:12]
+    return f"{prefix}{raw}" if prefix else raw
+
+
+SCHEMA_SQL = """
+PRAGMA journal_mode = WAL;
+PRAGMA foreign_keys = ON;
+PRAGMA busy_timeout = 5000;
+
+CREATE TABLE IF NOT EXISTS projects (
+    id TEXT PRIMARY KEY,
+    name TEXT NOT NULL,
+    path TEXT NOT NULL UNIQUE,
+    repo_slug TEXT NOT NULL DEFAULT '',
+    default_branch TEXT NOT NULL DEFAULT 'main',
+    stack TEXT NOT NULL DEFAULT '',
+    verify_cmd TEXT NOT NULL DEFAULT '',
+    deploy_cmd TEXT NOT NULL DEFAULT '',
+    ship_mode TEXT NOT NULL DEFAULT 'auto_merge',
+    default_backend TEXT NOT NULL DEFAULT '',
+    default_model TEXT NOT NULL DEFAULT '',
+    default_effort TEXT NOT NULL DEFAULT '',
+    instructions TEXT NOT NULL DEFAULT '',
+    archived INTEGER NOT NULL DEFAULT 0,
+    created_at TEXT NOT NULL,
+    updated_at TEXT NOT NULL
+);
+
+CREATE TABLE IF NOT EXISTS tasks (
+    id TEXT PRIMARY KEY,
+    project_id TEXT NOT NULL REFERENCES projects(id) ON DELETE CASCADE,
+    parent_task_id TEXT NOT NULL DEFAULT '',
+    title TEXT NOT NULL,
+    prompt TEXT NOT NULL,
+    mode TEXT NOT NULL DEFAULT 'ship',
+    status TEXT NOT NULL DEFAULT 'queued',
+    backend TEXT NOT NULL DEFAULT 'agy',
+    model TEXT NOT NULL DEFAULT '',
+    effort TEXT NOT NULL DEFAULT '',
+    session_id TEXT NOT NULL DEFAULT '',
+    branch TEXT NOT NULL DEFAULT '',
+    worktree_path TEXT NOT NULL DEFAULT '',
+    base_commit TEXT NOT NULL DEFAULT '',
+    head_commit TEXT NOT NULL DEFAULT '',
+    plan_text TEXT NOT NULL DEFAULT '',
+    diff_summary TEXT NOT NULL DEFAULT '',
+    pr_url TEXT NOT NULL DEFAULT '',
+    error TEXT NOT NULL DEFAULT '',
+    created_by TEXT NOT NULL DEFAULT 'owner',
+    created_at TEXT NOT NULL,
+    updated_at TEXT NOT NULL,
+    started_at TEXT NOT NULL DEFAULT '',
+    finished_at TEXT NOT NULL DEFAULT '',
+    input_tokens INTEGER NOT NULL DEFAULT 0,
+    output_tokens INTEGER NOT NULL DEFAULT 0,
+    cache_read_tokens INTEGER NOT NULL DEFAULT 0,
+    thinking_tokens INTEGER NOT NULL DEFAULT 0,
+    cost_usd REAL NOT NULL DEFAULT 0.0
+);
+
+CREATE INDEX IF NOT EXISTS idx_tasks_project ON tasks(project_id, updated_at DESC);
+CREATE INDEX IF NOT EXISTS idx_tasks_status ON tasks(status, updated_at DESC);
+
+CREATE TABLE IF NOT EXISTS messages (
+    id TEXT PRIMARY KEY,
+    task_id TEXT NOT NULL REFERENCES tasks(id) ON DELETE CASCADE,
+    role TEXT NOT NULL,
+    author TEXT NOT NULL DEFAULT '',
+    content TEXT NOT NULL,
+    metadata_json TEXT NOT NULL DEFAULT '{}',
+    created_at TEXT NOT NULL
+);
+
+CREATE INDEX IF NOT EXISTS idx_messages_task ON messages(task_id, created_at ASC);
+
+CREATE TABLE IF NOT EXISTS questions (
+    id TEXT PRIMARY KEY,
+    task_id TEXT NOT NULL REFERENCES tasks(id) ON DELETE CASCADE,
+    prompt TEXT NOT NULL,
+    options_json TEXT NOT NULL DEFAULT '[]',
+    recommended TEXT NOT NULL DEFAULT '',
+    answer TEXT NOT NULL DEFAULT '',
+    answered_by TEXT NOT NULL DEFAULT '',
+    answered_at TEXT NOT NULL DEFAULT '',
+    created_at TEXT NOT NULL
+);
+
+CREATE INDEX IF NOT EXISTS idx_questions_task ON questions(task_id, created_at ASC);
+
+CREATE TABLE IF NOT EXISTS events (
+    seq INTEGER PRIMARY KEY AUTOINCREMENT,
+    task_id TEXT NOT NULL DEFAULT '',
+    project_id TEXT NOT NULL DEFAULT '',
+    kind TEXT NOT NULL,
+    payload_json TEXT NOT NULL DEFAULT '{}',
+    created_at TEXT NOT NULL
+);
+
+CREATE INDEX IF NOT EXISTS idx_events_task ON events(task_id, seq DESC);
+
+CREATE TABLE IF NOT EXISTS attachments (
+    id TEXT PRIMARY KEY,
+    task_id TEXT NOT NULL DEFAULT '',
+    filename TEXT NOT NULL,
+    mime TEXT NOT NULL,
+    path TEXT NOT NULL,
+    size_bytes INTEGER NOT NULL DEFAULT 0,
+    created_at TEXT NOT NULL
+);
+
+CREATE TABLE IF NOT EXISTS settings (
+    key TEXT PRIMARY KEY,
+    value_json TEXT NOT NULL,
+    updated_at TEXT NOT NULL
+);
+"""
+
+
+DEFAULT_SETTINGS: dict[str, Any] = {
+    "default_backend": "agy",
+    "default_model": "",
+    "default_effort": "high",
+    "max_parallel_tasks": 6,
+    "auto_clarify": True,
+    "auto_decompose": True,
+    "event_retention_rows": 20000,
+}
+
+
+class Database:
+    """Thread-safe SQLite WAL store with an in-process event bus for SSE."""
+
+    def __init__(self, db_path: Path) -> None:
+        self.db_path = Path(db_path)
+        self.db_path.parent.mkdir(parents=True, exist_ok=True)
+        self._lock = threading.RLock()
+        self._conn = sqlite3.connect(
+            str(self.db_path),
+            check_same_thread=False,
+            isolation_level=None,
+        )
+        self._conn.row_factory = sqlite3.Row
+        with self._lock:
+            self._conn.executescript(SCHEMA_SQL)
+            # Lightweight forward migration for existing DBs
+            cols = {r[1] for r in self._conn.execute("PRAGMA table_info(tasks)").fetchall()}
+            if "parent_task_id" not in cols:
+                self._conn.execute("ALTER TABLE tasks ADD COLUMN parent_task_id TEXT NOT NULL DEFAULT ''")
+            now = utcnow()
+            for key, val in DEFAULT_SETTINGS.items():
+                self._conn.execute(
+                    "INSERT OR IGNORE INTO settings (key, value_json, updated_at) VALUES (?, ?, ?)",
+                    (key, json.dumps(val), now),
+                )
+        self._subscribers_lock = threading.Lock()
+        self._subscribers: list[Any] = []
+
+    def close(self) -> None:
+        with self._lock:
+            self._conn.close()
+
+    @contextmanager
+    def tx(self) -> Iterator[sqlite3.Connection]:
+        with self._lock:
+            self._conn.execute("BEGIN IMMEDIATE")
+            try:
+                yield self._conn
+                self._conn.execute("COMMIT")
+            except Exception:
+                self._conn.execute("ROLLBACK")
+                raise
+
+    def query_all(self, sql: str, params: tuple[Any, ...] = ()) -> list[dict[str, Any]]:
+        with self._lock:
+            rows = self._conn.execute(sql, params).fetchall()
+            return [dict(r) for r in rows]
+
+    def query_one(self, sql: str, params: tuple[Any, ...] = ()) -> dict[str, Any] | None:
+        with self._lock:
+            row = self._conn.execute(sql, params).fetchone()
+            return dict(row) if row is not None else None
+
+    def execute(self, sql: str, params: tuple[Any, ...] = ()) -> int:
+        with self.tx() as conn:
+            cur = conn.execute(sql, params)
+            return cur.rowcount
+
+    # --- SSE Pub/Sub ---
+
+    def subscribe(self, q: Any) -> None:
+        with self._subscribers_lock:
+            self._subscribers.append(q)
+
+    def unsubscribe(self, q: Any) -> None:
+        with self._subscribers_lock:
+            try:
+                self._subscribers.remove(q)
+            except ValueError:
+                pass
+
+    def broadcast(self, event: dict[str, Any]) -> None:
+        with self._subscribers_lock:
+            subs = list(self._subscribers)
+        for q in subs:
+            try:
+                q.put_nowait(event)
+            except Exception:
+                pass
+
+    def emit(
+        self,
+        kind: str,
+        payload: dict[str, Any],
+        *,
+        task_id: str = "",
+        project_id: str = "",
+        persist: bool = True,
+    ) -> dict[str, Any]:
+        now = utcnow()
+        seq = 0
+        if persist:
+            with self.tx() as conn:
+                cur = conn.execute(
+                    "INSERT INTO events (task_id, project_id, kind, payload_json, created_at) VALUES (?, ?, ?, ?, ?)",
+                    (task_id, project_id, kind, json.dumps(payload), now),
+                )
+                seq = int(cur.lastrowid or 0)
+                if seq % 500 == 0:
+                    limit = int(self.get_setting("event_retention_rows", 20000))
+                    conn.execute(
+                        "DELETE FROM events WHERE seq <= (SELECT COALESCE(MAX(seq), 0) - ? FROM events)",
+                        (limit,),
+                    )
+        ev = {
+            "seq": seq,
+            "kind": kind,
+            "task_id": task_id,
+            "project_id": project_id,
+            "payload": payload,
+            "created_at": now,
+        }
+        self.broadcast(ev)
+        return ev
+
+    # --- Settings ---
+
+    def get_settings(self) -> dict[str, Any]:
+        rows = self.query_all("SELECT key, value_json FROM settings")
+        out = dict(DEFAULT_SETTINGS)
+        for r in rows:
+            try:
+                out[r["key"]] = json.loads(r["value_json"])
+            except Exception:
+                pass
+        return out
+
+    def get_setting(self, key: str, default: Any = None) -> Any:
+        row = self.query_one("SELECT value_json FROM settings WHERE key = ?", (key,))
+        if not row:
+            return DEFAULT_SETTINGS.get(key, default)
+        try:
+            return json.loads(row["value_json"])
+        except Exception:
+            return default
+
+    def set_setting(self, key: str, value: Any) -> None:
+        now = utcnow()
+        with self.tx() as conn:
+            conn.execute(
+                """
+                INSERT INTO settings (key, value_json, updated_at) VALUES (?, ?, ?)
+                ON CONFLICT(key) DO UPDATE SET value_json = excluded.value_json, updated_at = excluded.updated_at
+                """,
+                (key, json.dumps(value), now),
+            )
+        self.emit("settings.updated", {"key": key, "value": value}, persist=False)
+
+    # --- Projects ---
+
+    def list_projects(self, include_archived: bool = False) -> list[dict[str, Any]]:
+        where = "" if include_archived else "WHERE p.archived = 0"
+        rows = self.query_all(
+            f"""
+            SELECT p.*,
+                (SELECT COUNT(*) FROM tasks t WHERE t.project_id = p.id AND t.status IN ('queued','triaging','planning','swarming','running','verifying','watching_ci','shipping')) AS active_count,
+                (SELECT COUNT(*) FROM tasks t WHERE t.project_id = p.id AND t.status IN ('needs_input','awaiting_approval')) AS needs_you_count,
+                (SELECT COUNT(*) FROM tasks t WHERE t.project_id = p.id AND t.status = 'ready') AS ready_count,
+                (SELECT COUNT(*) FROM tasks t WHERE t.project_id = p.id) AS total_tasks
+            FROM projects p
+            {where}
+            ORDER BY p.updated_at DESC, p.name ASC
+            """
+        )
+        return rows
+
+    def get_project(self, project_id: str) -> dict[str, Any] | None:
+        return self.query_one("SELECT * FROM projects WHERE id = ?", (project_id,))
+
+    def get_project_by_path(self, path: str) -> dict[str, Any] | None:
+        norm = str(Path(path).expanduser().resolve())
+        return self.query_one("SELECT * FROM projects WHERE path = ?", (norm,))
+
+    def create_project(self, data: dict[str, Any]) -> dict[str, Any]:
+        now = utcnow()
+        pid = data.get("id") or new_id("proj_")
+        norm_path = str(Path(data["path"]).expanduser().resolve())
+        row = {
+            "id": pid,
+            "name": data["name"],
+            "path": norm_path,
+            "repo_slug": data.get("repo_slug", ""),
+            "default_branch": data.get("default_branch", "main"),
+            "stack": data.get("stack", ""),
+            "verify_cmd": data.get("verify_cmd", ""),
+            "deploy_cmd": data.get("deploy_cmd", ""),
+            "ship_mode": data.get("ship_mode", "manual"),
+            "default_backend": data.get("default_backend", ""),
+            "default_model": data.get("default_model", ""),
+            "default_effort": data.get("default_effort", ""),
+            "instructions": data.get("instructions", ""),
+            "archived": 0,
+            "created_at": now,
+            "updated_at": now,
+        }
+        with self.tx() as conn:
+            conn.execute(
+                """
+                INSERT INTO projects (
+                    id, name, path, repo_slug, default_branch, stack, verify_cmd, deploy_cmd,
+                    ship_mode, default_backend, default_model, default_effort, instructions,
+                    archived, created_at, updated_at
+                ) VALUES (
+                    :id, :name, :path, :repo_slug, :default_branch, :stack, :verify_cmd, :deploy_cmd,
+                    :ship_mode, :default_backend, :default_model, :default_effort, :instructions,
+                    :archived, :created_at, :updated_at
+                )
+                """,
+                row,
+            )
+        self.emit("project.created", {"project": row}, project_id=pid)
+        return self.get_project(pid) or row
+
+    def update_project(self, project_id: str, patch: dict[str, Any]) -> dict[str, Any] | None:
+        allowed = {
+            "name",
+            "repo_slug",
+            "default_branch",
+            "stack",
+            "verify_cmd",
+            "deploy_cmd",
+            "ship_mode",
+            "default_backend",
+            "default_model",
+            "default_effort",
+            "instructions",
+            "archived",
+        }
+        fields = {k: v for k, v in patch.items() if k in allowed}
+        if not fields:
+            return self.get_project(project_id)
+        fields["updated_at"] = utcnow()
+        sets = ", ".join(f"{k} = ?" for k in fields)
+        vals = list(fields.values()) + [project_id]
+        with self.tx() as conn:
+            conn.execute(f"UPDATE projects SET {sets} WHERE id = ?", tuple(vals))
+        proj = self.get_project(project_id)
+        if proj:
+            self.emit("project.updated", {"project": proj}, project_id=project_id)
+        return proj
+
+    def delete_project(self, project_id: str) -> bool:
+        n = self.execute("DELETE FROM projects WHERE id = ?", (project_id,))
+        if n:
+            self.emit("project.deleted", {"project_id": project_id}, project_id=project_id)
+        return n > 0
+
+    # --- Tasks ---
+
+    def list_tasks(
+        self,
+        *,
+        project_id: str | None = None,
+        status: str | None = None,
+        limit: int = 200,
+    ) -> list[dict[str, Any]]:
+        clauses = []
+        params: list[Any] = []
+        if project_id:
+            clauses.append("t.project_id = ?")
+            params.append(project_id)
+        if status:
+            clauses.append("t.status = ?")
+            params.append(status)
+        where = f"WHERE {' AND '.join(clauses)}" if clauses else ""
+        params.append(limit)
+        rows = self.query_all(
+            f"""
+            SELECT t.*, p.name AS project_name, p.repo_slug AS project_repo_slug,
+                (SELECT COUNT(*) FROM questions q WHERE q.task_id = t.id AND q.answer = '') AS open_questions
+            FROM tasks t
+            JOIN projects p ON p.id = t.project_id
+            {where}
+            ORDER BY
+                CASE t.status
+                    WHEN 'needs_input' THEN 0
+                    WHEN 'awaiting_approval' THEN 1
+                    WHEN 'running' THEN 2
+                    WHEN 'verifying' THEN 3
+                    WHEN 'triaging' THEN 4
+                    WHEN 'planning' THEN 5
+                    WHEN 'shipping' THEN 6
+                    WHEN 'queued' THEN 7
+                    WHEN 'ready' THEN 8
+                    WHEN 'failed' THEN 9
+                    ELSE 10
+                END ASC,
+                t.updated_at DESC
+            LIMIT ?
+            """,
+            tuple(params),
+        )
+        return rows
+
+    def get_task(self, task_id: str) -> dict[str, Any] | None:
+        return self.query_one(
+            """
+            SELECT t.*, p.name AS project_name, p.path AS project_path,
+                   p.repo_slug AS project_repo_slug, p.default_branch AS project_default_branch,
+                   p.verify_cmd AS project_verify_cmd, p.deploy_cmd AS project_deploy_cmd,
+                   p.ship_mode AS project_ship_mode
+            FROM tasks t
+            JOIN projects p ON p.id = t.project_id
+            WHERE t.id = ?
+            """,
+            (task_id,),
+        )
+
+    def create_task(
+        self,
+        *,
+        project_id: str,
+        prompt: str,
+        title: str = "",
+        mode: str = "ship",
+        backend: str = "",
+        model: str = "",
+        effort: str = "",
+        created_by: str = "owner",
+        attachment_ids: list[str] | None = None,
+        parent_task_id: str = "",
+    ) -> dict[str, Any]:
+        now = utcnow()
+        tid = new_id("task_")
+        clean_title = title.strip() or prompt.strip().splitlines()[0][:80]
+        row = {
+            "id": tid,
+            "project_id": project_id,
+            "parent_task_id": parent_task_id,
+            "title": clean_title,
+            "prompt": prompt.strip(),
+            "mode": mode if mode in ("ship", "plan", "swarm") else "ship",
+            "status": "queued",
+            "backend": backend or self.get_setting("default_backend", "agy"),
+            "model": model,
+            "effort": effort,
+            "created_by": created_by,
+            "created_at": now,
+            "updated_at": now,
+        }
+        with self.tx() as conn:
+            conn.execute(
+                """
+                INSERT INTO tasks (
+                    id, project_id, parent_task_id, title, prompt, mode, status, backend, model, effort,
+                    created_by, created_at, updated_at
+                ) VALUES (
+                    :id, :project_id, :parent_task_id, :title, :prompt, :mode, :status, :backend, :model, :effort,
+                    :created_by, :created_at, :updated_at
+                )
+                """,
+                row,
+            )
+            conn.execute(
+                "INSERT INTO messages (id, task_id, role, author, content, metadata_json, created_at) VALUES (?, ?, 'user', ?, ?, '{}', ?)",
+                (new_id("msg_"), tid, created_by, prompt.strip(), now),
+            )
+            for aid in attachment_ids or []:
+                conn.execute("UPDATE attachments SET task_id = ? WHERE id = ?", (tid, aid))
+            conn.execute("UPDATE projects SET updated_at = ? WHERE id = ?", (now, project_id))
+        task = self.get_task(tid) or row
+        self.emit("task.created", {"task": task}, task_id=tid, project_id=project_id)
+        return task
+
+    def list_child_tasks(self, parent_task_id: str) -> list[dict[str, Any]]:
+        return self.query_all(
+            "SELECT * FROM tasks WHERE parent_task_id = ? ORDER BY created_at ASC",
+            (parent_task_id,),
+        )
+
+    def update_task(self, task_id: str, patch: dict[str, Any], *, emit_event: bool = True) -> dict[str, Any] | None:
+        allowed = {
+            "title",
+            "mode",
+            "status",
+            "backend",
+            "model",
+            "effort",
+            "session_id",
+            "branch",
+            "worktree_path",
+            "base_commit",
+            "head_commit",
+            "plan_text",
+            "diff_summary",
+            "pr_url",
+            "error",
+            "started_at",
+            "finished_at",
+            "input_tokens",
+            "output_tokens",
+            "cache_read_tokens",
+            "thinking_tokens",
+            "cost_usd",
+        }
+        fields = {k: v for k, v in patch.items() if k in allowed}
+        if not fields:
+            return self.get_task(task_id)
+        fields["updated_at"] = utcnow()
+        sets = ", ".join(f"{k} = ?" for k in fields)
+        vals = list(fields.values()) + [task_id]
+        with self.tx() as conn:
+            conn.execute(f"UPDATE tasks SET {sets} WHERE id = ?", tuple(vals))
+        task = self.get_task(task_id)
+        if task and emit_event:
+            self.emit("task.updated", {"task": task}, task_id=task_id, project_id=task["project_id"])
+        return task
+
+    def add_usage(
+        self,
+        task_id: str,
+        *,
+        input_tokens: int = 0,
+        output_tokens: int = 0,
+        cache_read_tokens: int = 0,
+        thinking_tokens: int = 0,
+        cost_usd: float = 0.0,
+    ) -> None:
+        with self.tx() as conn:
+            conn.execute(
+                """
+                UPDATE tasks SET
+                    input_tokens = input_tokens + ?,
+                    output_tokens = output_tokens + ?,
+                    cache_read_tokens = cache_read_tokens + ?,
+                    thinking_tokens = thinking_tokens + ?,
+                    cost_usd = cost_usd + ?,
+                    updated_at = ?
+                WHERE id = ?
+                """,
+                (input_tokens, output_tokens, cache_read_tokens, thinking_tokens, cost_usd, utcnow(), task_id),
+            )
+
+    def delete_task(self, task_id: str) -> bool:
+        task = self.get_task(task_id)
+        if not task:
+            return False
+        self.execute("DELETE FROM tasks WHERE id = ?", (task_id,))
+        self.emit("task.deleted", {"task_id": task_id}, task_id=task_id, project_id=task["project_id"])
+        return True
+
+    # --- Messages ---
+
+    def add_message(
+        self,
+        task_id: str,
+        role: str,
+        content: str,
+        *,
+        author: str = "",
+        metadata: dict[str, Any] | None = None,
+        project_id: str = "",
+    ) -> dict[str, Any]:
+        now = utcnow()
+        mid = new_id("msg_")
+        meta_json = json.dumps(metadata or {})
+        with self.tx() as conn:
+            conn.execute(
+                "INSERT INTO messages (id, task_id, role, author, content, metadata_json, created_at) VALUES (?, ?, ?, ?, ?, ?, ?)",
+                (mid, task_id, role, author, content, meta_json, now),
+            )
+            conn.execute("UPDATE tasks SET updated_at = ? WHERE id = ?", (now, task_id))
+        msg = {
+            "id": mid,
+            "task_id": task_id,
+            "role": role,
+            "author": author,
+            "content": content,
+            "metadata": metadata or {},
+            "created_at": now,
+        }
+        self.emit("message.created", {"message": msg}, task_id=task_id, project_id=project_id)
+        return msg
+
+    def list_messages(self, task_id: str) -> list[dict[str, Any]]:
+        rows = self.query_all(
+            "SELECT * FROM messages WHERE task_id = ? ORDER BY created_at ASC",
+            (task_id,),
+        )
+        out = []
+        for r in rows:
+            item = dict(r)
+            try:
+                item["metadata"] = json.loads(item.pop("metadata_json", "{}"))
+            except Exception:
+                item["metadata"] = {}
+            out.append(item)
+        return out
+
+    # --- Questions ---
+
+    def add_questions(self, task_id: str, questions: list[dict[str, Any]], *, project_id: str = "") -> list[dict[str, Any]]:
+        now = utcnow()
+        created: list[dict[str, Any]] = []
+        with self.tx() as conn:
+            for q in questions:
+                qid = new_id("q_")
+                prompt = str(q.get("question") or q.get("prompt") or "").strip()
+                if not prompt:
+                    continue
+                opts = q.get("options") or []
+                if not isinstance(opts, list):
+                    opts = []
+                rec = str(q.get("recommended") or "")
+                conn.execute(
+                    "INSERT INTO questions (id, task_id, prompt, options_json, recommended, created_at) VALUES (?, ?, ?, ?, ?, ?)",
+                    (qid, task_id, prompt, json.dumps(opts), rec, now),
+                )
+                created.append(
+                    {
+                        "id": qid,
+                        "task_id": task_id,
+                        "prompt": prompt,
+                        "options": opts,
+                        "recommended": rec,
+                        "answer": "",
+                        "answered_by": "",
+                        "answered_at": "",
+                        "created_at": now,
+                    }
+                )
+        if created:
+            self.emit("questions.created", {"questions": created}, task_id=task_id, project_id=project_id)
+        return created
+
+    def list_questions(self, task_id: str | None = None, only_open: bool = False) -> list[dict[str, Any]]:
+        clauses = []
+        params: list[Any] = []
+        if task_id:
+            clauses.append("q.task_id = ?")
+            params.append(task_id)
+        if only_open:
+            clauses.append("q.answer = ''")
+        where = f"WHERE {' AND '.join(clauses)}" if clauses else ""
+        rows = self.query_all(
+            f"""
+            SELECT q.*, t.title AS task_title, t.project_id, p.name AS project_name
+            FROM questions q
+            JOIN tasks t ON t.id = q.task_id
+            JOIN projects p ON p.id = t.project_id
+            {where}
+            ORDER BY q.created_at ASC
+            """,
+            tuple(params),
+        )
+        out = []
+        for r in rows:
+            item = dict(r)
+            try:
+                item["options"] = json.loads(item.pop("options_json", "[]"))
+            except Exception:
+                item["options"] = []
+            out.append(item)
+        return out
+
+    def answer_question(self, question_id: str, answer: str, *, answered_by: str = "owner") -> dict[str, Any] | None:
+        now = utcnow()
+        with self.tx() as conn:
+            conn.execute(
+                "UPDATE questions SET answer = ?, answered_by = ?, answered_at = ? WHERE id = ?",
+                (answer.strip(), answered_by, now, question_id),
+            )
+        row = self.query_one(
+            """
+            SELECT q.*, t.project_id FROM questions q
+            JOIN tasks t ON t.id = q.task_id
+            WHERE q.id = ?
+            """,
+            (question_id,),
+        )
+        if not row:
+            return None
+        item = dict(row)
+        try:
+            item["options"] = json.loads(item.pop("options_json", "[]"))
+        except Exception:
+            item["options"] = []
+        self.emit(
+            "question.answered",
+            {"question": item},
+            task_id=item["task_id"],
+            project_id=item["project_id"],
+        )
+        return item
+
+    # --- Attachments ---
+
+    def save_attachment(
+        self,
+        *,
+        attachments_dir: Path,
+        filename: str,
+        mime: str,
+        data: bytes,
+        task_id: str = "",
+    ) -> dict[str, Any]:
+        attachments_dir.mkdir(parents=True, exist_ok=True)
+        aid = new_id("att_")
+        safe_ext = Path(filename).suffix[:12] or ".bin"
+        dest = attachments_dir / f"{aid}{safe_ext}"
+        dest.write_bytes(data)
+        now = utcnow()
+        row = {
+            "id": aid,
+            "task_id": task_id,
+            "filename": os.path.basename(filename) or f"{aid}{safe_ext}",
+            "mime": mime or "application/octet-stream",
+            "path": str(dest),
+            "size_bytes": len(data),
+            "created_at": now,
+        }
+        with self.tx() as conn:
+            conn.execute(
+                "INSERT INTO attachments (id, task_id, filename, mime, path, size_bytes, created_at) VALUES (:id, :task_id, :filename, :mime, :path, :size_bytes, :created_at)",
+                row,
+            )
+        return row
+
+    def list_attachments(self, task_id: str) -> list[dict[str, Any]]:
+        return self.query_all("SELECT * FROM attachments WHERE task_id = ? ORDER BY created_at ASC", (task_id,))
+
+    def get_attachment(self, attachment_id: str) -> dict[str, Any] | None:
+        return self.query_one("SELECT * FROM attachments WHERE id = ?", (attachment_id,))
+
+    # --- Recent Events ---
+
+    def list_events(self, *, task_id: str | None = None, limit: int = 200) -> list[dict[str, Any]]:
+        if task_id:
+            rows = self.query_all(
+                "SELECT * FROM events WHERE task_id = ? ORDER BY seq DESC LIMIT ?",
+                (task_id, limit),
+            )
+        else:
+            rows = self.query_all("SELECT * FROM events ORDER BY seq DESC LIMIT ?", (limit,))
+        rows.reverse()
+        out = []
+        for r in rows:
+            item = dict(r)
+            try:
+                item["payload"] = json.loads(item.pop("payload_json", "{}"))
+            except Exception:
+                item["payload"] = {}
+            out.append(item)
+        return out

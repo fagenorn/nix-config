@@ -26,3 +26,7 @@ dotnet/**/obj/
 
 # The look recipe's pictures (issue 2708), written by `just look-screenshots`
 .look-screenshots/
+
+# Workbench frontend build artifacts
+workbench/web/node_modules/
+workbench/web/tsconfig.tsbuildinfo

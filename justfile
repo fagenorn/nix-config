@@ -406,3 +406,30 @@ promotion *args:
 gc generations="5":
   nix-env --delete-generations {{generations}}
   nix-store --gc
+
+## swarm & agy
+# Rebuild the Swarm React frontend static assets (`workbench/web/dist`)
+swarm-build:
+  cd workbench/web && npm install --no-audit --no-fund && npm run build
+
+# Run Swarm unit and end-to-end tests
+swarm-test:
+  python3 -W default -m unittest -v workbench/tests/test_workbench.py
+
+# Run Swarm locally from source on port 27184
+swarm port="27184":
+  python3 -m workbench --port {{port}}
+
+# Aliases for backwards compatibility
+workbench-build: swarm-build
+workbench-test: swarm-test
+workbench port="27184": (swarm port)
+
+# Fetch the latest official Antigravity CLI (`agy`) release manifests for updating `lib/agy-cli.nix`
+agy-update:
+  @echo "=== darwin_arm64 ==="
+  @curl -fsSL https://antigravity-cli-auto-updater-974169037036.us-central1.run.app/manifests/darwin_arm64.json
+  @echo ""
+  @echo "=== linux_amd64 ==="
+  @curl -fsSL https://antigravity-cli-auto-updater-974169037036.us-central1.run.app/manifests/linux_amd64.json
+  @echo ""
