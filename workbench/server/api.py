@@ -42,6 +42,7 @@ from .transcribe import (
     TranscriptionError,
     check_transcribe_status,
     decode_json_audio_payload,
+    ensure_stt_model_loaded,
     parse_multipart_upload,
     transcribe_audio,
 )
@@ -84,6 +85,7 @@ class WorkbenchApp:
         runner: TaskRunner,
         static_dir: Path,
         data_dir: Path,
+        warmup_stt: bool = True,
     ) -> None:
         self.db = db
         self.backends = backends
@@ -94,6 +96,26 @@ class WorkbenchApp:
         self.attachments_dir = self.data_dir / "attachments"
         self.attachments_dir.mkdir(parents=True, exist_ok=True)
         self.started_at = time.time()
+        self.warmup_stt = warmup_stt
+        self._stt_warmup_started = False
+
+    def start_stt_warmup(self) -> threading.Thread | None:
+        """Kick off a non-blocking daemon thread to warm Parakeet v3 in oMLX."""
+        if not self.warmup_stt or self._stt_warmup_started:
+            return None
+        if os.environ.get("SWARM_STT_WARMUP", "1").strip().lower() in ("0", "false", "no", "off"):
+            return None
+        self._stt_warmup_started = True
+
+        def _warmup() -> None:
+            try:
+                ensure_stt_model_loaded()
+            except Exception:
+                pass
+
+        t = threading.Thread(target=_warmup, name="wb-stt-warmup", daemon=True)
+        t.start()
+        return t
 
 
 def _make_handler(app: WorkbenchApp) -> type[BaseHTTPRequestHandler]:
@@ -877,6 +899,8 @@ class WorkbenchServer:
             t_unix = threading.Thread(target=self._unix.serve_forever, name="wb-unix", daemon=True)
             t_unix.start()
             self._threads.append(t_unix)
+
+        self.app.start_stt_warmup()
 
     def stop(self) -> None:
         if self._tcp:

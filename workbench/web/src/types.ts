@@ -174,6 +174,10 @@ export interface TranscribeStatus {
   available: boolean;
   provider: string;
   model: string;
+  state?: "ready" | "standby" | "loading" | "downloading" | "missing" | "unavailable";
+  loaded?: boolean;
+  resolved_model?: string;
+  message?: string;
 }
 
 export interface TranscribeResult {

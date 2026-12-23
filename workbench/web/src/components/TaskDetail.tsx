@@ -23,7 +23,14 @@ import {
   Trash2,
 } from "lucide-react";
 import { api, ApiError } from "../api";
-import { spliceTranscript } from "../audio/voiceCapture";
+import {
+  adjustSessionForUserEdit,
+  applyLiveSegment,
+  commitLiveSegment,
+  createDictationSession,
+  type LiveDictationSession,
+  revertDictationSession,
+} from "../audio/voiceCapture";
 import type { DiffInfo, Task, TaskDetailData, ToolEvent } from "../types";
 import { DictationButton, type DictationHandle } from "./DictationButton";
 import { ACTIVE_STATUSES, formatTokens, StatusBadge, StatusDot, timeAgo } from "./StatusBadge";
@@ -78,8 +85,9 @@ export function TaskDetail({
   const bottomRef = useRef<HTMLDivElement>(null);
   const replyInputRef = useRef<HTMLInputElement>(null);
   const replyDictationRef = useRef<DictationHandle>(null);
-  const replySelRef = useRef<{ start: number; end: number } | null>(null);
-  const replyPendingCursorRef = useRef<number | null>(null);
+  const replySessionRef = useRef<LiveDictationSession | null>(null);
+  const replyRef = useRef(reply);
+  replyRef.current = reply;
   const replyErrTimerRef = useRef<number | null>(null);
 
   useEffect(() => {
@@ -229,31 +237,69 @@ export function TaskDetail({
     }
   }
 
-  function snapshotReplySelection() {
+  function startReplyDictationSession() {
     const el = replyInputRef.current;
-    if (el) {
-      const pos = el.selectionStart ?? reply.length;
-      replySelRef.current = { start: pos, end: el.selectionEnd ?? pos };
-    } else {
-      replySelRef.current = { start: reply.length, end: reply.length };
+    const curVal = el ? el.value : replyRef.current;
+    const start = el?.selectionStart ?? curVal.length;
+    const end = el?.selectionEnd ?? start;
+    replySessionRef.current = createDictationSession(curVal, start, end);
+  }
+
+  function handleReplyLiveTranscript(text: string) {
+    const prev = replyRef.current;
+    const curSession =
+      replySessionRef.current ?? createDictationSession(prev, prev.length, prev.length);
+    const el = replyInputRef.current;
+    const wasAtLiveEnd =
+      !el ||
+      document.activeElement !== el ||
+      (el.selectionStart === el.selectionEnd &&
+        Math.abs((el.selectionStart ?? curSession.lastCursor) - curSession.lastCursor) <= 1);
+
+    const { nextValue, nextSession, nextCursor } = applyLiveSegment(prev, curSession, text);
+    replySessionRef.current = nextSession;
+    replyRef.current = nextValue;
+    setReply(nextValue);
+
+    requestAnimationFrame(() => {
+      const target = replyInputRef.current;
+      if (target && wasAtLiveEnd && document.activeElement === target) {
+        target.setSelectionRange(nextCursor, nextCursor);
+      }
+    });
+  }
+
+  function handleReplyCommitSegment() {
+    if (replySessionRef.current) {
+      replySessionRef.current = commitLiveSegment(replySessionRef.current);
     }
   }
 
-  function handleReplyTranscript(text: string) {
-    const capturedSel = replySelRef.current;
-    setReply((prev) => {
-      const sel = capturedSel ?? { start: prev.length, end: prev.length };
-      const { nextValue, nextCursor } = spliceTranscript(prev, sel.start, sel.end, text);
-      replyPendingCursorRef.current = nextCursor;
-      return nextValue;
-    });
+  function handleReplySessionEnd() {
+    const session = replySessionRef.current;
+    replySessionRef.current = null;
     requestAnimationFrame(() => {
-      const pos = replyPendingCursorRef.current;
       const el = replyInputRef.current;
-      if (el && pos !== null) {
+      if (el && session) {
         el.focus();
+        const pos = Math.min(session.lastCursor, el.value.length);
         el.setSelectionRange(pos, pos);
-        replySelRef.current = { start: pos, end: pos };
+      }
+    });
+  }
+
+  function handleReplyCancelDictation() {
+    const session = replySessionRef.current;
+    replySessionRef.current = null;
+    if (!session) return;
+    const { nextValue, selStart, selEnd } = revertDictationSession(replyRef.current, session);
+    replyRef.current = nextValue;
+    setReply(nextValue);
+    requestAnimationFrame(() => {
+      const el = replyInputRef.current;
+      if (el) {
+        el.focus();
+        el.setSelectionRange(selStart, selEnd);
       }
     });
   }
@@ -1212,7 +1258,18 @@ export function TaskDetail({
             ref={replyInputRef}
             type="text"
             value={reply}
-            onChange={(e) => setReply(e.target.value)}
+            onChange={(e) => {
+              const nextVal = e.target.value;
+              if (replySessionRef.current) {
+                replySessionRef.current = adjustSessionForUserEdit(
+                  replyRef.current,
+                  nextVal,
+                  replySessionRef.current
+                );
+              }
+              replyRef.current = nextVal;
+              setReply(nextVal);
+            }}
             onKeyDown={(e) => {
               if (e.key === "Enter" && !e.shiftKey) {
                 e.preventDefault();
@@ -1240,8 +1297,11 @@ export function TaskDetail({
           />
           <DictationButton
             ref={replyDictationRef}
-            onBeforeStart={snapshotReplySelection}
-            onTranscript={handleReplyTranscript}
+            onBeforeStart={startReplyDictationSession}
+            onLiveTranscript={handleReplyLiveTranscript}
+            onCommitSegment={handleReplyCommitSegment}
+            onSessionEnd={handleReplySessionEnd}
+            onCancel={handleReplyCancelDictation}
             onError={showReplyVoiceError}
             disabled={busy === "message"}
             compact

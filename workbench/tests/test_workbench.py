@@ -161,6 +161,7 @@ class WorkbenchEndToEndTest(unittest.TestCase):
             runner=self.runner,
             static_dir=self.static_dir,
             data_dir=self.data_dir,
+            warmup_stt=False,
         )
         self.sock_path = self.tmp / "wb.sock"
         self.server = WorkbenchServer(self.app, host="127.0.0.1", port=0, unix_socket=self.sock_path)
@@ -1490,22 +1491,31 @@ class WorkbenchEndToEndTest(unittest.TestCase):
         self.addCleanup(mock_omlx.server_close)
         self.addCleanup(mock_omlx.shutdown)
 
+        omlx_home = self.tmp / "omlx-home-empty"
+        omlx_home.mkdir(parents=True, exist_ok=True)
         env_patch = {
             "SWARM_OMLX_URL": f"http://127.0.0.1:{mock_port}",
             "SWARM_STT_MODEL": "parakeet-v3",
             "SWARM_OMLX_API_KEY": secret_token,
+            "SWARM_OMLX_HOME": str(omlx_home),
         }
 
         with mock.patch.dict(os.environ, env_patch, clear=False):
             # 1. GET /api/transcribe/status -> healthy
             st = self._get("/api/transcribe/status")
-            self.assertEqual(st, {"available": True, "provider": "omlx", "model": "parakeet-v3"})
+            self.assertTrue(st["available"])
+            self.assertEqual(st["provider"], "omlx")
+            self.assertEqual(st["model"], "parakeet-v3")
+            self.assertEqual(st["state"], "ready")
 
             # 2. GET /api/transcribe/status -> loading (503) reports unavailable
             omlx_state["health_code"] = 503
             omlx_state["health_body"] = {"status": "loading"}
             st_loading = self._get("/api/transcribe/status")
-            self.assertEqual(st_loading, {"available": False, "provider": "omlx", "model": "parakeet-v3"})
+            self.assertFalse(st_loading["available"])
+            self.assertEqual(st_loading["provider"], "omlx")
+            self.assertEqual(st_loading["model"], "parakeet-v3")
+            self.assertEqual(st_loading["state"], "loading")
             omlx_state["health_code"] = 200
             omlx_state["health_body"] = {"status": "healthy"}
 
@@ -1619,9 +1629,323 @@ class WorkbenchEndToEndTest(unittest.TestCase):
         sock.bind(("127.0.0.1", 0))
         closed_port = sock.getsockname()[1]
         sock.close()
-        with mock.patch.dict(os.environ, {"SWARM_OMLX_URL": f"http://127.0.0.1:{closed_port}"}, clear=False):
+        with mock.patch.dict(
+            os.environ,
+            {"SWARM_OMLX_URL": f"http://127.0.0.1:{closed_port}", "SWARM_OMLX_HOME": str(omlx_home)},
+            clear=False,
+        ):
             st_down = self._get("/api/transcribe/status")
-            self.assertEqual(st_down, {"available": False, "provider": "omlx", "model": "parakeet-v3"})
+            self.assertFalse(st_down["available"])
+            self.assertEqual(st_down["provider"], "omlx")
+            self.assertEqual(st_down["model"], "parakeet-v3")
+            self.assertEqual(st_down["state"], "unavailable")
+
+    def test_voice_transcribe_auto_reloads_and_loads_model_when_not_loaded(self) -> None:
+        """transcribe_audio automatically calls /admin/api/reload + /v1/models/{id}/load and retries on 'model is not loaded'."""
+        from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+        import os
+        import struct
+        from workbench.server import transcribe as transcribe_mod
+
+        pcm = b"\x00\x00" * 160
+        wav_sample = (
+            struct.pack(
+                "<4sI4s4sIHHIIHH4sI",
+                b"RIFF",
+                36 + len(pcm),
+                b"WAVE",
+                b"fmt ",
+                16,
+                1,
+                1,
+                16000,
+                32000,
+                2,
+                16,
+                b"data",
+                len(pcm),
+            )
+            + pcm
+        )
+
+        secret_token = "omlx-autoload-secret-42"
+        omlx_home = self.tmp / "omlx-autoload-home"
+        (omlx_home / "models" / "parakeet-tdt-0.6b-v3").mkdir(parents=True, exist_ok=True)
+
+        events: list[tuple[str, str]] = []
+        state: dict[str, Any] = {
+            "discovered": False,
+            "loaded": False,
+            "use_admin_load_fallback": False,
+        }
+
+        class AutoLoadOmlxHandler(BaseHTTPRequestHandler):
+            def log_message(self, format: str, *args: Any) -> None:
+                pass
+
+            def _reply_json(self, code: int, payload: Any) -> None:
+                body = json.dumps(payload).encode("utf-8")
+                self.send_response(code)
+                self.send_header("Content-Type", "application/json")
+                self.send_header("Content-Length", str(len(body)))
+                self.end_headers()
+                self.wfile.write(body)
+
+            def do_GET(self) -> None:
+                events.append(("GET", self.path))
+                if self.path == "/health":
+                    self._reply_json(200, {"status": "healthy"})
+                    return
+                if self.path == "/v1/models/status":
+                    if self.headers.get("Authorization") != f"Bearer {secret_token}":
+                        self._reply_json(401, {"detail": "unauthorized"})
+                        return
+                    models = []
+                    if state["discovered"]:
+                        models.append(
+                            {
+                                "id": "parakeet-tdt-0.6b-v3",
+                                "model_alias": "parakeet-v3",
+                                "is_hidden": True,
+                                "loaded": state["loaded"],
+                                "is_loading": False,
+                            }
+                        )
+                    self._reply_json(200, {"models": models})
+                    return
+                if self.path == "/v1/models":
+                    self._reply_json(200, {"object": "list", "data": []})
+                    return
+                self._reply_json(404, {"detail": "not found"})
+
+            def do_POST(self) -> None:
+                length = int(self.headers.get("Content-Length") or "0")
+                _ = self.rfile.read(length) if length > 0 else b""
+                events.append(("POST", self.path))
+
+                if self.headers.get("Authorization") != f"Bearer {secret_token}":
+                    self._reply_json(401, {"detail": "unauthorized"})
+                    return
+
+                if self.path == "/admin/api/reload":
+                    state["discovered"] = True
+                    self._reply_json(200, {"status": "ok", "message": "reloaded"})
+                    return
+
+                if self.path == "/v1/models/parakeet-tdt-0.6b-v3/load":
+                    if state["use_admin_load_fallback"]:
+                        self._reply_json(404, {"detail": "use admin load"})
+                        return
+                    if not state["discovered"]:
+                        self._reply_json(404, {"detail": "Model not found: parakeet-tdt-0.6b-v3"})
+                        return
+                    state["loaded"] = True
+                    self._reply_json(200, {"status": "ok", "model_id": "parakeet-tdt-0.6b-v3"})
+                    return
+
+                if self.path == "/admin/api/models/parakeet-tdt-0.6b-v3/load":
+                    if not state["discovered"]:
+                        self._reply_json(404, {"detail": "Model not found: parakeet-tdt-0.6b-v3"})
+                        return
+                    state["loaded"] = True
+                    self._reply_json(200, {"status": "ok", "model_id": "parakeet-tdt-0.6b-v3"})
+                    return
+
+                if self.path == "/v1/audio/transcriptions":
+                    if not state["loaded"]:
+                        self._reply_json(400, {"detail": "model is not loaded"})
+                        return
+                    self._reply_json(200, {"text": "Live dictation works automatically."})
+                    return
+
+                self._reply_json(404, {"detail": "not found"})
+
+        mock_omlx = ThreadingHTTPServer(("127.0.0.1", 0), AutoLoadOmlxHandler)
+        mock_port = mock_omlx.server_address[1]
+        t_srv = threading.Thread(target=mock_omlx.serve_forever, daemon=True)
+        t_srv.start()
+        self.addCleanup(mock_omlx.server_close)
+        self.addCleanup(mock_omlx.shutdown)
+
+        env_patch = {
+            "SWARM_OMLX_URL": f"http://127.0.0.1:{mock_port}",
+            "SWARM_STT_MODEL": "parakeet-v3",
+            "SWARM_OMLX_API_KEY": secret_token,
+            "SWARM_OMLX_HOME": str(omlx_home),
+        }
+
+        with mock.patch.dict(os.environ, env_patch, clear=False):
+            # 1. End-to-end via HTTP /api/transcribe: initial "model is not loaded" triggers reload + load + retry
+            req = urllib.request.Request(
+                f"http://127.0.0.1:{self.server.port}/api/transcribe?filename=dictation.wav",
+                data=wav_sample,
+                headers={"Content-Type": "audio/wav"},
+                method="POST",
+            )
+            with urllib.request.urlopen(req, timeout=10) as resp:
+                res = json.loads(resp.read().decode("utf-8"))
+
+            self.assertTrue(res["ok"])
+            self.assertEqual(res["text"], "Live dictation works automatically.")
+            self.assertTrue(state["discovered"])
+            self.assertTrue(state["loaded"])
+
+            post_paths = [p for m, p in events if m == "POST"]
+            self.assertIn("/admin/api/reload", post_paths)
+            self.assertIn("/v1/models/parakeet-tdt-0.6b-v3/load", post_paths)
+            self.assertEqual(post_paths.count("/v1/audio/transcriptions"), 2)
+            self.assertLess(post_paths.index("/admin/api/reload"), post_paths.index("/v1/models/parakeet-tdt-0.6b-v3/load"))
+
+            # 2. Verify /admin/api/models/{id}/load fallback works when /v1/models/{id}/load returns 404
+            events.clear()
+            state["loaded"] = False
+            state["use_admin_load_fallback"] = True
+            res2 = transcribe_mod.transcribe_audio(wav_sample, mime="audio/wav", filename="dictation.wav")
+            self.assertTrue(res2["ok"])
+            self.assertEqual(res2["text"], "Live dictation works automatically.")
+            post_paths_2 = [p for m, p in events if m == "POST"]
+            self.assertIn("/v1/models/parakeet-tdt-0.6b-v3/load", post_paths_2)
+            self.assertIn("/admin/api/models/parakeet-tdt-0.6b-v3/load", post_paths_2)
+
+            # 3. Verify background warmup thread loads model asynchronously on server startup
+            events.clear()
+            state["discovered"] = False
+            state["loaded"] = False
+            state["use_admin_load_fallback"] = False
+            warm_app = WorkbenchApp(
+                db=self.db,
+                backends=self.backends,
+                runner=self.runner,
+                static_dir=self.static_dir,
+                data_dir=self.data_dir,
+                warmup_stt=True,
+            )
+            t_warm = warm_app.start_stt_warmup()
+            self.assertIsNotNone(t_warm)
+            assert t_warm is not None
+            t_warm.join(timeout=5.0)
+            self.assertTrue(state["discovered"])
+            self.assertTrue(state["loaded"])
+
+    def test_voice_transcribe_status_downloading_and_ready(self) -> None:
+        """/api/transcribe/status reports 'downloading' when only downloads folder exists and 'ready' when loaded."""
+        from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+        import os
+        import struct
+        from workbench.server import transcribe as transcribe_mod
+
+        omlx_home = self.tmp / "omlx-status-home"
+        downloads_model_dir = omlx_home / "downloads" / "parakeet-tdt-0.6b-v3"
+        models_model_dir = omlx_home / "models" / "parakeet-tdt-0.6b-v3"
+        downloads_model_dir.mkdir(parents=True, exist_ok=True)
+
+        omlx_state: dict[str, Any] = {"models": []}
+
+        class StatusOmlxHandler(BaseHTTPRequestHandler):
+            def log_message(self, format: str, *args: Any) -> None:
+                pass
+
+            def _reply_json(self, code: int, payload: Any) -> None:
+                body = json.dumps(payload).encode("utf-8")
+                self.send_response(code)
+                self.send_header("Content-Type", "application/json")
+                self.send_header("Content-Length", str(len(body)))
+                self.end_headers()
+                self.wfile.write(body)
+
+            def do_GET(self) -> None:
+                if self.path == "/health":
+                    self._reply_json(200, {"status": "healthy"})
+                    return
+                if self.path == "/v1/models/status":
+                    self._reply_json(200, {"models": omlx_state["models"]})
+                    return
+                if self.path == "/v1/models":
+                    self._reply_json(200, {"object": "list", "data": []})
+                    return
+                self._reply_json(404, {"detail": "not found"})
+
+        mock_omlx = ThreadingHTTPServer(("127.0.0.1", 0), StatusOmlxHandler)
+        mock_port = mock_omlx.server_address[1]
+        t_srv = threading.Thread(target=mock_omlx.serve_forever, daemon=True)
+        t_srv.start()
+        self.addCleanup(mock_omlx.server_close)
+        self.addCleanup(mock_omlx.shutdown)
+
+        env_patch = {
+            "SWARM_OMLX_URL": f"http://127.0.0.1:{mock_port}",
+            "SWARM_STT_MODEL": "parakeet-v3",
+            "SWARM_OMLX_API_KEY": "status-test-key",
+            "SWARM_OMLX_HOME": str(omlx_home),
+        }
+
+        pcm = b"\x00\x00" * 160
+        wav_sample = (
+            struct.pack(
+                "<4sI4s4sIHHIIHH4sI",
+                b"RIFF",
+                36 + len(pcm),
+                b"WAVE",
+                b"fmt ",
+                16,
+                1,
+                1,
+                16000,
+                32000,
+                2,
+                16,
+                b"data",
+                len(pcm),
+            )
+            + pcm
+        )
+
+        with mock.patch.dict(os.environ, env_patch, clear=False):
+            # 1. Only ~/.omlx/downloads/parakeet-tdt-0.6b-v3 exists -> downloading state + friendly message
+            st_dl = self._get("/api/transcribe/status")
+            self.assertFalse(st_dl["available"])
+            self.assertEqual(st_dl["state"], "downloading")
+            self.assertFalse(st_dl["loaded"])
+            self.assertEqual(st_dl["message"], transcribe_mod.DOWNLOADING_MESSAGE)
+
+            # POST /api/transcribe while downloading returns friendly 503 instead of raw oMLX error
+            dl_req = urllib.request.Request(
+                f"http://127.0.0.1:{self.server.port}/api/transcribe",
+                data=wav_sample,
+                headers={"Content-Type": "audio/wav"},
+                method="POST",
+            )
+            with self.assertRaises(urllib.error.HTTPError) as ctx_dl:
+                urllib.request.urlopen(dl_req, timeout=10)
+            self.assertEqual(ctx_dl.exception.code, 503)
+            dl_err = json.loads(ctx_dl.exception.read().decode("utf-8"))
+            self.assertEqual(dl_err["error"], transcribe_mod.DOWNLOADING_MESSAGE)
+
+            # 2. Download completes (moved into models/) and oMLX reports loaded=False -> available standby
+            models_model_dir.parent.mkdir(parents=True, exist_ok=True)
+            downloads_model_dir.rename(models_model_dir)
+            omlx_state["models"] = [
+                {
+                    "id": "parakeet-tdt-0.6b-v3",
+                    "model_alias": "parakeet-v3",
+                    "is_hidden": True,
+                    "loaded": False,
+                    "is_loading": False,
+                }
+            ]
+            st_standby = self._get("/api/transcribe/status")
+            self.assertTrue(st_standby["available"])
+            self.assertEqual(st_standby["state"], "standby")
+            self.assertFalse(st_standby["loaded"])
+            self.assertEqual(st_standby["resolved_model"], "parakeet-tdt-0.6b-v3")
+
+            # 3. Model loaded in oMLX -> ready
+            omlx_state["models"][0]["loaded"] = True
+            st_ready = self._get("/api/transcribe/status")
+            self.assertTrue(st_ready["available"])
+            self.assertEqual(st_ready["state"], "ready")
+            self.assertTrue(st_ready["loaded"])
+            self.assertEqual(st_ready["resolved_model"], "parakeet-tdt-0.6b-v3")
 
     def test_spa_deep_link_fallback_and_missing_asset_404(self) -> None:
         """SPA deep-link routes serve index.html with 200 while missing /assets/* and /api/* return 404."""

@@ -1,7 +1,14 @@
 import { useEffect, useRef, useState } from "react";
 import { ArrowUp, ImagePlus, Loader2, MessageSquare, Paperclip, SlidersHorizontal, X } from "lucide-react";
 import { api } from "../api";
-import { spliceTranscript } from "../audio/voiceCapture";
+import {
+  adjustSessionForUserEdit,
+  applyLiveSegment,
+  commitLiveSegment,
+  createDictationSession,
+  type LiveDictationSession,
+  revertDictationSession,
+} from "../audio/voiceCapture";
 import type { Attachment, BackendStatus, Project, Settings, Task } from "../types";
 import { DictationButton, type DictationHandle } from "./DictationButton";
 
@@ -44,8 +51,9 @@ export function TaskComposer({
   const fileRef = useRef<HTMLInputElement>(null);
   const textareaRef = useRef<HTMLTextAreaElement>(null);
   const dictationRef = useRef<DictationHandle>(null);
-  const savedSelRef = useRef<{ start: number; end: number } | null>(null);
-  const pendingCursorRef = useRef<number | null>(null);
+  const dictationSessionRef = useRef<LiveDictationSession | null>(null);
+  const promptRef = useRef(prompt);
+  promptRef.current = prompt;
   const errorTimerRef = useRef<number | null>(null);
 
   useEffect(() => {
@@ -84,31 +92,69 @@ export function TaskComposer({
     }
   }
 
-  function snapshotSelection() {
+  function startDictationSession() {
     const el = textareaRef.current;
-    if (el) {
-      const pos = el.selectionStart ?? prompt.length;
-      savedSelRef.current = { start: pos, end: el.selectionEnd ?? pos };
-    } else {
-      savedSelRef.current = { start: prompt.length, end: prompt.length };
+    const curVal = el ? el.value : promptRef.current;
+    const start = el?.selectionStart ?? curVal.length;
+    const end = el?.selectionEnd ?? start;
+    dictationSessionRef.current = createDictationSession(curVal, start, end);
+  }
+
+  function handleLiveTranscript(text: string) {
+    const prev = promptRef.current;
+    const curSession =
+      dictationSessionRef.current ?? createDictationSession(prev, prev.length, prev.length);
+    const el = textareaRef.current;
+    const wasAtLiveEnd =
+      !el ||
+      document.activeElement !== el ||
+      (el.selectionStart === el.selectionEnd &&
+        Math.abs((el.selectionStart ?? curSession.lastCursor) - curSession.lastCursor) <= 1);
+
+    const { nextValue, nextSession, nextCursor } = applyLiveSegment(prev, curSession, text);
+    dictationSessionRef.current = nextSession;
+    promptRef.current = nextValue;
+    setPrompt(nextValue);
+
+    requestAnimationFrame(() => {
+      const target = textareaRef.current;
+      if (target && wasAtLiveEnd && document.activeElement === target) {
+        target.setSelectionRange(nextCursor, nextCursor);
+      }
+    });
+  }
+
+  function handleCommitSegment() {
+    if (dictationSessionRef.current) {
+      dictationSessionRef.current = commitLiveSegment(dictationSessionRef.current);
     }
   }
 
-  function handleTranscript(text: string) {
-    const capturedSel = savedSelRef.current;
-    setPrompt((prev) => {
-      const sel = capturedSel ?? { start: prev.length, end: prev.length };
-      const { nextValue, nextCursor } = spliceTranscript(prev, sel.start, sel.end, text);
-      pendingCursorRef.current = nextCursor;
-      return nextValue;
-    });
+  function handleSessionEnd() {
+    const session = dictationSessionRef.current;
+    dictationSessionRef.current = null;
     requestAnimationFrame(() => {
-      const pos = pendingCursorRef.current;
       const el = textareaRef.current;
-      if (el && pos !== null) {
+      if (el && session) {
         el.focus();
+        const pos = Math.min(session.lastCursor, el.value.length);
         el.setSelectionRange(pos, pos);
-        savedSelRef.current = { start: pos, end: pos };
+      }
+    });
+  }
+
+  function handleCancelDictation() {
+    const session = dictationSessionRef.current;
+    dictationSessionRef.current = null;
+    if (!session) return;
+    const { nextValue, selStart, selEnd } = revertDictationSession(promptRef.current, session);
+    promptRef.current = nextValue;
+    setPrompt(nextValue);
+    requestAnimationFrame(() => {
+      const el = textareaRef.current;
+      if (el) {
+        el.focus();
+        el.setSelectionRange(selStart, selEnd);
       }
     });
   }
@@ -186,7 +232,18 @@ export function TaskComposer({
         <textarea
           ref={textareaRef}
           value={prompt}
-          onChange={(e) => setPrompt(e.target.value)}
+          onChange={(e) => {
+            const nextVal = e.target.value;
+            if (dictationSessionRef.current) {
+              dictationSessionRef.current = adjustSessionForUserEdit(
+                promptRef.current,
+                nextVal,
+                dictationSessionRef.current
+              );
+            }
+            promptRef.current = nextVal;
+            setPrompt(nextVal);
+          }}
           onPaste={(e) => {
             const imgs = Array.from(e.clipboardData.items)
               .filter((i) => i.kind === "file")
@@ -284,8 +341,11 @@ export function TaskComposer({
 
           <DictationButton
             ref={dictationRef}
-            onBeforeStart={snapshotSelection}
-            onTranscript={handleTranscript}
+            onBeforeStart={startDictationSession}
+            onLiveTranscript={handleLiveTranscript}
+            onCommitSegment={handleCommitSegment}
+            onSessionEnd={handleSessionEnd}
+            onCancel={handleCancelDictation}
             onError={showTransientError}
             disabled={submitting}
           />

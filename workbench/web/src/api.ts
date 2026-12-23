@@ -157,7 +157,7 @@ export const api = {
   transcribeStatus: () => req<TranscribeStatus>("/api/transcribe/status"),
   transcribeAudio: async (
     audio: Blob,
-    opts: { filename?: string; model?: string; language?: string } = {}
+    opts: { filename?: string; model?: string; language?: string; signal?: AbortSignal } = {}
   ): Promise<TranscribeResult> => {
     const params = new URLSearchParams();
     if (opts.filename) params.set("filename", opts.filename);
@@ -171,6 +171,7 @@ export const api = {
         ...(opts.filename ? { "X-Audio-Filename": opts.filename } : {}),
       },
       body: audio,
+      signal: opts.signal,
     });
     const data = await res.json().catch(() => ({}));
     if (!res.ok) {

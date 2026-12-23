@@ -17,15 +17,29 @@ from pathlib import Path
 import shutil
 import subprocess
 import tempfile
+import threading
 import time
 from typing import Any
 import urllib.error
+import urllib.parse
 import urllib.request
 import uuid
 
 DEFAULT_OMLX_URL = "http://127.0.0.1:8000"
 DEFAULT_STT_MODEL = "parakeet-v3"
+DEFAULT_STT_MODEL_ID = "parakeet-tdt-0.6b-v3"
 MAX_AUDIO_BYTES = 25 * 1024 * 1024
+
+DOWNLOADING_MESSAGE = "Voice model is finishing its one-time download — try again in a moment."
+
+_MODEL_ALIASES: dict[str, tuple[str, ...]] = {
+    "parakeet-v3": (DEFAULT_STT_MODEL_ID, DEFAULT_STT_MODEL),
+    "parakeet-tdt-0.6b-v3": (DEFAULT_STT_MODEL_ID, DEFAULT_STT_MODEL),
+    "mlx-community/parakeet-tdt-0.6b-v3": (DEFAULT_STT_MODEL_ID, DEFAULT_STT_MODEL),
+}
+
+_LOCK_GUARD = threading.Lock()
+_MODEL_LOCKS: dict[tuple[str, str], threading.Lock] = {}
 
 _DIRECT_FALLBACK_MIMES = frozenset({
     "audio/wav",
@@ -280,16 +294,452 @@ def decode_json_audio_payload(body: dict[str, Any]) -> tuple[bytes, str, str, st
     return audio_bytes, mime, filename, model, language
 
 
+def get_omlx_home(omlx_home: Path | None = None) -> Path:
+    if omlx_home is not None:
+        return Path(omlx_home)
+    raw = os.environ.get("SWARM_OMLX_HOME", "").strip()
+    if raw:
+        return Path(raw).expanduser()
+    return Path.home() / ".omlx"
+
+
+def _get_model_lock(url: str, model: str) -> threading.Lock:
+    key = (url.rstrip("/"), model.strip().lower())
+    with _LOCK_GUARD:
+        lock = _MODEL_LOCKS.get(key)
+        if lock is None:
+            lock = threading.Lock()
+            _MODEL_LOCKS[key] = lock
+        return lock
+
+
+def _candidate_model_names(requested: str) -> list[str]:
+    clean = (requested or DEFAULT_STT_MODEL).strip() or DEFAULT_STT_MODEL
+    out: list[str] = []
+    seen: set[str] = set()
+
+    def _add(name: str) -> None:
+        n = name.strip()
+        if not n:
+            return
+        low = n.lower()
+        if low not in seen:
+            seen.add(low)
+            out.append(n)
+
+    _add(clean)
+    for alias in _MODEL_ALIASES.get(clean.lower(), ()):
+        _add(alias)
+    if "/" in clean:
+        _add(clean.rsplit("/", 1)[-1])
+    return out
+
+
+def _find_model_dir_on_disk(candidates: list[str], omlx_home: Path) -> str | None:
+    models_dir = omlx_home / "models"
+    if not models_dir.is_dir():
+        return None
+
+    # Prefer canonical directory names (e.g. parakeet-tdt-0.6b-v3) over short aliases.
+    ordered = sorted(
+        candidates,
+        key=lambda c: (0 if c == DEFAULT_STT_MODEL_ID else 1, -len(c)),
+    )
+    for name in ordered:
+        direct = models_dir / name
+        if direct.is_dir():
+            return name
+
+    cand_lower = {c.lower() for c in candidates}
+    try:
+        for child in sorted(models_dir.iterdir()):
+            if not child.is_dir():
+                continue
+            if child.name.lower() in cand_lower:
+                return child.name
+            # Support nested org/model directories (e.g. mlx-community/parakeet-tdt-0.6b-v3)
+            for grand in sorted(child.iterdir()):
+                if grand.is_dir() and grand.name.lower() in cand_lower:
+                    return f"{child.name}/{grand.name}"
+    except OSError:
+        pass
+    return None
+
+
+def _is_model_downloading_on_disk(candidates: list[str], omlx_home: Path) -> bool:
+    if _find_model_dir_on_disk(candidates, omlx_home) is not None:
+        return False
+    downloads_dir = omlx_home / "downloads"
+    if not downloads_dir.is_dir():
+        return False
+
+    cand_lower = {c.lower() for c in candidates}
+    for name in candidates:
+        if (downloads_dir / name).exists():
+            return True
+    try:
+        for child in downloads_dir.iterdir():
+            if child.name.lower() in cand_lower:
+                return True
+    except OSError:
+        pass
+    return False
+
+
+def _omlx_json_request(
+    url: str,
+    *,
+    method: str = "GET",
+    api_key: str = "",
+    body: bytes | None = None,
+    content_type: str | None = None,
+    timeout: float = 3.0,
+) -> tuple[int, Any, str]:
+    """Execute an HTTP request against oMLX, returning (status_code, parsed_json_or_None, error_detail)."""
+    headers: dict[str, str] = {"Accept": "application/json"}
+    if api_key:
+        headers["Authorization"] = f"Bearer {api_key}"
+    if content_type:
+        headers["Content-Type"] = content_type
+    elif body is not None:
+        headers["Content-Type"] = "application/json"
+
+    req = urllib.request.Request(url, data=body, headers=headers, method=method)
+    try:
+        with urllib.request.urlopen(req, timeout=timeout) as resp:
+            raw = resp.read().decode("utf-8", errors="replace")
+            try:
+                parsed = json.loads(raw) if raw.strip() else {}
+            except ValueError:
+                parsed = raw
+            return int(resp.status), parsed, ""
+    except urllib.error.HTTPError as exc:
+        detail = ""
+        parsed = None
+        try:
+            err_body = exc.read().decode("utf-8", errors="replace")
+            try:
+                parsed = json.loads(err_body) if err_body.strip() else None
+            except ValueError:
+                parsed = None
+            if isinstance(parsed, dict):
+                detail = str(parsed.get("detail") or parsed.get("error") or parsed.get("message") or "").strip()
+            if not detail:
+                detail = err_body.strip()
+        except Exception:
+            detail = str(exc.reason or "")
+        return int(exc.code), parsed, _scrub_secret(detail[:240], api_key)
+    except Exception as exc:
+        return 0, None, _scrub_secret(str(exc), api_key)
+
+
+def _match_model_entry(entry: dict[str, Any], cand_lower: set[str]) -> tuple[bool, str]:
+    mid = str(entry.get("id") or entry.get("model_id") or "").strip()
+    alias = str(entry.get("model_alias") or entry.get("alias") or "").strip()
+    base_mid = mid.rsplit("/", 1)[-1] if "/" in mid else mid
+    for value in (mid, alias, base_mid):
+        if value and value.lower() in cand_lower:
+            return True, mid or alias
+    return False, ""
+
+
+def discover_stt_model(
+    *,
+    omlx_url: str | None = None,
+    model: str | None = None,
+    api_key: str | None = None,
+    omlx_home: Path | None = None,
+    timeout: float = 2.0,
+) -> dict[str, Any]:
+    """Query oMLX /v1/models/status, /v1/models, and ~/.omlx/models to resolve the STT model."""
+    url = (omlx_url or get_omlx_url()).rstrip("/")
+    effective_model = (model or get_stt_model()).strip() or DEFAULT_STT_MODEL
+    secret = api_key if api_key is not None else resolve_omlx_api_key()
+    home_dir = get_omlx_home(omlx_home)
+    candidates = _candidate_model_names(effective_model)
+    cand_lower = {c.lower() for c in candidates}
+
+    on_disk_id = _find_model_dir_on_disk(candidates, home_dir)
+    downloading = _is_model_downloading_on_disk(candidates, home_dir)
+
+    status_endpoint_ok = False
+
+    # 1. Query /v1/models/status first (includes hidden models like parakeet-tdt-0.6b-v3 and load state).
+    code_st, data_st, _ = _omlx_json_request(f"{url}/v1/models/status", api_key=secret, timeout=timeout)
+    if code_st == 200 and isinstance(data_st, (dict, list)):
+        status_endpoint_ok = True
+        items = data_st.get("models") if isinstance(data_st, dict) else data_st
+        if isinstance(items, list):
+            for entry in items:
+                if not isinstance(entry, dict):
+                    continue
+                matched, resolved_id = _match_model_entry(entry, cand_lower)
+                if matched:
+                    raw_status = str(entry.get("status") or "").strip().lower()
+                    loaded = bool(entry.get("loaded")) or raw_status in ("loaded", "ready")
+                    is_loading = bool(entry.get("is_loading")) or raw_status == "loading"
+                    return {
+                        "found": True,
+                        "resolved_id": resolved_id,
+                        "loaded": loaded,
+                        "is_loading": is_loading,
+                        "on_disk_id": on_disk_id or "",
+                        "downloading": False,
+                        "status_endpoint_ok": True,
+                        "source": "status",
+                    }
+
+    # 2. Fallback: query OpenAI-compatible /v1/models.
+    code_m, data_m, _ = _omlx_json_request(f"{url}/v1/models", api_key=secret, timeout=timeout)
+    if code_m == 200 and isinstance(data_m, (dict, list)):
+        status_endpoint_ok = True
+        if isinstance(data_m, dict):
+            items = data_m.get("data") if isinstance(data_m.get("data"), list) else data_m.get("models")
+        else:
+            items = data_m
+        if isinstance(items, list):
+            for entry in items:
+                if not isinstance(entry, dict):
+                    continue
+                matched, resolved_id = _match_model_entry(entry, cand_lower)
+                if matched:
+                    raw_status = str(entry.get("status") or "").strip().lower()
+                    # /v1/models often omits `loaded`; only claim loaded if explicitly reported.
+                    loaded = bool(entry.get("loaded")) or raw_status in ("loaded", "ready")
+                    is_loading = bool(entry.get("is_loading")) or raw_status == "loading"
+                    return {
+                        "found": True,
+                        "resolved_id": resolved_id,
+                        "loaded": loaded,
+                        "is_loading": is_loading,
+                        "on_disk_id": on_disk_id or "",
+                        "downloading": False,
+                        "status_endpoint_ok": True,
+                        "source": "models",
+                    }
+
+    return {
+        "found": False,
+        "resolved_id": "",
+        "loaded": False,
+        "is_loading": False,
+        "on_disk_id": on_disk_id or "",
+        "downloading": downloading,
+        "status_endpoint_ok": status_endpoint_ok,
+        "source": "disk" if on_disk_id else "none",
+    }
+
+
+def _try_load_model(url: str, model_id: str, api_key: str, timeout: float) -> tuple[bool, int, str]:
+    """Call POST /v1/models/{id}/load with fallback to POST /admin/api/models/{id}/load."""
+    quoted = urllib.parse.quote(model_id, safe="")
+    endpoints = (
+        f"{url}/v1/models/{quoted}/load",
+        f"{url}/admin/api/models/{quoted}/load",
+    )
+    last_code = 0
+    last_err = ""
+    for ep in endpoints:
+        code, _parsed, err = _omlx_json_request(
+            ep,
+            method="POST",
+            api_key=api_key,
+            body=b"{}",
+            timeout=timeout,
+        )
+        last_code, last_err = code, err
+        if code in (200, 201, 202):
+            return True, code, ""
+        if code == 409:
+            # Model is already loading concurrently in oMLX; treat as load-in-progress/ok.
+            return True, code, err
+        if code not in (404, 405, 501):
+            break
+    return False, last_code, last_err
+
+
+def ensure_stt_model_loaded(
+    *,
+    model: str | None = None,
+    omlx_url: str | None = None,
+    api_key: str | None = None,
+    omlx_home: Path | None = None,
+    force: bool = False,
+    timeout: float = 30.0,
+) -> dict[str, Any]:
+    """Ensure the configured STT model is discovered and loaded in oMLX.
+
+    Serialized per (omlx_url, model) so concurrent requests never stampede reload/load.
+    """
+    url = (omlx_url or get_omlx_url()).rstrip("/")
+    effective_model = (model or get_stt_model()).strip() or DEFAULT_STT_MODEL
+    secret = api_key if api_key is not None else resolve_omlx_api_key()
+    home_dir = get_omlx_home(omlx_home)
+    candidates = _candidate_model_names(effective_model)
+
+    lock = _get_model_lock(url, effective_model)
+    with lock:
+        if _is_model_downloading_on_disk(candidates, home_dir):
+            return {
+                "ok": False,
+                "state": "downloading",
+                "loaded": False,
+                "model": effective_model,
+                "resolved_id": "",
+                "reloaded": False,
+                "message": DOWNLOADING_MESSAGE,
+            }
+
+        info = discover_stt_model(
+            omlx_url=url,
+            model=effective_model,
+            api_key=secret,
+            omlx_home=home_dir,
+            timeout=min(timeout, 3.0),
+        )
+
+        if info["found"] and info["loaded"] and not force:
+            return {
+                "ok": True,
+                "state": "ready",
+                "loaded": True,
+                "model": effective_model,
+                "resolved_id": info["resolved_id"],
+                "reloaded": False,
+                "message": "",
+            }
+
+        reloaded = False
+
+        # If model isn't listed by oMLX yet (e.g. freshly downloaded to ~/.omlx/models/),
+        # trigger a safe hot-reload without restarting oMLX or dropping active LLMs.
+        if not info["found"] and (info["on_disk_id"] or force):
+            r_code, _r_data, _r_err = _omlx_json_request(
+                f"{url}/admin/api/reload",
+                method="POST",
+                api_key=secret,
+                body=b"{}",
+                timeout=min(timeout, 15.0),
+            )
+            if r_code in (200, 201, 202, 204):
+                reloaded = True
+            info = discover_stt_model(
+                omlx_url=url,
+                model=effective_model,
+                api_key=secret,
+                omlx_home=home_dir,
+                timeout=min(timeout, 3.0),
+            )
+            if info["found"] and info["loaded"] and not force:
+                return {
+                    "ok": True,
+                    "state": "ready",
+                    "loaded": True,
+                    "model": effective_model,
+                    "resolved_id": info["resolved_id"],
+                    "reloaded": reloaded,
+                    "message": "",
+                }
+
+        def _ordered_load_ids(cur_info: dict[str, Any]) -> list[str]:
+            ids: list[str] = []
+            seen: set[str] = set()
+            for item in (
+                cur_info.get("resolved_id") or "",
+                cur_info.get("on_disk_id") or "",
+                *candidates,
+            ):
+                clean = str(item).strip()
+                if clean and clean.lower() not in seen:
+                    seen.add(clean.lower())
+                    ids.append(clean)
+            return ids
+
+        last_err = ""
+        for target_id in _ordered_load_ids(info):
+            ok, code, err = _try_load_model(url, target_id, secret, timeout)
+            if ok:
+                return {
+                    "ok": True,
+                    "state": "ready",
+                    "loaded": True,
+                    "model": effective_model,
+                    "resolved_id": target_id,
+                    "reloaded": reloaded,
+                    "message": "",
+                }
+            last_err = err or (f"HTTP {code}" if code else "load failed")
+
+        # Last-resort reload if we didn't reload yet and load returned 404/failure.
+        if not reloaded:
+            r_code, _r_data, _r_err = _omlx_json_request(
+                f"{url}/admin/api/reload",
+                method="POST",
+                api_key=secret,
+                body=b"{}",
+                timeout=min(timeout, 15.0),
+            )
+            if r_code in (200, 201, 202, 204):
+                reloaded = True
+                info = discover_stt_model(
+                    omlx_url=url,
+                    model=effective_model,
+                    api_key=secret,
+                    omlx_home=home_dir,
+                    timeout=min(timeout, 3.0),
+                )
+                for target_id in _ordered_load_ids(info):
+                    ok, code, err = _try_load_model(url, target_id, secret, timeout)
+                    if ok:
+                        return {
+                            "ok": True,
+                            "state": "ready",
+                            "loaded": True,
+                            "model": effective_model,
+                            "resolved_id": target_id,
+                            "reloaded": reloaded,
+                            "message": "",
+                        }
+                    last_err = err or (f"HTTP {code}" if code else "load failed")
+
+        return {
+            "ok": False,
+            "state": "unavailable",
+            "loaded": False,
+            "model": effective_model,
+            "resolved_id": info.get("resolved_id") or "",
+            "reloaded": reloaded,
+            "message": _scrub_secret(last_err, secret) or "Could not load local voice model",
+        }
+
+
 def check_transcribe_status(
     *,
     omlx_url: str | None = None,
     model: str | None = None,
+    api_key: str | None = None,
+    omlx_home: Path | None = None,
     timeout: float = 1.5,
 ) -> dict[str, Any]:
-    """Probe local oMLX /health quickly to tell the UI if local STT is reachable."""
+    """Probe local oMLX health, model status, and disk download state for the UI."""
     url = (omlx_url or get_omlx_url()).rstrip("/")
     effective_model = (model or get_stt_model()).strip() or DEFAULT_STT_MODEL
-    available = False
+    secret = api_key if api_key is not None else resolve_omlx_api_key()
+    home_dir = get_omlx_home(omlx_home)
+    candidates = _candidate_model_names(effective_model)
+
+    if _is_model_downloading_on_disk(candidates, home_dir):
+        return {
+            "available": False,
+            "state": "downloading",
+            "loaded": False,
+            "provider": "omlx",
+            "model": effective_model,
+            "message": DOWNLOADING_MESSAGE,
+        }
+
+    health_ok = False
+    health_loading = False
     try:
         req = urllib.request.Request(f"{url}/health", method="GET", headers={"Accept": "application/json"})
         with urllib.request.urlopen(req, timeout=timeout) as resp:
@@ -299,42 +749,134 @@ def check_transcribe_status(
                     info = json.loads(raw) if raw else {}
                 except ValueError:
                     info = {}
-                available = info.get("status") != "loading"
+                if isinstance(info, dict) and info.get("status") == "loading":
+                    health_loading = True
+                else:
+                    health_ok = True
+    except urllib.error.HTTPError as exc:
+        try:
+            raw = exc.read().decode("utf-8", errors="replace")
+            info = json.loads(raw) if raw else {}
+            if isinstance(info, dict) and info.get("status") == "loading":
+                health_loading = True
+        except Exception:
+            pass
     except Exception:
-        available = False
+        health_ok = False
 
+    if not health_ok:
+        return {
+            "available": False,
+            "state": "loading" if health_loading else "unavailable",
+            "loaded": False,
+            "provider": "omlx",
+            "model": effective_model,
+            "message": "Local voice server is starting up…" if health_loading else "Local voice server is not reachable.",
+        }
+
+    disc = discover_stt_model(
+        omlx_url=url,
+        model=effective_model,
+        api_key=secret,
+        omlx_home=home_dir,
+        timeout=timeout,
+    )
+
+    if disc["found"]:
+        if disc["loaded"]:
+            return {
+                "available": True,
+                "state": "ready",
+                "loaded": True,
+                "provider": "omlx",
+                "model": effective_model,
+                "resolved_model": disc["resolved_id"],
+                "message": "",
+            }
+        if disc["is_loading"]:
+            return {
+                "available": True,
+                "state": "loading",
+                "loaded": False,
+                "provider": "omlx",
+                "model": effective_model,
+                "resolved_model": disc["resolved_id"],
+                "message": "Voice model is loading into memory…",
+            }
+        return {
+            "available": True,
+            "state": "standby",
+            "loaded": False,
+            "provider": "omlx",
+            "model": effective_model,
+            "resolved_model": disc["resolved_id"],
+            "message": "",
+        }
+
+    if disc["on_disk_id"]:
+        return {
+            "available": True,
+            "state": "standby",
+            "loaded": False,
+            "provider": "omlx",
+            "model": effective_model,
+            "resolved_model": disc["on_disk_id"],
+            "message": "",
+        }
+
+    if disc["status_endpoint_ok"]:
+        return {
+            "available": False,
+            "state": "missing",
+            "loaded": False,
+            "provider": "omlx",
+            "model": effective_model,
+            "message": "Voice model is not installed yet.",
+        }
+
+    # Minimal oMLX server where /health succeeded and /v1/models/status isn't exposed.
     return {
-        "available": available,
+        "available": True,
+        "state": "ready",
+        "loaded": True,
         "provider": "omlx",
         "model": effective_model,
+        "message": "",
     }
 
 
-def transcribe_audio(
-    data: bytes,
+def _should_auto_load_and_retry(status_code: int, detail: str) -> bool:
+    if status_code in (400, 404, 503):
+        return True
+    low = (detail or "").lower()
+    return any(
+        token in low
+        for token in (
+            "not loaded",
+            "not found",
+            "unloaded",
+            "is not ready",
+            "no model",
+        )
+    )
+
+
+def _post_transcription_once(
     *,
-    mime: str = "",
-    filename: str = "",
-    model: str = "",
-    language: str = "",
-    omlx_url: str | None = None,
-    api_key: str | None = None,
-    timeout: float = 60.0,
-) -> dict[str, Any]:
-    """Transcribe audio bytes via local oMLX /v1/audio/transcriptions."""
-    if not data:
-        raise TranscriptionError("Audio payload is empty", status_code=400)
-    if len(data) > MAX_AUDIO_BYTES:
-        raise TranscriptionError("Audio payload too large (max 25 MiB)", status_code=413)
+    url: str,
+    model_name: str,
+    language: str,
+    out_filename: str,
+    out_mime: str,
+    prepared_bytes: bytes,
+    secret: str,
+    timeout: float,
+) -> tuple[bool, str, int, str]:
+    """Send a single POST /v1/audio/transcriptions request.
 
-    t0 = time.monotonic()
-    prepared_bytes, out_filename, out_mime = prepare_audio_for_omlx(data, mime=mime, filename=filename)
-
-    url = (omlx_url or get_omlx_url()).rstrip("/")
-    effective_model = (model or get_stt_model()).strip() or DEFAULT_STT_MODEL
-    secret = api_key if api_key is not None else resolve_omlx_api_key()
-
-    fields: list[tuple[str, str]] = [("model", effective_model)]
+    Returns (ok, raw_resp_or_empty, http_status_or_0, error_detail).
+    """
+    fields: list[tuple[str, str]] = [("model", model_name)]
     if language.strip():
         fields.append(("language", language.strip()))
 
@@ -359,7 +901,7 @@ def transcribe_audio(
 
     try:
         with urllib.request.urlopen(req, timeout=timeout) as resp:
-            raw_resp = resp.read().decode("utf-8", errors="replace")
+            return True, resp.read().decode("utf-8", errors="replace"), int(resp.status), ""
     except urllib.error.HTTPError as exc:
         detail = ""
         try:
@@ -372,9 +914,7 @@ def transcribe_audio(
         except Exception:
             detail = str(exc.reason or "")
         safe_detail = _scrub_secret(detail[:240], secret)
-        status = exc.code if 400 <= exc.code < 600 else 502
-        msg = f"oMLX transcription failed (HTTP {exc.code})" + (f": {safe_detail}" if safe_detail else "")
-        raise TranscriptionError(msg, status_code=status) from exc
+        return False, "", int(exc.code), safe_detail
     except urllib.error.URLError as exc:
         reason = _scrub_secret(str(exc.reason or exc), secret)
         raise TranscriptionError(f"Local oMLX server is not reachable ({reason})", status_code=503) from exc
@@ -383,6 +923,83 @@ def transcribe_audio(
     except Exception as exc:
         safe = _scrub_secret(str(exc), secret)
         raise TranscriptionError(f"Transcription error: {safe}", status_code=502) from exc
+
+
+def transcribe_audio(
+    data: bytes,
+    *,
+    mime: str = "",
+    filename: str = "",
+    model: str = "",
+    language: str = "",
+    omlx_url: str | None = None,
+    api_key: str | None = None,
+    omlx_home: Path | None = None,
+    timeout: float = 60.0,
+) -> dict[str, Any]:
+    """Transcribe audio bytes via local oMLX /v1/audio/transcriptions.
+
+    If oMLX reports the model is not loaded / not found (or HTTP 400/404/503),
+    automatically reloads/loads the model via ensure_stt_model_loaded(force=True)
+    and retries once seamlessly.
+    """
+    if not data:
+        raise TranscriptionError("Audio payload is empty", status_code=400)
+    if len(data) > MAX_AUDIO_BYTES:
+        raise TranscriptionError("Audio payload too large (max 25 MiB)", status_code=413)
+
+    t0 = time.monotonic()
+    prepared_bytes, out_filename, out_mime = prepare_audio_for_omlx(data, mime=mime, filename=filename)
+
+    url = (omlx_url or get_omlx_url()).rstrip("/")
+    effective_model = (model or get_stt_model()).strip() or DEFAULT_STT_MODEL
+    secret = api_key if api_key is not None else resolve_omlx_api_key()
+    home_dir = get_omlx_home(omlx_home)
+    candidates = _candidate_model_names(effective_model)
+
+    if _is_model_downloading_on_disk(candidates, home_dir):
+        raise TranscriptionError(DOWNLOADING_MESSAGE, status_code=503)
+
+    used_model = effective_model
+    ok, raw_resp, err_code, err_detail = _post_transcription_once(
+        url=url,
+        model_name=used_model,
+        language=language,
+        out_filename=out_filename,
+        out_mime=out_mime,
+        prepared_bytes=prepared_bytes,
+        secret=secret,
+        timeout=timeout,
+    )
+
+    if not ok and _should_auto_load_and_retry(err_code, err_detail):
+        ensure_res = ensure_stt_model_loaded(
+            model=effective_model,
+            omlx_url=url,
+            api_key=secret,
+            omlx_home=home_dir,
+            force=True,
+            timeout=min(timeout, 45.0),
+        )
+        if ensure_res.get("state") == "downloading":
+            raise TranscriptionError(DOWNLOADING_MESSAGE, status_code=503)
+        if ensure_res.get("ok"):
+            used_model = str(ensure_res.get("resolved_id") or effective_model).strip() or effective_model
+            ok, raw_resp, err_code, err_detail = _post_transcription_once(
+                url=url,
+                model_name=used_model,
+                language=language,
+                out_filename=out_filename,
+                out_mime=out_mime,
+                prepared_bytes=prepared_bytes,
+                secret=secret,
+                timeout=timeout,
+            )
+
+    if not ok:
+        status = err_code if 400 <= err_code < 600 else 502
+        msg = f"oMLX transcription failed (HTTP {err_code})" + (f": {err_detail}" if err_detail else "")
+        raise TranscriptionError(msg, status_code=status)
 
     text = ""
     try:
@@ -398,6 +1015,6 @@ def transcribe_audio(
     return {
         "ok": True,
         "text": text.strip(),
-        "model": effective_model,
+        "model": used_model,
         "duration_ms": duration_ms,
     }

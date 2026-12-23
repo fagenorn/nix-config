@@ -4,10 +4,11 @@ import { api } from "../api";
 import {
   type BrowserSpeechRecognition,
   convertBlobToMono16kWav,
-  getAudioContextCtor,
   getBrowserSpeechRecognitionCtor,
+  LivePcmCapture,
   mimeToFilename,
   pickSupportedAudioMime,
+  TARGET_SAMPLE_RATE,
 } from "../audio/voiceCapture";
 import type { TranscribeStatus } from "../types";
 
@@ -19,7 +20,16 @@ export interface DictationHandle {
 
 interface Props {
   onBeforeStart?: () => void;
-  onTranscript: (text: string) => void;
+  /** Called as live words arrive for the active utterance segment. */
+  onLiveTranscript?: (text: string) => void;
+  /** Called when the active utterance segment is committed (natural pause, ~12s cap, or Stop). */
+  onCommitSegment?: () => void;
+  /** Called when a recording session finishes normally after Stop. */
+  onSessionEnd?: () => void;
+  /** Called when the user cancels (X or Esc) so the caller can revert only this session's text. */
+  onCancel?: () => void;
+  /** Simple one-shot fallback callback when caller does not supply live streaming callbacks. */
+  onTranscript?: (text: string) => void;
   onError?: (message: string) => void;
   disabled?: boolean;
   compact?: boolean;
@@ -27,10 +37,15 @@ interface Props {
 
 type Phase = "idle" | "recording" | "transcribing";
 
+const LIVE_CADENCE_MS = 700;
+const MIN_SNAPSHOT_SAMPLES = Math.round(TARGET_SAMPLE_RATE * 0.25); // 250ms
+const SILENCE_COMMIT_MS = 1400; // ~1.4s natural pause commits active segment
+const MAX_SEGMENT_DURATION_MS = 12_000; // ~12s cap keeps every request sub-250ms
+
 // Shared short-TTL status probe so multiple composers don't repeat /api/transcribe/status on mount.
 let cachedStatus: { value: TranscribeStatus; at: number } | null = null;
 let inflightStatus: Promise<TranscribeStatus> | null = null;
-const STATUS_TTL_MS = 30_000;
+const STATUS_TTL_MS = 20_000;
 
 async function fetchStatusCached(force = false): Promise<TranscribeStatus> {
   const now = Date.now();
@@ -45,7 +60,12 @@ async function fetchStatusCached(force = false): Promise<TranscribeStatus> {
         return value;
       })
       .catch(() => {
-        const fallback: TranscribeStatus = { available: false, provider: "omlx", model: "parakeet-v3" };
+        const fallback: TranscribeStatus = {
+          available: false,
+          state: "unavailable",
+          provider: "omlx",
+          model: "parakeet-v3",
+        };
         cachedStatus = { value: fallback, at: Date.now() };
         return fallback;
       })
@@ -62,8 +82,25 @@ function formatElapsed(seconds: number): string {
   return `${mins}:${secs < 10 ? "0" : ""}${secs}`;
 }
 
+function isAbortError(err: unknown): boolean {
+  return (
+    (err instanceof DOMException && err.name === "AbortError") ||
+    (err instanceof Error && err.name === "AbortError")
+  );
+}
+
 export const DictationButton = forwardRef<DictationHandle, Props>(function DictationButton(
-  { onBeforeStart, onTranscript, onError, disabled = false, compact = false },
+  {
+    onBeforeStart,
+    onLiveTranscript,
+    onCommitSegment,
+    onSessionEnd,
+    onCancel,
+    onTranscript,
+    onError,
+    disabled = false,
+    compact = false,
+  },
   ref
 ) {
   const [phase, setPhase] = useState<Phase>("idle");
@@ -73,16 +110,45 @@ export const DictationButton = forwardRef<DictationHandle, Props>(function Dicta
   const phaseRef = useRef<Phase>("idle");
   phaseRef.current = phase;
 
+  // Keep latest callbacks in refs so timers/async continuations never hold stale closures.
+  const cbRef = useRef({
+    onBeforeStart,
+    onLiveTranscript,
+    onCommitSegment,
+    onSessionEnd,
+    onCancel,
+    onTranscript,
+    onError,
+  });
+  cbRef.current = {
+    onBeforeStart,
+    onLiveTranscript,
+    onCommitSegment,
+    onSessionEnd,
+    onCancel,
+    onTranscript,
+    onError,
+  };
+
   const streamRef = useRef<MediaStream | null>(null);
+  const captureRef = useRef<LivePcmCapture | null>(null);
   const recorderRef = useRef<MediaRecorder | null>(null);
   const chunksRef = useRef<BlobPart[]>([]);
   const mimeRef = useRef<string>("");
-  const audioCtxRef = useRef<AudioContext | null>(null);
+
   const rafRef = useRef<number | null>(null);
   const timerRef = useRef<number | null>(null);
+  const pollTimerRef = useRef<number | null>(null);
+  const abortRef = useRef<AbortController | null>(null);
+
+  const sessionIdRef = useRef(0);
+  const inFlightRef = useRef(false);
   const cancelledRef = useRef(false);
+  const stoppingRef = useRef(false);
+  const segmentTextRef = useRef("");
+  const committedPartsRef = useRef<string[]>([]);
+
   const speechRecRef = useRef<BrowserSpeechRecognition | null>(null);
-  const speechPartsRef = useRef<string[]>([]);
 
   // Direct DOM refs for the 3 hairline level bars — zero React re-renders per animation frame.
   const bar0Ref = useRef<HTMLSpanElement>(null);
@@ -99,6 +165,13 @@ export const DictationButton = forwardRef<DictationHandle, Props>(function Dicta
     };
   }, []);
 
+  const stopPollingTimer = useCallback(() => {
+    if (pollTimerRef.current !== null) {
+      window.clearInterval(pollTimerRef.current);
+      pollTimerRef.current = null;
+    }
+  }, []);
+
   const stopMeterAndTimer = useCallback(() => {
     if (rafRef.current !== null) {
       cancelAnimationFrame(rafRef.current);
@@ -107,10 +180,6 @@ export const DictationButton = forwardRef<DictationHandle, Props>(function Dicta
     if (timerRef.current !== null) {
       window.clearInterval(timerRef.current);
       timerRef.current = null;
-    }
-    if (audioCtxRef.current) {
-      audioCtxRef.current.close().catch(() => {});
-      audioCtxRef.current = null;
     }
   }, []);
 
@@ -128,23 +197,14 @@ export const DictationButton = forwardRef<DictationHandle, Props>(function Dicta
     }
   }, []);
 
-  const startLevelMeter = useCallback((stream: MediaStream) => {
-    const Ctor = getAudioContextCtor();
-    if (!Ctor) return;
+  const startLevelMeterFromAnalyser = useCallback((analyser: AnalyserNode | null) => {
+    if (!analyser) return;
     try {
-      const ctx = new Ctor();
-      audioCtxRef.current = ctx;
-      const source = ctx.createMediaStreamSource(stream);
-      const analyser = ctx.createAnalyser();
-      analyser.fftSize = 256;
-      analyser.smoothingTimeConstant = 0.72;
-      source.connect(analyser);
-
       const data = new Uint8Array(analyser.fftSize);
       const weights = [0.68, 1.0, 0.78];
 
       const tick = () => {
-        if (!audioCtxRef.current) return;
+        if (phaseRef.current !== "recording") return;
         analyser.getByteTimeDomainData(data);
         let sumSq = 0;
         for (let i = 0; i < data.length; i += 1) {
@@ -178,19 +238,135 @@ export const DictationButton = forwardRef<DictationHandle, Props>(function Dicta
     }, 500);
   }, []);
 
+  const commitActiveSegment = useCallback((consumedSamples: number) => {
+    const text = segmentTextRef.current.trim();
+    if (text) {
+      committedPartsRef.current.push(text);
+      cbRef.current.onCommitSegment?.();
+    }
+    segmentTextRef.current = "";
+    const capture = captureRef.current;
+    if (capture) {
+      if (consumedSamples > 0) {
+        capture.consumeSamples(consumedSamples);
+      } else {
+        capture.resetSegment();
+      }
+    }
+  }, []);
+
+  const runLiveSnapshot = useCallback(
+    async (opts: { commitAfter: boolean }) => {
+      const capture = captureRef.current;
+      if (!capture || inFlightRef.current || cancelledRef.current || stoppingRef.current) return;
+
+      const snap = capture.snapshotWav();
+      if (!snap) return;
+
+      const mySession = sessionIdRef.current;
+      const ctrl = new AbortController();
+      abortRef.current = ctrl;
+      inFlightRef.current = true;
+
+      try {
+        const res = await api.transcribeAudio(snap.blob, {
+          filename: "dictation.wav",
+          signal: ctrl.signal,
+        });
+        if (cancelledRef.current || mySession !== sessionIdRef.current) return;
+
+        const clean = (res.text || "").trim();
+        if (clean) {
+          segmentTextRef.current = clean;
+          cbRef.current.onLiveTranscript?.(clean);
+        }
+        if (opts.commitAfter && !stoppingRef.current) {
+          commitActiveSegment(snap.sampleCount);
+        }
+      } catch (err: unknown) {
+        if (isAbortError(err) || cancelledRef.current || mySession !== sessionIdRef.current) {
+          return;
+        }
+        cachedStatus = null;
+        cbRef.current.onError?.(err instanceof Error ? err.message : "Voice transcription failed");
+      } finally {
+        if (abortRef.current === ctrl) {
+          abortRef.current = null;
+        }
+        inFlightRef.current = false;
+      }
+    },
+    [commitActiveSegment]
+  );
+
+  const pollLiveTick = useCallback(() => {
+    if (cancelledRef.current || stoppingRef.current || inFlightRef.current) return;
+    const capture = captureRef.current;
+    if (!capture) return;
+
+    const now = performance.now();
+    const hasLiveText = segmentTextRef.current.trim().length > 0;
+    const silenceMs = capture.getSilenceDurationMs(now);
+    const durationMs = capture.getSegmentDurationMs();
+
+    // 1. Natural pause (~1.4s of silence once text is present) commits the live segment.
+    if (hasLiveText && silenceMs >= SILENCE_COMMIT_MS) {
+      if (capture.hasNewSpeechSinceSnapshot()) {
+        void runLiveSnapshot({ commitAfter: true });
+      } else {
+        commitActiveSegment(capture.getSegmentSampleCount());
+      }
+      return;
+    }
+
+    // 2. Cap active segment at ~12s so every transcription stays sub-250ms even during long memos.
+    if (durationMs >= MAX_SEGMENT_DURATION_MS && capture.hasSpeech()) {
+      void runLiveSnapshot({ commitAfter: true });
+      return;
+    }
+
+    // 3. Responsive live update whenever new speech has arrived (skipping pure silence).
+    if (
+      capture.hasSpeech() &&
+      capture.hasNewSpeechSinceSnapshot() &&
+      capture.getSegmentSampleCount() >= MIN_SNAPSHOT_SAMPLES
+    ) {
+      void runLiveSnapshot({ commitAfter: false });
+    }
+  }, [commitActiveSegment, runLiveSnapshot]);
+
   const cancel = useCallback(() => {
+    const wasActive = phaseRef.current !== "idle";
     cancelledRef.current = true;
+    stoppingRef.current = false;
+    sessionIdRef.current += 1;
+
+    if (abortRef.current) {
+      try {
+        abortRef.current.abort();
+      } catch {
+        // ignore
+      }
+      abortRef.current = null;
+    }
+    inFlightRef.current = false;
+
+    stopPollingTimer();
     stopMeterAndTimer();
 
     if (speechRecRef.current) {
       const rec = speechRecRef.current;
       speechRecRef.current = null;
-      speechPartsRef.current = [];
       try {
         rec.abort();
       } catch {
         // ignore
       }
+    }
+
+    if (captureRef.current) {
+      captureRef.current.stop();
+      captureRef.current = null;
     }
 
     const mr = recorderRef.current;
@@ -203,42 +379,134 @@ export const DictationButton = forwardRef<DictationHandle, Props>(function Dicta
       }
     }
     chunksRef.current = [];
+    segmentTextRef.current = "";
+    committedPartsRef.current = [];
+
     releaseTracks();
     setPhase("idle");
     setElapsedSec(0);
-  }, [releaseTracks, stopMeterAndTimer]);
+    if (wasActive) {
+      cbRef.current.onCancel?.();
+    }
+  }, [releaseTracks, stopMeterAndTimer, stopPollingTimer]);
 
-  const stopAndTranscribe = useCallback(() => {
+  const stopAndTranscribe = useCallback(async () => {
     if (phaseRef.current !== "recording") return;
     cancelledRef.current = false;
+    stoppingRef.current = true;
+    stopPollingTimer();
     stopMeterAndTimer();
 
+    // Browser SpeechRecognition fallback path
     if (speechRecRef.current) {
       const rec = speechRecRef.current;
       try {
         rec.stop();
       } catch {
         speechRecRef.current = null;
+        stoppingRef.current = false;
         setPhase("idle");
       }
       return;
     }
 
-    const mr = recorderRef.current;
-    recorderRef.current = null;
-    if (!mr || mr.state === "inactive") {
-      releaseTracks();
-      setPhase("idle");
+    // MediaRecorder legacy fallback path (only when LivePcmCapture wasn't available)
+    if (recorderRef.current) {
+      const mr = recorderRef.current;
+      recorderRef.current = null;
+      if (mr.state === "inactive") {
+        releaseTracks();
+        stoppingRef.current = false;
+        setPhase("idle");
+        return;
+      }
+      try {
+        mr.stop();
+      } catch {
+        releaseTracks();
+        stoppingRef.current = false;
+        setPhase("idle");
+      }
       return;
     }
-    // Stopping MediaRecorder fires its onstop handler, where we immediately release tracks and upload.
-    try {
-      mr.stop();
-    } catch {
-      releaseTracks();
-      setPhase("idle");
+
+    // Primary LivePcmCapture path
+    const capture = captureRef.current;
+    captureRef.current = null;
+    const mySession = sessionIdRef.current;
+
+    const hasTrailingAudio = Boolean(
+      capture &&
+        capture.hasSpeech() &&
+        (inFlightRef.current ||
+          capture.hasNewSpeechSinceSnapshot() ||
+          capture.getSamplesSinceLastSnapshot() > 0 ||
+          !segmentTextRef.current.trim())
+    );
+    const finalSnap = hasTrailingAudio && capture ? capture.snapshotWav() : null;
+
+    // Immediately stop audio capture & release microphone so the OS mic indicator turns off at once.
+    capture?.stop();
+    releaseTracks();
+
+    // Abort any stale interim snapshot request so our single final pass runs immediately.
+    if (abortRef.current) {
+      try {
+        abortRef.current.abort();
+      } catch {
+        // ignore
+      }
+      abortRef.current = null;
     }
-  }, [releaseTracks, stopMeterAndTimer]);
+    inFlightRef.current = false;
+
+    if (finalSnap) {
+      setPhase("transcribing");
+      const ctrl = new AbortController();
+      abortRef.current = ctrl;
+      try {
+        const res = await api.transcribeAudio(finalSnap.blob, {
+          filename: "dictation.wav",
+          signal: ctrl.signal,
+        });
+        if (!cancelledRef.current && mySession === sessionIdRef.current) {
+          const clean = (res.text || "").trim();
+          if (clean) {
+            segmentTextRef.current = clean;
+            cbRef.current.onLiveTranscript?.(clean);
+          }
+        }
+      } catch (err: unknown) {
+        if (!isAbortError(err) && !cancelledRef.current && mySession === sessionIdRef.current) {
+          cachedStatus = null;
+          cbRef.current.onError?.(err instanceof Error ? err.message : "Voice transcription failed");
+        }
+      } finally {
+        if (abortRef.current === ctrl) {
+          abortRef.current = null;
+        }
+      }
+    }
+
+    if (!cancelledRef.current && mySession === sessionIdRef.current) {
+      const trailing = segmentTextRef.current.trim();
+      if (trailing) {
+        committedPartsRef.current.push(trailing);
+        cbRef.current.onCommitSegment?.();
+      }
+      if (!cbRef.current.onLiveTranscript && cbRef.current.onTranscript) {
+        const full = committedPartsRef.current.join(" ").trim();
+        if (full) cbRef.current.onTranscript(full);
+      }
+      cbRef.current.onSessionEnd?.();
+    }
+
+    segmentTextRef.current = "";
+    committedPartsRef.current = [];
+    stoppingRef.current = false;
+    setPhase("idle");
+    setElapsedSec(0);
+  }, [releaseTracks, stopMeterAndTimer, stopPollingTimer]);
 
   const startBrowserSpeechFallback = useCallback((): boolean => {
     const SpeechCtor = getBrowserSpeechRecognitionCtor();
@@ -247,17 +515,33 @@ export const DictationButton = forwardRef<DictationHandle, Props>(function Dicta
     try {
       const rec = new SpeechCtor();
       rec.continuous = true;
-      rec.interimResults = false;
+      rec.interimResults = true;
       rec.lang = navigator.language || "en-US";
-      speechPartsRef.current = [];
+      committedPartsRef.current = [];
+      segmentTextRef.current = "";
       cancelledRef.current = false;
+      stoppingRef.current = false;
 
       rec.onresult = (ev) => {
+        if (cancelledRef.current) return;
+        let interim = "";
         for (let i = ev.resultIndex; i < ev.results.length; i += 1) {
           const item = ev.results[i];
-          if (item && item.isFinal && item[0]?.transcript) {
-            speechPartsRef.current.push(item[0].transcript.trim());
+          const text = item?.[0]?.transcript?.trim() || "";
+          if (!text) continue;
+          if (item.isFinal) {
+            segmentTextRef.current = text;
+            cbRef.current.onLiveTranscript?.(text);
+            committedPartsRef.current.push(text);
+            cbRef.current.onCommitSegment?.();
+            segmentTextRef.current = "";
+          } else {
+            interim = interim ? `${interim} ${text}` : text;
           }
+        }
+        if (interim) {
+          segmentTextRef.current = interim;
+          cbRef.current.onLiveTranscript?.(interim);
         }
       };
 
@@ -265,7 +549,7 @@ export const DictationButton = forwardRef<DictationHandle, Props>(function Dicta
         if (cancelledRef.current) return;
         const code = ev?.error || "unknown";
         if (code !== "no-speech" && code !== "aborted") {
-          onError?.(`Voice input error (${code})`);
+          cbRef.current.onError?.(`Voice input error (${code})`);
         }
       };
 
@@ -275,10 +559,19 @@ export const DictationButton = forwardRef<DictationHandle, Props>(function Dicta
         setPhase("idle");
         setElapsedSec(0);
         if (!cancelledRef.current) {
-          const text = speechPartsRef.current.join(" ").trim();
-          if (text) onTranscript(text);
+          if (segmentTextRef.current.trim()) {
+            committedPartsRef.current.push(segmentTextRef.current.trim());
+            cbRef.current.onCommitSegment?.();
+          }
+          if (!cbRef.current.onLiveTranscript && cbRef.current.onTranscript) {
+            const full = committedPartsRef.current.join(" ").trim();
+            if (full) cbRef.current.onTranscript(full);
+          }
+          cbRef.current.onSessionEnd?.();
         }
-        speechPartsRef.current = [];
+        segmentTextRef.current = "";
+        committedPartsRef.current = [];
+        stoppingRef.current = false;
       };
 
       speechRecRef.current = rec;
@@ -289,30 +582,125 @@ export const DictationButton = forwardRef<DictationHandle, Props>(function Dicta
     } catch {
       return false;
     }
-  }, [onError, onTranscript, startElapsedTimer, stopMeterAndTimer]);
+  }, [startElapsedTimer, stopMeterAndTimer]);
+
+  const startMediaRecorderFallback = useCallback(
+    (stream: MediaStream) => {
+      chunksRef.current = [];
+      const chosenMime = pickSupportedAudioMime();
+      mimeRef.current = chosenMime;
+
+      let mr: MediaRecorder;
+      try {
+        mr = chosenMime ? new MediaRecorder(stream, { mimeType: chosenMime }) : new MediaRecorder(stream);
+      } catch {
+        mr = new MediaRecorder(stream);
+        mimeRef.current = mr.mimeType || "";
+      }
+
+      mr.ondataavailable = (ev) => {
+        if (ev.data && ev.data.size > 0) {
+          chunksRef.current.push(ev.data);
+        }
+      };
+
+      mr.onstop = async () => {
+        releaseTracks();
+        stopMeterAndTimer();
+
+        const recordedChunks = chunksRef.current;
+        chunksRef.current = [];
+
+        if (cancelledRef.current) {
+          stoppingRef.current = false;
+          setPhase("idle");
+          setElapsedSec(0);
+          return;
+        }
+
+        const rawMime = mimeRef.current || mr.mimeType || "audio/webm";
+        const rawBlob = new Blob(recordedChunks, { type: rawMime });
+        if (rawBlob.size === 0) {
+          stoppingRef.current = false;
+          setPhase("idle");
+          setElapsedSec(0);
+          return;
+        }
+
+        setPhase("transcribing");
+        const ctrl = new AbortController();
+        abortRef.current = ctrl;
+        try {
+          const uploadBlob = await convertBlobToMono16kWav(rawBlob);
+          const filename = mimeToFilename(uploadBlob.type || rawMime);
+          const res = await api.transcribeAudio(uploadBlob, { filename, signal: ctrl.signal });
+          if (!cancelledRef.current && res.text) {
+            if (cbRef.current.onLiveTranscript) {
+              cbRef.current.onLiveTranscript(res.text);
+              cbRef.current.onCommitSegment?.();
+              cbRef.current.onSessionEnd?.();
+            } else {
+              cbRef.current.onTranscript?.(res.text);
+            }
+          }
+        } catch (err: unknown) {
+          if (!isAbortError(err) && !cancelledRef.current) {
+            cachedStatus = null;
+            cbRef.current.onError?.(err instanceof Error ? err.message : "Voice transcription failed");
+          }
+        } finally {
+          if (abortRef.current === ctrl) abortRef.current = null;
+          stoppingRef.current = false;
+          setPhase("idle");
+          setElapsedSec(0);
+        }
+      };
+
+      recorderRef.current = mr;
+      mr.start();
+      setPhase("recording");
+      startElapsedTimer();
+    },
+    [releaseTracks, startElapsedTimer, stopMeterAndTimer]
+  );
 
   const start = useCallback(async () => {
     if (disabled || phaseRef.current !== "idle") return;
-    onBeforeStart?.();
-    onError?.("");
+    cbRef.current.onError?.("");
     cancelledRef.current = false;
+    stoppingRef.current = false;
 
-    const status = sttStatus ?? (await fetchStatusCached());
+    let status = sttStatus ?? (await fetchStatusCached());
+    // Re-probe if previously downloading or unavailable so the user recovers immediately once ready.
+    if (!status.available) {
+      status = await fetchStatusCached(true);
+    }
     setSttStatus(status);
+
+    if (status.state === "downloading") {
+      cbRef.current.onError?.(
+        status.message || "Voice model is finishing its one-time download — try again in a moment."
+      );
+      return;
+    }
+
+    cbRef.current.onBeforeStart?.();
 
     // If local oMLX is unreachable, gracefully fall back to browser SpeechRecognition if available.
     if (!status.available) {
       const startedFallback = startBrowserSpeechFallback();
       if (!startedFallback) {
-        onError?.("Local speech server is unavailable and browser voice input is unsupported");
+        cbRef.current.onError?.(
+          status.message || "Local speech server is unavailable and browser voice input is unsupported"
+        );
       }
       return;
     }
 
-    if (!navigator.mediaDevices?.getUserMedia || typeof MediaRecorder === "undefined") {
+    if (!navigator.mediaDevices?.getUserMedia) {
       const startedFallback = startBrowserSpeechFallback();
       if (!startedFallback) {
-        onError?.("Microphone recording requires HTTPS or localhost");
+        cbRef.current.onError?.("Microphone recording requires HTTPS or localhost");
       }
       return;
     }
@@ -330,90 +718,46 @@ export const DictationButton = forwardRef<DictationHandle, Props>(function Dicta
     } catch (err: unknown) {
       const name = err instanceof DOMException ? err.name : "";
       if (name === "NotAllowedError" || name === "PermissionDeniedError") {
-        onError?.("Microphone permission denied");
+        cbRef.current.onError?.("Microphone permission denied");
       } else if (name === "NotFoundError") {
-        onError?.("No microphone detected");
+        cbRef.current.onError?.("No microphone detected");
       } else {
-        onError?.(err instanceof Error ? err.message : "Could not access microphone");
+        cbRef.current.onError?.(err instanceof Error ? err.message : "Could not access microphone");
       }
       return;
     }
 
     streamRef.current = stream;
-    chunksRef.current = [];
-    const chosenMime = pickSupportedAudioMime();
-    mimeRef.current = chosenMime;
+    sessionIdRef.current += 1;
+    segmentTextRef.current = "";
+    committedPartsRef.current = [];
+    inFlightRef.current = false;
 
-    let mr: MediaRecorder;
     try {
-      mr = chosenMime ? new MediaRecorder(stream, { mimeType: chosenMime }) : new MediaRecorder(stream);
+      const capture = new LivePcmCapture(stream);
+      captureRef.current = capture;
+      phaseRef.current = "recording";
+      setPhase("recording");
+      startElapsedTimer();
+      startLevelMeterFromAnalyser(capture.getAnalyser());
+      pollTimerRef.current = window.setInterval(pollLiveTick, LIVE_CADENCE_MS);
     } catch {
-      mr = new MediaRecorder(stream);
-      mimeRef.current = mr.mimeType || "";
+      // Fallback to MediaRecorder if Web Audio PCM capture is unavailable
+      if (typeof MediaRecorder !== "undefined") {
+        startMediaRecorderFallback(stream);
+      } else {
+        releaseTracks();
+        cbRef.current.onError?.("Browser audio capture is not supported");
+      }
     }
-
-    mr.ondataavailable = (ev) => {
-      if (ev.data && ev.data.size > 0) {
-        chunksRef.current.push(ev.data);
-      }
-    };
-
-    mr.onstop = async () => {
-      // Turn off the OS/browser mic indicator instantaneously before encoding/uploading.
-      releaseTracks();
-      stopMeterAndTimer();
-
-      const recordedChunks = chunksRef.current;
-      chunksRef.current = [];
-
-      if (cancelledRef.current) {
-        setPhase("idle");
-        setElapsedSec(0);
-        return;
-      }
-
-      const rawMime = mimeRef.current || mr.mimeType || "audio/webm";
-      const rawBlob = new Blob(recordedChunks, { type: rawMime });
-      if (rawBlob.size === 0) {
-        setPhase("idle");
-        setElapsedSec(0);
-        return;
-      }
-
-      setPhase("transcribing");
-      try {
-        // Encode to tiny 16 kHz mono WAV in browser (~2ms) so server skips ffmpeg completely.
-        const uploadBlob = await convertBlobToMono16kWav(rawBlob);
-        const filename = mimeToFilename(uploadBlob.type || rawMime);
-        const res = await api.transcribeAudio(uploadBlob, { filename });
-        if (res.text) {
-          onTranscript(res.text);
-        }
-      } catch (err: unknown) {
-        // Invalidate cached status if server was unreachable so next press can re-probe/fallback.
-        cachedStatus = null;
-        onError?.(err instanceof Error ? err.message : "Voice transcription failed");
-      } finally {
-        setPhase("idle");
-        setElapsedSec(0);
-      }
-    };
-
-    recorderRef.current = mr;
-    mr.start();
-    setPhase("recording");
-    startElapsedTimer();
-    startLevelMeter(stream);
   }, [
     disabled,
-    onBeforeStart,
-    onError,
-    onTranscript,
+    pollLiveTick,
     releaseTracks,
     startBrowserSpeechFallback,
     startElapsedTimer,
-    startLevelMeter,
-    stopMeterAndTimer,
+    startLevelMeterFromAnalyser,
+    startMediaRecorderFallback,
     sttStatus,
   ]);
 
@@ -421,7 +765,7 @@ export const DictationButton = forwardRef<DictationHandle, Props>(function Dicta
     if (phaseRef.current === "idle") {
       void start();
     } else if (phaseRef.current === "recording") {
-      stopAndTranscribe();
+      void stopAndTranscribe();
     }
   }, [start, stopAndTranscribe]);
 
@@ -430,14 +774,14 @@ export const DictationButton = forwardRef<DictationHandle, Props>(function Dicta
     () => ({
       toggle,
       cancel,
-      isRecording: () => phaseRef.current === "recording",
+      isRecording: () => phaseRef.current === "recording" || phaseRef.current === "transcribing",
     }),
     [toggle, cancel]
   );
 
-  // Esc cancels active recording from anywhere without inserting anything.
+  // Esc cancels active recording (or final pass) from anywhere and reverts session text cleanly.
   useEffect(() => {
-    if (phase !== "recording") return;
+    if (phase === "idle") return;
     const onKey = (e: KeyboardEvent) => {
       if (e.key === "Escape") {
         e.preventDefault();
@@ -448,10 +792,18 @@ export const DictationButton = forwardRef<DictationHandle, Props>(function Dicta
     return () => window.removeEventListener("keydown", onKey);
   }, [phase, cancel]);
 
-  // Always release mic tracks & audio resources on unmount.
+  // Always release mic tracks, abort in-flight HTTP, and free audio resources on unmount.
   useEffect(() => {
     return () => {
       cancelledRef.current = true;
+      sessionIdRef.current += 1;
+      try {
+        abortRef.current?.abort();
+      } catch {
+        // ignore
+      }
+      abortRef.current = null;
+      stopPollingTimer();
       stopMeterAndTimer();
       if (speechRecRef.current) {
         try {
@@ -460,6 +812,10 @@ export const DictationButton = forwardRef<DictationHandle, Props>(function Dicta
           // ignore
         }
         speechRecRef.current = null;
+      }
+      if (captureRef.current) {
+        captureRef.current.stop();
+        captureRef.current = null;
       }
       if (recorderRef.current && recorderRef.current.state !== "inactive") {
         try {
@@ -471,7 +827,7 @@ export const DictationButton = forwardRef<DictationHandle, Props>(function Dicta
       recorderRef.current = null;
       releaseTracks();
     };
-  }, [releaseTracks, stopMeterAndTimer]);
+  }, [releaseTracks, stopMeterAndTimer, stopPollingTimer]);
 
   if (phase === "recording") {
     return (
@@ -505,10 +861,10 @@ export const DictationButton = forwardRef<DictationHandle, Props>(function Dicta
         </span>
         <button
           type="button"
-          onClick={stopAndTranscribe}
+          onClick={() => void stopAndTranscribe()}
           className="inline-flex items-center justify-center rounded p-0.5 text-rose-200 hover:bg-rose-500/25 hover:text-white transition"
-          title="Stop & transcribe (Alt+Space)"
-          aria-label="Stop recording and transcribe"
+          title="Stop & finish dictation (Alt+Space)"
+          aria-label="Stop recording and finish dictation"
         >
           <Square className="w-3 h-3 fill-current" />
         </button>
@@ -516,7 +872,7 @@ export const DictationButton = forwardRef<DictationHandle, Props>(function Dicta
           type="button"
           onClick={cancel}
           className="inline-flex items-center justify-center rounded p-0.5 text-zinc-400 hover:bg-zinc-800/80 hover:text-zinc-100 transition"
-          title="Cancel recording (Esc)"
+          title="Cancel recording and revert (Esc)"
           aria-label="Cancel recording"
         >
           <X className="w-3 h-3" />
@@ -535,16 +891,19 @@ export const DictationButton = forwardRef<DictationHandle, Props>(function Dicta
         aria-live="polite"
       >
         <Loader2 className="w-3 h-3 animate-spin text-zinc-300 shrink-0" />
-        <span>Transcribing…</span>
+        <span>Finalizing…</span>
       </div>
     );
   }
 
-  const tooltip = sttStatus?.available
-    ? `Dictate locally via ${sttStatus.model} (Alt+Space)`
-    : getBrowserSpeechRecognitionCtor()
-      ? "Dictate via browser speech recognition (Alt+Space)"
-      : "Voice dictation (Alt+Space)";
+  const tooltip =
+    sttStatus?.state === "downloading"
+      ? sttStatus.message || "Voice model is finishing its one-time download — try again in a moment."
+      : sttStatus?.available
+        ? `Live dictation via ${sttStatus.model} (Alt+Space)`
+        : getBrowserSpeechRecognitionCtor()
+          ? "Dictate via browser speech recognition (Alt+Space)"
+          : "Voice dictation (Alt+Space)";
 
   return (
     <button
