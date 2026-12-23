@@ -169,13 +169,30 @@ def _build_execute_prompt(
         p = standards_root / rel
         if token in stack_low and p.is_file() and str(p) not in std_refs:
             std_refs.append(str(p))
+    if (standards_root / "learnings.md").is_file():
+        std_refs.append(str(standards_root / "learnings.md"))
     if (Path(project["path"]) / "docs" / "standards").is_dir():
         std_refs.append("docs/standards/")
+    if (Path(project["path"]) / "docs" / "learnings.md").is_file():
+        std_refs.append("docs/learnings.md")
     standards_hint = (
         f"- Engineering standards (consult on demand if modifying relevant code): {', '.join(std_refs)}\n"
         if std_refs
         else ""
     )
+
+    # Bounded active learnings from Swarm's continual learning store (capped for zero context bloat)
+    proj_learnings = db.list_learnings(project_id=project["id"], limit=8)
+    global_learnings = db.list_learnings(project_id="", limit=5)
+    learnings_block = ""
+    if proj_learnings or global_learnings:
+        l_lines = ["Recent verified learnings (apply where relevant):"]
+        for lrn in proj_learnings:
+            tag = f"@{lrn['commit_sha']}" if lrn.get("commit_sha") else "project"
+            l_lines.append(f"- [{tag}] {lrn['rule']}")
+        for lrn in global_learnings:
+            l_lines.append(f"- [global] {lrn['rule']}")
+        learnings_block = "\n".join(l_lines) + "\n\n"
 
     return f"""You are an autonomous senior software engineer working in an isolated git worktree for "{project['name']}".
 
@@ -184,7 +201,7 @@ Task: {task['title']}
 User request:
 {task['prompt']}
 
-{att}{qa_block}{plan_hint}{proj_notes}Guidelines:
+{att}{qa_block}{plan_hint}{proj_notes}{learnings_block}Guidelines:
 - Read `AGENTS.md` or `README.md` if present to follow project conventions, then implement the change cleanly and directly.
 {standards_hint}- Before creating duplicate work in an active area, quickly check `git branch -r` or `env -u GITHUB_TOKEN -u GH_TOKEN gh pr list --state open --limit 15` if relevant to see if overlapping work exists.
 - Do NOT create GitHub issues, milestones, or process paperwork. Focus 100% on shipping clean working code.
@@ -199,6 +216,10 @@ User request:
 - If the user explicitly asked for live / post-merge actions that can ONLY run after this branch is merged (e.g. promoting `dev` to `main`, live smoke verification, retiring a live model), finish all code changes first and include a fenced block:
 ```post_merge
 {{"instructions": "Concise post-merge steps to run once merged."}}
+```
+- ONLY if you discovered a non-obvious recurring trap, subtle environment/framework gotcha, or permanent rule that future tasks would otherwise repeat (emit nothing for routine tasks!), include a fenced block:
+```learning
+{{"learnings": [{{"scope": "project", "rule": "One crisp imperative sentence with file/symbol anchor."}}]}}
 ```
 - Finish with a short, plain-English summary first (2–4 clear bullets a non-technical teammate can read immediately: what changed, why it helps, and how it was verified), followed by any concise technical notes if needed.
 """
@@ -227,8 +248,25 @@ def _extract_post_merge(text: str) -> str:
         return ""
 
 
+def _extract_learnings(text: str) -> list[dict[str, str]]:
+    out: list[dict[str, str]] = []
+    for m in re.finditer(r"```learning\s*(\{.*?\})\s*```", text or "", re.DOTALL):
+        try:
+            data = json.loads(m.group(1))
+        except Exception:
+            continue
+        items = data.get("learnings")
+        if isinstance(items, list):
+            for it in items:
+                if isinstance(it, dict) and it.get("rule"):
+                    out.append({"scope": str(it.get("scope", "project")).lower(), "rule": str(it["rule"]).strip()})
+        elif data.get("rule"):
+            out.append({"scope": str(data.get("scope", "project")).lower(), "rule": str(data["rule"]).strip()})
+    return out
+
+
 def _strip_control_blocks(text: str) -> str:
-    cleaned = re.sub(r"```(?:needs_input|post_merge)\s*\{.*?\}\s*```", "", text or "", flags=re.DOTALL)
+    cleaned = re.sub(r"```(?:needs_input|post_merge|learning)\s*\{.*?\}\s*```", "", text or "", flags=re.DOTALL)
     return redact_secrets(cleaned).strip()
 
 
@@ -730,6 +768,7 @@ class TaskRunner:
                 metadata={"duration_seconds": round(res.duration_seconds, 1), "backend": backend_id},
                 project_id=project["id"],
             )
+            self._capture_learnings(res.text, project_id=project["id"], task_id=task_id, wt_dir=wt_dir)
 
         # Did the agent ask for human input mid-run?
         mid_questions = _extract_needs_input(res.text)
@@ -824,6 +863,7 @@ class TaskRunner:
                 self._record_usage(task_id, fix_res)
                 if fix_res.text:
                     self.db.add_message(task_id, "assistant", fix_res.text, project_id=project["id"])
+                    self._capture_learnings(fix_res.text, project_id=project["id"], task_id=task_id, wt_dir=wt_dir)
                 self.db.update_task(task_id, {"status": "verifying"})
 
         # --- Stage 4: Finalize Diff & Autonomous End-to-End Delivery ---
@@ -934,6 +974,32 @@ class TaskRunner:
             persist=True,
         )
         return ok, out, rc
+
+    def _capture_learnings(self, text: str, *, project_id: str, task_id: str, wt_dir: Path | None = None) -> None:
+        items = _extract_learnings(text)
+        if not items:
+            return
+        sha = ""
+        if wt_dir and wt_dir.is_dir():
+            r = subprocess.run(["git", "-C", str(wt_dir), "rev-parse", "--short", "HEAD"], capture_output=True, text=True)
+            if r.returncode == 0:
+                sha = r.stdout.strip()
+        for it in items[:3]:
+            scope_pid = "" if it.get("scope") == "global" else project_id
+            saved = self.db.add_learning(
+                rule=redact_secrets(it["rule"]),
+                project_id=scope_pid,
+                commit_sha=sha,
+                source_task_id=task_id,
+            )
+            if saved:
+                label = "global" if not scope_pid else "project"
+                self.db.add_message(
+                    task_id,
+                    "system",
+                    f"Captured {label} learning: {saved['rule']}",
+                    project_id=project_id,
+                )
 
     def _latest_public_summary(self, task_id: str) -> str:
         msgs = self.db.list_messages(task_id)

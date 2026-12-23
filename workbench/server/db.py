@@ -133,6 +133,17 @@ CREATE TABLE IF NOT EXISTS settings (
     value_json TEXT NOT NULL,
     updated_at TEXT NOT NULL
 );
+
+CREATE TABLE IF NOT EXISTS learnings (
+    id TEXT PRIMARY KEY,
+    project_id TEXT NOT NULL DEFAULT '',
+    rule TEXT NOT NULL,
+    commit_sha TEXT NOT NULL DEFAULT '',
+    source_task_id TEXT NOT NULL DEFAULT '',
+    created_at TEXT NOT NULL
+);
+
+CREATE INDEX IF NOT EXISTS idx_learnings_project ON learnings(project_id, created_at DESC);
 """
 
 
@@ -770,6 +781,55 @@ class Database:
 
     def get_attachment(self, attachment_id: str) -> dict[str, Any] | None:
         return self.query_one("SELECT * FROM attachments WHERE id = ?", (attachment_id,))
+
+    # --- Continual Learnings (Project & Global) ---
+
+    def add_learning(
+        self,
+        *,
+        rule: str,
+        project_id: str = "",
+        commit_sha: str = "",
+        source_task_id: str = "",
+    ) -> dict[str, Any] | None:
+        clean = " ".join((rule or "").strip().split())[:400]
+        if not clean:
+            return None
+        existing = self.query_one(
+            "SELECT * FROM learnings WHERE project_id = ? AND lower(rule) = lower(?)",
+            (project_id, clean),
+        )
+        if existing:
+            return existing
+        row = {
+            "id": new_id("lrn_"),
+            "project_id": project_id,
+            "rule": clean,
+            "commit_sha": (commit_sha or "")[:12],
+            "source_task_id": source_task_id,
+            "created_at": utcnow(),
+        }
+        with self.tx() as conn:
+            conn.execute(
+                """
+                INSERT INTO learnings (id, project_id, rule, commit_sha, source_task_id, created_at)
+                VALUES (:id, :project_id, :rule, :commit_sha, :source_task_id, :created_at)
+                """,
+                row,
+            )
+        self.emit("learning.added", row, task_id=source_task_id, project_id=project_id, persist=False)
+        return row
+
+    def list_learnings(self, *, project_id: str | None = None, limit: int = 20) -> list[dict[str, Any]]:
+        if project_id is None:
+            return self.query_all("SELECT * FROM learnings ORDER BY created_at DESC LIMIT ?", (limit,))
+        return self.query_all(
+            "SELECT * FROM learnings WHERE project_id = ? ORDER BY created_at DESC LIMIT ?",
+            (project_id, limit),
+        )
+
+    def delete_learning(self, learning_id: str) -> bool:
+        return self.execute("DELETE FROM learnings WHERE id = ?", (learning_id,)) > 0
 
     # --- Recent Events ---
 

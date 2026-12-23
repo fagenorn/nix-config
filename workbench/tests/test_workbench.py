@@ -503,6 +503,59 @@ class WorkbenchEndToEndTest(unittest.TestCase):
             self.assertEqual(final["pr_url"], "https://github.com/example/ci-demo/pull/42")
             self.assertIn("CI passed", final["diff_summary"])
 
+    def test_continual_learning_capture_and_propagation(self) -> None:
+        """Task emitting a ```learning block persists it and injects it into subsequent tasks."""
+        repo = _init_repo(self.tmp / "learn-repo")
+        seen_prompts: list[str] = []
+
+        class LearningBackend(AgentBackend):
+            id = "agy"
+            label = "Learning Fake"
+
+            def binary(self) -> str | None:
+                return "/usr/bin/true"
+
+            def status(self) -> dict[str, Any]:
+                return {"id": "agy", "label": "Learning Fake", "installed": True, "authenticated": True, "version": "1", "auth_detail": "ok", "binary": "/usr/bin/true", "models": []}
+
+            def list_models(self) -> list[dict[str, str]]:
+                return []
+
+            def run_turn(self, *, cwd: Path, prompt: str, json_schema=None, session_id: str = "", **kwargs: Any) -> TurnResult:
+                seen_prompts.append(prompt)
+                idx = len(seen_prompts)
+                (cwd / f"file{idx}.txt").write_text(f"v{idx}\n")
+                subprocess.run(["git", "-C", str(cwd), "add", f"file{idx}.txt"], check=True)
+                subprocess.run(["git", "-C", str(cwd), "commit", "-m", f"Add file{idx}", "--no-gpg-sign"], check=True, capture_output=True)
+                if idx == 1:
+                    return TurnResult(
+                        ok=True,
+                        session_id="s1",
+                        text=(
+                            "Done.\n```learning\n"
+                            '{"learnings": [{"scope": "project", "rule": "Always run migrations via devenv shell before tests."}, '
+                            '{"scope": "global", "rule": "Never mock the logger; use NullLogger."}]}\n```'
+                        ),
+                    )
+                return TurnResult(ok=True, session_id="s2", text="Done cleanly.")
+
+        self.backends._map["agy"] = LearningBackend()
+        proj = onboard_local_project(self.db, path=str(repo), name="learn-demo", verify_cmd="", ship_mode="auto_merge")
+
+        t1 = self._post("/api/tasks", {"project_id": proj["id"], "prompt": "Task 1", "skip_clarify": True})["task"]["id"]
+        self._wait_status(t1, {"shipped"}, timeout=10.0)
+
+        learnings = self._get("/api/learnings")["learnings"]
+        rules = {l["rule"] for l in learnings}
+        self.assertIn("Always run migrations via devenv shell before tests.", rules)
+        self.assertIn("Never mock the logger; use NullLogger.", rules)
+
+        t2 = self._post("/api/tasks", {"project_id": proj["id"], "prompt": "Task 2", "skip_clarify": True})["task"]["id"]
+        self._wait_status(t2, {"shipped"}, timeout=10.0)
+        self.assertGreaterEqual(len(seen_prompts), 2)
+        self.assertIn("Always run migrations via devenv shell before tests.", seen_prompts[1])
+        self.assertIn("Never mock the logger; use NullLogger.", seen_prompts[1])
+
 
 if __name__ == "__main__":
     unittest.main()

@@ -53,9 +53,9 @@ function renderInline(text: string): ReactNode[] {
 }
 
 export function MarkdownView({ content, className = "" }: { content: string; className?: string }) {
-  // Strip internal control blocks (`needs_input` / `post_merge`) from visual prose
+  // Strip internal control blocks (`needs_input` / `post_merge` / `learning`) from visual prose
   const clean = (content || "")
-    .replace(/```(?:needs_input|post_merge)\s*\{[\s\S]*?\}\s*```/g, "")
+    .replace(/```(?:needs_input|post_merge|learning)\s*\{[\s\S]*?\}\s*```/g, "")
     .trim();
 
   if (!clean) return null;

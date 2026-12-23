@@ -269,16 +269,20 @@ def bootstrap_new_project(
     (dest / "AGENTS.md").write_text(
         f"""# {clean_name}
 
-## Overview
 {description.strip() or 'Bootstrapped project.'}
 
-## Stack
-- Target stack: {tmpl['label']}
-- Verification command: `{tmpl['verify_cmd'] or 'none yet — add tests as you build'}`
+## Commands
+- Verify / Test: `{tmpl['verify_cmd'] or 'add a fast test command here'}`
+- Default branch: `main`
 
-## Working Rules
-- Keep code clean, simple, and well-tested.
-- Update this file with build/test/deploy commands as the project grows.
+## Stack
+- {tmpl['label']}
+
+## Boundaries
+- Always: write focused behavioral tests that verify real outcomes alongside code changes.
+- Always: keep secrets, API keys, and `.env` files out of git, logs, and PRs.
+- Always: keep this file concise (< 100 lines); place detailed guides in `docs/` and project-specific gotchas in `docs/learnings.md`.
+- Never: add legacy `.claude/`, `.superpowers/`, or `CLAUDE.md` duplicates (`AGENTS.md` is the single universal entry point).
 """
     )
     subprocess.run(["git", "-C", str(dest), "add", "-A"], check=True, capture_output=True)

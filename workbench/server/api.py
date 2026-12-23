@@ -177,6 +177,11 @@ def _make_handler(app: WorkbenchApp) -> type[BaseHTTPRequestHandler]:
                     self._send_json({"settings": app.db.get_settings()})
                     return
 
+                if path == "/api/learnings":
+                    pid = qs.get("project_id", [None])[0]
+                    self._send_json({"learnings": app.db.list_learnings(project_id=pid, limit=100)})
+                    return
+
                 if path == "/api/projects":
                     self._send_json({"projects": app.db.list_projects()})
                     return
@@ -256,6 +261,18 @@ def _make_handler(app: WorkbenchApp) -> type[BaseHTTPRequestHandler]:
                     for k, v in body.items():
                         app.db.set_setting(k, v)
                     self._send_json({"ok": True, "settings": app.db.get_settings()})
+                    return
+
+                if path == "/api/learnings":
+                    lrn = app.db.add_learning(
+                        rule=str(body.get("rule", "")),
+                        project_id=str(body.get("project_id", "")),
+                        commit_sha=str(body.get("commit_sha", "")),
+                    )
+                    if not lrn:
+                        self._send_json({"error": "rule is required"}, 400)
+                        return
+                    self._send_json({"ok": True, "learning": lrn}, 201)
                     return
 
                 if path == "/api/backends/agy/login/start":
@@ -457,6 +474,11 @@ def _make_handler(app: WorkbenchApp) -> type[BaseHTTPRequestHandler]:
             path = urlparse(self.path).path
             try:
                 body = self._read_json()
+                if path.startswith("/api/learnings/"):
+                    lid = path[len("/api/learnings/") :].strip("/")
+                    ok = app.db.delete_learning(lid)
+                    self._send_json({"ok": ok}, 200 if ok else 404)
+                    return
                 if path.startswith("/api/projects/"):
                     pid = path[len("/api/projects/") :].strip("/")
                     proj = app.db.update_project(pid, body)
@@ -472,6 +494,11 @@ def _make_handler(app: WorkbenchApp) -> type[BaseHTTPRequestHandler]:
         def do_DELETE(self) -> None:
             path = urlparse(self.path).path
             try:
+                if path.startswith("/api/learnings/"):
+                    lid = path[len("/api/learnings/") :].strip("/")
+                    ok = app.db.delete_learning(lid)
+                    self._send_json({"ok": ok}, 200 if ok else 404)
+                    return
                 if path.startswith("/api/projects/"):
                     pid = path[len("/api/projects/") :].strip("/")
                     ok = app.db.delete_project(pid)
