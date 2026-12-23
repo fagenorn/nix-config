@@ -55,6 +55,35 @@ def pricing_for_model(backend: str, model: str) -> tuple[float, float, float]:
     return BACKEND_DEFAULT_PRICING.get((backend or "").lower(), (2.00, 0.20, 12.00))
 
 
+def _token_breakdown(
+    *,
+    backend: str,
+    input_tokens: int,
+    output_tokens: int,
+    cache_read_tokens: int = 0,
+    thinking_tokens: int = 0,
+) -> tuple[int, int, int, float]:
+    """Return (uncached_input, total_prompt_tokens, total_tokens, cache_hit_pct).
+
+    `agy` (Gemini/Antigravity) and `claude` report `input_tokens` (uncached) and
+    `cache_read_tokens` separately. `codex` reports `cached_input_tokens` inside
+    `input_tokens`.
+    """
+    inp = max(0, int(input_tokens or 0))
+    out = max(0, int(output_tokens or 0))
+    cached = max(0, int(cache_read_tokens or 0))
+    think = max(0, int(thinking_tokens or 0))
+    if (backend or "").lower() == "codex" and inp >= cached:
+        uncached_in = inp - cached
+        total_prompt = inp
+    else:
+        uncached_in = inp
+        total_prompt = inp + cached
+    total_tokens = total_prompt + out + think
+    cache_hit_pct = round((cached / total_prompt) * 100.0, 1) if total_prompt > 0 and cached > 0 else 0.0
+    return uncached_in, total_prompt, total_tokens, cache_hit_pct
+
+
 def estimate_api_cost_usd(
     *,
     backend: str,
@@ -69,10 +98,14 @@ def estimate_api_cost_usd(
     if reported_cost_usd and reported_cost_usd > 0:
         return round(float(reported_cost_usd), 4)
     in_rate, cache_rate, out_rate = pricing_for_model(backend, model)
-    # Uncached input tokens (some providers include cache_read inside input_tokens; guard non-negative)
     cached = max(0, int(cache_read_tokens or 0))
-    inp = max(0, int(input_tokens or 0))
-    uncached_in = max(0, inp - cached) if inp >= cached else inp
+    uncached_in, _, _, _ = _token_breakdown(
+        backend=backend,
+        input_tokens=input_tokens,
+        output_tokens=output_tokens,
+        cache_read_tokens=cached,
+        thinking_tokens=thinking_tokens,
+    )
     out_total = max(0, int(output_tokens or 0)) + max(0, int(thinking_tokens or 0))
     cost = (uncached_in / 1_000_000.0) * in_rate + (cached / 1_000_000.0) * cache_rate + (out_total / 1_000_000.0) * out_rate
     return round(cost, 4)
@@ -168,30 +201,41 @@ def _fetch_agy_quota(backends: BackendRegistry) -> dict[str, Any]:
 
 
 def _read_claude_credentials(profile_name: str, profile_dir: Path) -> dict[str, Any]:
-    raw = ""
+    merged: dict[str, Any] = {}
+    # Always check on-disk .credentials.json (contains plan/tier and sometimes accessToken even on macOS)
+    cred_file = profile_dir / ".credentials.json"
+    if cred_file.is_file():
+        try:
+            parsed = json.loads(cred_file.read_text(errors="ignore").strip() or "{}")
+            if isinstance(parsed, dict):
+                merged = parsed
+        except Exception:
+            pass
+
     if platform.system() == "Darwin":
         service = "Claude Code-credentials"
         if profile_name != "default":
             digest = hashlib.sha256(str(profile_dir).encode("utf-8")).hexdigest()[:8]
             service = f"{service}-{digest}"
-        r = subprocess.run(
-            ["/usr/bin/security", "find-generic-password", "-s", service, "-w"],
-            capture_output=True,
-            text=True,
-            timeout=5,
-        )
-        if r.returncode == 0:
-            raw = r.stdout.strip()
-    else:
-        cred_file = profile_dir / ".credentials.json"
-        if cred_file.is_file():
-            raw = cred_file.read_text(errors="ignore").strip()
-    if not raw:
-        return {}
-    try:
-        return json.loads(raw)
-    except Exception:
-        return {}
+        try:
+            r = subprocess.run(
+                ["/usr/bin/security", "find-generic-password", "-s", service, "-w"],
+                capture_output=True,
+                text=True,
+                timeout=5,
+            )
+            if r.returncode == 0 and r.stdout.strip():
+                kc = json.loads(r.stdout.strip())
+                if isinstance(kc, dict):
+                    # Prefer keychain OAuth fields when present, preserving disk metadata as fallback
+                    kc_oauth = kc.get("claudeAiOauth")
+                    disk_oauth = merged.get("claudeAiOauth")
+                    if isinstance(kc_oauth, dict) and isinstance(disk_oauth, dict):
+                        kc["claudeAiOauth"] = {**disk_oauth, **{k: v for k, v in kc_oauth.items() if v}}
+                    merged = {**merged, **kc}
+        except Exception:
+            pass
+    return merged
 
 
 def _fetch_single_claude_profile(profile_name: str, profile_dir: Path) -> dict[str, Any]:
@@ -424,8 +468,16 @@ class InsightsService:
             out = int(t.get("output_tokens") or 0)
             cache = int(t.get("cache_read_tokens") or 0)
             think = int(t.get("thinking_tokens") or 0)
+            backend_id = t.get("backend", "agy")
+            _, total_prompt, run_total_tokens, cache_hit_pct = _token_breakdown(
+                backend=backend_id,
+                input_tokens=inp,
+                output_tokens=out,
+                cache_read_tokens=cache,
+                thinking_tokens=think,
+            )
             est_cost = estimate_api_cost_usd(
-                backend=t.get("backend", "agy"),
+                backend=backend_id,
                 model=t.get("model", ""),
                 input_tokens=inp,
                 output_tokens=out,
@@ -433,7 +485,6 @@ class InsightsService:
                 thinking_tokens=think,
                 reported_cost_usd=float(t.get("cost_usd") or 0.0),
             )
-            cache_hit_pct = round((cache / inp) * 100.0, 1) if inp > 0 and cache > 0 else 0.0
 
             st = t.get("status", "")
             if st in ("shipped", "ready"):
@@ -444,7 +495,7 @@ class InsightsService:
                 failed_count += 1
 
             total_cost += est_cost
-            total_in += inp
+            total_in += total_prompt
             total_out += out
             total_cache += cache
             total_think += think
@@ -468,15 +519,15 @@ class InsightsService:
             if st in ("shipped", "ready"):
                 p_agg["completed"] += 1
             p_agg["total_duration_seconds"] += dur
-            p_agg["total_tokens"] += inp + out + think
+            p_agg["total_tokens"] += run_total_tokens
             p_agg["estimated_cost_usd"] += est_cost
 
-            mkey = f"{t.get('backend', 'agy')}/{t.get('model') or 'default'}"
+            mkey = f"{backend_id}/{t.get('model') or 'default'}"
             m_agg = by_model.setdefault(
                 mkey,
                 {
                     "key": mkey,
-                    "backend": t.get("backend", "agy"),
+                    "backend": backend_id,
                     "model": t.get("model") or "default",
                     "runs": 0,
                     "total_tokens": 0,
@@ -484,7 +535,7 @@ class InsightsService:
                 },
             )
             m_agg["runs"] += 1
-            m_agg["total_tokens"] += inp + out + think
+            m_agg["total_tokens"] += run_total_tokens
             m_agg["estimated_cost_usd"] += est_cost
 
             rows.append(
@@ -494,14 +545,14 @@ class InsightsService:
                     "project_id": t["project_id"],
                     "project_name": pname,
                     "status": st,
-                    "backend": t.get("backend", "agy"),
+                    "backend": backend_id,
                     "model": t.get("model", ""),
                     "duration_seconds": dur,
                     "input_tokens": inp,
                     "output_tokens": out,
                     "cache_read_tokens": cache,
                     "thinking_tokens": think,
-                    "total_tokens": inp + out + think,
+                    "total_tokens": run_total_tokens,
                     "cache_hit_pct": cache_hit_pct,
                     "estimated_cost_usd": est_cost,
                     "created_at": t.get("created_at", ""),

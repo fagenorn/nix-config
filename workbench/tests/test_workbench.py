@@ -683,7 +683,7 @@ class WorkbenchEndToEndTest(unittest.TestCase):
                 "status": "shipped",
                 "started_at": "2026-12-23T01:00:00Z",
                 "finished_at": "2026-12-23T01:05:30Z",
-                "input_tokens": 1_000_000,
+                "input_tokens": 200_000,
                 "cache_read_tokens": 800_000,
                 "output_tokens": 50_000,
                 "thinking_tokens": 10_000,
