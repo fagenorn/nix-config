@@ -1,4 +1,123 @@
-import type { TaskStatus, ToolEvent } from "../types";
+import type { Message, Task, TaskStatus, ToolEvent } from "../types";
+
+export interface ExecutiveSummary {
+  headline: string;
+  highlights: string[];
+  verified: string;
+  structured: boolean;
+}
+
+function stripMarkdownNoise(text: string): string {
+  return text
+    .replace(/\[([^\]]+)\]\((?:file|https?):\/\/[^\s)]+\)/g, "$1")
+    .replace(/`([^`]+)`/g, "$1")
+    .replace(/\*\*([^*]+)\*\*/g, "$1")
+    .replace(/\*([^*]+)\*/g, "$1")
+    .replace(/\s+/g, " ")
+    .trim();
+}
+
+function truncateSentence(text: string, maxLen = 135): string {
+  const clean = stripMarkdownNoise(text);
+  if (clean.length <= maxLen) return clean;
+  // Prefer stopping cleanly at the first sentence boundary if long
+  const firstPeriod = clean.indexOf(". ");
+  if (firstPeriod > 30 && firstPeriod <= maxLen) {
+    return clean.slice(0, firstPeriod + 1);
+  }
+  return `${clean.slice(0, maxLen).trimEnd()}…`;
+}
+
+/**
+ * Extract a concise, layman-friendly Executive Summary from either an explicit
+ * ```summary JSON block or by distilling legacy verbose markdown updates.
+ */
+export function extractExecutiveSummary(messages: Message[], task: Task): ExecutiveSummary | null {
+  const assistantMsgs = messages.filter((m) => m.role === "assistant" && m.content.trim());
+  if (assistantMsgs.length === 0) return null;
+
+  // 1. Check for explicit structured ```summary JSON block (newest first)
+  for (let i = assistantMsgs.length - 1; i >= 0; i--) {
+    const content = assistantMsgs[i].content;
+    const match = content.match(/```summary\s*(\{[\s\S]*?\})\s*```/);
+    if (match) {
+      try {
+        const parsed = JSON.parse(match[1]) as {
+          headline?: string;
+          highlights?: string[];
+          verified?: string;
+        };
+        if (parsed.headline) {
+          return {
+            headline: stripMarkdownNoise(parsed.headline),
+            highlights: (parsed.highlights || [])
+              .filter((x): x is string => typeof x === "string" && x.trim().length > 0)
+              .slice(0, 4)
+              .map((x) => stripMarkdownNoise(x)),
+            verified: parsed.verified ? stripMarkdownNoise(parsed.verified) : "",
+            structured: true,
+          };
+        }
+      } catch {
+        // fall through to heuristic distillation
+      }
+    }
+  }
+
+  // 2. Fallback distillation for existing/older tasks without ```summary block
+  const latest = assistantMsgs[assistantMsgs.length - 1].content
+    .replace(/```[\s\S]*?```/g, "")
+    .trim();
+  const lines = latest.split("\n").map((l) => l.trim()).filter(Boolean);
+
+  const bulletHighlights: string[] = [];
+  for (const ln of lines) {
+    if (/^[-*]\s+/.test(ln)) {
+      const raw = ln.replace(/^[-*]\s+/, "");
+      // Prefer bold lead-in + short summary, stripped of file:// paths
+      const boldLead = raw.match(/^\*\*([^*]+)\*\*\s*(.*)$/);
+      if (boldLead) {
+        const lead = boldLead[1].replace(/:$/, "").trim();
+        const rest = truncateSentence(boldLead[2], 95);
+        bulletHighlights.push(rest ? `${lead} — ${rest}` : lead);
+      } else {
+        bulletHighlights.push(truncateSentence(raw, 125));
+      }
+    }
+    if (bulletHighlights.length >= 4) break;
+  }
+
+  // Build calm headline
+  let headline = "";
+  const firstProse = lines.find((l) => !l.startsWith("#") && !/^[-*]\s+/.test(l) && !/^\d+\.\s+/.test(l));
+  if (firstProse && firstProse.length > 20) {
+    headline = truncateSentence(firstProse, 140);
+  } else if (bulletHighlights.length > 0) {
+    headline = task.status === "shipped"
+      ? `Completed and published: ${task.title}`
+      : task.status === "ready"
+      ? `Completed and ready to publish: ${task.title}`
+      : task.title;
+  } else {
+    headline = task.title;
+  }
+
+  const verified =
+    task.status === "shipped"
+      ? "Verified and published cleanly."
+      : task.error
+      ? "Checks reported an issue — see details below."
+      : task.status === "ready"
+      ? "Build and verification checks completed."
+      : "";
+
+  return {
+    headline,
+    highlights: bulletHighlights,
+    verified,
+    structured: false,
+  };
+}
 
 function basename(path: string): string {
   const clean = path.replace(/\\/g, "/").replace(/\/+$/, "");

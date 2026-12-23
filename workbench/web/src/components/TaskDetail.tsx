@@ -23,7 +23,13 @@ import {
 import { api } from "../api";
 import type { DiffInfo, Task, TaskDetailData, ToolEvent } from "../types";
 import { ACTIVE_STATUSES, formatTokens, StatusBadge, StatusDot, timeAgo } from "./StatusBadge";
-import { getProgressSteps, humanizeDiffSummary, humanizePhase, humanizeTool } from "./humanize";
+import {
+  extractExecutiveSummary,
+  getProgressSteps,
+  humanizeDiffSummary,
+  humanizePhase,
+  humanizeTool,
+} from "./humanize";
 import { MarkdownView } from "./MarkdownView";
 
 interface Props {
@@ -55,6 +61,8 @@ export function TaskDetail({
   const [busy, setBusy] = useState<string>("");
   const [actionError, setActionError] = useState("");
   const [expandedTools, setExpandedTools] = useState<Record<number, boolean>>({});
+  const [showRequest, setShowRequest] = useState(false);
+  const [showFullNotes, setShowFullNotes] = useState(false);
   const bottomRef = useRef<HTMLDivElement>(null);
 
   useEffect(() => {
@@ -100,8 +108,11 @@ export function TaskDetail({
 
   // Separate human-facing conversation from internal system/plumbing logs
   const conversationMessages = messages.filter((m) => m.role === "user" || m.role === "assistant");
+  const firstUserMessage = conversationMessages.find((m) => m.role === "user");
+  const assistantMessages = conversationMessages.filter((m) => m.role === "assistant");
   const systemMessages = messages.filter((m) => m.role === "system");
   const humanizedDiff = humanizeDiffSummary(task.diff_summary);
+  const summary = extractExecutiveSummary(messages, task);
 
   async function runAction(name: string, fn: () => Promise<unknown>) {
     setBusy(name);
@@ -526,31 +537,124 @@ export function TaskDetail({
               </div>
             )}
 
-            {/* Clean Human-Readable Conversation */}
-            <div className="space-y-3">
-              {conversationMessages.map((m) => (
-                <div
-                  key={m.id}
-                  className={`rounded-xl px-4 py-3.5 ${
-                    m.role === "user"
-                      ? "bg-zinc-900/90 border border-zinc-800 text-zinc-100"
-                      : "bg-[#111114] border border-zinc-800/80 text-zinc-200"
-                  }`}
-                >
-                  <div className="flex items-center justify-between text-[11px] text-zinc-500 mb-2">
-                    <span className="font-medium text-zinc-400">
-                      {m.role === "user" ? m.author || "You" : "Swarm Update"}
-                    </span>
-                    <span>{timeAgo(m.created_at)}</span>
-                  </div>
-                  {m.role === "assistant" ? (
-                    <MarkdownView content={m.content} />
-                  ) : (
-                    <p className="text-[13px] text-zinc-100 whitespace-pre-wrap leading-relaxed">{m.content}</p>
-                  )}
+            {/* Clean Executive Summary Card (Scannable in 3 Seconds) */}
+            {summary && (
+              <div className="rounded-xl border border-zinc-800 bg-[#111114] p-4 sm:p-5 space-y-3.5">
+                <div className="space-y-1">
+                  <div className="text-[11px] font-medium text-zinc-500">Summary</div>
+                  <p className="text-[15px] font-medium text-zinc-100 leading-snug">
+                    {summary.headline}
+                  </p>
                 </div>
-              ))}
-            </div>
+
+                {summary.highlights.length > 0 && (
+                  <ul className="space-y-2 pt-0.5">
+                    {summary.highlights.map((item, idx) => (
+                      <li key={idx} className="flex items-start gap-2.5 text-[13px] text-zinc-300 leading-relaxed">
+                        <Check className="w-3.5 h-3.5 text-emerald-400/90 mt-1 shrink-0" />
+                        <span>{item}</span>
+                      </li>
+                    ))}
+                  </ul>
+                )}
+
+                {(summary.verified || humanizedDiff) && (
+                  <div className="pt-2.5 border-t border-zinc-800/70 flex items-center justify-between gap-2 flex-wrap text-xs text-zinc-400">
+                    <span>{summary.verified || humanizedDiff}</span>
+                    {diff && diff.files.length > 0 && (
+                      <button
+                        onClick={() => setTab("diff")}
+                        className="text-zinc-400 hover:text-zinc-100 transition"
+                      >
+                        View {diff.files.length} changed {diff.files.length === 1 ? "file" : "files"} →
+                      </button>
+                    )}
+                  </div>
+                )}
+              </div>
+            )}
+
+            {/* Collapsible Original Request (keeps Overview clutter-free) */}
+            {firstUserMessage && (
+              <div className="rounded-xl border border-zinc-800/80 bg-zinc-950/60 overflow-hidden">
+                <button
+                  type="button"
+                  onClick={() => setShowRequest((v) => !v)}
+                  className="w-full flex items-center justify-between gap-2 px-4 py-2.5 text-left hover:bg-zinc-900/50 transition"
+                >
+                  <div className="flex items-center gap-2 min-w-0">
+                    {showRequest ? (
+                      <ChevronDown className="w-3.5 h-3.5 text-zinc-500 shrink-0" />
+                    ) : (
+                      <ChevronRight className="w-3.5 h-3.5 text-zinc-500 shrink-0" />
+                    )}
+                    <span className="text-xs font-medium text-zinc-300 shrink-0">Original request</span>
+                    {!showRequest && (
+                      <span className="text-xs text-zinc-500 truncate">
+                        {firstUserMessage.content.replace(/\s+/g, " ").slice(0, 90)}
+                      </span>
+                    )}
+                  </div>
+                  <span className="text-[11px] text-zinc-500 shrink-0">{timeAgo(firstUserMessage.created_at)}</span>
+                </button>
+                {showRequest && (
+                  <div className="border-t border-zinc-800/70 px-4 py-3 text-[13px] text-zinc-300 whitespace-pre-wrap leading-relaxed">
+                    {firstUserMessage.content}
+                  </div>
+                )}
+              </div>
+            )}
+
+            {/* Collapsible Detailed Notes & Conversation */}
+            {assistantMessages.length > 0 && (
+              <div className="rounded-xl border border-zinc-800/80 bg-zinc-950/40 overflow-hidden">
+                <button
+                  type="button"
+                  onClick={() => setShowFullNotes((v) => !v)}
+                  className="w-full flex items-center justify-between gap-2 px-4 py-2.5 text-left hover:bg-zinc-900/50 transition"
+                >
+                  <div className="flex items-center gap-2">
+                    {showFullNotes ? (
+                      <ChevronDown className="w-3.5 h-3.5 text-zinc-500 shrink-0" />
+                    ) : (
+                      <ChevronRight className="w-3.5 h-3.5 text-zinc-500 shrink-0" />
+                    )}
+                    <span className="text-xs font-medium text-zinc-300">
+                      Detailed notes & conversation ({conversationMessages.length})
+                    </span>
+                  </div>
+                  <span className="text-[11px] text-zinc-500">
+                    {showFullNotes ? "Hide" : "Expand"}
+                  </span>
+                </button>
+                {showFullNotes && (
+                  <div className="border-t border-zinc-800/70 p-4 space-y-3">
+                    {conversationMessages.map((m) => (
+                      <div
+                        key={m.id}
+                        className={`rounded-lg px-3.5 py-3 ${
+                          m.role === "user"
+                            ? "bg-zinc-900/90 border border-zinc-800 text-zinc-100"
+                            : "bg-[#111114] border border-zinc-800/80 text-zinc-200"
+                        }`}
+                      >
+                        <div className="flex items-center justify-between text-[11px] text-zinc-500 mb-2">
+                          <span className="font-medium text-zinc-400">
+                            {m.role === "user" ? m.author || "You" : "Swarm Update"}
+                          </span>
+                          <span>{timeAgo(m.created_at)}</span>
+                        </div>
+                        {m.role === "assistant" ? (
+                          <MarkdownView content={m.content} />
+                        ) : (
+                          <p className="text-[13px] text-zinc-100 whitespace-pre-wrap leading-relaxed">{m.content}</p>
+                        )}
+                      </div>
+                    ))}
+                  </div>
+                )}
+              </div>
+            )}
 
             {/* Quiet Summary Footer Link to Technical Details */}
             {(allTools.length > 0 || systemMessages.length > 0) && (

@@ -6,8 +6,8 @@ import type { ReactNode } from "react";
  */
 function renderInline(text: string): ReactNode[] {
   const out: ReactNode[] = [];
-  // Match markdown links, inline code, or bold text
-  const tokenRe = /(\[([^\]]+)\]\((https?:\/\/[^\s)]+)\)|`([^`]+)`|\*\*([^*]+)\*\*)/g;
+  // Match http(s) links, local file:// links, inline code, or bold text
+  const tokenRe = /(\[([^\]]+)\]\((https?:\/\/[^\s)]+)\)|\[([^\]]+)\]\(file:\/\/[^\s)]+\)|`([^`]+)`|\*\*([^*]+)\*\*)/g;
   let last = 0;
   let key = 0;
   let match: RegExpExecArray | null;
@@ -32,15 +32,24 @@ function renderInline(text: string): ReactNode[] {
       out.push(
         <code
           key={key++}
-          className="rounded bg-zinc-800/90 px-1.5 py-0.5 font-mono text-[12px] text-zinc-200"
+          className="rounded bg-zinc-800/80 px-1.5 py-0.5 font-mono text-[11px] text-zinc-300"
         >
           {match[4]}
         </code>
       );
     } else if (match[5] !== undefined) {
       out.push(
-        <strong key={key++} className="font-semibold text-zinc-100">
+        <code
+          key={key++}
+          className="rounded bg-zinc-800/90 px-1.5 py-0.5 font-mono text-[12px] text-zinc-200"
+        >
           {match[5]}
+        </code>
+      );
+    } else if (match[6] !== undefined) {
+      out.push(
+        <strong key={key++} className="font-semibold text-zinc-100">
+          {match[6]}
         </strong>
       );
     }
@@ -53,9 +62,9 @@ function renderInline(text: string): ReactNode[] {
 }
 
 export function MarkdownView({ content, className = "" }: { content: string; className?: string }) {
-  // Strip internal control blocks (`needs_input` / `post_merge` / `learning`) from visual prose
+  // Strip internal control blocks (`needs_input` / `post_merge` / `learning` / `summary`) from visual prose
   const clean = (content || "")
-    .replace(/```(?:needs_input|post_merge|learning)\s*\{[\s\S]*?\}\s*```/g, "")
+    .replace(/```(?:needs_input|post_merge|learning|summary)\s*\{[\s\S]*?\}\s*```/g, "")
     .trim();
 
   if (!clean) return null;

@@ -221,7 +221,11 @@ User request:
 ```learning
 {{"learnings": [{{"scope": "project", "rule": "One crisp imperative sentence with file/symbol anchor."}}]}}
 ```
-- Finish with a short, plain-English summary first (2–4 clear bullets a non-technical teammate can read immediately: what changed, why it helps, and how it was verified), followed by any concise technical notes if needed.
+- ALWAYS end your final response with a concise, layman-friendly `summary` JSON block (no file paths, no git hashes, no jargon — written so a non-technical colleague understands the outcome in 3 seconds):
+```summary
+{{"headline": "One clear plain-English sentence describing what was accomplished.", "highlights": ["Short bullet 1 (under 16 words)", "Short bullet 2 (under 16 words)", "Short bullet 3 (under 16 words)"], "verified": "Short plain-English verification result (e.g. All automated build and test checks passed.)"}}
+```
+- Keep any additional technical notes brief and well-structured.
 """
 
 
@@ -266,7 +270,7 @@ def _extract_learnings(text: str) -> list[dict[str, str]]:
 
 
 def _strip_control_blocks(text: str) -> str:
-    cleaned = re.sub(r"```(?:needs_input|post_merge|learning)\s*\{.*?\}\s*```", "", text or "", flags=re.DOTALL)
+    cleaned = re.sub(r"```(?:needs_input|post_merge|learning|summary)\s*\{.*?\}\s*```", "", text or "", flags=re.DOTALL)
     return redact_secrets(cleaned).strip()
 
 
