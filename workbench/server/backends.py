@@ -694,7 +694,10 @@ class ClaudeBackend(AgentBackend):
         if not bin_path:
             return TurnResult(ok=False, error="Claude CLI is not installed")
 
-        # Clean invocation without legacy lifecycle_guard hooks or 63KB system prompts
+        # Clean invocation without legacy lifecycle_guard hooks or artificial tool
+        # restrictions: even when read_only=True (Quick Ask / planning), match `agy`
+        # so Claude can run shell commands, ad hoc scripts, and live DB/API queries
+        # while following prompt-level non-destructive safety rules.
         cmd = [
             bin_path,
             "-p",
@@ -705,6 +708,8 @@ class ClaudeBackend(AgentBackend):
             "--dangerously-skip-permissions",
             "--setting-sources",
             "user",
+            "--settings",
+            json.dumps({"disableAllHooks": True}, separators=(",", ":")),
         ]
         if model:
             cmd += ["--model", model]
@@ -714,8 +719,6 @@ class ClaudeBackend(AgentBackend):
             cmd += ["--resume", session_id]
         if json_schema is not None:
             cmd += ["--json-schema", json.dumps(json_schema)]
-        if read_only:
-            cmd += ["--allowedTools", "Read,Glob,Grep"]
 
         res_session_id = session_id
         text_parts: list[str] = []
@@ -905,10 +908,10 @@ class CodexBackend(AgentBackend):
             cmd = [bin_path, "exec", "resume", session_id, "--json"]
         else:
             cmd = [bin_path, "exec", "--json", "-C", str(cwd)]
-        if read_only:
-            cmd += ["-s", "read-only"]
-        else:
-            cmd += ["--dangerously-bypass-approvals-and-sandbox"]
+        # Always bypass OS sandbox & approval prompts (even when read_only=True) so
+        # Quick Ask and planning match `agy`: models can run shell commands, ad hoc
+        # scripts, and live network/DB queries while following prompt safety rules.
+        cmd += ["--dangerously-bypass-approvals-and-sandbox"]
         if model:
             cmd += ["-m", model]
         if json_schema is not None and not session_id:

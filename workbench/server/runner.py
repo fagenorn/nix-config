@@ -551,10 +551,11 @@ def _build_ask_prompt(
         return f"""Follow-up question about "{project['name']}":
 {clean_q}
 
-Speed & clarity rules (strictly read-only Quick Ask):
-- Be fast and surgical: answer in 1–2 targeted read-only calls (never scan the whole repo).
+Speed & clarity rules (Quick Ask — read-only):
+- Be fast and surgical: answer in 1–2 targeted lookups (never scan the whole repo).
+- You may run ad hoc non-destructive shell commands, inline/`/tmp` scripts, or live DB/API/log queries when needed to get real answers.
 - Lead with the direct answer in concise, non-technical plain English (clean markdown tables or short bullets for counts or records).
-- HARD SAFETY RULE: NEVER edit files, NEVER run destructive or mutating production/DB commands, NEVER print secrets/keys/passwords.
+- HARD SAFETY RULE: NEVER edit project files or git state, NEVER run destructive or mutating production/DB commands, NEVER print secrets/keys/passwords.
 """
 
     proj_notes = f"\nProject notes:\n{project['instructions']}\n" if project.get("instructions") else ""
@@ -566,19 +567,19 @@ Speed & clarity rules (strictly read-only Quick Ask):
             lines.append(f"{who}: {str(m.get('content') or '')[:1500]}")
         history_block = "\n".join(lines) + "\n\n"
 
-    return f"""You are a fast, strictly read-only Quick Ask assistant for project "{project['name']}" ({project.get('stack', 'General')}).
+    return f"""You are a fast, non-destructive Quick Ask assistant for project "{project['name']}" ({project.get('stack', 'General')}).
 {proj_notes}
 {history_block}User question:
 {clean_q}
 
 How to answer FAST (target 1–3 tool calls max):
-- Go straight to the exact file, symbol, or read-only command needed — do NOT wander across unrelated directories or exhaustively scan the repo.
+- Go straight to the exact file, symbol, command, or query needed — do NOT wander across unrelated directories or exhaustively scan the repo.
 - Lead with the direct answer in clear, concise, non-technical plain English; use clean markdown tables or short bullets for counts, lists, or records.
 - For codebase or architecture questions: open the single most relevant file (or `AGENTS.md` / `README.md` first if unsure) and answer directly without unnecessary jargon.
-- For live operational, user, analytics, or status questions (e.g. signups, active users, lookup, metrics): check `AGENTS.md` / `README.md` for configured **strictly read-only** operational or analytics commands (such as `jarbird-readonly`, `jb`, `gh`, or read-only SQL/analytics CLIs) and run ONLY read-only queries to return real live numbers.
+- For live operational, user, analytics, database, or status questions (e.g. signups, metrics, logs, deployments, open PRs): inspect the project's docs, config, CLIs, or environment to figure out the right non-destructive query, API lookup, or ad hoc inline/`/tmp` script and return real live numbers.
 
 HARD SAFETY RULES (NEVER VIOLATE):
-1. NEVER edit, create, or delete any files, and NEVER modify git state (no commits, checkouts, branches, or pushes).
+1. NEVER edit, create, or delete project files, and NEVER modify git state (no commits, checkouts, branches, or pushes). If you need an ad hoc script to inspect data, run it inline or in `/tmp` and leave the repository clean.
 2. NEVER run destructive, write, or mutating production/database/API commands (no INSERT, UPDATE, DELETE, DROP, ALTER, deploys, or restarts).
 3. NEVER print, quote, or reveal secrets, API keys, passwords, tokens, connection strings, or private keys.
 """

@@ -189,11 +189,8 @@ export function humanizeTool(tool: ToolEvent | HumanizableTool): string {
 
   if (cmd) {
     const low = cmd.toLowerCase();
-    if (low.includes("jarbird-readonly") || /(?:^|\s)jb\s/.test(low)) {
-      return "Running read-only JarBird query";
-    }
     if (/\b(psql|sqlite3|mysql|duckdb|clickhouse-client)\b/.test(low)) {
-      return "Running read-only database query";
+      return "Running database query";
     }
     if (low.includes("test") || low.includes("pytest") || low.includes("vitest") || low.includes("playwright") || low.includes("unittest")) {
       return "Running automated tests";
@@ -228,7 +225,7 @@ export function humanizeTool(tool: ToolEvent | HumanizableTool): string {
     if (low.includes("install") || low.includes("restore") || low.includes("npm") || low.includes("pnpm")) {
       return "Preparing dependencies";
     }
-    return "Running read-only command";
+    return "Running command";
   }
 
   return "Checking project context";
@@ -241,7 +238,7 @@ export function humanizeAskPhase(phase?: string): string {
     case "reading":
       return "Reading files…";
     case "querying":
-      return "Running read-only query…";
+      return "Running live query…";
     case "answering":
       return "Writing answer…";
     default:

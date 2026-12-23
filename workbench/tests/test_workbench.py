@@ -3453,6 +3453,114 @@ class WorkbenchEndToEndTest(unittest.TestCase):
         remote_dev_after = subprocess.run(["git", "--git-dir", str(bare), "rev-parse", "refs/heads/dev"], check=True, capture_output=True, text=True).stdout.strip()
         self.assertEqual(remote_dev_after, new_dev_sha)
 
+    def test_claude_and_codex_read_only_unblocked_like_agy(self) -> None:
+        """Claude and Codex read_only turns (Quick Ask / planning) do not restrict tools or sandbox network."""
+        from workbench.server.backends import ClaudeBackend, CodexBackend
+
+        # 1. ClaudeBackend with read_only=True must not pass --allowedTools and must disable legacy hooks
+        claude_argv_file = self.tmp / "claude_argv.json"
+        fake_claude = self.tmp / "fake_claude.py"
+        fake_claude.write_text(
+            "#!/usr/bin/env python3\n"
+            "import json, pathlib, sys\n"
+            f"pathlib.Path({str(claude_argv_file)!r}).write_text(json.dumps(sys.argv[1:]))\n"
+            "print(json.dumps({'type':'system','subtype':'init','session_id':'claude-ask-1'}))\n"
+            "print(json.dumps({'type':'assistant','session_id':'claude-ask-1','message':{'content':[{'type':'tool_use','id':'t1','name':'Bash','input':{'command':'psql -c \"SELECT count(*) FROM users\"'}}]}}))\n"
+            "print(json.dumps({'type':'user','session_id':'claude-ask-1','message':{'content':[{'type':'tool_result','tool_use_id':'t1','content':'42'}]}}))\n"
+            "print(json.dumps({'type':'assistant','session_id':'claude-ask-1','message':{'content':[{'type':'text','text':'42 users'}]}}))\n"
+            "print(json.dumps({'type':'result','session_id':'claude-ask-1','result':'42 users','is_error':False,'usage':{'input_tokens':50,'output_tokens':10}}))\n"
+        )
+        fake_claude.chmod(0o755)
+
+        cb = ClaudeBackend()
+        cb.binary = lambda: str(fake_claude)  # type: ignore[method-assign]
+        claude_events: list[dict[str, Any]] = []
+        cres = cb.run_turn(
+            cwd=self.tmp,
+            prompt="How many users?",
+            model="sonnet",
+            effort="low",
+            read_only=True,
+            on_event=claude_events.append,
+        )
+        self.assertTrue(cres.ok)
+        self.assertEqual(cres.session_id, "claude-ask-1")
+        self.assertEqual(cres.text, "42 users")
+        self.assertTrue(any(e["type"] == "tool" and e["name"] == "Bash" for e in claude_events))
+
+        c_argv = json.loads(claude_argv_file.read_text())
+        self.assertNotIn("--allowedTools", c_argv)
+        self.assertNotIn("--allowed-tools", c_argv)
+        self.assertIn("--dangerously-skip-permissions", c_argv)
+        self.assertIn("--settings", c_argv)
+        settings_val = json.loads(c_argv[c_argv.index("--settings") + 1])
+        self.assertTrue(settings_val.get("disableAllHooks"))
+
+        # 2. CodexBackend with read_only=True (both initial and resume) must bypass OS sandbox
+        codex_argv_file = self.tmp / "codex_argv.json"
+        fake_codex = self.tmp / "fake_codex.py"
+        fake_codex.write_text(
+            "#!/usr/bin/env python3\n"
+            "import json, pathlib, sys\n"
+            f"pathlib.Path({str(codex_argv_file)!r}).write_text(json.dumps(sys.argv[1:]))\n"
+            "print(json.dumps({'type':'thread.started','thread_id':'codex-ask-7'}))\n"
+            "print(json.dumps({'type':'item.started','item':{'id':'c1','type':'command_execution','command':'curl -s https://api.example/stats'}}))\n"
+            "print(json.dumps({'type':'item.completed','item':{'id':'c1','type':'command_execution','command':'curl -s https://api.example/stats','aggregated_output':'{\"ok\":true}'}}))\n"
+            "print(json.dumps({'type':'item.completed','item':{'id':'m1','type':'agent_message','text':'Service is healthy.'}}))\n"
+            "print(json.dumps({'type':'turn.completed','usage':{'input_tokens':40,'output_tokens':8}}))\n"
+        )
+        fake_codex.chmod(0o755)
+
+        xb = CodexBackend()
+        xb.binary = lambda: str(fake_codex)  # type: ignore[method-assign]
+        codex_events: list[dict[str, Any]] = []
+        xres = xb.run_turn(
+            cwd=self.tmp,
+            prompt="Check live service status",
+            model="gpt-5.4",
+            read_only=True,
+            on_event=codex_events.append,
+        )
+        self.assertTrue(xres.ok)
+        self.assertEqual(xres.session_id, "codex-ask-7")
+        self.assertEqual(xres.text, "Service is healthy.")
+        self.assertTrue(any(e["type"] == "tool" and e["name"] == "command_execution" for e in codex_events))
+
+        x_argv = json.loads(codex_argv_file.read_text())
+        self.assertNotIn("-s", x_argv)
+        self.assertNotIn("--sandbox", x_argv)
+        self.assertNotIn("read-only", x_argv)
+        self.assertIn("--dangerously-bypass-approvals-and-sandbox", x_argv)
+
+        # Follow-up resume turn on Codex also bypasses sandbox cleanly
+        xres2 = xb.run_turn(
+            cwd=self.tmp,
+            prompt="Follow-up check",
+            session_id="codex-ask-7",
+            read_only=True,
+        )
+        self.assertTrue(xres2.ok)
+        x_argv2 = json.loads(codex_argv_file.read_text())
+        self.assertEqual(x_argv2[:3], ["exec", "resume", "codex-ask-7"])
+        self.assertNotIn("-s", x_argv2)
+        self.assertNotIn("read-only", x_argv2)
+        self.assertIn("--dangerously-bypass-approvals-and-sandbox", x_argv2)
+
+    def test_quick_ask_prompt_is_generic_and_allows_ad_hoc_lookups(self) -> None:
+        """Quick Ask prompt has no legacy project-specific wrappers while preserving non-destructive safety rules."""
+        from workbench.server.runner import _build_ask_prompt
+
+        proj = {"name": "acme-app", "stack": "Python", "instructions": ""}
+        p1 = _build_ask_prompt(proj, "How many active accounts today?", has_session=False)
+        p2 = _build_ask_prompt(proj, "Break that down by plan.", has_session=True)
+
+        for prompt in (p1, p2):
+            self.assertNotIn("jarbird-readonly", prompt)
+            self.assertNotIn("`jb`", prompt)
+            self.assertIn("/tmp", prompt)
+            self.assertIn("NEVER edit", prompt)
+            self.assertIn("NEVER print secrets", prompt.replace("NEVER print, quote, or reveal secrets", "NEVER print secrets"))
+
 
 if __name__ == "__main__":
     unittest.main()

@@ -62,11 +62,11 @@ function getStarterQuestions(project: Project | null): string[] {
   const name = project?.name || "this project";
   const stackLow = `${project?.stack || ""} ${name}`.toLowerCase();
 
-  let third = "Check live status, metrics, or open pull requests (read-only)";
+  let third = "Check live status, metrics, or open pull requests";
   if (stackLow.includes("nix") || stackLow.includes("darwin")) {
     third = `Which services, hosts, and commands are configured in ${name}?`;
   } else if (stackLow.includes("jarbird")) {
-    third = "How many users signed up this week? (read-only query)";
+    third = "How many users signed up this week?";
   }
 
   return [
@@ -467,7 +467,7 @@ export function QuickAskDrawer({
                   Ask anything about {activeProject?.name || "your project"}
                 </p>
                 <p className="text-xs text-zinc-500 leading-relaxed">
-                  Fast, strictly read-only answers from your codebase and live read-only tools. Never edits files, never launches a sprint.
+                  Fast, non-destructive answers from your codebase and live databases, APIs, or tools. Never edits project files, never launches a sprint.
                 </p>
               </div>
               <div className="space-y-2">
