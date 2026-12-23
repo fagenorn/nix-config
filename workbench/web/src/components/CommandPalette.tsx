@@ -1,5 +1,5 @@
 import { useEffect, useState } from "react";
-import { FolderGit2, Plus, Search, Settings as SettingsIcon, Terminal } from "lucide-react";
+import { FolderGit2, MessageSquare, Plus, Search, Settings as SettingsIcon, Terminal } from "lucide-react";
 import type { Project, Task } from "../types";
 import { StatusDot } from "./StatusBadge";
 
@@ -9,6 +9,7 @@ interface Props {
   onClose: () => void;
   onSelectProject: (id: string) => void;
   onSelectTask: (id: string) => void;
+  onOpenQuickAsk: (initialQuestion?: string) => void;
   onOpenNewProject: () => void;
   onOpenSettings: () => void;
 }
@@ -19,6 +20,7 @@ export function CommandPalette({
   onClose,
   onSelectProject,
   onSelectTask,
+  onOpenQuickAsk,
   onOpenNewProject,
   onOpenSettings,
 }: Props) {
@@ -70,6 +72,24 @@ export function CommandPalette({
             <div className="px-2.5 py-1 text-[10px] font-semibold uppercase tracking-wider text-zinc-500">
               Quick Actions
             </div>
+            {projects.length > 0 && (
+              <button
+                onClick={() => {
+                  const text = q.trim();
+                  onClose();
+                  onOpenQuickAsk(text || undefined);
+                }}
+                className="w-full flex items-center justify-between gap-2.5 rounded-lg px-2.5 py-2 text-xs text-zinc-200 hover:bg-zinc-800/80"
+              >
+                <span className="inline-flex items-center gap-2.5 min-w-0">
+                  <MessageSquare className="w-3.5 h-3.5 text-zinc-300 shrink-0" />
+                  <span className="truncate">
+                    {q.trim() ? `Quick Ask: "${q.trim()}"` : "Quick Ask (read-only codebase & live Q&A)"}
+                  </span>
+                </span>
+                <span className="text-[10px] font-mono text-zinc-500 shrink-0">read-only</span>
+              </button>
+            )}
             <button
               onClick={() => {
                 onClose();

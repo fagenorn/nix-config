@@ -184,6 +184,11 @@ class WorkbenchEndToEndTest(unittest.TestCase):
         with urllib.request.urlopen(req, timeout=10) as r:
             return json.loads(r.read())
 
+    def _delete(self, path: str) -> dict[str, Any]:
+        req = urllib.request.Request(self.base + path, method="DELETE")
+        with urllib.request.urlopen(req, timeout=10) as r:
+            return json.loads(r.read())
+
     def _wait_status(self, task_id: str, wanted: set[str], timeout: float = 10.0) -> dict[str, Any]:
         deadline = time.monotonic() + timeout
         while time.monotonic() < deadline:
@@ -1228,6 +1233,179 @@ class WorkbenchEndToEndTest(unittest.TestCase):
         self.assertEqual(matching[0]["why"], "Keeps routine alerts focused without filling everyone's inbox.")
         detail = self._get(f"/api/tasks/{task['id']}")
         self.assertEqual(detail["questions"][0]["why"], "Keeps routine alerts focused without filling everyone's inbox.")
+
+    def test_quick_ask_readonly_streaming_followup_and_delete(self) -> None:
+        """POST /api/ask runs read-only directly in project path, never creates tasks/worktrees, streams SSE, supports follow-ups & delete."""
+        import queue
+        import urllib.error
+
+        repo = _init_repo(self.tmp / "ask-repo")
+        (repo / "AGENTS.md").write_text("# Demo\nUse `demo-readonly stats` for live counts.\n")
+
+        class AskFakeBackend(AgentBackend):
+            id = "agy"
+            label = "Ask Fake"
+
+            def __init__(self) -> None:
+                self.calls: list[dict[str, Any]] = []
+
+            def binary(self) -> str | None:
+                return "/usr/bin/true"
+
+            def status(self) -> dict[str, Any]:
+                return {
+                    "id": "agy",
+                    "label": "Ask Fake",
+                    "installed": True,
+                    "authenticated": True,
+                    "version": "1.0",
+                    "auth_detail": "ok",
+                    "binary": "/usr/bin/true",
+                    "models": [],
+                }
+
+            def list_models(self) -> list[dict[str, str]]:
+                return []
+
+            def run_turn(
+                self,
+                *,
+                cwd: Path,
+                prompt: str,
+                session_id: str = "",
+                model: str = "",
+                effort: str = "",
+                json_schema=None,
+                read_only: bool = False,
+                timeout_seconds: int = 1800,
+                on_event=None,
+                cancel_event=None,
+                proc_holder=None,
+            ) -> TurnResult:
+                self.calls.append(
+                    {
+                        "cwd": str(cwd),
+                        "prompt": prompt,
+                        "session_id": session_id,
+                        "effort": effort,
+                        "read_only": read_only,
+                    }
+                )
+                sid = session_id or "ask-sess-42"
+                if on_event:
+                    on_event({"type": "init", "session_id": sid})
+                    on_event(
+                        {
+                            "type": "tool",
+                            "state": "DONE",
+                            "name": "read_file",
+                            "parameters": {"Path": "AGENTS.md"},
+                            "output": "ok",
+                            "duration_seconds": 0.05,
+                        }
+                    )
+                if len(self.calls) == 1:
+                    if on_event:
+                        on_event({"type": "text_delta", "delta": "42 users signed up ", "state": "ACTIVE"})
+                        on_event({"type": "text_delta", "delta": "this week.", "state": "ACTIVE"})
+                    return TurnResult(
+                        ok=True,
+                        session_id=sid,
+                        text="42 users signed up this week. (key leak guard: sk-ad72ca9106932a133eb11ec5b359321a)",
+                    )
+                if on_event:
+                    on_event({"type": "text_delta", "delta": "18 were on Pro.", "state": "ACTIVE"})
+                return TurnResult(ok=True, session_id=sid, text="18 of them upgraded to Pro.")
+
+        ask_backend = AskFakeBackend()
+        self.backends._map["agy"] = ask_backend
+        proj = onboard_local_project(self.db, path=str(repo), name="jarbird-demo", verify_cmd="", ship_mode="manual")
+
+        # Subscribe to SSE event bus to verify ask.delta, ask.tool, ask.done
+        ev_q: queue.Queue[dict[str, Any]] = queue.Queue()
+        self.db.subscribe(ev_q)
+        try:
+            created = self._post(
+                "/api/ask",
+                {"project_id": proj["id"], "question": "How many users signed up this week?"},
+            )
+            self.assertTrue(created["ok"])
+            aid = created["ask"]["id"]
+
+            # Wait for turn 1 to finish
+            deadline = time.monotonic() + 5.0
+            while time.monotonic() < deadline:
+                cur = self._get(f"/api/ask/{aid}")["ask"]
+                if cur["status"] == "done":
+                    break
+                time.sleep(0.05)
+            cur = self._get(f"/api/ask/{aid}")["ask"]
+            self.assertEqual(cur["status"], "done")
+            self.assertEqual(cur["session_id"], "ask-sess-42")
+            self.assertEqual(len(cur["messages"]), 2)
+            self.assertEqual(cur["messages"][0]["role"], "user")
+            self.assertEqual(cur["messages"][1]["role"], "assistant")
+            self.assertIn("42 users signed up this week.", cur["messages"][1]["content"])
+            # Defense-in-depth secret redaction
+            self.assertNotIn("sk-ad72ca9106932a133eb11ec5b359321a", cur["messages"][1]["content"])
+            self.assertEqual(cur["messages"][1]["tools"][0]["name"], "read_file")
+
+            # Verify read-only execution directly in project path, medium/low effort, NO worktree, NO task row
+            self.assertEqual(len(ask_backend.calls), 1)
+            c1 = ask_backend.calls[0]
+            self.assertEqual(Path(c1["cwd"]).resolve(), repo.resolve())
+            self.assertTrue(c1["read_only"])
+            self.assertIn(c1["effort"], ("low", "medium"))
+            self.assertIn("NEVER edit", c1["prompt"])
+            self.assertEqual(list(self.runner.worktrees_root.iterdir()), [])
+            self.assertEqual(self._get("/api/tasks")["tasks"], [])
+
+            # Verify SSE events were emitted
+            seen_kinds: set[str] = set()
+            while not ev_q.empty():
+                ev = ev_q.get_nowait()
+                if ev["payload"].get("thread_id") == aid:
+                    seen_kinds.add(ev["kind"])
+            self.assertTrue({"ask.delta", "ask.tool", "ask.done"}.issubset(seen_kinds))
+
+            # Turn 2: multi-turn follow-up reusing session_id
+            followed = self._post(
+                "/api/ask",
+                {"thread_id": aid, "question": "How many of those upgraded to Pro?"},
+            )
+            self.assertTrue(followed["ok"])
+
+            deadline = time.monotonic() + 5.0
+            while time.monotonic() < deadline:
+                cur2 = self._get(f"/api/ask/{aid}")["ask"]
+                if cur2["status"] == "done" and len(cur2["messages"]) == 4:
+                    break
+                time.sleep(0.05)
+            cur2 = self._get(f"/api/ask/{aid}")["ask"]
+            self.assertEqual(cur2["status"], "done")
+            self.assertEqual(len(cur2["messages"]), 4)
+            self.assertEqual(cur2["messages"][3]["content"], "18 of them upgraded to Pro.")
+
+            self.assertEqual(len(ask_backend.calls), 2)
+            self.assertEqual(ask_backend.calls[1]["session_id"], "ask-sess-42")
+            self.assertTrue(ask_backend.calls[1]["read_only"])
+            # Still zero tasks and zero worktrees
+            self.assertEqual(self._get("/api/tasks")["tasks"], [])
+            self.assertEqual(list(self.runner.worktrees_root.iterdir()), [])
+
+            # List & Delete
+            listed = self._get(f"/api/ask?project_id={proj['id']}")["asks"]
+            self.assertEqual(len(listed), 1)
+            self.assertEqual(listed[0]["id"], aid)
+
+            deleted = self._delete(f"/api/ask/{aid}")
+            self.assertTrue(deleted["ok"])
+            self.assertEqual(self._get(f"/api/ask?project_id={proj['id']}")["asks"], [])
+            with self.assertRaises(urllib.error.HTTPError) as ctx:
+                self._get(f"/api/ask/{aid}")
+            self.assertEqual(ctx.exception.code, 404)
+        finally:
+            self.db.unsubscribe(ev_q)
 
 if __name__ == "__main__":
     unittest.main()

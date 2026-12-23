@@ -155,6 +155,33 @@ CREATE TABLE IF NOT EXISTS learnings (
 );
 
 CREATE INDEX IF NOT EXISTS idx_learnings_project ON learnings(project_id, created_at DESC);
+
+CREATE TABLE IF NOT EXISTS ask_threads (
+    id TEXT PRIMARY KEY,
+    project_id TEXT NOT NULL REFERENCES projects(id) ON DELETE CASCADE,
+    title TEXT NOT NULL,
+    status TEXT NOT NULL DEFAULT 'running',
+    backend TEXT NOT NULL DEFAULT 'agy',
+    model TEXT NOT NULL DEFAULT '',
+    session_id TEXT NOT NULL DEFAULT '',
+    error TEXT NOT NULL DEFAULT '',
+    created_by TEXT NOT NULL DEFAULT 'owner',
+    created_at TEXT NOT NULL,
+    updated_at TEXT NOT NULL
+);
+
+CREATE INDEX IF NOT EXISTS idx_ask_threads_project ON ask_threads(project_id, updated_at DESC);
+
+CREATE TABLE IF NOT EXISTS ask_messages (
+    id TEXT PRIMARY KEY,
+    thread_id TEXT NOT NULL REFERENCES ask_threads(id) ON DELETE CASCADE,
+    role TEXT NOT NULL,
+    content TEXT NOT NULL,
+    tools_json TEXT NOT NULL DEFAULT '[]',
+    created_at TEXT NOT NULL
+);
+
+CREATE INDEX IF NOT EXISTS idx_ask_messages_thread ON ask_messages(thread_id, created_at ASC);
 """
 
 
@@ -973,6 +1000,151 @@ class Database:
 
     def delete_learning(self, learning_id: str) -> bool:
         return self.execute("DELETE FROM learnings WHERE id = ?", (learning_id,)) > 0
+
+    # --- Quick Ask (Read-Only Q&A — strictly isolated from tasks) ---
+
+    def create_ask_thread(
+        self,
+        *,
+        project_id: str,
+        question: str,
+        backend: str = "",
+        model: str = "",
+        created_by: str = "owner",
+    ) -> dict[str, Any]:
+        now = utcnow()
+        tid = new_id("ask_")
+        clean_q = question.strip()
+        title = clean_q.splitlines()[0][:100] if clean_q else "Quick Ask"
+        row = {
+            "id": tid,
+            "project_id": project_id,
+            "title": title,
+            "status": "running",
+            "backend": backend or self.get_setting("default_backend", "agy"),
+            "model": model,
+            "session_id": "",
+            "error": "",
+            "created_by": created_by,
+            "created_at": now,
+            "updated_at": now,
+        }
+        with self.tx() as conn:
+            conn.execute(
+                """
+                INSERT INTO ask_threads (
+                    id, project_id, title, status, backend, model, session_id, error, created_by, created_at, updated_at
+                ) VALUES (
+                    :id, :project_id, :title, :status, :backend, :model, :session_id, :error, :created_by, :created_at, :updated_at
+                )
+                """,
+                row,
+            )
+            conn.execute(
+                "INSERT INTO ask_messages (id, thread_id, role, content, tools_json, created_at) VALUES (?, ?, 'user', ?, '[]', ?)",
+                (new_id("amsg_"), tid, clean_q, now),
+            )
+        return self.get_ask_thread(tid, include_messages=True) or row
+
+    def list_ask_messages(self, thread_id: str) -> list[dict[str, Any]]:
+        rows = self.query_all(
+            "SELECT * FROM ask_messages WHERE thread_id = ? ORDER BY created_at ASC",
+            (thread_id,),
+        )
+        out: list[dict[str, Any]] = []
+        for r in rows:
+            item = dict(r)
+            try:
+                item["tools"] = json.loads(item.pop("tools_json", "[]"))
+            except Exception:
+                item["tools"] = []
+            out.append(item)
+        return out
+
+    def get_ask_thread(self, thread_id: str, *, include_messages: bool = True) -> dict[str, Any] | None:
+        row = self.query_one(
+            """
+            SELECT a.*, p.name AS project_name, p.path AS project_path, p.stack AS project_stack
+            FROM ask_threads a
+            JOIN projects p ON p.id = a.project_id
+            WHERE a.id = ?
+            """,
+            (thread_id,),
+        )
+        if not row:
+            return None
+        if include_messages:
+            row["messages"] = self.list_ask_messages(thread_id)
+        return row
+
+    def list_ask_threads(self, *, project_id: str | None = None, limit: int = 50) -> list[dict[str, Any]]:
+        clauses = []
+        params: list[Any] = []
+        if project_id:
+            clauses.append("a.project_id = ?")
+            params.append(project_id)
+        where = f"WHERE {' AND '.join(clauses)}" if clauses else ""
+        params.append(limit)
+        return self.query_all(
+            f"""
+            SELECT a.*, p.name AS project_name,
+                (SELECT COUNT(*) FROM ask_messages m WHERE m.thread_id = a.id) AS message_count,
+                (SELECT m.content FROM ask_messages m WHERE m.thread_id = a.id AND m.role = 'assistant' ORDER BY m.created_at DESC LIMIT 1) AS last_answer
+            FROM ask_threads a
+            JOIN projects p ON p.id = a.project_id
+            {where}
+            ORDER BY a.updated_at DESC
+            LIMIT ?
+            """,
+            tuple(params),
+        )
+
+    def update_ask_thread(self, thread_id: str, patch: dict[str, Any]) -> dict[str, Any] | None:
+        allowed = {"title", "status", "backend", "model", "session_id", "error"}
+        fields = {k: v for k, v in patch.items() if k in allowed}
+        if not fields:
+            return self.get_ask_thread(thread_id, include_messages=False)
+        fields["updated_at"] = utcnow()
+        sets = ", ".join(f"{k} = ?" for k in fields)
+        vals = list(fields.values()) + [thread_id]
+        with self.tx() as conn:
+            conn.execute(f"UPDATE ask_threads SET {sets} WHERE id = ?", tuple(vals))
+        return self.get_ask_thread(thread_id, include_messages=False)
+
+    def add_ask_message(
+        self,
+        thread_id: str,
+        role: str,
+        content: str,
+        *,
+        tools: list[dict[str, Any]] | None = None,
+    ) -> dict[str, Any]:
+        now = utcnow()
+        mid = new_id("amsg_")
+        clean_tools = tools or []
+        with self.tx() as conn:
+            conn.execute(
+                "INSERT INTO ask_messages (id, thread_id, role, content, tools_json, created_at) VALUES (?, ?, ?, ?, ?, ?)",
+                (mid, thread_id, role, content, json.dumps(clean_tools), now),
+            )
+            conn.execute("UPDATE ask_threads SET updated_at = ? WHERE id = ?", (now, thread_id))
+        return {
+            "id": mid,
+            "thread_id": thread_id,
+            "role": role,
+            "content": content,
+            "tools": clean_tools,
+            "created_at": now,
+        }
+
+    def delete_ask_thread(self, thread_id: str) -> bool:
+        row = self.get_ask_thread(thread_id, include_messages=False)
+        if not row:
+            return False
+        n = self.execute("DELETE FROM ask_threads WHERE id = ?", (thread_id,))
+        if n:
+            self.emit("ask.deleted", {"thread_id": thread_id}, project_id=row["project_id"], persist=False)
+        return n > 0
 
     # --- Recent Events ---
 

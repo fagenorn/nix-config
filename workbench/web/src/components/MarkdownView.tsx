@@ -120,6 +120,53 @@ export function MarkdownView({ content, className = "" }: { content: string; cla
       continue;
     }
 
+    // Markdown table (header row + separator row + optional body rows)
+    const isTableSep = (s: string) => /^\s*\|?\s*:?-{2,}:?\s*(\|\s*:?-{2,}:?\s*)+\|?\s*$/.test(s);
+    const parseCells = (s: string) =>
+      s
+        .trim()
+        .replace(/^\|/, "")
+        .replace(/\|$/, "")
+        .split("|")
+        .map((c) => c.trim());
+
+    if (line.includes("|") && i + 1 < lines.length && isTableSep(lines[i + 1])) {
+      const headers = parseCells(line);
+      i += 2; // skip header & separator
+      const rows: string[][] = [];
+      while (i < lines.length && lines[i].trim() && lines[i].includes("|")) {
+        rows.push(parseCells(lines[i]));
+        i++;
+      }
+      blocks.push(
+        <div key={k++} className="overflow-x-auto rounded-lg border border-zinc-800/90 bg-[#0b0b0e]">
+          <table className="w-full text-left border-collapse text-xs">
+            <thead>
+              <tr className="border-b border-zinc-800 bg-zinc-900/70 text-zinc-300">
+                {headers.map((h, idx) => (
+                  <th key={idx} className="px-3 py-2 font-medium whitespace-nowrap">
+                    {renderInline(h)}
+                  </th>
+                ))}
+              </tr>
+            </thead>
+            <tbody className="divide-y divide-zinc-800/60 text-zinc-200 tabular-nums">
+              {rows.map((r, rIdx) => (
+                <tr key={rIdx} className="hover:bg-zinc-900/40">
+                  {headers.map((_, cIdx) => (
+                    <td key={cIdx} className="px-3 py-2 align-top leading-relaxed">
+                      {renderInline(r[cIdx] || "")}
+                    </td>
+                  ))}
+                </tr>
+              ))}
+            </tbody>
+          </table>
+        </div>
+      );
+      continue;
+    }
+
     // Bullet list
     if (/^\s*[-*]\s+/.test(line)) {
       const items: string[] = [];
@@ -166,7 +213,8 @@ export function MarkdownView({ content, className = "" }: { content: string; cla
       !lines[i].trim().startsWith("```") &&
       !/^#{1,4}\s+/.test(lines[i]) &&
       !/^\s*[-*]\s+/.test(lines[i]) &&
-      !/^\s*\d+\.\s+/.test(lines[i])
+      !/^\s*\d+\.\s+/.test(lines[i]) &&
+      !(lines[i].includes("|") && i + 1 < lines.length && isTableSep(lines[i + 1]))
     ) {
       para.push(lines[i]);
       i++;

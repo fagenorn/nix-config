@@ -28,6 +28,7 @@ import { formatResetCountdown, InsightsView } from "./components/InsightsView";
 import { LiveSwarmDeck } from "./components/LiveSwarmDeck";
 import { ProjectModal } from "./components/ProjectModal";
 import { ProjectSettingsModal } from "./components/ProjectSettingsModal";
+import { QuickAskDrawer } from "./components/QuickAskDrawer";
 import { SettingsView } from "./components/SettingsView";
 import { SwarmLogo } from "./components/SwarmLogo";
 import {
@@ -38,10 +39,20 @@ import {
   StatusDot,
   timeAgo,
 } from "./components/StatusBadge";
-import { TaskComposer } from "./components/TaskComposer";
+import { type ComposerDraft, TaskComposer } from "./components/TaskComposer";
 import { TaskDetail } from "./components/TaskDetail";
 import { humanizeDiffSummary } from "./components/humanize";
-import type { BootstrapData, Project, ProviderQuotas, Question, SwarmEvent, Task, ToolEvent } from "./types";
+import type {
+  AskThread,
+  AskTool,
+  BootstrapData,
+  Project,
+  ProviderQuotas,
+  Question,
+  SwarmEvent,
+  Task,
+  ToolEvent,
+} from "./types";
 
 type NavMode = "all" | "needs_you" | "project" | "insights" | "settings";
 
@@ -80,6 +91,15 @@ export default function App() {
   const [lastToolByTask, setLastToolByTask] = useState<Record<string, ToolEvent>>({});
   const [refreshTick, setRefreshTick] = useState(0);
 
+  // Quick Ask drawer state (strictly separate from Activity tasks)
+  const [askOpen, setAskOpen] = useState(false);
+  const [askProjectId, setAskProjectId] = useState<string>("");
+  const [activeAsk, setActiveAsk] = useState<AskThread | null>(null);
+  const [askHistory, setAskHistory] = useState<AskThread[]>([]);
+  const [askLiveTextById, setAskLiveTextById] = useState<Record<string, string>>({});
+  const [askLiveToolsById, setAskLiveToolsById] = useState<Record<string, AskTool[]>>({});
+  const [composerDraft, setComposerDraft] = useState<ComposerDraft | null>(null);
+
   // Inline quick-answer state for open questions
   const [inlineAnswers, setInlineAnswers] = useState<Record<string, string>>({});
 
@@ -114,6 +134,15 @@ export default function App() {
     return () => window.removeEventListener("keydown", onKey);
   }, []);
 
+  const refreshAskHistory = useCallback(async (projectId?: string) => {
+    try {
+      const res = await api.listAsks(projectId || undefined, 50);
+      setAskHistory(res.asks);
+    } catch {
+      // ignore transient errors
+    }
+  }, []);
+
   // Live SSE subscription
   useEffect(() => {
     const es = new EventSource("/api/events");
@@ -123,6 +152,59 @@ export default function App() {
     const handleEvent = (raw: MessageEvent) => {
       try {
         const ev = JSON.parse(raw.data) as SwarmEvent;
+        if (ev.kind === "ask.delta") {
+          const tid = String(ev.payload.thread_id || "");
+          const delta = String(ev.payload.delta || "");
+          if (tid && delta) {
+            setAskLiveTextById((prev) => ({ ...prev, [tid]: (prev[tid] || "") + delta }));
+          }
+          return;
+        }
+        if (ev.kind === "ask.tool") {
+          const tid = String(ev.payload.thread_id || "");
+          if (tid) {
+            const tool = ev.payload as unknown as AskTool;
+            setAskLiveToolsById((prev) => ({
+              ...prev,
+              [tid]: [...(prev[tid] || []).slice(-12), tool],
+            }));
+          }
+          return;
+        }
+        if (ev.kind === "ask.done") {
+          const tid = String(ev.payload.thread_id || "");
+          const updatedThread = ev.payload.thread as AskThread | undefined;
+          if (tid) {
+            setAskLiveTextById((prev) => {
+              const next = { ...prev };
+              delete next[tid];
+              return next;
+            });
+            setAskLiveToolsById((prev) => {
+              const next = { ...prev };
+              delete next[tid];
+              return next;
+            });
+            if (updatedThread) {
+              setActiveAsk((prev) => (prev && prev.id === tid ? updatedThread : prev));
+            } else {
+              api
+                .getAsk(tid)
+                .then((r) => setActiveAsk((prev) => (prev && prev.id === tid ? r.ask : prev)))
+                .catch(() => {});
+            }
+          }
+          refreshAskHistory();
+          return;
+        }
+        if (ev.kind === "ask.deleted") {
+          const tid = String(ev.payload.thread_id || "");
+          if (tid) {
+            setAskHistory((prev) => prev.filter((a) => a.id !== tid));
+            setActiveAsk((prev) => (prev && prev.id === tid ? null : prev));
+          }
+          return;
+        }
         if (ev.kind === "stream.delta") {
           const delta = String(ev.payload.delta || "");
           if (delta && ev.task_id) {
@@ -165,6 +247,10 @@ export default function App() {
     };
 
     const kinds = [
+      "ask.delta",
+      "ask.tool",
+      "ask.done",
+      "ask.deleted",
       "stream.delta",
       "stream.tool",
       "stream.subagent",
@@ -184,7 +270,7 @@ export default function App() {
     }
 
     return () => es.close();
-  }, [refresh]);
+  }, [refresh, refreshAskHistory]);
 
   const tasks = data?.tasks || [];
 
@@ -600,6 +686,99 @@ export default function App() {
 
   function toggleMissionCollapse(missionId: string) {
     setCollapsedMissions((prev) => ({ ...prev, [missionId]: !prev[missionId] }));
+  }
+
+  async function submitQuickAsk(
+    question: string,
+    projectId: string,
+    threadId?: string,
+    opts?: { backend?: string; model?: string }
+  ) {
+    const res = await api.ask({
+      project_id: threadId ? undefined : projectId,
+      thread_id: threadId,
+      question,
+      backend: opts?.backend,
+      model: opts?.model,
+    });
+    setAskProjectId(res.ask.project_id);
+    setActiveAsk(res.ask);
+    setAskLiveTextById((prev) => ({ ...prev, [res.ask.id]: "" }));
+    setAskLiveToolsById((prev) => ({ ...prev, [res.ask.id]: [] }));
+    refreshAskHistory();
+  }
+
+  async function openQuickAsk(opts: {
+    projectId?: string;
+    question?: string;
+    backend?: string;
+    model?: string;
+  }) {
+    const pid = opts.projectId || activeProject?.id || askProjectId || projects[0]?.id || "";
+    setAskProjectId(pid);
+    setAskOpen(true);
+    refreshAskHistory();
+    if (opts.question && pid) {
+      await submitQuickAsk(opts.question, pid, undefined, {
+        backend: opts.backend,
+        model: opts.model,
+      });
+    } else if (activeAsk && activeAsk.project_id !== pid) {
+      setActiveAsk(null);
+    }
+  }
+
+  async function selectAskThread(threadId: string) {
+    try {
+      const res = await api.getAsk(threadId);
+      setActiveAsk(res.ask);
+      setAskProjectId(res.ask.project_id);
+    } catch {
+      // ignore
+    }
+  }
+
+  async function stopAskThread(threadId: string) {
+    await api.stopAsk(threadId);
+    const res = await api.getAsk(threadId).catch(() => null);
+    if (res) setActiveAsk(res.ask);
+  }
+
+  async function deleteAskThread(threadId: string) {
+    await api.deleteAsk(threadId);
+    setAskHistory((prev) => prev.filter((a) => a.id !== threadId));
+    setActiveAsk((prev) => (prev && prev.id === threadId ? null : prev));
+  }
+
+  function turnAskIntoSprint(thread: AskThread) {
+    const msgs = thread.messages || [];
+    const userQs = msgs.filter((m) => m.role === "user").map((m) => m.content.trim());
+    const lastAns = [...msgs].reverse().find((m) => m.role === "assistant")?.content.trim() || "";
+    const parts: string[] = [];
+    if (userQs.length > 0) {
+      parts.push(userQs.join("\n\n"));
+    } else {
+      parts.push(thread.title);
+    }
+    if (lastAns) {
+      const clipped = lastAns.length > 1600 ? `${lastAns.slice(0, 1600)}…` : lastAns;
+      parts.push(`Context from Quick Ask:\n${clipped}`);
+    }
+    const draftText = parts.join("\n\n");
+
+    setAskOpen(false);
+    setSelectedTaskId(null);
+    if (nav !== "all" && nav !== "project") {
+      setNav("project");
+      setSelectedProjectId(thread.project_id);
+    } else if (nav === "project" && selectedProjectId !== thread.project_id) {
+      setSelectedProjectId(thread.project_id);
+    }
+    setComposerDraft({
+      text: draftText,
+      projectId: thread.project_id,
+      nonce: Date.now(),
+    });
   }
 
   const sidebarContent = (
@@ -1114,8 +1293,12 @@ export default function App() {
                   selectedProjectId={activeProject?.id || null}
                   backends={data.backends}
                   settings={data.settings}
+                  draft={composerDraft}
                   onCreated={() => {
                     refresh();
+                  }}
+                  onQuickAsk={(opts) => {
+                    openQuickAsk(opts).catch(() => {});
                   }}
                 />
               )}
@@ -1323,6 +1506,9 @@ export default function App() {
           onClose={() => setShowPalette(false)}
           onSelectProject={openProject}
           onSelectTask={openTask}
+          onOpenQuickAsk={(q) => {
+            openQuickAsk({ question: q }).catch(() => {});
+          }}
           onOpenNewProject={() => setShowNewProject(true)}
           onOpenSettings={() => {
             setSelectedTaskId(null);
@@ -1330,6 +1516,30 @@ export default function App() {
           }}
         />
       )}
+
+      <QuickAskDrawer
+        open={askOpen}
+        projects={projects}
+        projectId={askProjectId || activeProject?.id || projects[0]?.id || ""}
+        activeThread={activeAsk}
+        history={askHistory}
+        streamingText={activeAsk ? askLiveTextById[activeAsk.id] || "" : ""}
+        liveTools={activeAsk ? askLiveToolsById[activeAsk.id] || [] : []}
+        onClose={() => setAskOpen(false)}
+        onChangeProject={(pid) => {
+          setAskProjectId(pid);
+          if (activeAsk && activeAsk.project_id !== pid) {
+            setActiveAsk(null);
+          }
+          refreshAskHistory();
+        }}
+        onSelectThread={selectAskThread}
+        onNewThread={() => setActiveAsk(null)}
+        onSubmitQuestion={(q, pid, tid) => submitQuickAsk(q, pid, tid)}
+        onStop={stopAskThread}
+        onDeleteThread={deleteAskThread}
+        onTurnIntoSprint={turnAskIntoSprint}
+      />
     </div>
   );
 }

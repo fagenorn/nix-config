@@ -1,17 +1,33 @@
-import { useRef, useState } from "react";
-import { ArrowUp, ImagePlus, Loader2, Paperclip, SlidersHorizontal, X } from "lucide-react";
+import { useEffect, useRef, useState } from "react";
+import { ArrowUp, ImagePlus, Loader2, MessageSquare, Paperclip, SlidersHorizontal, X } from "lucide-react";
 import { api } from "../api";
 import type { Attachment, BackendStatus, Project, Settings, Task } from "../types";
+
+export interface ComposerDraft {
+  text: string;
+  projectId?: string;
+  nonce: number;
+}
 
 interface Props {
   projects: Project[];
   selectedProjectId: string | null;
   backends: BackendStatus[];
   settings: Settings;
+  draft?: ComposerDraft | null;
   onCreated: (taskId: string, mode: Task["mode"]) => void;
+  onQuickAsk: (opts: { projectId: string; question: string; backend: string; model: string }) => void;
 }
 
-export function TaskComposer({ projects, selectedProjectId, backends, settings, onCreated }: Props) {
+export function TaskComposer({
+  projects,
+  selectedProjectId,
+  backends,
+  settings,
+  draft,
+  onCreated,
+  onQuickAsk,
+}: Props) {
   const [projectId, setProjectId] = useState<string>(selectedProjectId || projects[0]?.id || "");
   const effectiveProjectId = selectedProjectId || projectId || projects[0]?.id || "";
   const activeProject = projects.find((p) => p.id === effectiveProjectId);
@@ -24,6 +40,23 @@ export function TaskComposer({ projects, selectedProjectId, backends, settings, 
   const [submitting, setSubmitting] = useState(false);
   const [error, setError] = useState("");
   const fileRef = useRef<HTMLInputElement>(null);
+  const textareaRef = useRef<HTMLTextAreaElement>(null);
+
+  useEffect(() => {
+    if (!draft) return;
+    if (draft.projectId && !selectedProjectId) {
+      setProjectId(draft.projectId);
+    }
+    setPrompt(draft.text);
+    const id = setTimeout(() => {
+      const el = textareaRef.current;
+      if (el) {
+        el.focus();
+        el.setSelectionRange(el.value.length, el.value.length);
+      }
+    }, 50);
+    return () => clearTimeout(id);
+  }, [draft, selectedProjectId]);
 
   const defaultBackend = activeProject?.default_backend || settings.default_backend || "agy";
   const defaultModel = activeProject?.default_model || settings.default_model || "";
@@ -77,6 +110,14 @@ export function TaskComposer({ projects, selectedProjectId, backends, settings, 
     }
   }
 
+  function triggerAsk() {
+    if (!effectiveProjectId || submitting) return;
+    const q = prompt.trim();
+    if (q) setPrompt("");
+    setError("");
+    onQuickAsk({ projectId: effectiveProjectId, question: q, backend, model });
+  }
+
   return (
     <div
       className="rounded-xl border border-zinc-800/90 bg-[#111114] focus-within:border-zinc-700 transition-colors"
@@ -88,6 +129,7 @@ export function TaskComposer({ projects, selectedProjectId, backends, settings, 
     >
       <div className="p-3.5 pb-2">
         <textarea
+          ref={textareaRef}
           value={prompt}
           onChange={(e) => setPrompt(e.target.value)}
           onPaste={(e) => {
@@ -100,13 +142,17 @@ export function TaskComposer({ projects, selectedProjectId, backends, settings, 
           onKeyDown={(e) => {
             if ((e.metaKey || e.ctrlKey) && e.key === "Enter") {
               e.preventDefault();
-              submit();
+              if (e.shiftKey) {
+                triggerAsk();
+              } else {
+                submit();
+              }
             }
           }}
           rows={3}
           placeholder={
             activeProject
-              ? `Describe what to build or change in ${activeProject.name}…`
+              ? `Ask a question or describe what to build in ${activeProject.name}…`
               : "Select or add a project to begin…"
           }
           className="w-full resize-none bg-transparent text-sm text-zinc-100 placeholder-zinc-500 focus:outline-none leading-relaxed"
@@ -230,15 +276,32 @@ export function TaskComposer({ projects, selectedProjectId, backends, settings, 
           )}
         </div>
 
-        <button
-          type="button"
-          onClick={submit}
-          disabled={!prompt.trim() || !effectiveProjectId || submitting}
-          className="inline-flex items-center gap-1.5 rounded-md bg-zinc-100 px-3 py-1.5 text-xs font-medium text-zinc-950 hover:bg-white disabled:opacity-35 disabled:cursor-not-allowed transition"
-        >
-          {submitting ? <Loader2 className="w-3.5 h-3.5 animate-spin" /> : <ArrowUp className="w-3.5 h-3.5" />}
-          Run
-        </button>
+        <div className="flex items-center gap-1.5">
+          <button
+            type="button"
+            onClick={triggerAsk}
+            disabled={!effectiveProjectId || submitting}
+            title={
+              activeProject
+                ? `Quick read-only question about ${activeProject.name} (⌘⇧Enter)`
+                : "Quick read-only question (⌘⇧Enter)"
+            }
+            className="inline-flex items-center gap-1.5 rounded-md border border-zinc-800 bg-zinc-900/90 px-2.5 py-1.5 text-xs font-medium text-zinc-300 hover:text-zinc-100 hover:bg-zinc-800 hover:border-zinc-700 disabled:opacity-35 disabled:cursor-not-allowed transition"
+          >
+            <MessageSquare className="w-3.5 h-3.5 text-zinc-400" />
+            Ask
+          </button>
+
+          <button
+            type="button"
+            onClick={submit}
+            disabled={!prompt.trim() || !effectiveProjectId || submitting}
+            className="inline-flex items-center gap-1.5 rounded-md bg-zinc-100 px-3 py-1.5 text-xs font-medium text-zinc-950 hover:bg-white disabled:opacity-35 disabled:cursor-not-allowed transition"
+          >
+            {submitting ? <Loader2 className="w-3.5 h-3.5 animate-spin" /> : <ArrowUp className="w-3.5 h-3.5" />}
+            Run
+          </button>
+        </div>
       </div>
     </div>
   );

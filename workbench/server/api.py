@@ -220,6 +220,23 @@ def _make_handler(app: WorkbenchApp) -> type[BaseHTTPRequestHandler]:
                     self._send_json({"tasks": app.db.list_tasks(project_id=pid, status=st)})
                     return
 
+                if path == "/api/ask":
+                    pid = qs.get("project_id", [None])[0] or None
+                    lim_raw = qs.get("limit", ["50"])[0]
+                    lim = int(lim_raw) if lim_raw.isdigit() else 50
+                    self._send_json({"asks": app.db.list_ask_threads(project_id=pid, limit=min(200, max(1, lim)))})
+                    return
+
+                if path.startswith("/api/ask/"):
+                    aid = path[len("/api/ask/") :].strip("/")
+                    if "/" not in aid:
+                        thread = app.db.get_ask_thread(aid, include_messages=True)
+                        if not thread:
+                            self._send_json({"error": "Ask thread not found"}, 404)
+                            return
+                        self._send_json({"ask": thread})
+                        return
+
                 if path.startswith("/api/tasks/") and path.endswith("/diff"):
                     tid = path[len("/api/tasks/") : -len("/diff")].strip("/")
                     task = app.db.get_task(tid)
@@ -386,6 +403,59 @@ def _make_handler(app: WorkbenchApp) -> type[BaseHTTPRequestHandler]:
                         task_id=str(body.get("task_id", "")),
                     )
                     self._send_json({"ok": True, "attachment": att}, 201)
+                    return
+
+                if path == "/api/ask":
+                    question = str(body.get("question") or body.get("prompt") or "").strip()
+                    thread_id = str(body.get("thread_id") or "").strip()
+                    if not question:
+                        self._send_json({"error": "question is required"}, 400)
+                        return
+
+                    if thread_id:
+                        existing = app.db.get_ask_thread(thread_id, include_messages=False)
+                        if not existing:
+                            self._send_json({"error": "Ask thread not found"}, 404)
+                            return
+                        app.db.add_ask_message(thread_id, "user", question)
+                        patch: dict[str, Any] = {"status": "running", "error": ""}
+                        if body.get("backend"):
+                            patch["backend"] = str(body["backend"])
+                        if body.get("model") is not None and str(body.get("model", "")).strip():
+                            patch["model"] = str(body["model"]).strip()
+                        app.db.update_ask_thread(thread_id, patch)
+                        app.runner.start_ask(thread_id, question, is_follow_up=True)
+                        thread = app.db.get_ask_thread(thread_id, include_messages=True)
+                        self._send_json({"ok": True, "ask": thread}, 200)
+                        return
+
+                    pid = str(body.get("project_id") or "").strip()
+                    if not pid:
+                        self._send_json({"error": "project_id is required"}, 400)
+                        return
+                    proj = app.db.get_project(pid)
+                    if not proj:
+                        self._send_json({"error": "Project not found"}, 404)
+                        return
+                    thread = app.db.create_ask_thread(
+                        project_id=pid,
+                        question=question,
+                        backend=str(body.get("backend") or proj.get("default_backend") or ""),
+                        model=str(body.get("model") or proj.get("default_model") or ""),
+                        created_by=self._actor(),
+                    )
+                    app.runner.start_ask(thread["id"], question, is_follow_up=False)
+                    self._send_json({"ok": True, "ask": thread}, 201)
+                    return
+
+                aparts = [p for p in path.split("/") if p]
+                if len(aparts) == 4 and aparts[0] == "api" and aparts[1] == "ask" and aparts[3] == "stop":
+                    aid = aparts[2]
+                    if not app.db.get_ask_thread(aid, include_messages=False):
+                        self._send_json({"error": "Ask thread not found"}, 404)
+                        return
+                    stopped = app.runner.stop_ask(aid)
+                    self._send_json({"ok": True, "stopped": stopped})
                     return
 
                 if path == "/api/tasks":
@@ -588,6 +658,15 @@ def _make_handler(app: WorkbenchApp) -> type[BaseHTTPRequestHandler]:
                     pid = path[len("/api/projects/") :].strip("/")
                     ok = app.db.delete_project(pid)
                     self._send_json({"ok": ok}, 200 if ok else 404)
+                    return
+                if path.startswith("/api/ask/"):
+                    aid = path[len("/api/ask/") :].strip("/")
+                    if not app.db.get_ask_thread(aid, include_messages=False):
+                        self._send_json({"error": "Ask thread not found"}, 404)
+                        return
+                    app.runner.stop_ask(aid)
+                    ok = app.db.delete_ask_thread(aid)
+                    self._send_json({"ok": ok})
                     return
                 if path.startswith("/api/tasks/"):
                     tid = path[len("/api/tasks/") :].strip("/")

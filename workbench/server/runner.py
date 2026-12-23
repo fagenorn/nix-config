@@ -465,6 +465,50 @@ User request:
 """
 
 
+def _build_ask_prompt(
+    project: dict[str, Any],
+    question: str,
+    *,
+    prior_messages: list[dict[str, Any]] | None = None,
+    has_session: bool = False,
+) -> str:
+    clean_q = question.strip()
+    if has_session:
+        return f"""Follow-up question about "{project['name']}":
+{clean_q}
+
+Reminders (read-only Quick Ask):
+- Answer directly in clear, concise, non-technical plain English (use clean markdown tables or short bullets for counts or records).
+- You may inspect the repo or run strictly read-only operational/analytics commands documented in the repo if needed for live answers.
+- HARD SAFETY RULE: NEVER edit files, NEVER run destructive or mutating production/DB commands, NEVER print secrets/keys/passwords.
+"""
+
+    proj_notes = f"\nProject notes:\n{project['instructions']}\n" if project.get("instructions") else ""
+    history_block = ""
+    if prior_messages:
+        lines = ["Previous conversation in this thread:"]
+        for m in prior_messages[-8:]:
+            who = "User" if m.get("role") == "user" else "Assistant"
+            lines.append(f"{who}: {str(m.get('content') or '')[:1500]}")
+        history_block = "\n".join(lines) + "\n\n"
+
+    return f"""You are a fast, strictly read-only Quick Ask assistant for project "{project['name']}" ({project.get('stack', 'General')}).
+{proj_notes}
+{history_block}User question:
+{clean_q}
+
+How to answer:
+- Answer directly in clear, concise, non-technical plain English with clean markdown tables or short bullets when presenting counts, lists, or records.
+- For codebase or architecture questions: inspect the repository files directly (including `AGENTS.md`, `README.md`, and docs) and explain clearly without unnecessary jargon.
+- For live operational, user, analytics, or status questions (e.g. signups, active users, user lookup, metrics): read `AGENTS.md`, `README.md`, and repo docs to discover any **strictly read-only** operational or analytics commands configured on this host (such as `jarbird-readonly`, `jb`, `gh`, or read-only SQL/analytics CLIs) and run ONLY read-only queries to get real live answers.
+
+HARD SAFETY RULES (NEVER VIOLATE):
+1. NEVER edit, create, or delete any files, and NEVER modify git state (no commits, checkouts, branches, or pushes).
+2. NEVER run destructive, write, or mutating production/database/API commands (no INSERT, UPDATE, DELETE, DROP, ALTER, deploys, or restarts).
+3. NEVER print, quote, or reveal secrets, API keys, passwords, tokens, connection strings, or private keys.
+"""
+
+
 def _extract_needs_input(text: str) -> list[dict[str, Any]]:
     m = re.search(r"```needs_input\s*(\{.*?\})\s*```", text, re.DOTALL)
     if not m:
@@ -567,10 +611,15 @@ class TaskRunner:
         self.worktrees_root = self.data_dir / "worktrees"
         self.worktrees_root.mkdir(parents=True, exist_ok=True)
         self._pool = ThreadPoolExecutor(max_workers=16, thread_name_prefix="wb-task")
+        self._ask_pool = ThreadPoolExecutor(max_workers=8, thread_name_prefix="wb-ask")
         self._lock = threading.Lock()
         self._cancels: dict[str, threading.Event] = {}
         self._procs: dict[str, dict[str, Any]] = {}
         self._active: set[str] = set()
+        self._ask_lock = threading.Lock()
+        self._ask_cancels: dict[str, threading.Event] = {}
+        self._ask_procs: dict[str, dict[str, Any]] = {}
+        self._ask_active: set[str] = set()
         self._pending: deque[tuple[str, bool, str, bool]] = deque()
         self._pending_ids: set[str] = set()
         self._merge_locks: dict[str, threading.Lock] = {}
@@ -622,7 +671,18 @@ class TaskRunner:
                         os.killpg(proc.pid, 15)
                     except Exception:
                         pass
+        with self._ask_lock:
+            for ev in self._ask_cancels.values():
+                ev.set()
+            for holder in self._ask_procs.values():
+                proc = holder.get("proc")
+                if proc and proc.poll() is None:
+                    try:
+                        os.killpg(proc.pid, 15)
+                    except Exception:
+                        pass
         self._pool.shutdown(wait=False)
+        self._ask_pool.shutdown(wait=False)
 
     def _clear_active_and_dispatch(self, task_id: str) -> None:
         next_job: tuple[str, bool, str, bool, threading.Event, dict[str, Any]] | None = None
@@ -2269,3 +2329,208 @@ STRICT RULES (never violate):
             self.db.update_task(task_id, {"pr_url": res["pr_url"], "error": ""})
             self.db.add_message(task_id, "system", f"Pull request ready: {res['pr_url']}", project_id=project["id"])
         return res
+
+    # --- Fast Read-Only Quick Ask (strictly isolated from tasks & worktrees) ---
+
+    def stop_ask(self, thread_id: str) -> bool:
+        with self._ask_lock:
+            ev = self._ask_cancels.get(thread_id)
+            holder = self._ask_procs.get(thread_id)
+            if ev:
+                ev.set()
+            if holder and holder.get("proc") and holder["proc"].poll() is None:
+                try:
+                    os.killpg(holder["proc"].pid, 15)
+                except Exception:
+                    try:
+                        holder["proc"].terminate()
+                    except Exception:
+                        pass
+        thread = self.db.get_ask_thread(thread_id, include_messages=False)
+        if thread and thread.get("status") == "running":
+            self.db.update_ask_thread(thread_id, {"status": "stopped", "error": ""})
+            return True
+        return bool(ev)
+
+    def start_ask(self, thread_id: str, question: str, *, is_follow_up: bool = False) -> bool:
+        """Run a read-only Quick Ask turn directly in project['path'] with live SSE streaming."""
+        # If an earlier turn on the same thread is still active, stop it cleanly first.
+        with self._ask_lock:
+            already_active = thread_id in self._ask_active
+        if already_active:
+            self.stop_ask(thread_id)
+            deadline = time.monotonic() + 1.5
+            while time.monotonic() < deadline:
+                with self._ask_lock:
+                    if thread_id not in self._ask_active:
+                        break
+                time.sleep(0.05)
+
+        with self._ask_lock:
+            if thread_id in self._ask_active:
+                return False
+            self._ask_active.add(thread_id)
+            cancel_ev = threading.Event()
+            proc_holder: dict[str, Any] = {}
+            self._ask_cancels[thread_id] = cancel_ev
+            self._ask_procs[thread_id] = proc_holder
+
+        self._ask_pool.submit(self._run_ask_safe, thread_id, question, is_follow_up, cancel_ev, proc_holder)
+        return True
+
+    def _run_ask_safe(
+        self,
+        thread_id: str,
+        question: str,
+        is_follow_up: bool,
+        cancel_ev: threading.Event,
+        proc_holder: dict[str, Any],
+    ) -> None:
+        project_id = ""
+        try:
+            thread = self.db.get_ask_thread(thread_id, include_messages=True)
+            if not thread:
+                return
+            project_id = thread["project_id"]
+            project = self.db.get_project(project_id)
+            if not project:
+                self.db.update_ask_thread(thread_id, {"status": "error", "error": "Project not found"})
+                self.db.emit(
+                    "ask.done",
+                    {"thread_id": thread_id, "status": "error", "error": "Project not found", "message": None},
+                    project_id=project_id,
+                    persist=False,
+                )
+                return
+
+            repo = Path(project["path"])
+            cwd = repo if repo.is_dir() else self.data_dir
+            backend_id = thread.get("backend") or project.get("default_backend") or self.db.get_setting("default_backend", "agy")
+            model = thread.get("model") or project.get("default_model") or self.db.get_setting("default_model", "")
+            base_effort = project.get("default_effort") or self.db.get_setting("default_effort", "medium")
+            effort = "low" if base_effort == "low" else "medium"
+            backend = self.backends.get(backend_id)
+
+            existing_sid = str(thread.get("session_id") or "")
+            msgs = list(thread.get("messages") or [])
+            # Prior turns (everything before the latest user message we just inserted)
+            prior_msgs = msgs[:-1] if (is_follow_up and msgs and msgs[-1].get("role") == "user") else []
+            prompt = _build_ask_prompt(
+                project,
+                question,
+                prior_messages=prior_msgs if not existing_sid else None,
+                has_session=bool(is_follow_up and existing_sid),
+            )
+
+            recorded_tools: list[dict[str, Any]] = []
+
+            def _on_ask_event(ev: dict[str, Any]) -> None:
+                etype = ev.get("type")
+                if etype == "init":
+                    sid = ev.get("session_id")
+                    if sid:
+                        self.db.update_ask_thread(thread_id, {"session_id": sid})
+                elif etype == "text_delta":
+                    delta = str(ev.get("delta") or "")
+                    if delta:
+                        self.db.emit(
+                            "ask.delta",
+                            {"thread_id": thread_id, "delta": delta, "state": ev.get("state", "")},
+                            project_id=project_id,
+                            persist=False,
+                        )
+                elif etype == "tool":
+                    name = str(ev.get("name") or "tool")
+                    state = str(ev.get("state") or "")
+                    params = ev.get("parameters") or {}
+                    dur = ev.get("duration_seconds")
+                    safe_out = redact_secrets(str(ev.get("output") or "")[:1000])
+                    if state == "DONE":
+                        recorded_tools.append(
+                            {
+                                "name": name,
+                                "parameters": params if isinstance(params, dict) else {},
+                                "duration_seconds": dur,
+                            }
+                        )
+                    self.db.emit(
+                        "ask.tool",
+                        {
+                            "thread_id": thread_id,
+                            "name": name,
+                            "state": state,
+                            "parameters": params if isinstance(params, dict) else {},
+                            "output": safe_out,
+                            "duration_seconds": dur,
+                        },
+                        project_id=project_id,
+                        persist=False,
+                    )
+
+            res = backend.run_turn(
+                cwd=cwd,
+                prompt=prompt,
+                session_id=existing_sid,
+                model=model,
+                effort=effort,
+                read_only=True,
+                timeout_seconds=180,
+                on_event=_on_ask_event,
+                cancel_event=cancel_ev,
+                proc_holder=proc_holder,
+            )
+
+            if not self.db.get_ask_thread(thread_id, include_messages=False):
+                # Thread was deleted while running
+                return
+
+            if res.session_id:
+                self.db.update_ask_thread(thread_id, {"session_id": res.session_id})
+
+            if cancel_ev.is_set():
+                self.db.update_ask_thread(thread_id, {"status": "stopped", "error": ""})
+                updated = self.db.get_ask_thread(thread_id, include_messages=True)
+                self.db.emit(
+                    "ask.done",
+                    {"thread_id": thread_id, "status": "stopped", "error": "", "message": None, "thread": updated},
+                    project_id=project_id,
+                    persist=False,
+                )
+                return
+
+            if res.ok:
+                answer = redact_secrets((res.text or "").strip()) or "No answer returned."
+                msg = self.db.add_ask_message(thread_id, "assistant", answer, tools=recorded_tools)
+                self.db.update_ask_thread(thread_id, {"status": "done", "error": ""})
+                updated = self.db.get_ask_thread(thread_id, include_messages=True)
+                self.db.emit(
+                    "ask.done",
+                    {"thread_id": thread_id, "status": "done", "error": "", "message": msg, "thread": updated},
+                    project_id=project_id,
+                    persist=False,
+                )
+            else:
+                err = redact_secrets(res.error or f"Backend `{backend_id}` failed")
+                self.db.update_ask_thread(thread_id, {"status": "error", "error": err})
+                updated = self.db.get_ask_thread(thread_id, include_messages=True)
+                self.db.emit(
+                    "ask.done",
+                    {"thread_id": thread_id, "status": "error", "error": err, "message": None, "thread": updated},
+                    project_id=project_id,
+                    persist=False,
+                )
+        except Exception as exc:
+            err = redact_secrets(str(exc))
+            if self.db.get_ask_thread(thread_id, include_messages=False):
+                self.db.update_ask_thread(thread_id, {"status": "error", "error": err})
+            self.db.emit(
+                "ask.done",
+                {"thread_id": thread_id, "status": "error", "error": err, "message": None},
+                project_id=project_id,
+                persist=False,
+            )
+        finally:
+            with self._ask_lock:
+                self._ask_active.discard(thread_id)
+                self._ask_cancels.pop(thread_id, None)
+                self._ask_procs.pop(thread_id, None)

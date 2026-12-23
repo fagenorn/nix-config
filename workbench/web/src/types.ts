@@ -188,6 +188,43 @@ export interface SwarmEvent {
   created_at: string;
 }
 
+export interface AskTool {
+  name: string;
+  state?: string;
+  parameters?: Record<string, unknown>;
+  output?: string;
+  duration_seconds?: number;
+}
+
+export interface AskMessage {
+  id: string;
+  thread_id: string;
+  role: "user" | "assistant";
+  content: string;
+  tools?: AskTool[];
+  created_at: string;
+}
+
+export interface AskThread {
+  id: string;
+  project_id: string;
+  project_name?: string;
+  project_path?: string;
+  project_stack?: string;
+  title: string;
+  status: "running" | "done" | "error" | "stopped";
+  backend: string;
+  model: string;
+  session_id: string;
+  error: string;
+  created_by: string;
+  created_at: string;
+  updated_at: string;
+  message_count?: number;
+  last_answer?: string | null;
+  messages?: AskMessage[];
+}
+
 export interface DiffInfo {
   head: string;
   base: string;

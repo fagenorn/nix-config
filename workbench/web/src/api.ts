@@ -1,4 +1,5 @@
 import type {
+  AskThread,
   Attachment,
   BackendStatus,
   BootstrapData,
@@ -111,4 +112,24 @@ export const api = {
       method: "POST",
       body: JSON.stringify({ filename, mime, data_base64, task_id }),
     }),
+
+  // Quick Ask (read-only Q&A)
+  listAsks: (projectId?: string | null, limit = 50) => {
+    const p = new URLSearchParams();
+    if (projectId) p.set("project_id", projectId);
+    if (limit) p.set("limit", String(limit));
+    const q = p.toString();
+    return req<{ asks: AskThread[] }>(`/api/ask${q ? `?${q}` : ""}`);
+  },
+  getAsk: (id: string) => req<{ ask: AskThread }>(`/api/ask/${id}`),
+  ask: (payload: {
+    project_id?: string;
+    thread_id?: string;
+    question: string;
+    backend?: string;
+    model?: string;
+  }) => req<{ ok: boolean; ask: AskThread }>("/api/ask", { method: "POST", body: JSON.stringify(payload) }),
+  stopAsk: (id: string) =>
+    req<{ ok: boolean; stopped: boolean }>(`/api/ask/${id}/stop`, { method: "POST", body: "{}" }),
+  deleteAsk: (id: string) => req<{ ok: boolean }>(`/api/ask/${id}`, { method: "DELETE" }),
 };
