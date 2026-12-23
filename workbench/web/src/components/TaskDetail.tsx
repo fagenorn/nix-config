@@ -1,5 +1,6 @@
 import { useEffect, useRef, useState } from "react";
 import {
+  AlertCircle,
   ArrowLeft,
   Check,
   ChevronDown,
@@ -22,6 +23,8 @@ import {
 import { api } from "../api";
 import type { DiffInfo, Task, TaskDetailData, ToolEvent } from "../types";
 import { ACTIVE_STATUSES, formatTokens, StatusBadge, StatusDot, timeAgo } from "./StatusBadge";
+import { getProgressSteps, humanizeDiffSummary, humanizePhase, humanizeTool } from "./humanize";
+import { MarkdownView } from "./MarkdownView";
 
 interface Props {
   taskId: string;
@@ -46,7 +49,7 @@ export function TaskDetail({
 }: Props) {
   const [detail, setDetail] = useState<TaskDetailData | null>(null);
   const [diff, setDiff] = useState<DiffInfo | null>(null);
-  const [tab, setTab] = useState<"activity" | "diff" | "plan">("activity");
+  const [tab, setTab] = useState<"overview" | "technical" | "diff" | "plan">("overview");
   const [reply, setReply] = useState("");
   const [answers, setAnswers] = useState<Record<string, string>>({});
   const [busy, setBusy] = useState<string>("");
@@ -68,7 +71,7 @@ export function TaskDetail({
   }, [taskId, refreshTick]);
 
   useEffect(() => {
-    if (tab === "activity" && liveText) {
+    if (tab === "technical" && liveText) {
       bottomRef.current?.scrollIntoView({ behavior: "smooth", block: "end" });
     }
   }, [liveText, liveTools.length, tab]);
@@ -76,7 +79,7 @@ export function TaskDetail({
   if (!detail) {
     return (
       <div className="flex-1 flex items-center justify-center text-zinc-500 text-sm">
-        <Loader2 className="w-4 h-4 animate-spin mr-2" /> Loading task...
+        <Loader2 className="w-4 h-4 animate-spin mr-2" /> Loading…
       </div>
     );
   }
@@ -92,6 +95,13 @@ export function TaskDetail({
     .filter((e) => e.kind === "stream.tool")
     .map((e) => e.payload as unknown as ToolEvent);
   const allTools = [...persistedTools, ...liveTools];
+  const latestTool = allTools[allTools.length - 1];
+  const progressSteps = getProgressSteps(task.status);
+
+  // Separate human-facing conversation from internal system/plumbing logs
+  const conversationMessages = messages.filter((m) => m.role === "user" || m.role === "assistant");
+  const systemMessages = messages.filter((m) => m.role === "system");
+  const humanizedDiff = humanizeDiffSummary(task.diff_summary);
 
   async function runAction(name: string, fn: () => Promise<unknown>) {
     setBusy(name);
@@ -153,26 +163,15 @@ export function TaskDetail({
                 <h1 className="text-base font-semibold text-zinc-100 truncate">{task.title}</h1>
                 <StatusBadge status={task.status} />
               </div>
-              <div className="flex items-center gap-3 mt-1 text-xs text-zinc-500 flex-wrap">
+              <div className="flex items-center gap-2.5 mt-1 text-xs text-zinc-500 flex-wrap">
                 <span className="text-zinc-300 font-medium">{task.project_name}</span>
-                <span>{task.backend}{task.model ? ` / ${task.model}` : ""}</span>
-                {task.branch && (
-                  <span className="inline-flex items-center gap-1 font-mono text-[11px] text-zinc-400">
-                    <GitBranch className="w-3 h-3" /> {task.branch}
-                  </span>
-                )}
-                {(task.input_tokens > 0 || task.output_tokens > 0) && (
-                  <span className="font-mono text-[11px]">
-                    {formatTokens(task.input_tokens + task.output_tokens)} tok
-                    {task.cost_usd > 0 ? ` · $${task.cost_usd.toFixed(2)}` : ""}
-                  </span>
-                )}
-                <span>{timeAgo(task.updated_at)}</span>
+                {humanizedDiff && <span>· {humanizedDiff}</span>}
+                <span>· Updated {timeAgo(task.updated_at)}</span>
               </div>
             </div>
           </div>
 
-          {/* Actions */}
+          {/* Plain-English Actions */}
           <div className="flex items-center gap-1.5 flex-wrap">
             {isActive && (
               <button
@@ -187,9 +186,9 @@ export function TaskDetail({
               <button
                 onClick={() => runAction("approve", () => api.approvePlan(taskId))}
                 disabled={busy === "approve"}
-                className="inline-flex items-center gap-1.5 rounded-lg bg-emerald-500 px-3 py-1.5 text-xs font-semibold text-zinc-950 hover:bg-emerald-400"
+                className="inline-flex items-center gap-1.5 rounded-lg bg-zinc-100 px-3 py-1.5 text-xs font-semibold text-zinc-950 hover:bg-white"
               >
-                <Check className="w-3.5 h-3.5" /> Approve & Build
+                <Check className="w-3.5 h-3.5" /> Approve & Start
               </button>
             )}
             {task.worktree_path && !isActive && task.status !== "shipped" && (
@@ -197,18 +196,19 @@ export function TaskDetail({
                 <button
                   onClick={() => runAction("ship", () => api.shipTask(taskId, { push: true, run_deploy: true }))}
                   disabled={busy === "ship"}
-                  className="inline-flex items-center gap-1.5 rounded-lg bg-emerald-500 px-3 py-1.5 text-xs font-semibold text-zinc-950 hover:bg-emerald-400 disabled:opacity-50"
+                  className="inline-flex items-center gap-1.5 rounded-lg bg-zinc-100 px-3 py-1.5 text-xs font-semibold text-zinc-950 hover:bg-white disabled:opacity-50"
                 >
                   {busy === "ship" ? <Loader2 className="w-3.5 h-3.5 animate-spin" /> : <GitMerge className="w-3.5 h-3.5" />}
-                  Ship (Merge & Push)
+                  Publish
                 </button>
                 <button
                   onClick={() => runAction("pr", () => api.createPr(taskId))}
                   disabled={busy === "pr"}
                   className="inline-flex items-center gap-1.5 rounded-lg border border-zinc-700 bg-zinc-900 px-2.5 py-1.5 text-xs font-medium text-zinc-200 hover:bg-zinc-800"
+                  title="Open a GitHub Pull Request for review"
                 >
                   {busy === "pr" ? <Loader2 className="w-3.5 h-3.5 animate-spin" /> : <GitPullRequest className="w-3.5 h-3.5" />}
-                  PR
+                  Review Link
                 </button>
               </>
             )}
@@ -217,9 +217,9 @@ export function TaskDetail({
                 href={task.pr_url}
                 target="_blank"
                 rel="noreferrer"
-                className="inline-flex items-center gap-1 rounded-lg border border-zinc-700 bg-zinc-900 px-2.5 py-1.5 text-xs text-sky-300 hover:bg-zinc-800"
+                className="inline-flex items-center gap-1 rounded-lg border border-zinc-700 bg-zinc-900 px-2.5 py-1.5 text-xs text-zinc-200 hover:bg-zinc-800"
               >
-                Open PR <ExternalLink className="w-3 h-3" />
+                GitHub Review <ExternalLink className="w-3 h-3" />
               </a>
             )}
             {!isActive && (task.status === "failed" || task.status === "stopped") && (
@@ -228,52 +228,96 @@ export function TaskDetail({
                 disabled={busy === "retry"}
                 className="inline-flex items-center gap-1 rounded-lg border border-zinc-700 bg-zinc-900 px-2.5 py-1.5 text-xs text-zinc-200 hover:bg-zinc-800"
               >
-                <RotateCcw className="w-3.5 h-3.5" /> Retry
+                <RotateCcw className="w-3.5 h-3.5" /> Try Again
               </button>
             )}
             <button
               onClick={async () => {
-                if (!confirm("Delete this task and remove its worktree?")) return;
+                if (!confirm("Delete this task?")) return;
                 await api.deleteTask(taskId);
                 onDeleted();
               }}
               className="rounded-lg p-1.5 text-zinc-500 hover:text-rose-400 hover:bg-zinc-900"
-              title="Delete task"
+              title="Delete"
             >
               <Trash2 className="w-3.5 h-3.5" />
             </button>
           </div>
         </div>
 
-        {(task.error || actionError) && (
-          <div className="mt-2.5 rounded-lg border border-rose-500/30 bg-rose-500/10 px-3 py-2 text-xs text-rose-200 font-mono whitespace-pre-wrap">
-            {actionError || task.error}
-          </div>
-        )}
+        {/* Visual 4-Step Progress Stepper */}
+        <div className="mt-3.5 grid grid-cols-4 gap-2">
+          {progressSteps.map((step, idx) => (
+            <div key={step.id} className="space-y-1">
+              <div
+                className={`h-1 rounded-full transition-colors ${
+                  step.state === "done"
+                    ? "bg-emerald-400/90"
+                    : step.state === "active"
+                    ? "bg-zinc-200 animate-pulse"
+                    : step.state === "attention"
+                    ? "bg-amber-400"
+                    : "bg-zinc-800"
+                }`}
+              />
+              <div className="flex items-center gap-1 text-[11px]">
+                <span
+                  className={
+                    step.state === "done"
+                      ? "text-zinc-300"
+                      : step.state === "active"
+                      ? "text-zinc-100 font-medium"
+                      : step.state === "attention"
+                      ? "text-amber-300 font-medium"
+                      : "text-zinc-600"
+                  }
+                >
+                  {idx + 1}. {step.label}
+                </span>
+              </div>
+            </div>
+          ))}
+        </div>
 
         {/* Sub-tabs */}
-        <div className="flex items-center gap-1 mt-3 -mb-3.5">
+        <div className="flex items-center gap-1 mt-3 -mb-3.5 overflow-x-auto">
           <button
-            onClick={() => setTab("activity")}
-            className={`inline-flex items-center gap-1.5 px-3 py-2 text-xs font-medium border-b-2 transition ${
-              tab === "activity"
+            onClick={() => setTab("overview")}
+            className={`inline-flex items-center gap-1.5 px-3 py-2 text-xs font-medium border-b-2 transition whitespace-nowrap ${
+              tab === "overview"
                 ? "border-zinc-100 text-zinc-100"
                 : "border-transparent text-zinc-500 hover:text-zinc-300"
             }`}
           >
             <MessageSquare className="w-3.5 h-3.5" />
-            Conversation & Live Stream
+            Overview
+          </button>
+          <button
+            onClick={() => setTab("technical")}
+            className={`inline-flex items-center gap-1.5 px-3 py-2 text-xs font-medium border-b-2 transition whitespace-nowrap ${
+              tab === "technical"
+                ? "border-zinc-100 text-zinc-100"
+                : "border-transparent text-zinc-500 hover:text-zinc-300"
+            }`}
+          >
+            <Terminal className="w-3.5 h-3.5" />
+            Technical Log
+            {allTools.length > 0 && (
+              <span className="rounded bg-zinc-800 px-1.5 py-0.2 text-[10px] font-mono text-zinc-400">
+                {allTools.length}
+              </span>
+            )}
           </button>
           <button
             onClick={() => setTab("diff")}
-            className={`inline-flex items-center gap-1.5 px-3 py-2 text-xs font-medium border-b-2 transition ${
+            className={`inline-flex items-center gap-1.5 px-3 py-2 text-xs font-medium border-b-2 transition whitespace-nowrap ${
               tab === "diff"
                 ? "border-zinc-100 text-zinc-100"
                 : "border-transparent text-zinc-500 hover:text-zinc-300"
             }`}
           >
             <FileCode2 className="w-3.5 h-3.5" />
-            Diff
+            Code Changes
             {diff && diff.files.length > 0 && (
               <span className="ml-1 font-mono text-[11px] text-emerald-400">
                 +{diff.additions} <span className="text-rose-400">-{diff.deletions}</span>
@@ -283,7 +327,7 @@ export function TaskDetail({
           {task.plan_text && (
             <button
               onClick={() => setTab("plan")}
-              className={`inline-flex items-center gap-1.5 px-3 py-2 text-xs font-medium border-b-2 transition ${
+              className={`inline-flex items-center gap-1.5 px-3 py-2 text-xs font-medium border-b-2 transition whitespace-nowrap ${
                 tab === "plan"
                   ? "border-zinc-100 text-zinc-100"
                   : "border-transparent text-zinc-500 hover:text-zinc-300"
@@ -298,8 +342,48 @@ export function TaskDetail({
 
       {/* Body */}
       <div className="flex-1 overflow-y-auto px-4 sm:px-6 py-5 space-y-4">
-        {tab === "activity" && (
+        {tab === "overview" && (
           <>
+            {/* Error Banner (Plain + 1-click drilldown to Technical Log) */}
+            {(task.error || actionError) && (
+              <div className="rounded-xl border border-rose-500/30 bg-rose-500/5 p-4 space-y-2">
+                <div className="flex items-center justify-between gap-2">
+                  <div className="flex items-center gap-2 text-xs font-semibold text-rose-300">
+                    <AlertCircle className="w-4 h-4 shrink-0" />
+                    Something needs attention
+                  </div>
+                  <button
+                    onClick={() => setTab("technical")}
+                    className="text-[11px] text-zinc-400 hover:text-zinc-100 underline"
+                  >
+                    Inspect technical log
+                  </button>
+                </div>
+                <p className="text-xs text-rose-200/90 font-mono whitespace-pre-wrap break-words">
+                  {actionError || task.error}
+                </p>
+              </div>
+            )}
+
+            {/* Live Plain-English Status Card */}
+            {isActive && (
+              <div className="rounded-xl border border-zinc-800 bg-[#111114] px-4 py-3.5 space-y-2">
+                <div className="flex items-center justify-between gap-2 flex-wrap">
+                  <div className="flex items-center gap-2 text-xs font-medium text-zinc-100">
+                    <Loader2 className="w-3.5 h-3.5 text-emerald-400 animate-spin shrink-0" />
+                    <span>{latestTool ? humanizeTool(latestTool) : humanizePhase(task.status)}</span>
+                  </div>
+                  <button
+                    onClick={() => setTab("technical")}
+                    className="text-[11px] text-zinc-500 hover:text-zinc-200 transition"
+                  >
+                    View live technical log →
+                  </button>
+                </div>
+                <p className="text-xs text-zinc-500">{humanizePhase(task.status)}</p>
+              </div>
+            )}
+
             {/* Parallel Child Tracks Panel */}
             {childWorkers.length > 0 && (() => {
               const readyCount = childWorkers.filter((w) => w.status === "ready" || w.status === "shipped").length;
@@ -310,10 +394,10 @@ export function TaskDetail({
                 <div className="rounded-xl border border-zinc-800 bg-[#111114] p-4 space-y-3">
                   <div className="flex items-center justify-between gap-2 flex-wrap">
                     <div className="text-xs font-medium text-zinc-200">
-                      Parallel tracks ({childWorkers.length})
+                      Parallel workstreams ({childWorkers.length})
                     </div>
-                    <span className="text-xs font-mono text-zinc-400 tabular-nums">
-                      <span className="text-zinc-100">{readyCount}</span>/{childWorkers.length} complete
+                    <span className="text-xs text-zinc-400 tabular-nums">
+                      {readyCount} of {childWorkers.length} complete
                     </span>
                   </div>
                   <div className="h-1 w-full rounded-full bg-zinc-900 overflow-hidden flex">
@@ -338,10 +422,11 @@ export function TaskDetail({
                           <StatusDot status={w.status} />
                           <div className="min-w-0">
                             <div className="text-xs font-medium text-zinc-100 truncate">{w.title}</div>
-                            <div className="text-[10px] font-mono text-zinc-500 truncate">
-                              {w.backend}{w.model ? `/${w.model}` : ""}
-                              {w.diff_summary ? ` · ${w.diff_summary}` : ""}
-                            </div>
+                            {w.diff_summary && (
+                              <div className="text-[11px] text-zinc-500 truncate">
+                                {humanizeDiffSummary(w.diff_summary)}
+                              </div>
+                            )}
                           </div>
                         </div>
                         <StatusBadge status={w.status} compact />
@@ -354,10 +439,10 @@ export function TaskDetail({
 
             {/* Open Questions Banner */}
             {openQuestions.length > 0 && (
-              <div className="rounded-xl border border-amber-500/40 bg-amber-500/5 p-4 space-y-4">
+              <div className="rounded-xl border border-amber-500/35 bg-amber-500/5 p-4 space-y-4">
                 <div className="flex items-center gap-2 text-amber-300 text-sm font-semibold">
                   <HelpCircle className="w-4 h-4" />
-                  Quick clarification needed ({openQuestions.length})
+                  Quick input needed ({openQuestions.length})
                 </div>
                 {openQuestions.map((q) => {
                   const current = answers[q.id] ?? "";
@@ -409,7 +494,7 @@ export function TaskDetail({
                   className="inline-flex items-center gap-1.5 rounded-lg bg-amber-400 px-3.5 py-1.5 text-xs font-semibold text-zinc-950 hover:bg-amber-300"
                 >
                   {busy === "answer" ? <Loader2 className="w-3.5 h-3.5 animate-spin" /> : <Send className="w-3.5 h-3.5" />}
-                  Submit Answers & Continue
+                  Submit & Continue
                 </button>
               </div>
             )}
@@ -441,37 +526,105 @@ export function TaskDetail({
               </div>
             )}
 
-            {/* Messages */}
+            {/* Clean Human-Readable Conversation */}
             <div className="space-y-3">
-              {messages.map((m) => (
+              {conversationMessages.map((m) => (
                 <div
                   key={m.id}
-                  className={`rounded-xl px-4 py-3 text-sm leading-relaxed whitespace-pre-wrap ${
+                  className={`rounded-xl px-4 py-3.5 ${
                     m.role === "user"
                       ? "bg-zinc-900/90 border border-zinc-800 text-zinc-100"
-                      : m.role === "system"
-                      ? "bg-zinc-950/60 border border-zinc-800/60 text-zinc-400 text-xs font-mono"
-                      : "bg-[#111116] border border-zinc-800/80 text-zinc-200"
+                      : "bg-[#111114] border border-zinc-800/80 text-zinc-200"
                   }`}
                 >
-                  <div className="flex items-center justify-between text-[11px] text-zinc-500 mb-1.5 font-sans">
+                  <div className="flex items-center justify-between text-[11px] text-zinc-500 mb-2">
                     <span className="font-medium text-zinc-400">
-                      {m.role === "user" ? m.author || "You" : m.role === "system" ? "System" : `Agent (${task.backend})`}
+                      {m.role === "user" ? m.author || "You" : "Swarm Update"}
                     </span>
                     <span>{timeAgo(m.created_at)}</span>
                   </div>
-                  {m.content}
+                  {m.role === "assistant" ? (
+                    <MarkdownView content={m.content} />
+                  ) : (
+                    <p className="text-[13px] text-zinc-100 whitespace-pre-wrap leading-relaxed">{m.content}</p>
+                  )}
                 </div>
               ))}
             </div>
 
-            {/* Tool execution trail */}
-            {allTools.length > 0 && (
+            {/* Quiet Summary Footer Link to Technical Details */}
+            {(allTools.length > 0 || systemMessages.length > 0) && (
+              <div className="pt-1 flex items-center justify-between text-xs text-zinc-500 border-t border-zinc-800/60">
+                <span>
+                  {allTools.length} automated actions recorded
+                  {diff && diff.files.length > 0 ? ` · ${diff.files.length} files modified` : ""}
+                </span>
+                <button
+                  onClick={() => setTab("technical")}
+                  className="text-zinc-400 hover:text-zinc-100 transition"
+                >
+                  Open technical details →
+                </button>
+              </div>
+            )}
+          </>
+        )}
+
+        {tab === "technical" && (
+          <div className="space-y-4">
+            {/* Developer Metadata Bar */}
+            <div className="rounded-xl border border-zinc-800 bg-[#111114] p-3.5 flex flex-wrap items-center gap-x-4 gap-y-1.5 text-xs text-zinc-400 font-mono">
+              <span>Backend: {task.backend}{task.model ? `/${task.model}` : ""}</span>
+              {task.branch && (
+                <span className="inline-flex items-center gap-1">
+                  <GitBranch className="w-3 h-3" /> {task.branch}
+                </span>
+              )}
+              {task.head_commit && <span>HEAD: {task.head_commit.slice(0, 8)}</span>}
+              {(task.input_tokens > 0 || task.output_tokens > 0) && (
+                <span>
+                  {formatTokens(task.input_tokens + task.output_tokens)} tokens
+                  {task.cost_usd > 0 ? ` · $${task.cost_usd.toFixed(2)}` : ""}
+                </span>
+              )}
+            </div>
+
+            {/* Raw Live Streaming Text */}
+            {isActive && (
+              <div className="rounded-xl border border-zinc-800 bg-[#0b0b0e] px-4 py-3 text-xs font-mono text-zinc-300 whitespace-pre-wrap">
+                <div className="flex items-center gap-2 text-zinc-400 mb-2 font-sans font-medium">
+                  <Loader2 className="w-3.5 h-3.5 animate-spin" />
+                  Live model output
+                </div>
+                {liveText || <span className="text-zinc-500 italic">Waiting for next token or tool output…</span>}
+              </div>
+            )}
+
+            {/* System / Harness Event Log */}
+            {systemMessages.length > 0 && (
+              <div className="space-y-1.5">
+                <div className="text-[11px] uppercase tracking-wider text-zinc-500 font-semibold">
+                  System & Verification Log ({systemMessages.length})
+                </div>
+                {systemMessages.map((m) => (
+                  <div
+                    key={m.id}
+                    className="rounded-lg border border-zinc-800/70 bg-zinc-950/70 px-3 py-2 text-xs font-mono text-zinc-400 whitespace-pre-wrap"
+                  >
+                    <span className="text-zinc-600 mr-2">[{timeAgo(m.created_at)}]</span>
+                    {m.content}
+                  </div>
+                ))}
+              </div>
+            )}
+
+            {/* Tool Execution Trail */}
+            {allTools.length > 0 ? (
               <div className="space-y-1.5">
                 <div className="text-[11px] uppercase tracking-wider text-zinc-500 font-semibold">
                   Tool Activity ({allTools.length})
                 </div>
-                {allTools.slice(-40).map((t, idx) => {
+                {allTools.slice(-60).map((t, idx) => {
                   const open = Boolean(expandedTools[idx]);
                   const summary =
                     (t.parameters?.CommandLine as string) ||
@@ -491,7 +644,7 @@ export function TaskDetail({
                       >
                         <div className="flex items-center gap-2 min-w-0">
                           {open ? <ChevronDown className="w-3.5 h-3.5 text-zinc-500 shrink-0" /> : <ChevronRight className="w-3.5 h-3.5 text-zinc-500 shrink-0" />}
-                          <Terminal className={`w-3.5 h-3.5 shrink-0 ${t.error ? "text-rose-400" : t.state === "ACTIVE" ? "text-sky-400 animate-pulse" : "text-emerald-400"}`} />
+                          <Terminal className={`w-3.5 h-3.5 shrink-0 ${t.error ? "text-rose-400" : t.state === "ACTIVE" ? "text-zinc-300 animate-pulse" : "text-emerald-400"}`} />
                           <span className="font-mono text-zinc-200 font-medium">{t.name}</span>
                           <span className="font-mono text-zinc-500 truncate">{summary}</span>
                         </div>
@@ -520,28 +673,13 @@ export function TaskDetail({
                   );
                 })}
               </div>
-            )}
-
-            {/* Live streaming text */}
-            {isActive && (
-              <div className="rounded-xl border border-sky-500/30 bg-sky-500/5 px-4 py-3 text-sm text-zinc-200 whitespace-pre-wrap">
-                <div className="flex items-center gap-2 text-xs text-sky-300 mb-1.5 font-medium">
-                  <Loader2 className="w-3.5 h-3.5 animate-spin" />
-                  {task.status === "swarming"
-                    ? "Running parallel tracks..."
-                    : task.status === "triaging"
-                    ? "Triaging request..."
-                    : task.status === "verifying"
-                    ? "Running verification checks..."
-                    : task.status === "watching_ci"
-                    ? "Watching GitHub CI — will auto-rebase, self-heal, and merge automatically..."
-                    : "Agent working live..."}
-                </div>
-                {liveText || <span className="text-zinc-500 italic">Waiting for next token or tool output...</span>}
+            ) : (
+              <div className="rounded-xl border border-zinc-800 bg-zinc-950/50 p-8 text-center text-xs text-zinc-500">
+                No tool activity recorded yet.
               </div>
             )}
             <div ref={bottomRef} />
-          </>
+          </div>
         )}
 
         {tab === "diff" && (
@@ -554,7 +692,7 @@ export function TaskDetail({
               <>
                 {diff.commits.length > 0 && (
                   <div className="rounded-xl border border-zinc-800 bg-zinc-950/60 p-3.5 space-y-1.5">
-                    <div className="text-[11px] uppercase tracking-wider text-zinc-500 font-semibold">Commits</div>
+                    <div className="text-[11px] uppercase tracking-wider text-zinc-500 font-semibold">Checkpoints</div>
                     {diff.commits.map((c) => (
                       <div key={c.sha} className="flex items-center justify-between text-xs gap-2">
                         <div className="flex items-center gap-2 min-w-0">
@@ -602,13 +740,13 @@ export function TaskDetail({
         )}
 
         {tab === "plan" && (
-          <div className="rounded-xl border border-zinc-800 bg-[#111114] p-5 text-sm text-zinc-200 whitespace-pre-wrap leading-relaxed">
-            {task.plan_text}
+          <div className="rounded-xl border border-zinc-800 bg-[#111114] p-5">
+            <MarkdownView content={task.plan_text} />
           </div>
         )}
       </div>
 
-      {/* Sticky Steer / Follow-up Bar */}
+      {/* Sticky Follow-up Bar */}
       <div className="border-t border-zinc-800 bg-[#0c0c0f] p-3 px-4 sm:px-6">
         <div className="flex items-center gap-2">
           <input
@@ -623,8 +761,8 @@ export function TaskDetail({
             }}
             placeholder={
               isActive
-                ? "Steer or interrupt this running task..."
-                : "Ask for a follow-up tweak in this same session & worktree..."
+                ? "Add a note or adjust direction while it works…"
+                : "Ask for a follow-up change or tweak…"
             }
             className="flex-1 rounded-lg border border-zinc-800 bg-zinc-950 px-3.5 py-2 text-sm text-zinc-100 placeholder-zinc-500 focus:outline-none focus:border-zinc-600"
           />

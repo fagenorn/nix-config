@@ -36,6 +36,7 @@ import {
 } from "./components/StatusBadge";
 import { TaskComposer } from "./components/TaskComposer";
 import { TaskDetail } from "./components/TaskDetail";
+import { humanizeDiffSummary } from "./components/humanize";
 import type { BootstrapData, Project, Question, SwarmEvent, Task, ToolEvent } from "./types";
 
 type NavMode = "all" | "needs_you" | "project" | "settings";
@@ -688,10 +689,10 @@ export default function App() {
                   {[
                     { id: "all", label: "All" },
                     { id: "needs_you", label: "Needs You" },
-                    { id: "active", label: "Active" },
-                    { id: "ready", label: "Ready to Ship" },
-                    { id: "shipped", label: "Shipped" },
-                    { id: "failed", label: "Failed" },
+                    { id: "active", label: "In Progress" },
+                    { id: "ready", label: "Ready" },
+                    { id: "shipped", label: "Published" },
+                    { id: "failed", label: "Needs Attention" },
                   ].map((f) => (
                     <button
                       key={f.id}
@@ -804,14 +805,9 @@ export default function App() {
                                       )}
                                     </div>
                                   </>
-                                ) : (
-                                  <span className="font-mono">
-                                    {t.backend}
-                                    {t.model ? `/${t.model}` : ""}
-                                  </span>
-                                )}
-                                {t.diff_summary && (
-                                  <span className="font-mono text-emerald-400/90">{t.diff_summary}</span>
+                                ) : null}
+                                {t.diff_summary && !isMission && (
+                                  <span className="text-zinc-400">{humanizeDiffSummary(t.diff_summary)}</span>
                                 )}
                                 {t.error && (
                                   <span className="text-rose-400 truncate max-w-[260px]">{t.error}</span>
@@ -847,12 +843,8 @@ export default function App() {
                                         {w.title}
                                       </div>
                                       <div className="flex items-center gap-2 mt-0.5 text-[10px] text-zinc-500">
-                                        <span className="font-mono">
-                                          {w.backend}
-                                          {w.model ? `/${w.model}` : ""}
-                                        </span>
                                         {w.diff_summary && (
-                                          <span className="font-mono text-emerald-400/90">{w.diff_summary}</span>
+                                          <span className="text-zinc-400">{humanizeDiffSummary(w.diff_summary)}</span>
                                         )}
                                         {w.error && (
                                           <span className="text-rose-400 truncate max-w-[220px]">{w.error}</span>

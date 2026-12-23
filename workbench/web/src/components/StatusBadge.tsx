@@ -37,20 +37,20 @@ const STATUS_META: Record<
   TaskStatus,
   { label: string; cls: string; spin?: boolean; icon: typeof Loader2 }
 > = {
-  queued: { label: "Queued", cls: "bg-zinc-900 text-zinc-400 border-zinc-800", icon: CircleDashed },
-  triaging: { label: "Triaging", cls: "bg-zinc-900 text-zinc-300 border-zinc-800", spin: true, icon: Loader2 },
+  queued: { label: "Waiting", cls: "bg-zinc-900 text-zinc-400 border-zinc-800", icon: CircleDashed },
+  triaging: { label: "Understanding", cls: "bg-zinc-900 text-zinc-300 border-zinc-800", spin: true, icon: Loader2 },
   needs_input: { label: "Needs answer", cls: "bg-amber-500/10 text-amber-300 border-amber-500/25", icon: HelpCircle },
   planning: { label: "Planning", cls: "bg-zinc-900 text-zinc-300 border-zinc-800", spin: true, icon: Loader2 },
   awaiting_approval: { label: "Review plan", cls: "bg-amber-500/10 text-amber-300 border-amber-500/25", icon: Sparkles },
-  swarming: { label: "Parallel", cls: "bg-zinc-900 text-zinc-200 border-zinc-700", spin: true, icon: Loader2 },
-  running: { label: "Running", cls: "bg-zinc-900 text-zinc-200 border-zinc-700", spin: true, icon: Loader2 },
-  verifying: { label: "Verifying", cls: "bg-zinc-900 text-zinc-300 border-zinc-800", spin: true, icon: Loader2 },
-  watching_ci: { label: "Watching CI", cls: "bg-zinc-900 text-zinc-300 border-zinc-800", spin: true, icon: Loader2 },
+  swarming: { label: "In parallel", cls: "bg-zinc-900 text-zinc-200 border-zinc-700", spin: true, icon: Loader2 },
+  running: { label: "Building", cls: "bg-zinc-900 text-zinc-200 border-zinc-700", spin: true, icon: Loader2 },
+  verifying: { label: "Testing", cls: "bg-zinc-900 text-zinc-300 border-zinc-800", spin: true, icon: Loader2 },
+  watching_ci: { label: "Final checks", cls: "bg-zinc-900 text-zinc-300 border-zinc-800", spin: true, icon: Loader2 },
   ready: { label: "Ready", cls: "bg-emerald-500/10 text-emerald-300 border-emerald-500/25", icon: Check },
-  shipping: { label: "Shipping", cls: "bg-zinc-900 text-emerald-300 border-emerald-500/25", spin: true, icon: Loader2 },
-  shipped: { label: "Shipped", cls: "bg-zinc-900/60 text-zinc-400 border-zinc-800/80", icon: GitMerge },
-  failed: { label: "Failed", cls: "bg-rose-500/10 text-rose-300 border-rose-500/25", icon: AlertCircle },
-  stopped: { label: "Stopped", cls: "bg-zinc-900/60 text-zinc-500 border-zinc-800/80", icon: Pause },
+  shipping: { label: "Publishing", cls: "bg-zinc-900 text-emerald-300 border-emerald-500/25", spin: true, icon: Loader2 },
+  shipped: { label: "Published", cls: "bg-zinc-900/60 text-zinc-400 border-zinc-800/80", icon: GitMerge },
+  failed: { label: "Needs attention", cls: "bg-rose-500/10 text-rose-300 border-rose-500/25", icon: AlertCircle },
+  stopped: { label: "Paused", cls: "bg-zinc-900/60 text-zinc-500 border-zinc-800/80", icon: Pause },
 };
 
 export function StatusBadge({ status, compact = false }: { status: TaskStatus; compact?: boolean }) {

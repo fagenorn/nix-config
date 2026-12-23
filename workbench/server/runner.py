@@ -152,6 +152,31 @@ def _build_execute_prompt(
     proj_notes = f"Project notes: {project['instructions']}\n" if project.get("instructions") else ""
     plan_hint = f"Approved plan:\n{task['plan_text']}\n\n" if task.get("plan_text") else ""
 
+    # Progressive-disclosure standards pointers (zero token bloat: 2-3 lines pointing only to relevant stack shards)
+    standards_root = Path.home() / ".agents" / "standards"
+    std_refs: list[str] = []
+    if (standards_root / "the-bar.md").is_file():
+        std_refs.append(str(standards_root / "the-bar.md"))
+    stack_low = (project.get("stack") or "").lower()
+    shard_map = [
+        (".net", "stacks/dotnet.md"),
+        ("node", "stacks/node.md"),
+        ("ts", "stacks/typescript-react.md"),
+        ("react", "stacks/typescript-react.md"),
+        ("python", "stacks/python.md"),
+    ]
+    for token, rel in shard_map:
+        p = standards_root / rel
+        if token in stack_low and p.is_file() and str(p) not in std_refs:
+            std_refs.append(str(p))
+    if (Path(project["path"]) / "docs" / "standards").is_dir():
+        std_refs.append("docs/standards/")
+    standards_hint = (
+        f"- Engineering standards (consult on demand if modifying relevant code): {', '.join(std_refs)}\n"
+        if std_refs
+        else ""
+    )
+
     return f"""You are an autonomous senior software engineer working in an isolated git worktree for "{project['name']}".
 
 Task: {task['title']}
@@ -161,9 +186,10 @@ User request:
 
 {att}{qa_block}{plan_hint}{proj_notes}Guidelines:
 - Read `AGENTS.md` or `README.md` if present to follow project conventions, then implement the change cleanly and directly.
-- Before creating duplicate work in an active area, quickly check `git branch -r` or `env -u GITHUB_TOKEN -u GH_TOKEN gh pr list --state open --limit 15` if relevant to see if overlapping work exists.
+{standards_hint}- Before creating duplicate work in an active area, quickly check `git branch -r` or `env -u GITHUB_TOKEN -u GH_TOKEN gh pr list --state open --limit 15` if relevant to see if overlapping work exists.
 - Do NOT create GitHub issues, milestones, or process paperwork. Focus 100% on shipping clean working code.
 - NEVER include API keys, passwords, tokens, credentials, or raw owner prompts in commits, diffs, logs, or your final summary.
+- Write or update focused behavioral tests that verify real outcomes (not mocks) alongside your changes.
 - {verify_hint}
 - Commit your changes cleanly to the current branch with a clear commit message.
 - ONLY if you hit a hard blocker requiring human input or a missing secret you cannot proceed without, end your response with a JSON block fenced as ```needs_input:
@@ -174,7 +200,7 @@ User request:
 ```post_merge
 {{"instructions": "Concise post-merge steps to run once merged."}}
 ```
-- Otherwise, finish with a concise, public-safe summary of what changed and how you verified it.
+- Finish with a short, plain-English summary first (2–4 clear bullets a non-technical teammate can read immediately: what changed, why it helps, and how it was verified), followed by any concise technical notes if needed.
 """
 
 
