@@ -2953,6 +2953,294 @@ class WorkbenchEndToEndTest(unittest.TestCase):
         fail_sys_msgs = [m["content"] for m in self.db.list_messages(tid_fail) if m["role"] == "system"]
         self.assertFalse(any("Execution failed (agy)" in s for s in fail_sys_msgs), f"Raw error leaked: {fail_sys_msgs}")
 
+    def test_clean_rebase_re_verifies_and_autofixes_semantic_conflict_before_landing(self) -> None:
+        """Clean rebase onto a newer default_branch re-verifies & auto-fixes semantic drift before pushing, with zero overhead when not rebased."""
+        from workbench.server.git_ops import ensure_worktree
+
+        repo = _init_repo(self.tmp / "semantic-rebase-repo")
+        (repo / "button.txt").write_text("Add relay\n")
+        (repo / "check.py").write_text(
+            "from pathlib import Path\n"
+            "import sys\n"
+            "label = Path('button.txt').read_text().strip()\n"
+            "if Path('ui_test.txt').exists():\n"
+            "    expected = Path('ui_test.txt').read_text().strip()\n"
+            "    if label != expected:\n"
+            "        print(f'MISMATCH: button={label!r} expected={expected!r}')\n"
+            "        sys.exit(1)\n"
+            "print('OK')\n"
+        )
+        subprocess.run(["git", "-C", str(repo), "add", "button.txt", "check.py"], check=True)
+        subprocess.run(["git", "-C", str(repo), "commit", "-m", "Add button and check", "--no-gpg-sign"], check=True, capture_output=True)
+
+        class SemanticFixBackend(AgentBackend):
+            id = "agy"
+            label = "Semantic Fix Fake"
+
+            def __init__(self) -> None:
+                self.fix_calls = 0
+
+            def binary(self) -> str | None:
+                return "/usr/bin/true"
+
+            def status(self) -> dict[str, Any]:
+                return {"id": "agy", "label": "Semantic Fix Fake", "installed": True, "authenticated": True, "version": "1", "auth_detail": "ok", "binary": "/usr/bin/true", "models": []}
+
+            def list_models(self) -> list[dict[str, str]]:
+                return []
+
+            def run_turn(self, *, cwd: Path, prompt: str, json_schema=None, session_id: str = "", **kwargs: Any) -> TurnResult:
+                if json_schema is not None:
+                    return TurnResult(
+                        ok=True,
+                        session_id="sum",
+                        structured={"headline": "Aligned UI test", "what_changed": ["Updated button expectation"], "why_it_matters": "Keeps dev green", "status_note": "Verified"},
+                    )
+                self.fix_calls += 1
+                self.assertIn_prompt = prompt
+                # Align ui_test.txt to the rebased button.txt label
+                new_label = (cwd / "button.txt").read_text().strip()
+                (cwd / "ui_test.txt").write_text(new_label + "\n")
+                subprocess.run(["git", "-C", str(cwd), "add", "ui_test.txt"], check=True)
+                subprocess.run(["git", "-C", str(cwd), "commit", "-m", "Align UI test after rebase", "--no-gpg-sign"], check=True, capture_output=True)
+                return TurnResult(ok=True, session_id="s-fix", text="Aligned ui_test.txt with rebased button label.")
+
+        fake_b = SemanticFixBackend()
+        self.backends._map["agy"] = fake_b
+        proj = onboard_local_project(
+            self.db,
+            path=str(repo),
+            name="semantic-demo",
+            verify_cmd="python3 check.py",
+            ship_mode="auto_merge",
+        )
+
+        # Two sibling tasks branch from the SAME base commit (just like parallel Swarm fan-out workers)
+        t1 = self.db.create_task(project_id=proj["id"], title="Rename relay button", prompt="Rename button")
+        t2 = self.db.create_task(project_id=proj["id"], title="Add Birds UI test", prompt="Add UI test")
+        wt1, br1, base1 = ensure_worktree(
+            repo=repo,
+            worktrees_root=self.runner.worktrees_root,
+            project_id=proj["id"],
+            task_id=t1["id"],
+            title=t1["title"],
+            default_branch=proj["default_branch"],
+        )
+        wt2, br2, base2 = ensure_worktree(
+            repo=repo,
+            worktrees_root=self.runner.worktrees_root,
+            project_id=proj["id"],
+            task_id=t2["id"],
+            title=t2["title"],
+            default_branch=proj["default_branch"],
+        )
+        self.db.update_task(t1["id"], {"worktree_path": str(wt1), "branch": br1, "base_commit": base1})
+        self.db.update_task(t2["id"], {"worktree_path": str(wt2), "branch": br2, "base_commit": base2})
+
+        # Worker 1 changes button.txt -> '+ Add relay' and ships first (target did NOT advance -> no post-rebase verify!)
+        (wt1 / "button.txt").write_text("+ Add relay\n")
+        subprocess.run(["git", "-C", str(wt1), "add", "button.txt"], check=True)
+        subprocess.run(["git", "-C", str(wt1), "commit", "-m", "Rename button to + Add relay", "--no-gpg-sign"], check=True, capture_output=True)
+        res1 = self.runner.ship_task_sync(t1["id"], push=False, run_deploy=False)
+        self.assertTrue(res1["ok"], res1)
+        msgs1 = [m["content"] for m in self.db.list_messages(t1["id"]) if m["role"] == "system"]
+        self.assertFalse(any("Post-rebase verification" in m for m in msgs1), f"Unrebased task should skip post-rebase verify: {msgs1}")
+
+        # Worker 2 edits a DIFFERENT file (ui_test.txt = 'Add relay') — passes on its own base, ZERO git text conflict!
+        (wt2 / "ui_test.txt").write_text("Add relay\n")
+        subprocess.run(["git", "-C", str(wt2), "add", "ui_test.txt"], check=True)
+        subprocess.run(["git", "-C", str(wt2), "commit", "-m", "Add UI button assertion", "--no-gpg-sign"], check=True, capture_output=True)
+        self.assertEqual(subprocess.run(["python3", "check.py"], cwd=str(wt2), capture_output=True).returncode, 0)
+
+        # Shipping Worker 2 cleanly rebases onto Worker 1's commit -> post-rebase verify catches mismatch -> auto-fixes before landing!
+        res2 = self.runner.ship_task_sync(t2["id"], push=False, run_deploy=False)
+        self.assertTrue(res2["ok"], res2)
+        self.assertEqual(fake_b.fix_calls, 1)
+        self.assertIn("rebased onto the latest", fake_b.assertIn_prompt)
+        # Main branch now has BOTH changes integrated cleanly and passes check.py!
+        self.assertEqual((repo / "button.txt").read_text().strip(), "+ Add relay")
+        self.assertEqual((repo / "ui_test.txt").read_text().strip(), "+ Add relay")
+        self.assertEqual(subprocess.run(["python3", "check.py"], cwd=str(repo), capture_output=True).returncode, 0)
+
+    def test_devenv_fast_tia_verify_detection_and_legacy_build_only_upgrade(self) -> None:
+        """devenv.nix repos detect fast Tier-1 affected/impacted TIA tasks (not slow full lint) and auto-upgrade legacy build-only .NET verify_cmd."""
+        from workbench.server.projects import (
+            detect_devenv_verify_cmd,
+            is_weak_build_only_verify_cmd,
+            upgrade_weak_verify_commands,
+        )
+
+        # 1. Jarbird-style devenv.nix -> prefers :check:test:affected over slow :check:lint or :check:test:touched
+        jb_repo = _init_repo(self.tmp / "jb-tia-repo")
+        (jb_repo / "JarBird.slnx").write_text("<Solution />\n")
+        (jb_repo / "devenv.nix").write_text(
+            '{\n  tasks = {\n'
+            '    "jarbird:check:lint".exec = "echo slow-lint";\n'
+            '    "jarbird:check:test".exec = "echo full-suite";\n'
+            '    "jarbird:check:test:touched".exec = "echo pr-tia";\n'
+            '    "jarbird:check:test:affected".exec = "echo fast-tia";\n'
+            '  };\n}\n'
+        )
+        jb_info = detect_stack_and_commands(jb_repo)
+        self.assertEqual(jb_info["verify_cmd"], "devenv tasks run --no-tui --show-output jarbird:check:test:affected")
+
+        # 2. Nodocom-style devenv.nix -> picks :test:impact
+        nodo_repo = _init_repo(self.tmp / "nodo-tia-repo")
+        (nodo_repo / "Nodo.slnx").write_text("<Solution />\n")
+        (nodo_repo / "devenv.nix").write_text(
+            '{\n  tasks = {\n'
+            '    "nodo:lint".exec = "echo lint";\n'
+            '    "nodo:test:fast".exec = "echo fast";\n'
+            '    "nodo:test:impact".exec = "echo impact";\n'
+            '  };\n}\n'
+        )
+        self.assertEqual(detect_devenv_verify_cmd(nodo_repo), "devenv tasks run --no-tui --show-output nodo:test:impact")
+
+        # 3. Weak build-only classifier only matches bare dotnet build defaults, never empty or custom test/lint cmds
+        self.assertTrue(is_weak_build_only_verify_cmd("git diff --check origin/dev...HEAD && devenv shell -- dotnet build JarBird.slnx --nologo --verbosity minimal"))
+        self.assertTrue(is_weak_build_only_verify_cmd("devenv shell -- dotnet build Nodo.slnx --nologo --verbosity minimal"))
+        self.assertFalse(is_weak_build_only_verify_cmd(""))
+        self.assertFalse(is_weak_build_only_verify_cmd("just swarm-test"))
+        self.assertFalse(is_weak_build_only_verify_cmd("devenv tasks run --no-tui --show-output jarbird:check:test:affected"))
+
+        # 4. upgrade_weak_verify_commands upgrades legacy build-only projects once and leaves custom/empty ones untouched
+        p_jb = onboard_local_project(
+            self.db,
+            path=str(jb_repo),
+            name="jb-legacy",
+            verify_cmd="git diff --check origin/dev...HEAD && devenv shell -- dotnet build JarBird.slnx --nologo --verbosity minimal",
+        )
+        p_custom = onboard_local_project(
+            self.db,
+            path=str(nodo_repo),
+            name="nodo-custom",
+            verify_cmd="pnpm test",
+        )
+        upgraded = upgrade_weak_verify_commands(self.db)
+        self.assertEqual(len(upgraded), 1)
+        self.assertEqual(upgraded[0]["project_id"], p_jb["id"])
+        self.assertEqual(self.db.get_project(p_jb["id"])["verify_cmd"], "devenv tasks run --no-tui --show-output jarbird:check:test:affected")
+        self.assertEqual(self.db.get_project(p_custom["id"])["verify_cmd"], "pnpm test")
+        # Idempotent on subsequent startup
+        self.assertEqual(upgrade_weak_verify_commands(self.db), [])
+
+    def test_branch_ci_readiness_gate_and_prioritized_failed_checks(self) -> None:
+        """Auto-release waits while default_branch CI is pending, heals red default_branch before opening PR, ignores CANCELLED runs, and prioritizes root-cause check logs."""
+        from unittest import mock
+        from workbench.server import git_ops as git_ops_mod
+        from workbench.server import runner as runner_mod
+        from workbench.server.git_ops import inspect_pull_request, prioritize_failed_checks
+
+        # 1. prioritize_failed_checks deduplicates and puts concrete jobs before Dev tip green / Lint and tests
+        ordered = prioritize_failed_checks([
+            {"name": "Dev tip green", "run_id": "100"},
+            {"name": "Lint and tests", "run_id": "100"},
+            {"name": "Lint", "run_id": "200"},
+            {"name": "Lint", "run_id": "201"},
+        ])
+        self.assertEqual([c["name"] for c in ordered], ["Lint", "Dev tip green", "Lint and tests"])
+
+        # 2. inspect_pull_request ignores CANCELLED/STALE check runs so concurrency cancellations never trigger auto-fix
+        cancelled_payload = json.dumps({
+            "number": 1471,
+            "url": "https://github.com/org/repo/pull/1471",
+            "state": "OPEN",
+            "isDraft": False,
+            "mergeStateStatus": "BLOCKED",
+            "statusCheckRollup": [
+                {"__typename": "CheckRun", "name": "Tests", "status": "COMPLETED", "conclusion": "CANCELLED", "detailsUrl": "https://github.com/org/repo/actions/runs/555/job/1"},
+                {"__typename": "CheckRun", "name": "Lint", "status": "IN_PROGRESS", "conclusion": "", "detailsUrl": "https://github.com/org/repo/actions/runs/556/job/2"},
+            ],
+        })
+        with (
+            mock.patch.object(git_ops_mod.shutil, "which", return_value="/usr/bin/gh"),
+            mock.patch.object(
+                git_ops_mod.subprocess,
+                "run",
+                return_value=subprocess.CompletedProcess(["gh"], 0, stdout=cancelled_payload, stderr=""),
+            ),
+        ):
+            pr_info = inspect_pull_request(self.tmp, "1471")
+            self.assertTrue(pr_info["ok"])
+            self.assertEqual(pr_info["checks_failed"], [])
+            self.assertEqual(pr_info["checks_pending"], ["Lint"])
+
+        # 3. poll_releases_once Branch Promotion readiness gate on default_branch (dev -> main)
+        repo = _init_repo(self.tmp / "gate-repo")
+        subprocess.run(["git", "-C", str(repo), "checkout", "-b", "dev"], check=True, capture_output=True)
+        (repo / "feature.txt").write_text("v1\n")
+        subprocess.run(["git", "-C", str(repo), "add", "feature.txt"], check=True)
+        subprocess.run(["git", "-C", str(repo), "commit", "-m", "Add feature", "--no-gpg-sign"], check=True, capture_output=True)
+        head_sha = subprocess.run(["git", "-C", str(repo), "rev-parse", "HEAD"], check=True, capture_output=True, text=True).stdout.strip()
+        subprocess.run(["git", "-C", str(repo), "update-ref", "refs/remotes/origin/dev", head_sha], check=True)
+
+        proj = onboard_local_project(self.db, path=str(repo), name="gate-demo", verify_cmd="", ship_mode="auto_merge")
+        self.db.update_project(proj["id"], {"release_branch": "main", "release_mode": "auto", "release_status": ""})
+        self.runner._release_debounce_seconds = 0.0
+
+        # 3a. dev push CI pending -> holds in batching and does NOT open a release PR prematurely
+        pending_dev = {"ok": True, "sha": head_sha, "state": "pending", "checks_pending": ["Tests"], "checks_failed": [], "checks_passed": []}
+        with (
+            mock.patch.object(runner_mod, "count_unreleased_commits", return_value=(1, ["Add feature"])),
+            mock.patch.object(runner_mod, "inspect_branch_checks", return_value=pending_dev),
+            mock.patch.object(self.runner, "trigger_release_sync") as mock_trig,
+        ):
+            self.runner.poll_releases_once()
+            p = self.db.get_project(proj["id"])
+            assert p is not None
+            self.assertEqual(p["release_status"], "batching")
+            self.assertIn("Waiting for `dev` checks", p["release_error"])
+            self.assertEqual(mock_trig.call_count, 0)
+
+        # 3b. dev push CI failed -> heals dev directly with concrete Lint logs WITHOUT opening a broken release PR
+        failed_dev = {
+            "ok": True,
+            "sha": head_sha,
+            "state": "failed",
+            "checks_pending": [],
+            "checks_failed": [
+                {"name": "Lint and tests", "run_id": "900"},
+                {"name": "Lint", "run_id": "901"},
+            ],
+            "checks_passed": [],
+        }
+        fetched_runs: list[str] = []
+
+        def fake_fetch_logs(_repo: Path, run_id: str) -> str:
+            fetched_runs.append(run_id)
+            return f"real-error-from-{run_id}"
+
+        with (
+            mock.patch.object(runner_mod, "count_unreleased_commits", return_value=(1, ["Add feature"])),
+            mock.patch.object(runner_mod, "inspect_branch_checks", return_value=failed_dev),
+            mock.patch.object(runner_mod, "fetch_failed_run_logs", side_effect=fake_fetch_logs),
+            mock.patch.object(self.runner, "trigger_release_sync") as mock_trig,
+            mock.patch.object(self.runner, "enqueue") as mock_enq,
+        ):
+            self.runner.poll_releases_once()
+            p = self.db.get_project(proj["id"])
+            assert p is not None
+            self.assertEqual(p["release_status"], "healing")
+            self.assertEqual(mock_trig.call_count, 0)
+            self.assertEqual(mock_enq.call_count, 1)
+            # Concrete 'Lint' run (901) was prioritized ahead of meta 'Lint and tests' (900)
+            self.assertEqual(fetched_runs[0], "901")
+
+        # 3c. Once the fix task finishes & dev push CI turns green -> triggers clean release PR!
+        for t in self.db.list_tasks(project_id=proj["id"], limit=10):
+            if t.get("created_by") == "swarm-release":
+                self.db.update_task(t["id"], {"status": "shipped"})
+        self.db.update_project(proj["id"], {"release_status": "batching", "release_error": ""})
+        green_dev = {"ok": True, "sha": head_sha, "state": "success", "checks_pending": [], "checks_failed": [], "checks_passed": ["Lint", "Tests"]}
+        triggered = threading.Event()
+        with (
+            mock.patch.object(runner_mod, "count_unreleased_commits", return_value=(1, ["Add feature"])),
+            mock.patch.object(runner_mod, "inspect_branch_checks", return_value=green_dev),
+            mock.patch.object(self.runner, "trigger_release_sync", side_effect=lambda _pid: triggered.set()),
+        ):
+            self.runner.poll_releases_once()
+            self.assertTrue(triggered.wait(timeout=3.0))
+
 
 if __name__ == "__main__":
     unittest.main()

@@ -80,23 +80,133 @@ def detect_project_info(repo: Path) -> dict[str, str]:
     }
 
 
+_DEVENV_FAST_TEST_SUFFIXES: tuple[str, ...] = (
+    ":check:test:affected",
+    ":test:impact",
+    ":test:affected",
+    ":check:test:touched",
+    ":test:touched",
+)
+
+
+def _parse_devenv_task_names(devenv_nix: Path) -> list[str]:
+    """Extract declared devenv task names from devenv.nix (ignoring commented lines)."""
+    if not devenv_nix.is_file():
+        return []
+    try:
+        text = devenv_nix.read_text(encoding="utf-8", errors="replace")
+    except OSError:
+        return []
+    names: list[str] = []
+    seen: set[str] = set()
+    pat = re.compile(r'^\s*"([A-Za-z0-9_.:-]+)"(?:\.(?:exec|command)\s*=|\s*=\s*\{)')
+    for line in text.splitlines():
+        if line.lstrip().startswith("#"):
+            continue
+        m = pat.match(line)
+        if m:
+            name = m.group(1)
+            if name not in seen:
+                seen.add(name)
+                names.append(name)
+    return names
+
+
+def detect_devenv_verify_cmd(repo: Path) -> str:
+    """Detect a fast Tier-1 affected/impacted devenv test task when declared in devenv.nix.
+
+    Intentionally prefers fast affected/impacted TIA tasks (typically 1-30s) over full lint or
+    full-suite tasks (which can take minutes and belong at the branch/release gate).
+    """
+    names = _parse_devenv_task_names(repo / "devenv.nix")
+    if not names:
+        return ""
+    for suffix in _DEVENV_FAST_TEST_SUFFIXES:
+        for name in names:
+            if name.endswith(suffix):
+                return f"devenv tasks run --no-tui --show-output {name}"
+    return ""
+
+
+def is_weak_build_only_verify_cmd(verify_cmd: str) -> bool:
+    """Return True only for legacy .NET build-only verify commands that run zero tests or lint."""
+    raw = (verify_cmd or "").strip()
+    if not raw:
+        return False
+    low = raw.lower()
+    if any(
+        tok in low
+        for tok in (
+            "devenv tasks run",
+            "dotnet test",
+            "pytest",
+            "unittest",
+            "vitest",
+            "jest",
+            "pnpm ",
+            "npm ",
+            "cargo test",
+            "go test",
+            "just ",
+            "lint",
+            "check:test",
+        )
+    ):
+        return False
+    # Strip an optional leading `git diff --check ... &&` guard
+    parts = [p.strip() for p in re.split(r"\s*&&\s*", raw) if p.strip()]
+    non_diff = [p for p in parts if not p.lower().startswith("git diff --check")]
+    if len(non_diff) != 1:
+        return False
+    cmd = non_diff[0]
+    cmd = re.sub(r"^devenv\s+shell\s+--\s+", "", cmd, flags=re.IGNORECASE).strip()
+    return bool(re.match(r"^dotnet\s+build\b", cmd, flags=re.IGNORECASE))
+
+
+def upgrade_weak_verify_commands(db: Database) -> list[dict[str, str]]:
+    """Upgrade legacy build-only .NET verify commands to fast repo-native devenv TIA tasks once."""
+    upgraded: list[dict[str, str]] = []
+    for proj in db.list_projects(include_archived=False):
+        old_cmd = (proj.get("verify_cmd") or "").strip()
+        if not is_weak_build_only_verify_cmd(old_cmd):
+            continue
+        repo = Path(proj["path"])
+        if not repo.is_dir():
+            continue
+        new_cmd = detect_devenv_verify_cmd(repo)
+        if not new_cmd or new_cmd == old_cmd:
+            continue
+        db.update_project(proj["id"], {"verify_cmd": new_cmd})
+        upgraded.append(
+            {
+                "project_id": proj["id"],
+                "name": proj.get("name", ""),
+                "old": old_cmd,
+                "new": new_cmd,
+            }
+        )
+    return upgraded
+
+
 def detect_stack_and_commands(repo: Path) -> dict[str, str]:
     """Auto-detect tech stack and sensible fast verification/deploy defaults (devenv-aware)."""
     files = {p.name for p in repo.iterdir()} if repo.is_dir() else set()
     has_devenv = "devenv.nix" in files
+    devenv_verify = detect_devenv_verify_cmd(repo) if has_devenv else ""
     stacks: list[str] = []
-    verify_cmd = ""
+    verify_cmd = devenv_verify
     deploy_cmd = ""
 
     slnx = sorted(f for f in files if f.endswith(".slnx"))
     sln = sorted(f for f in files if f.endswith(".sln"))
     if slnx or sln or any(f.endswith(".csproj") for f in files):
         stacks.append(".NET")
-        target = slnx[0] if slnx else (sln[0] if sln else "")
-        if has_devenv:
-            verify_cmd = f"devenv shell -- dotnet build {target} --nologo --verbosity minimal".replace("  ", " ")
-        else:
-            verify_cmd = f"dotnet test {target} --nologo --verbosity minimal".replace("  ", " ")
+        if not verify_cmd:
+            target = slnx[0] if slnx else (sln[0] if sln else "")
+            if has_devenv:
+                verify_cmd = f"devenv shell -- dotnet build {target} --nologo --verbosity minimal".replace("  ", " ")
+            else:
+                verify_cmd = f"dotnet test {target} --nologo --verbosity minimal".replace("  ", " ")
     if "package.json" in files:
         stacks.append("Node/TS")
         try:

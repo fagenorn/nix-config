@@ -31,17 +31,20 @@ from .git_ops import (
     fetch_failed_run_logs,
     get_branch_head,
     get_diff_info,
+    inspect_branch_checks,
     inspect_pull_request,
     is_branch_protected,
     is_commit_ancestor_or_equal,
     is_rebase_in_progress,
     merge_pull_request,
+    prioritize_failed_checks,
     redact_secrets,
     release_direct_push,
     remove_worktree,
     start_rebase_onto_target,
     sync_local_default_branch,
 )
+from .projects import upgrade_weak_verify_commands
 
 CLARIFY_SCHEMA: dict[str, Any] = {
     "type": "object",
@@ -392,6 +395,13 @@ def _build_execute_prompt(
         if project.get("verify_cmd")
         else "Run any relevant local tests or build checks to verify your changes work cleanly."
     )
+    rel_branch = (project.get("release_branch") or "").strip()
+    def_branch = (project.get("default_branch") or "main").strip()
+    release_hygiene = (
+        f"- Your commit lands on `{def_branch}` and promotes to `{rel_branch}`: check fast repo-specific guards for the files you touched (e.g., unique ADR/doc numbers, migration ordering, shared UI labels/navigation tests, and code formatting) so release CI stays green.\n"
+        if rel_branch and rel_branch != def_branch
+        else ""
+    )
     proj_notes = f"Project notes: {project['instructions']}\n" if project.get("instructions") else ""
     plan_hint = f"Approved plan:\n{task['plan_text']}\n\n" if task.get("plan_text") else ""
 
@@ -451,7 +461,7 @@ User request:
 - NEVER include API keys, passwords, tokens, credentials, or raw owner prompts in commits, diffs, logs, or your final summary.
 - Write or update focused behavioral tests that verify real outcomes (not mocks) alongside your changes.
 - {verify_hint}
-- Commit your changes cleanly to the current branch with a clear commit message.
+{release_hygiene}- Commit your changes cleanly to the current branch with a clear commit message.
 - ONLY if you hit a hard blocker requiring human input or a missing secret you cannot proceed without, end your response with a JSON block fenced as ```needs_input:
 ```needs_input
 {{"questions": [{{"question": "...", "options": ["Option A", "Option B"], "recommended": "Option A"}}]}}
@@ -1036,6 +1046,10 @@ class TaskRunner:
 
     def resume_interrupted(self) -> list[str]:
         """Reconcile detached releases and losslessly recover all tasks interrupted by a restart/switch."""
+        try:
+            upgrade_weak_verify_commands(self.db)
+        except Exception:
+            pass
         try:
             self.reconcile_command_releases()
         except Exception:
@@ -1711,109 +1725,34 @@ class TaskRunner:
         verify_cmd = (project.get("verify_cmd") or "").strip()
         if verify_cmd:
             self.db.update_task(task_id, {"status": "verifying"})
-            effective_verify = verify_cmd
-            for attempt in range(1, 4):
-                if self._shutting_down.is_set():
-                    self._record_shutdown_checkpoint(task_id)
-                    return
-                if cancel_ev.is_set():
-                    return
-                ok_v, v_out, v_rc = self._run_shell_step(
-                    task_id, project["id"], wt_dir, effective_verify, "verify", cancel_ev, proc_holder
-                )
-                if self._shutting_down.is_set():
-                    self._record_shutdown_checkpoint(task_id)
-                    return
-                if cancel_ev.is_set():
-                    return
-                # Auto-wrap in `devenv shell --` on exit 127 (command not found) in devenv.nix repos
-                if (
-                    not ok_v
-                    and (v_rc == 127 or "command not found" in v_out.lower())
-                    and (wt_dir / "devenv.nix").is_file()
-                    and not effective_verify.lstrip().startswith("devenv")
-                ):
-                    effective_verify = f"devenv shell -- {effective_verify}"
-                    self.db.add_message(
-                        task_id,
-                        "system",
-                        f"Detected `devenv.nix` after `command not found` — retrying verification inside `devenv shell`...",
-                        project_id=project["id"],
-                    )
-                    ok_v, v_out, v_rc = self._run_shell_step(
-                        task_id, project["id"], wt_dir, effective_verify, "verify", cancel_ev, proc_holder
-                    )
-                    if self._shutting_down.is_set():
-                        self._record_shutdown_checkpoint(task_id)
-                        return
-                    if cancel_ev.is_set():
-                        return
-                if ok_v:
-                    self.db.add_message(
-                        task_id,
-                        "system",
-                        f"Verification passed (`{effective_verify}`).",
-                        metadata={"verify_output": v_out[-3000:]},
-                        project_id=project["id"],
-                    )
-                    break
-                if attempt == 3:
-                    self.db.add_message(
-                        task_id,
-                        "system",
-                        f"Verification failed after 2 auto-fix attempts (`{effective_verify}`):\n```\n{v_out[-3000:]}\n```",
-                        project_id=project["id"],
-                    )
-                    head = commit_wip_if_dirty(wt_dir, task["title"])
-                    diff = get_diff_info(wt_dir, task.get("base_commit") or base_commit)
-                    self.db.update_task(
-                        task_id,
-                        {
-                            "status": "ready",
-                            "head_commit": head,
-                            "diff_summary": f"+{diff['additions']} -{diff['deletions']} ({len(diff['files'])} files) · verify failed",
-                            "error": f"Verification command failed: {effective_verify}",
-                            "finished_at": utcnow(),
-                        },
-                    )
-                    return
-
-                self.db.add_message(
+            ok_v, v_err, v_interrupted = self._verify_worktree_with_autofix(
+                task_id=task_id,
+                project=project,
+                task=task,
+                wt_dir=wt_dir,
+                verify_cmd=verify_cmd,
+                cancel_ev=cancel_ev,
+                proc_holder=proc_holder,
+                label="verify",
+                max_fix_attempts=2,
+                update_task_status=True,
+            )
+            if v_interrupted:
+                return
+            if not ok_v:
+                head = commit_wip_if_dirty(wt_dir, task["title"])
+                diff = get_diff_info(wt_dir, task.get("base_commit") or base_commit)
+                self.db.update_task(
                     task_id,
-                    "system",
-                    f"Verification failed (attempt {attempt}), asking agent to fix...",
-                    metadata={"verify_output": v_out[-2000:]},
-                    project_id=project["id"],
+                    {
+                        "status": "ready",
+                        "head_commit": head,
+                        "diff_summary": f"+{diff['additions']} -{diff['deletions']} ({len(diff['files'])} files) · verify failed",
+                        "error": v_err or f"Verification command failed: {verify_cmd}",
+                        "finished_at": utcnow(),
+                    },
                 )
-                self.db.update_task(task_id, {"status": "running"})
-                fix_prompt = (
-                    f"The verification command `{effective_verify}` failed with this output:\n\n"
-                    f"```\n{v_out[-6000:]}\n```\n\n"
-                    "Please fix the failure cleanly, verify it passes, and commit your fix."
-                )
-                task = self.db.get_task(task_id) or task
-                fix_res, _ = self._run_turn_with_recovery(
-                    task_id=task_id,
-                    project_id=project["id"],
-                    backend=backend,
-                    cwd=wt_dir,
-                    prompt=fix_prompt,
-                    session_id=task.get("session_id", ""),
-                    model=model,
-                    effort=effort,
-                    timeout_seconds=900,
-                    cancel_ev=cancel_ev,
-                    proc_holder=proc_holder,
-                )
-                if self._shutting_down.is_set():
-                    self._record_shutdown_checkpoint(task_id)
-                    return
-                if cancel_ev.is_set():
-                    return
-                if fix_res.text:
-                    self.db.add_message(task_id, "assistant", fix_res.text, project_id=project["id"])
-                    self._capture_learnings(fix_res.text, project_id=project["id"], task_id=task_id, wt_dir=wt_dir)
-                self.db.update_task(task_id, {"status": "verifying"})
+                return
 
         if self._shutting_down.is_set():
             self._record_shutdown_checkpoint(task_id)
@@ -1856,6 +1795,171 @@ class TaskRunner:
         else:
             self.db.update_task(task_id, {"status": "ready", "finished_at": utcnow()})
             self._schedule_layman_summary(task_id, res.text)
+
+    def _verify_worktree_with_autofix(
+        self,
+        *,
+        task_id: str,
+        project: dict[str, Any],
+        task: dict[str, Any],
+        wt_dir: Path,
+        verify_cmd: str,
+        cancel_ev: threading.Event,
+        proc_holder: dict[str, Any],
+        label: str = "verify",
+        max_fix_attempts: int = 2,
+        context_note: str = "",
+        update_task_status: bool = False,
+        timeout_seconds: int = 600,
+    ) -> tuple[bool, str, bool]:
+        """Run `verify_cmd` in `wt_dir`, auto-wrapping `devenv shell` and letting the agent auto-fix failures.
+
+        Returns `(ok, error_message, interrupted_or_cancelled)`.
+        """
+        effective_verify = verify_cmd
+        backend_id, model, effort = self._resolve_backend_model(project, task)
+        backend = self.backends.get(backend_id)
+        max_rounds = max(1, max_fix_attempts + 1)
+
+        for attempt in range(1, max_rounds + 1):
+            if self._shutting_down.is_set():
+                self._record_shutdown_checkpoint(task_id)
+                return False, "Paused for system update", True
+            if cancel_ev.is_set():
+                return False, "Stopped by user", True
+            ok_v, v_out, v_rc = self._run_shell_step(
+                task_id,
+                project["id"],
+                wt_dir,
+                effective_verify,
+                label,
+                cancel_ev,
+                proc_holder,
+                timeout_seconds=timeout_seconds,
+            )
+            if self._shutting_down.is_set():
+                self._record_shutdown_checkpoint(task_id)
+                return False, "Paused for system update", True
+            if cancel_ev.is_set():
+                return False, "Stopped by user", True
+            # Auto-wrap in `devenv shell --` on exit 127 (command not found) in devenv.nix repos
+            if (
+                not ok_v
+                and (v_rc == 127 or "command not found" in v_out.lower())
+                and (wt_dir / "devenv.nix").is_file()
+                and not effective_verify.lstrip().startswith("devenv")
+            ):
+                effective_verify = f"devenv shell -- {effective_verify}"
+                self.db.add_message(
+                    task_id,
+                    "system",
+                    "Detected `devenv.nix` after `command not found` — retrying verification inside `devenv shell`...",
+                    project_id=project["id"],
+                )
+                ok_v, v_out, v_rc = self._run_shell_step(
+                    task_id,
+                    project["id"],
+                    wt_dir,
+                    effective_verify,
+                    label,
+                    cancel_ev,
+                    proc_holder,
+                    timeout_seconds=timeout_seconds,
+                )
+                if self._shutting_down.is_set():
+                    self._record_shutdown_checkpoint(task_id)
+                    return False, "Paused for system update", True
+                if cancel_ev.is_set():
+                    return False, "Stopped by user", True
+            if ok_v:
+                commit_wip_if_dirty(wt_dir, task["title"])
+                passed_prefix = "Post-rebase verification passed" if label == "verify-after-rebase" else "Verification passed"
+                self.db.add_message(
+                    task_id,
+                    "system",
+                    f"{passed_prefix} (`{effective_verify}`).",
+                    metadata={"verify_output": v_out[-3000:]},
+                    project_id=project["id"],
+                )
+                return True, "", False
+            if attempt == max_rounds:
+                fail_prefix = (
+                    "Post-rebase verification failed"
+                    if label == "verify-after-rebase"
+                    else "Verification failed"
+                )
+                self.db.add_message(
+                    task_id,
+                    "system",
+                    f"{fail_prefix} after {max_fix_attempts} auto-fix attempts (`{effective_verify}`):\n```\n{v_out[-3000:]}\n```",
+                    project_id=project["id"],
+                )
+                return False, f"{fail_prefix}: {effective_verify}", False
+
+            retry_prefix = (
+                "Post-rebase verification failed"
+                if label == "verify-after-rebase"
+                else "Verification failed"
+            )
+            self.db.add_message(
+                task_id,
+                "system",
+                f"{retry_prefix} (attempt {attempt}), asking agent to fix...",
+                metadata={"verify_output": v_out[-2000:]},
+                project_id=project["id"],
+            )
+            if update_task_status:
+                self.db.update_task(task_id, {"status": "running"})
+            ctx_line = f"{context_note}\n\n" if context_note else ""
+            fix_prompt = (
+                f"{ctx_line}"
+                f"The verification command `{effective_verify}` failed with this output:\n\n"
+                f"```\n{v_out[-6000:]}\n```\n\n"
+                "Please fix the failure cleanly, verify it passes, and commit your fix."
+            )
+            task = self.db.get_task(task_id) or task
+            fix_res, _ = self._run_turn_with_recovery(
+                task_id=task_id,
+                project_id=project["id"],
+                backend=backend,
+                cwd=wt_dir,
+                prompt=fix_prompt,
+                session_id=task.get("session_id", ""),
+                model=model,
+                effort=effort,
+                timeout_seconds=900,
+                cancel_ev=cancel_ev,
+                proc_holder=proc_holder,
+            )
+            if self._shutting_down.is_set():
+                self._record_shutdown_checkpoint(task_id)
+                return False, "Paused for system update", True
+            if cancel_ev.is_set():
+                return False, "Stopped by user", True
+            if fix_res.text:
+                self.db.add_message(task_id, "assistant", fix_res.text, project_id=project["id"])
+                self._capture_learnings(fix_res.text, project_id=project["id"], task_id=task_id, wt_dir=wt_dir)
+            commit_wip_if_dirty(wt_dir, task["title"])
+            if update_task_status:
+                self.db.update_task(task_id, {"status": "verifying"})
+        return False, f"Verification command failed: {effective_verify}", False
+
+    def _fetch_prioritized_failure_logs(self, repo: Path, failed: list[dict[str, str]]) -> str:
+        """Fetch failed run logs from up to 2 distinct root-cause checks (concrete jobs first)."""
+        prioritized = prioritize_failed_checks(failed)
+        seen_runs: set[str] = set()
+        parts: list[str] = []
+        for chk in prioritized:
+            run_id = (chk.get("run_id") or "").strip()
+            if not run_id or run_id in seen_runs:
+                continue
+            seen_runs.add(run_id)
+            log_txt = fetch_failed_run_logs(repo, run_id)
+            if log_txt:
+                parts.append(f"### Check `{chk['name']}` (run {run_id})\n{log_txt}")
+            if len(seen_runs) >= 2:
+                break
+        return "\n\n".join(parts)
 
     def _run_shell_step(
         self,
@@ -2763,7 +2867,8 @@ STRICT RULES (never violate):
                     continue
 
                 if failed and not pending:
-                    names = ", ".join(f["name"] for f in failed[:3])
+                    prioritized = prioritize_failed_checks(failed)
+                    names = ", ".join(f["name"] for f in prioritized[:3])
                     if rel_mode != "auto":
                         if cur_status != "needs_attention":
                             self.db.update_project(
@@ -2800,8 +2905,7 @@ STRICT RULES (never violate):
                     if head_sha and self._release_fixed_heads.get(pid) != head_sha and attempts < 3:
                         self._release_fixed_heads[pid] = head_sha
                         self._release_fix_attempts[pid] = attempts + 1
-                        run_id = failed[0].get("run_id") or ""
-                        log_txt = fetch_failed_run_logs(repo, run_id) if run_id else ""
+                        log_txt = self._fetch_prioritized_failure_logs(repo, prioritized)
                         fix_task = self.db.create_task(
                             project_id=pid,
                             title=f"Fix release check failure ({names})",
@@ -2829,13 +2933,83 @@ STRICT RULES (never violate):
                         )
                 continue
 
-            # 2. Smart Auto-Release with Batching: wait for in-flight project tasks + short quiet window
+            # 1b. If a pre-release default_branch auto-fix finished without opening a PR, recover or escalate cleanly
+            if not pr_url and cur_status == "healing":
+                if self._has_active_release_fix(pid):
+                    continue
+                head_sha = get_branch_head(repo, def_branch, fetch=False)
+                if head_sha and self._release_fixed_heads.get(pid) != head_sha:
+                    self.db.update_project(pid, {"release_status": "batching", "release_error": ""})
+                    cur_status = "batching"
+                else:
+                    self.db.update_project(
+                        pid,
+                        {
+                            "release_status": "needs_attention",
+                            "release_error": proj.get("release_error")
+                            or f"Auto-fix sprint ended without resolving `{def_branch}` check failures.",
+                        },
+                    )
+                    continue
+
+            # 2. Smart Auto-Release with Batching + Integration-Branch CI Readiness Gate
             if rel_mode == "auto" and cur_status not in ("releasing", "watching_ci", "healing", "needs_attention"):
                 last_ship = self._release_last_ship_ts.get(pid, 0.0)
                 if active_on_proj > 0 or (last_ship > 0 and (now_m - last_ship) < self._release_debounce_seconds):
                     if cur_status != "batching":
                         self.db.update_project(pid, {"release_status": "batching"})
                 else:
+                    # Check default_branch push CI before opening a release PR:
+                    # - pending -> wait cleanly (avoids double runner load & Dev tip green churn)
+                    # - failed  -> self-heal default_branch before opening a doomed release PR
+                    # - success/none -> open/promote the release PR immediately!
+                    bchk = inspect_branch_checks(repo, def_branch)
+                    bstate = bchk.get("state", "none") if bchk.get("ok") else "none"
+                    if bstate == "pending":
+                        wait_msg = f"Waiting for `{def_branch}` checks to pass before releasing."
+                        if cur_status != "batching" or (proj.get("release_error") or "") != wait_msg:
+                            self.db.update_project(pid, {"release_status": "batching", "release_error": wait_msg})
+                        continue
+                    if bstate == "failed":
+                        prioritized = prioritize_failed_checks(bchk.get("checks_failed") or [])
+                        names = ", ".join(f["name"] for f in prioritized[:3]) or "CI"
+                        if self._has_active_release_fix(pid):
+                            self.db.update_project(
+                                pid,
+                                {"release_status": "healing", "release_error": f"Fixing `{def_branch}` checks before release: {names}"},
+                            )
+                            continue
+                        head_sha = (bchk.get("sha") or "").strip() or get_branch_head(repo, def_branch, fetch=False)
+                        attempts = self._release_fix_attempts.get(pid, 0)
+                        if head_sha and self._release_fixed_heads.get(pid) != head_sha and attempts < 3:
+                            self._release_fixed_heads[pid] = head_sha
+                            self._release_fix_attempts[pid] = attempts + 1
+                            log_txt = self._fetch_prioritized_failure_logs(repo, prioritized)
+                            fix_task = self.db.create_task(
+                                project_id=pid,
+                                title=f"Fix {def_branch} check failure ({names})",
+                                prompt=(
+                                    f"Integration branch `{def_branch}` failed CI checks ({names}) before promotion to `{rel_branch}`.\n\n"
+                                    f"Failed log excerpt:\n```\n{log_txt or '(inspect failing workflow run via gh)'}\n```\n\n"
+                                    f"Fix the root cause cleanly on `{def_branch}`, verify locally, and commit so `{def_branch}` turns green and releases cleanly."
+                                ),
+                                mode="ship",
+                                created_by="swarm-release",
+                            )
+                            self.enqueue(fix_task["id"], skip_clarify=True)
+                            self.db.update_project(
+                                pid,
+                                {"release_status": "healing", "release_error": f"Fixing `{def_branch}` checks before release: {names}"},
+                            )
+                        else:
+                            self.db.update_project(
+                                pid,
+                                {
+                                    "release_status": "needs_attention",
+                                    "release_error": f"`{def_branch}` check still failing after {attempts} auto-fix attempt(s): {names}",
+                                },
+                            )
+                        continue
                     self._pool.submit(self.trigger_release_sync, pid)
 
     def _enter_auto_pr_mode(self, task_id: str, *, pr_body: str = "") -> dict[str, Any]:
@@ -3186,9 +3360,12 @@ STRICT RULES (never violate):
                     self._record_shutdown_checkpoint(task_id)
                     return {"ok": False, "interrupted": True, "error": "Paused for system update"}
 
+                verify_cmd = (project.get("verify_cmd") or "").strip()
+                had_conflicts = False
                 if not rb["ok"]:
                     conflicts = rb.get("conflicts") or []
                     if conflicts:
+                        had_conflicts = True
                         # Automatic AI-assisted conflict resolution inside the isolated worktree!
                         self.db.add_message(
                             task_id,
@@ -3198,7 +3375,6 @@ STRICT RULES (never violate):
                         )
                         backend_id, model, effort = self._resolve_backend_model(project, task)
                         backend = self.backends.get(backend_id)
-                        verify_cmd = (project.get("verify_cmd") or "").strip()
                         verify_line = f"Then run `{verify_cmd}` to verify everything passes." if verify_cmd else ""
                         resolve_prompt = (
                             f"Another concurrent task merged onto `{rb['target_ref']}` while you worked, "
@@ -3240,26 +3416,47 @@ STRICT RULES (never violate):
                             self.db.update_task(task_id, {"status": "ready", "error": err})
                             self.db.add_message(task_id, "system", f"Ship paused: {err}", project_id=project["id"])
                             return {"ok": False, "error": err}
-                        if verify_cmd:
-                            ok_v, v_out, _ = self._run_shell_step(
-                                task_id, project["id"], wt, verify_cmd, "verify-after-rebase", ship_cancel, ship_proc
-                            )
-                            if self._shutting_down.is_set():
-                                self._record_shutdown_checkpoint(task_id)
-                                return {"ok": False, "interrupted": True, "error": "Paused for system update"}
-                            if ship_cancel.is_set():
-                                return {"ok": False, "error": "Stopped by user"}
-                            if not ok_v:
-                                err = f"Post-rebase verify failed: {v_out[-500:]}"
-                                self.db.update_task(task_id, {"status": "ready", "error": err})
-                                self.db.add_message(task_id, "system", err, project_id=project["id"])
-                                return {"ok": False, "error": err}
                     else:
                         abort_rebase(wt)
                         err = f"Rebase onto {rb['target_ref']} failed: {rb.get('error', '')}"
                         self.db.update_task(task_id, {"status": "ready", "error": err})
                         self.db.add_message(task_id, "system", f"Ship failed: {err}", project_id=project["id"])
                         return {"ok": False, "error": err}
+
+                # Post-rebase verification guard: whenever rebase actually replayed commits onto a
+                # newer target (even with zero git text conflicts), re-verify the integrated tree
+                # and auto-fix semantic mismatches (e.g. sibling UI label or migration changes)
+                # inside the isolated worktree BEFORE pushing to default_branch!
+                if verify_cmd and (rb.get("rebased") or had_conflicts):
+                    reverify_msg = (
+                        f"Conflicts resolved on `{rb['target_ref']}` — verifying integrated changes before landing..."
+                        if had_conflicts
+                        else f"Rebased onto newer `{rb['target_ref']}` — re-verifying integrated changes before landing..."
+                    )
+                    self.db.add_message(task_id, "system", reverify_msg, project_id=project["id"])
+                    ok_v, v_err, v_interrupted = self._verify_worktree_with_autofix(
+                        task_id=task_id,
+                        project=project,
+                        task=task,
+                        wt_dir=wt,
+                        verify_cmd=verify_cmd,
+                        cancel_ev=ship_cancel,
+                        proc_holder=ship_proc,
+                        label="verify-after-rebase",
+                        max_fix_attempts=2,
+                        context_note=(
+                            f"Your branch was rebased onto the latest `{rb['target_ref']}` (another concurrent task landed while you worked). "
+                            "A semantic integration mismatch was detected during post-rebase verification."
+                        ),
+                        update_task_status=False,
+                    )
+                    if v_interrupted:
+                        if self._shutting_down.is_set():
+                            return {"ok": False, "interrupted": True, "error": "Paused for system update"}
+                        return {"ok": False, "error": v_err or "Stopped by user"}
+                    if not ok_v:
+                        self.db.update_task(task_id, {"status": "ready", "error": v_err})
+                        return {"ok": False, "error": v_err}
 
                 if self._shutting_down.is_set():
                     self._record_shutdown_checkpoint(task_id)

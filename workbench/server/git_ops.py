@@ -219,6 +219,8 @@ def start_rebase_onto_target(
 
     If conflicts occur, leaves the rebase in progress so the task's agent can
     resolve them cleanly, returning `conflicts: [paths...]`.
+    Returns `rebased: True` whenever the branch actually moved onto a newer target commit
+    (even when git rebase succeeded with zero text conflicts).
     """
     commit_wip_if_dirty(wt_dir, title)
     has_origin = _git(repo, "remote", "get-url", "origin", check=False).returncode == 0
@@ -230,9 +232,21 @@ def start_rebase_onto_target(
         if (has_origin and _git(repo, "rev-parse", "--verify", f"origin/{default_branch}", check=False).returncode == 0)
         else default_branch
     )
+    head_before = _git(wt_dir, "rev-parse", "HEAD", check=False).stdout.strip()
+    already_based = (
+        _git(wt_dir, "merge-base", "--is-ancestor", target_ref, "HEAD", check=False).returncode == 0
+    )
     rb = _git(wt_dir, "rebase", target_ref, check=False)
     if rb.returncode == 0:
-        return {"ok": True, "target_ref": target_ref, "has_origin": has_origin, "conflicts": []}
+        head_after = _git(wt_dir, "rev-parse", "HEAD", check=False).stdout.strip()
+        rebased = (not already_based) or bool(head_before and head_after and head_before != head_after)
+        return {
+            "ok": True,
+            "target_ref": target_ref,
+            "has_origin": has_origin,
+            "conflicts": [],
+            "rebased": rebased,
+        }
 
     conflicts = [
         ln.strip()
@@ -244,6 +258,7 @@ def start_rebase_onto_target(
         "target_ref": target_ref,
         "has_origin": has_origin,
         "conflicts": conflicts,
+        "rebased": True,
         "error": (rb.stderr or rb.stdout).strip(),
     }
 
@@ -457,6 +472,142 @@ def create_pull_request(
     return {"ok": True, "pr_url": pr_url}
 
 
+_META_CHECK_TOKENS: tuple[str, ...] = (
+    "dev tip",
+    "lint and tests",
+    "all checks",
+    "merge gate",
+    "ci gate",
+    "summary",
+)
+
+
+def _is_meta_check_name(name: str) -> bool:
+    low = (name or "").strip().lower()
+    return any(tok in low for tok in _META_CHECK_TOKENS)
+
+
+def prioritize_failed_checks(failed: list[dict[str, str]]) -> list[dict[str, str]]:
+    """Deduplicate failed checks and rank concrete root-cause jobs ahead of meta/join gates."""
+    deduped: list[dict[str, str]] = []
+    seen_names: set[str] = set()
+    for item in failed or []:
+        name = str(item.get("name") or "check").strip()
+        key = name.lower()
+        if key in seen_names:
+            # Prefer an entry that has a run_id if the earlier duplicate lacked one
+            if item.get("run_id"):
+                for existing in deduped:
+                    if existing["name"].lower() == key and not existing.get("run_id"):
+                        existing["run_id"] = str(item.get("run_id") or "")
+                        if item.get("details_url") and not existing.get("details_url"):
+                            existing["details_url"] = str(item.get("details_url") or "")
+                        break
+            continue
+        seen_names.add(key)
+        deduped.append(
+            {
+                "name": name,
+                "details_url": str(item.get("details_url") or ""),
+                "run_id": str(item.get("run_id") or ""),
+            }
+        )
+    concrete = [c for c in deduped if not _is_meta_check_name(c["name"])]
+    meta = [c for c in deduped if _is_meta_check_name(c["name"])]
+    return concrete + meta
+
+
+def inspect_branch_checks(repo: Path, branch: str, *, sha: str = "") -> dict[str, Any]:
+    """Inspect GitHub Actions check-runs on `origin/<branch>` (or explicit `sha`).
+
+    Returns `state`: `'none' | 'pending' | 'success' | 'failed'`.
+    Gracefully returns `state='none'` for local-only repos, offline environments, or branches
+    without push CI workflows so callers never block unnecessarily.
+    """
+    head_sha = (sha or "").strip() or get_branch_head(repo, branch, fetch=False)
+    empty = {
+        "ok": True,
+        "sha": head_sha,
+        "state": "none",
+        "checks_pending": [],
+        "checks_failed": [],
+        "checks_passed": [],
+    }
+    if not head_sha:
+        return empty
+    slug = detect_repo_slug(repo)
+    gh = shutil.which("gh")
+    if not slug or not gh:
+        return empty
+    try:
+        r = subprocess.run(
+            [gh, "api", f"repos/{slug}/commits/{head_sha}/check-runs?per_page=100"],
+            cwd=str(repo),
+            capture_output=True,
+            text=True,
+            env=_gh_env(),
+            timeout=30,
+        )
+    except Exception:
+        return {**empty, "ok": False}
+    if r.returncode != 0:
+        return {**empty, "ok": False}
+    try:
+        payload = json.loads(r.stdout or "{}")
+    except Exception:
+        return {**empty, "ok": False}
+
+    runs = payload.get("check_runs") or []
+    if not runs:
+        return empty
+
+    # Keep the latest check-run (highest numeric id) per check name so reruns replace stale results.
+    latest_by_name: dict[str, dict[str, Any]] = {}
+    for run in runs:
+        name = str(run.get("name") or "check").strip()
+        rid = int(run.get("id") or 0)
+        prev = latest_by_name.get(name)
+        if prev is None or rid >= int(prev.get("id") or 0):
+            latest_by_name[name] = run
+
+    pending: list[str] = []
+    failed: list[dict[str, str]] = []
+    passed: list[str] = []
+    for name, run in latest_by_name.items():
+        st = (run.get("status") or "").upper()
+        conc = (run.get("conclusion") or "").upper()
+        details_url = str(run.get("details_url") or run.get("html_url") or "")
+        if st != "COMPLETED":
+            pending.append(name)
+        elif conc in ("SUCCESS", "NEUTRAL", "SKIPPED"):
+            passed.append(name)
+        elif conc in ("CANCELLED", "STALE"):
+            # Concurrency-cancelled or superseded runs are not code failures.
+            continue
+        else:
+            m = re.search(r"/actions/runs/(\d+)", details_url)
+            failed.append({"name": name, "details_url": details_url, "run_id": m.group(1) if m else ""})
+
+    failed = prioritize_failed_checks(failed)
+    if pending:
+        state = "pending"
+    elif failed:
+        state = "failed"
+    elif passed:
+        state = "success"
+    else:
+        state = "none"
+
+    return {
+        "ok": True,
+        "sha": head_sha,
+        "state": state,
+        "checks_pending": pending,
+        "checks_failed": failed,
+        "checks_passed": passed,
+    }
+
+
 def inspect_pull_request(repo_or_wt: Path, pr_ref: str) -> dict[str, Any]:
     """Query GitHub PR state, mergeability, and CI check status via `gh`."""
     gh = shutil.which("gh")
@@ -506,10 +657,14 @@ def inspect_pull_request(repo_or_wt: Path, pr_ref: str) -> dict[str, Any]:
                 pending.append(name)
             elif conc in ("SUCCESS", "NEUTRAL", "SKIPPED"):
                 passed.append(name)
+            elif conc in ("CANCELLED", "STALE"):
+                # Concurrency-cancelled or superseded runs are not code failures.
+                continue
             else:
                 m = re.search(r"/actions/runs/(\d+)", details_url)
                 failed.append({"name": name, "details_url": details_url, "run_id": m.group(1) if m else ""})
 
+    failed = prioritize_failed_checks(failed)
     if failed:
         summary = f"CI failed: {', '.join(f['name'] for f in failed[:3])}"
     elif pending:
