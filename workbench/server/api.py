@@ -28,6 +28,7 @@ from urllib.parse import parse_qs, urlparse
 from .backends import BackendRegistry
 from .db import Database
 from .git_ops import get_diff_info, remove_worktree
+from .insights import InsightsService, compute_duration_seconds, estimate_api_cost_usd
 from .projects import (
     STACK_TEMPLATES,
     bootstrap_new_project,
@@ -79,6 +80,7 @@ class WorkbenchApp:
         self.db = db
         self.backends = backends
         self.runner = runner
+        self.insights = InsightsService(db, backends)
         self.static_dir = Path(static_dir)
         self.data_dir = Path(data_dir)
         self.attachments_dir = self.data_dir / "attachments"
@@ -169,6 +171,24 @@ def _make_handler(app: WorkbenchApp) -> type[BaseHTTPRequestHandler]:
                     self._handle_sse()
                     return
 
+                if path == "/api/insights":
+                    days_raw = qs.get("days", [None])[0]
+                    days = int(days_raw) if (days_raw and days_raw.isdigit()) else None
+                    pid = qs.get("project_id", [None])[0] or None
+                    force = qs.get("refresh", ["0"])[0] in ("1", "true", "yes")
+                    self._send_json(
+                        {
+                            "quotas": app.insights.get_quotas(force_refresh=force),
+                            "analytics": app.insights.get_analytics(days=days, project_id=pid),
+                        }
+                    )
+                    return
+
+                if path == "/api/quotas":
+                    force = qs.get("refresh", ["0"])[0] in ("1", "true", "yes")
+                    self._send_json(app.insights.get_quotas(force_refresh=force))
+                    return
+
                 if path == "/api/backends":
                     self._send_json({"backends": app.backends.all_statuses()})
                     return
@@ -225,6 +245,16 @@ def _make_handler(app: WorkbenchApp) -> type[BaseHTTPRequestHandler]:
                         if not task:
                             self._send_json({"error": "Task not found"}, 404)
                             return
+                        task["duration_seconds"] = compute_duration_seconds(task)
+                        task["estimated_cost_usd"] = estimate_api_cost_usd(
+                            backend=task.get("backend", "agy"),
+                            model=task.get("model", ""),
+                            input_tokens=int(task.get("input_tokens") or 0),
+                            output_tokens=int(task.get("output_tokens") or 0),
+                            cache_read_tokens=int(task.get("cache_read_tokens") or 0),
+                            thinking_tokens=int(task.get("thinking_tokens") or 0),
+                            reported_cost_usd=float(task.get("cost_usd") or 0.0),
+                        )
                         self._send_json(
                             {
                                 "task": task,

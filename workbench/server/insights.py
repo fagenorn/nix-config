@@ -1,0 +1,557 @@
+"""Live provider quota telemetry (agy, claude, codex) and sprint cost/duration analytics."""
+
+from __future__ import annotations
+
+import hashlib
+import json
+import platform
+import subprocess
+import threading
+import time
+import urllib.error
+import urllib.request
+from concurrent.futures import ThreadPoolExecutor
+from datetime import datetime, timezone
+from pathlib import Path
+from typing import Any
+
+from .backends import BackendRegistry, _clean_env
+from .db import Database
+
+
+# Published per-1M-token API pricing table (USD): (input, cache_read, output_and_thinking)
+MODEL_PRICING_PER_M: list[tuple[str, tuple[float, float, float]]] = [
+    ("gemini-4-neon", (2.00, 0.20, 12.00)),
+    ("orchestrator-neon", (2.00, 0.20, 12.00)),
+    ("gemini-4-carbon", (1.25, 0.125, 10.00)),
+    ("orchestrator", (1.25, 0.125, 10.00)),
+    ("gemini-helium", (0.30, 0.03, 2.50)),
+    ("gemini-4-hydrogen", (0.20, 0.02, 1.50)),
+    ("gemini-3", (1.25, 0.125, 10.00)),
+    ("claude-opus", (15.00, 1.50, 75.00)),
+    ("opus", (15.00, 1.50, 75.00)),
+    ("claude-sonnet", (3.00, 0.30, 15.00)),
+    ("sonnet", (3.00, 0.30, 15.00)),
+    ("claude-haiku", (1.00, 0.10, 5.00)),
+    ("haiku", (1.00, 0.10, 5.00)),
+    ("gpt-5", (2.50, 0.25, 10.00)),
+    ("codex", (2.50, 0.25, 10.00)),
+    ("o3", (2.00, 0.50, 8.00)),
+    ("o4", (1.10, 0.275, 4.40)),
+]
+
+BACKEND_DEFAULT_PRICING: dict[str, tuple[float, float, float]] = {
+    "agy": (2.00, 0.20, 12.00),
+    "claude": (3.00, 0.30, 15.00),
+    "codex": (2.50, 0.25, 10.00),
+}
+
+
+def pricing_for_model(backend: str, model: str) -> tuple[float, float, float]:
+    low = (model or "").lower()
+    for prefix, rates in MODEL_PRICING_PER_M:
+        if prefix in low:
+            return rates
+    return BACKEND_DEFAULT_PRICING.get((backend or "").lower(), (2.00, 0.20, 12.00))
+
+
+def estimate_api_cost_usd(
+    *,
+    backend: str,
+    model: str,
+    input_tokens: int,
+    output_tokens: int,
+    cache_read_tokens: int = 0,
+    thinking_tokens: int = 0,
+    reported_cost_usd: float = 0.0,
+) -> float:
+    """Return actual billed API cost if reported, else accurate API-equivalent USD estimate."""
+    if reported_cost_usd and reported_cost_usd > 0:
+        return round(float(reported_cost_usd), 4)
+    in_rate, cache_rate, out_rate = pricing_for_model(backend, model)
+    # Uncached input tokens (some providers include cache_read inside input_tokens; guard non-negative)
+    cached = max(0, int(cache_read_tokens or 0))
+    inp = max(0, int(input_tokens or 0))
+    uncached_in = max(0, inp - cached) if inp >= cached else inp
+    out_total = max(0, int(output_tokens or 0)) + max(0, int(thinking_tokens or 0))
+    cost = (uncached_in / 1_000_000.0) * in_rate + (cached / 1_000_000.0) * cache_rate + (out_total / 1_000_000.0) * out_rate
+    return round(cost, 4)
+
+
+def _parse_iso(ts: str) -> float | None:
+    if not ts:
+        return None
+    try:
+        clean = ts.strip()
+        if clean.endswith("Z"):
+            clean = clean[:-1] + "+00:00"
+        return datetime.fromisoformat(clean).timestamp()
+    except Exception:
+        return None
+
+
+def compute_duration_seconds(task: dict[str, Any], now_ts: float | None = None) -> float:
+    start = _parse_iso(task.get("started_at") or task.get("created_at") or "")
+    if start is None:
+        return 0.0
+    end = _parse_iso(task.get("finished_at") or "")
+    if end is None:
+        if task.get("status") in ("queued", "triaging", "planning", "swarming", "running", "verifying", "watching_ci", "shipping"):
+            end = now_ts if now_ts is not None else time.time()
+        else:
+            end = _parse_iso(task.get("updated_at") or "") or start
+    return max(0.0, round(end - start, 1))
+
+
+# ---------------------------------------------------------------------------
+# Live Provider Quota Collectors (agy, claude, codex)
+# ---------------------------------------------------------------------------
+
+
+def _fetch_agy_quota(backends: BackendRegistry) -> dict[str, Any]:
+    agy = backends.agy
+    bin_path = agy.binary()
+    st = agy.status()
+    base: dict[str, Any] = {
+        "provider": "agy",
+        "label": "Antigravity (Gemini)",
+        "installed": bool(st.get("installed")),
+        "authenticated": bool(st.get("authenticated")),
+        "account": st.get("auth_detail", ""),
+        "groups": [],
+        "error": "",
+    }
+    if not bin_path or not st.get("authenticated"):
+        return base
+    try:
+        r = subprocess.run(
+            [bin_path, "usage", "--json"],
+            capture_output=True,
+            text=True,
+            timeout=12,
+            env=_clean_env(),
+        )
+        if r.returncode != 0:
+            base["error"] = (r.stderr or r.stdout or "agy usage failed").strip()[:220]
+            return base
+        data = json.loads(r.stdout or "{}")
+        cmd_data = (data.get("command") or {}).get("data") or {}
+        groups_out: list[dict[str, Any]] = []
+        for g in cmd_data.get("groups") or []:
+            buckets_out: list[dict[str, Any]] = []
+            for b in g.get("buckets") or []:
+                rem = b.get("remaining_fraction")
+                rem_pct = round(float(rem) * 100.0, 1) if rem is not None else None
+                buckets_out.append(
+                    {
+                        "id": b.get("id", ""),
+                        "label": "5-hour" if b.get("window") == "5h" else ("Weekly" if b.get("window") == "weekly" else b.get("name", "")),
+                        "window": b.get("window", ""),
+                        "remaining_pct": rem_pct,
+                        "used_pct": round(100.0 - rem_pct, 1) if rem_pct is not None else None,
+                        "reset_time": b.get("reset_time", ""),
+                        "description": b.get("description", ""),
+                    }
+                )
+            groups_out.append(
+                {
+                    "name": g.get("name", ""),
+                    "description": g.get("description", ""),
+                    "buckets": buckets_out,
+                }
+            )
+        base["groups"] = groups_out
+        base["note"] = cmd_data.get("description", "")
+    except Exception as exc:
+        base["error"] = str(exc)[:220]
+    return base
+
+
+def _read_claude_credentials(profile_name: str, profile_dir: Path) -> dict[str, Any]:
+    raw = ""
+    if platform.system() == "Darwin":
+        service = "Claude Code-credentials"
+        if profile_name != "default":
+            digest = hashlib.sha256(str(profile_dir).encode("utf-8")).hexdigest()[:8]
+            service = f"{service}-{digest}"
+        r = subprocess.run(
+            ["/usr/bin/security", "find-generic-password", "-s", service, "-w"],
+            capture_output=True,
+            text=True,
+            timeout=5,
+        )
+        if r.returncode == 0:
+            raw = r.stdout.strip()
+    else:
+        cred_file = profile_dir / ".credentials.json"
+        if cred_file.is_file():
+            raw = cred_file.read_text(errors="ignore").strip()
+    if not raw:
+        return {}
+    try:
+        return json.loads(raw)
+    except Exception:
+        return {}
+
+
+def _fetch_single_claude_profile(profile_name: str, profile_dir: Path) -> dict[str, Any]:
+    creds = _read_claude_credentials(profile_name, profile_dir)
+    oauth = creds.get("claudeAiOauth") or {}
+    token = oauth.get("accessToken") or ""
+
+    cfg_path = (Path.home() / ".claude.json") if profile_name == "default" else (profile_dir / ".claude.json")
+    email = ""
+    if cfg_path.is_file():
+        try:
+            cfg = json.loads(cfg_path.read_text(errors="ignore"))
+            email = (cfg.get("oauthAccount") or {}).get("emailAddress") or ""
+        except Exception:
+            pass
+
+    tier = str(oauth.get("rateLimitTier") or "")
+    sub = str(oauth.get("subscriptionType") or "")
+    plan = sub.capitalize() if sub else ""
+    if "max_" in tier:
+        import re
+
+        m = re.search(r"max_(\d+x)", tier)
+        if m:
+            plan = f"Max {m.group(1)}"
+
+    out: dict[str, Any] = {
+        "name": profile_name,
+        "email": email,
+        "plan": plan,
+        "signed_in": bool(token),
+        "buckets": [],
+        "error": "",
+    }
+    if not token:
+        return out
+
+    req = urllib.request.Request(
+        "https://api.anthropic.com/api/oauth/usage",
+        headers={
+            "Authorization": f"Bearer {token}",
+            "anthropic-beta": "oauth-2025-04-20",
+            "User-Agent": "swarm-console/1.0",
+        },
+        method="GET",
+    )
+    try:
+        with urllib.request.urlopen(req, timeout=8) as resp:
+            usage = json.loads(resp.read().decode("utf-8"))
+        for key, label, win in (
+            ("five_hour", "5-hour", "5h"),
+            ("seven_day", "Weekly", "weekly"),
+        ):
+            item = usage.get(key)
+            if isinstance(item, dict):
+                used = float(item.get("utilization") or 0.0)
+                rem = max(0.0, min(100.0, round(100.0 - used, 1)))
+                out["buckets"].append(
+                    {
+                        "id": f"claude-{profile_name}-{win}",
+                        "label": label,
+                        "window": win,
+                        "used_pct": round(used, 1),
+                        "remaining_pct": rem,
+                        "reset_time": item.get("resets_at") or "",
+                    }
+                )
+    except urllib.error.HTTPError as he:
+        out["error"] = "Session expired" if he.code == 401 else f"HTTP {he.code}"
+    except Exception as exc:
+        out["error"] = str(exc)[:120]
+    return out
+
+
+def _fetch_claude_quota(backends: BackendRegistry) -> dict[str, Any]:
+    st = backends.claude.status()
+    base: dict[str, Any] = {
+        "provider": "claude",
+        "label": "Claude Code",
+        "installed": bool(st.get("installed")),
+        "authenticated": bool(st.get("authenticated")),
+        "accounts": [],
+        "error": "",
+    }
+    if not st.get("installed"):
+        return base
+
+    profiles: list[tuple[str, Path]] = [("default", Path.home() / ".claude")]
+    p_root = Path.home() / ".claude-accounts" / "profiles"
+    if p_root.is_dir():
+        for child in sorted(p_root.iterdir()):
+            if child.is_dir() and not child.name.startswith("."):
+                profiles.append((child.name, child))
+
+    try:
+        with ThreadPoolExecutor(max_workers=min(6, max(1, len(profiles)))) as ex:
+            results = list(ex.map(lambda item: _fetch_single_claude_profile(item[0], item[1]), profiles))
+        # Show signed-in profiles first, keep default if none signed in
+        signed = [r for r in results if r.get("signed_in") or r.get("email")]
+        base["accounts"] = signed if signed else results[:1]
+        if any(r.get("signed_in") for r in results):
+            base["authenticated"] = True
+    except Exception as exc:
+        base["error"] = str(exc)[:200]
+    return base
+
+
+def _fetch_codex_quota(backends: BackendRegistry) -> dict[str, Any]:
+    st = backends.codex.status()
+    base: dict[str, Any] = {
+        "provider": "codex",
+        "label": "OpenAI Codex",
+        "installed": bool(st.get("installed")),
+        "authenticated": bool(st.get("authenticated")),
+        "account": st.get("auth_detail", ""),
+        "buckets": [],
+        "credits_balance": None,
+        "last_seen_at": "",
+        "error": "",
+    }
+    if not st.get("installed"):
+        return base
+
+    sessions_dir = Path.home() / ".codex" / "sessions"
+    if not sessions_dir.is_dir():
+        return base
+    try:
+        files = sorted(sessions_dir.rglob("*.jsonl"), key=lambda p: p.stat().st_mtime, reverse=True)[:5]
+        for f in files:
+            lines = f.read_text(errors="ignore").splitlines()
+            for ln in reversed(lines):
+                if "rate_limits" not in ln:
+                    continue
+                ev = json.loads(ln)
+                payload = ev.get("payload") or {}
+                rl = payload.get("rate_limits")
+                if not isinstance(rl, dict):
+                    continue
+                base["last_seen_at"] = ev.get("timestamp", "")
+                credits = rl.get("credits") or {}
+                if credits.get("balance") is not None:
+                    base["credits_balance"] = str(credits.get("balance"))
+                buckets: list[dict[str, Any]] = []
+                for key, label, win in (("primary", "5-hour", "5h"), ("secondary", "Weekly", "weekly")):
+                    w = rl.get(key)
+                    if isinstance(w, dict) and w.get("used_percent") is not None:
+                        used = float(w["used_percent"])
+                        rem = max(0.0, min(100.0, round(100.0 - used, 1)))
+                        reset_iso = ""
+                        if w.get("resets_at"):
+                            try:
+                                reset_iso = datetime.fromtimestamp(float(w["resets_at"]), tz=timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
+                            except Exception:
+                                reset_iso = str(w["resets_at"])
+                        buckets.append(
+                            {
+                                "id": f"codex-{win}",
+                                "label": label,
+                                "window": win,
+                                "used_pct": round(used, 1),
+                                "remaining_pct": rem,
+                                "reset_time": reset_iso,
+                            }
+                        )
+                if buckets or credits:
+                    base["buckets"] = buckets
+                    return base
+    except Exception as exc:
+        base["error"] = str(exc)[:180]
+    return base
+
+
+class InsightsService:
+    """Caches live provider quotas (60s TTL) and computes sprint duration & API-equivalent cost analytics."""
+
+    def __init__(self, db: Database, backends: BackendRegistry, *, quota_ttl_seconds: float = 60.0) -> None:
+        self.db = db
+        self.backends = backends
+        self._quota_ttl = quota_ttl_seconds
+        self._lock = threading.Lock()
+        self._quota_cache: tuple[float, dict[str, Any]] | None = None
+
+    def get_quotas(self, *, force_refresh: bool = False) -> dict[str, Any]:
+        now = time.monotonic()
+        with self._lock:
+            if not force_refresh and self._quota_cache and (now - self._quota_cache[0]) < self._quota_ttl:
+                return self._quota_cache[1]
+
+        with ThreadPoolExecutor(max_workers=3) as ex:
+            f_agy = ex.submit(_fetch_agy_quota, self.backends)
+            f_claude = ex.submit(_fetch_claude_quota, self.backends)
+            f_codex = ex.submit(_fetch_codex_quota, self.backends)
+            payload = {
+                "fetched_at": datetime.now(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ"),
+                "agy": f_agy.result(),
+                "claude": f_claude.result(),
+                "codex": f_codex.result(),
+            }
+
+        with self._lock:
+            self._quota_cache = (time.monotonic(), payload)
+        return payload
+
+    def get_analytics(self, *, days: int | None = None, project_id: str | None = None) -> dict[str, Any]:
+        now_ts = time.time()
+        cutoff = (now_ts - days * 86400.0) if (days and days > 0) else None
+        tasks = self.db.list_tasks(project_id=project_id, limit=500)
+
+        rows: list[dict[str, Any]] = []
+        by_project: dict[str, dict[str, Any]] = {}
+        by_model: dict[str, dict[str, Any]] = {}
+
+        total_cost = 0.0
+        total_in = 0
+        total_out = 0
+        total_cache = 0
+        total_think = 0
+        durations: list[float] = []
+        completed_count = 0
+        active_count = 0
+        failed_count = 0
+
+        for t in tasks:
+            created_ts = _parse_iso(t.get("created_at") or "")
+            if cutoff is not None and created_ts is not None and created_ts < cutoff:
+                continue
+
+            dur = compute_duration_seconds(t, now_ts=now_ts)
+            inp = int(t.get("input_tokens") or 0)
+            out = int(t.get("output_tokens") or 0)
+            cache = int(t.get("cache_read_tokens") or 0)
+            think = int(t.get("thinking_tokens") or 0)
+            est_cost = estimate_api_cost_usd(
+                backend=t.get("backend", "agy"),
+                model=t.get("model", ""),
+                input_tokens=inp,
+                output_tokens=out,
+                cache_read_tokens=cache,
+                thinking_tokens=think,
+                reported_cost_usd=float(t.get("cost_usd") or 0.0),
+            )
+            cache_hit_pct = round((cache / inp) * 100.0, 1) if inp > 0 and cache > 0 else 0.0
+
+            st = t.get("status", "")
+            if st in ("shipped", "ready"):
+                completed_count += 1
+            elif st in ("queued", "triaging", "planning", "swarming", "running", "verifying", "watching_ci", "shipping"):
+                active_count += 1
+            elif st == "failed":
+                failed_count += 1
+
+            total_cost += est_cost
+            total_in += inp
+            total_out += out
+            total_cache += cache
+            total_think += think
+            if dur > 0:
+                durations.append(dur)
+
+            pname = t.get("project_name") or t.get("project_id") or "Unknown"
+            p_agg = by_project.setdefault(
+                t["project_id"],
+                {
+                    "project_id": t["project_id"],
+                    "project_name": pname,
+                    "runs": 0,
+                    "completed": 0,
+                    "total_duration_seconds": 0.0,
+                    "total_tokens": 0,
+                    "estimated_cost_usd": 0.0,
+                },
+            )
+            p_agg["runs"] += 1
+            if st in ("shipped", "ready"):
+                p_agg["completed"] += 1
+            p_agg["total_duration_seconds"] += dur
+            p_agg["total_tokens"] += inp + out + think
+            p_agg["estimated_cost_usd"] += est_cost
+
+            mkey = f"{t.get('backend', 'agy')}/{t.get('model') or 'default'}"
+            m_agg = by_model.setdefault(
+                mkey,
+                {
+                    "key": mkey,
+                    "backend": t.get("backend", "agy"),
+                    "model": t.get("model") or "default",
+                    "runs": 0,
+                    "total_tokens": 0,
+                    "estimated_cost_usd": 0.0,
+                },
+            )
+            m_agg["runs"] += 1
+            m_agg["total_tokens"] += inp + out + think
+            m_agg["estimated_cost_usd"] += est_cost
+
+            rows.append(
+                {
+                    "id": t["id"],
+                    "title": t["title"],
+                    "project_id": t["project_id"],
+                    "project_name": pname,
+                    "status": st,
+                    "backend": t.get("backend", "agy"),
+                    "model": t.get("model", ""),
+                    "duration_seconds": dur,
+                    "input_tokens": inp,
+                    "output_tokens": out,
+                    "cache_read_tokens": cache,
+                    "thinking_tokens": think,
+                    "total_tokens": inp + out + think,
+                    "cache_hit_pct": cache_hit_pct,
+                    "estimated_cost_usd": est_cost,
+                    "created_at": t.get("created_at", ""),
+                    "started_at": t.get("started_at", ""),
+                    "finished_at": t.get("finished_at", ""),
+                }
+            )
+
+        sorted_durs = sorted(durations)
+        avg_dur = round(sum(durations) / len(durations), 1) if durations else 0.0
+        med_dur = round(sorted_durs[len(sorted_durs) // 2], 1) if sorted_durs else 0.0
+        total_runs = len(rows)
+        cache_eff = round((total_cache / total_in) * 100.0, 1) if total_in > 0 else 0.0
+
+        project_list = sorted(
+            [
+                {
+                    **v,
+                    "avg_duration_seconds": round(v["total_duration_seconds"] / v["runs"], 1) if v["runs"] else 0.0,
+                    "total_duration_seconds": round(v["total_duration_seconds"], 1),
+                    "estimated_cost_usd": round(v["estimated_cost_usd"], 2),
+                }
+                for v in by_project.values()
+            ],
+            key=lambda x: -x["estimated_cost_usd"],
+        )
+        model_list = sorted(
+            [{**v, "estimated_cost_usd": round(v["estimated_cost_usd"], 2)} for v in by_model.values()],
+            key=lambda x: -x["estimated_cost_usd"],
+        )
+
+        return {
+            "summary": {
+                "total_runs": total_runs,
+                "completed_runs": completed_count,
+                "active_runs": active_count,
+                "failed_runs": failed_count,
+                "total_tokens": total_in + total_out + total_think,
+                "input_tokens": total_in,
+                "output_tokens": total_out,
+                "cache_read_tokens": total_cache,
+                "thinking_tokens": total_think,
+                "cache_hit_pct": cache_eff,
+                "estimated_cost_usd": round(total_cost, 2),
+                "avg_cost_usd": round(total_cost / total_runs, 2) if total_runs else 0.0,
+                "avg_duration_seconds": avg_dur,
+                "median_duration_seconds": med_dur,
+                "total_duration_seconds": round(sum(durations), 1),
+            },
+            "by_project": project_list,
+            "by_model": model_list,
+            "sprints": rows[:100],
+        }

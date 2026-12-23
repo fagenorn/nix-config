@@ -30,6 +30,7 @@ import {
   humanizePhase,
   humanizeTool,
 } from "./humanize";
+import { formatDuration } from "./InsightsView";
 import { MarkdownView } from "./MarkdownView";
 
 interface Props {
@@ -177,6 +178,14 @@ export function TaskDetail({
               <div className="flex items-center gap-2.5 mt-1 text-xs text-zinc-500 flex-wrap">
                 <span className="text-zinc-300 font-medium">{task.project_name}</span>
                 {humanizedDiff && <span>· {humanizedDiff}</span>}
+                {task.duration_seconds !== undefined && task.duration_seconds > 0 && (
+                  <span>· {formatDuration(task.duration_seconds)}</span>
+                )}
+                {task.estimated_cost_usd !== undefined && task.estimated_cost_usd > 0 && (
+                  <span title="Estimated API-equivalent token value">
+                    · ~${task.estimated_cost_usd.toFixed(2)} API value
+                  </span>
+                )}
                 <span>· Updated {timeAgo(task.updated_at)}</span>
               </div>
             </div>

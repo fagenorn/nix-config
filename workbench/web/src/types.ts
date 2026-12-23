@@ -115,6 +115,8 @@ export interface Task {
   cache_read_tokens: number;
   thinking_tokens: number;
   cost_usd: number;
+  duration_seconds?: number;
+  estimated_cost_usd?: number;
   open_questions?: number;
 }
 
@@ -217,4 +219,135 @@ export interface TaskDetailData {
   questions: Question[];
   attachments: Attachment[];
   events: SwarmEvent[];
+}
+
+export interface QuotaBucket {
+  id: string;
+  label: string;
+  window: string;
+  remaining_pct: number | null;
+  used_pct: number | null;
+  reset_time: string;
+  description?: string;
+}
+
+export interface AgyQuotaGroup {
+  name: string;
+  description?: string;
+  buckets: QuotaBucket[];
+}
+
+export interface AgyQuota {
+  provider: "agy";
+  label: string;
+  installed: boolean;
+  authenticated: boolean;
+  account: string;
+  groups: AgyQuotaGroup[];
+  note?: string;
+  error: string;
+}
+
+export interface ClaudeQuotaAccount {
+  name: string;
+  email: string;
+  plan: string;
+  signed_in: boolean;
+  buckets: QuotaBucket[];
+  error: string;
+}
+
+export interface ClaudeQuota {
+  provider: "claude";
+  label: string;
+  installed: boolean;
+  authenticated: boolean;
+  accounts: ClaudeQuotaAccount[];
+  error: string;
+}
+
+export interface CodexQuota {
+  provider: "codex";
+  label: string;
+  installed: boolean;
+  authenticated: boolean;
+  account: string;
+  buckets: QuotaBucket[];
+  credits_balance: string | null;
+  last_seen_at: string;
+  error: string;
+}
+
+export interface ProviderQuotas {
+  fetched_at: string;
+  agy: AgyQuota;
+  claude: ClaudeQuota;
+  codex: CodexQuota;
+}
+
+export interface SprintAnalyticsRow {
+  id: string;
+  title: string;
+  project_id: string;
+  project_name: string;
+  status: TaskStatus;
+  backend: string;
+  model: string;
+  duration_seconds: number;
+  input_tokens: number;
+  output_tokens: number;
+  cache_read_tokens: number;
+  thinking_tokens: number;
+  total_tokens: number;
+  cache_hit_pct: number;
+  estimated_cost_usd: number;
+  created_at: string;
+  started_at: string;
+  finished_at: string;
+}
+
+export interface ProjectAnalyticsRow {
+  project_id: string;
+  project_name: string;
+  runs: number;
+  completed: number;
+  total_duration_seconds: number;
+  avg_duration_seconds: number;
+  total_tokens: number;
+  estimated_cost_usd: number;
+}
+
+export interface ModelAnalyticsRow {
+  key: string;
+  backend: string;
+  model: string;
+  runs: number;
+  total_tokens: number;
+  estimated_cost_usd: number;
+}
+
+export interface InsightsData {
+  quotas: ProviderQuotas;
+  analytics: {
+    summary: {
+      total_runs: number;
+      completed_runs: number;
+      active_runs: number;
+      failed_runs: number;
+      total_tokens: number;
+      input_tokens: number;
+      output_tokens: number;
+      cache_read_tokens: number;
+      thinking_tokens: number;
+      cache_hit_pct: number;
+      estimated_cost_usd: number;
+      avg_cost_usd: number;
+      avg_duration_seconds: number;
+      median_duration_seconds: number;
+      total_duration_seconds: number;
+    };
+    by_project: ProjectAnalyticsRow[];
+    by_model: ModelAnalyticsRow[];
+    sprints: SprintAnalyticsRow[];
+  };
 }

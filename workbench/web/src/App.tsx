@@ -1,5 +1,6 @@
 import { useCallback, useEffect, useMemo, useState } from "react";
 import {
+  BarChart3,
   Bell,
   ChevronDown,
   ChevronRight,
@@ -21,6 +22,7 @@ import {
 } from "lucide-react";
 import { api } from "./api";
 import { CommandPalette } from "./components/CommandPalette";
+import { formatResetCountdown, InsightsView } from "./components/InsightsView";
 import { LiveSwarmDeck } from "./components/LiveSwarmDeck";
 import { ProjectModal } from "./components/ProjectModal";
 import { ProjectSettingsModal } from "./components/ProjectSettingsModal";
@@ -37,9 +39,9 @@ import {
 import { TaskComposer } from "./components/TaskComposer";
 import { TaskDetail } from "./components/TaskDetail";
 import { humanizeDiffSummary } from "./components/humanize";
-import type { BootstrapData, Project, Question, SwarmEvent, Task, ToolEvent } from "./types";
+import type { BootstrapData, Project, ProviderQuotas, Question, SwarmEvent, Task, ToolEvent } from "./types";
 
-type NavMode = "all" | "needs_you" | "project" | "settings";
+type NavMode = "all" | "needs_you" | "project" | "insights" | "settings";
 
 export default function App() {
   const [data, setData] = useState<BootstrapData | null>(null);
@@ -56,6 +58,7 @@ export default function App() {
   const [editingProject, setEditingProject] = useState<Project | null>(null);
   const [showPalette, setShowPalette] = useState(false);
   const [releasingId, setReleasingId] = useState<string>("");
+  const [quotas, setQuotas] = useState<ProviderQuotas | null>(null);
 
   // Live streaming buffers keyed by taskId
   const [liveTextByTask, setLiveTextByTask] = useState<Record<string, string>>({});
@@ -78,6 +81,11 @@ export default function App() {
 
   useEffect(() => {
     refresh();
+    api.quotas().then(setQuotas).catch(() => {});
+    const qTimer = setInterval(() => {
+      api.quotas().then(setQuotas).catch(() => {});
+    }, 90_000);
+    return () => clearInterval(qTimer);
   }, [refresh]);
 
   // Global ⌘K shortcut
@@ -376,6 +384,25 @@ export default function App() {
             {globalSwarmingCount > 0 ? `${globalSwarmingCount} live` : tasks.length}
           </span>
         </button>
+
+        <button
+          onClick={() => {
+            setNav("insights");
+            setSelectedTaskId(null);
+            setSelectedProjectId(null);
+            setSidebarOpen(false);
+          }}
+          className={`w-full flex items-center justify-between rounded-lg px-2.5 py-2 text-xs font-medium transition ${
+            nav === "insights" && !selectedTaskId
+              ? "bg-zinc-800/90 text-zinc-100"
+              : "text-zinc-400 hover:text-zinc-200 hover:bg-zinc-900"
+          }`}
+        >
+          <span className="inline-flex items-center gap-2">
+            <BarChart3 className="w-3.5 h-3.5" />
+            Usage & Insights
+          </span>
+        </button>
       </div>
 
       {/* Projects */}
@@ -441,7 +468,50 @@ export default function App() {
       </div>
 
       {/* Footer */}
-      <div className="border-t border-zinc-800/80 p-2 space-y-1">
+      <div className="border-t border-zinc-800/80 p-2 space-y-1.5">
+        {/* Quiet Sidebar Quota Strip (click to open Usage & Insights) */}
+        {(() => {
+          const gemBuckets = quotas?.agy?.groups?.[0]?.buckets || [];
+          const b5h = gemBuckets.find((b) => b.window === "5h");
+          const bWk = gemBuckets.find((b) => b.window === "weekly");
+          if (!b5h && !bWk) return null;
+          const nextReset = formatResetCountdown(b5h?.reset_time || bWk?.reset_time || "");
+          return (
+            <button
+              onClick={() => {
+                setNav("insights");
+                setSelectedTaskId(null);
+                setSelectedProjectId(null);
+                setSidebarOpen(false);
+              }}
+              className="w-full rounded-lg border border-zinc-800/80 bg-[#111114] px-2.5 py-2 text-left hover:border-zinc-700 transition space-y-1.5"
+              title="View detailed account quotas & sprint costs"
+            >
+              <div className="flex items-center justify-between text-[10px]">
+                <span className="text-zinc-400 font-medium">Quota remaining</span>
+                {nextReset && <span className="text-zinc-500">{nextReset}</span>}
+              </div>
+              <div className="grid grid-cols-2 gap-2">
+                {[b5h, bWk].filter(Boolean).map((b) => {
+                  const pct = b!.remaining_pct ?? 0;
+                  const bar = pct <= 10 ? "bg-rose-400" : pct <= 25 ? "bg-amber-400" : "bg-emerald-400/85";
+                  return (
+                    <div key={b!.id} className="space-y-0.5">
+                      <div className="flex items-center justify-between text-[10px] tabular-nums">
+                        <span className="text-zinc-500">{b!.window === "5h" ? "5h" : "7d"}</span>
+                        <span className="font-mono text-zinc-200">{Math.round(pct)}%</span>
+                      </div>
+                      <div className="h-1 rounded-full bg-zinc-900 overflow-hidden">
+                        <div className={`h-full rounded-full ${bar}`} style={{ width: `${Math.max(0, Math.min(100, pct))}%` }} />
+                      </div>
+                    </div>
+                  );
+                })}
+              </div>
+            </button>
+          );
+        })()}
+
         <button
           onClick={() => {
             setNav("settings");
@@ -547,6 +617,10 @@ export default function App() {
               refresh();
             }}
           />
+        ) : nav === "insights" ? (
+          <div className="flex-1 overflow-y-auto">
+            <InsightsView projects={projects} onSelectTask={openTask} />
+          </div>
         ) : nav === "settings" ? (
           <div className="flex-1 overflow-y-auto">
             <SettingsView backends={data.backends} settings={data.settings} host={data.host} onRefresh={refresh} />

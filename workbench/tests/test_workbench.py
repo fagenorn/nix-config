@@ -663,6 +663,79 @@ class WorkbenchEndToEndTest(unittest.TestCase):
         self.assertEqual(p["release_status"], "released")
         self.assertEqual(p["release_pending_count"], 0)
 
+    def test_insights_and_quotas_api(self) -> None:
+        """Usage & Insights endpoints return provider quotas, sprint durations, token metrics, and API-equivalent costs."""
+        from unittest import mock
+        from workbench.server import insights as insights_mod
+
+        repo = _init_repo(self.tmp / "insights-repo")
+        proj = onboard_local_project(self.db, path=str(repo), name="insights-demo", verify_cmd="", ship_mode="manual")
+        task = self.db.create_task(
+            project_id=proj["id"],
+            title="Optimize checkout speed",
+            prompt="Make checkout faster",
+            backend="agy",
+            model="neon-high",
+        )
+        self.db.update_task(
+            task["id"],
+            {
+                "status": "shipped",
+                "started_at": "2026-12-23T01:00:00Z",
+                "finished_at": "2026-12-23T01:05:30Z",
+                "input_tokens": 1_000_000,
+                "cache_read_tokens": 800_000,
+                "output_tokens": 50_000,
+                "thinking_tokens": 10_000,
+                "cost_usd": 0.0,
+            },
+        )
+
+        fake_agy = {
+            "provider": "agy",
+            "label": "Antigravity",
+            "available": True,
+            "error": "",
+            "groups": [
+                {
+                    "id": "gemini",
+                    "name": "Gemini Models",
+                    "buckets": [
+                        {"id": "g5", "name": "5-Hour", "window": "5h", "remaining_pct": 78.0, "used_pct": 22.0, "reset_time": "2026-12-23T06:00:00Z", "description": "short"},
+                        {"id": "gw", "name": "Weekly", "window": "weekly", "remaining_pct": 91.5, "used_pct": 8.5, "reset_time": "2026-12-29T00:00:00Z", "description": "weekly"},
+                    ],
+                }
+            ],
+        }
+        fake_claude = {"provider": "claude", "label": "Claude Code", "available": True, "error": "", "accounts": []}
+        fake_codex = {"provider": "codex", "label": "Codex", "available": False, "error": "No Codex session logs found", "buckets": [], "credits": None, "account": "", "updated_at": ""}
+
+        with (
+            mock.patch.object(insights_mod, "_fetch_agy_quota", return_value=fake_agy),
+            mock.patch.object(insights_mod, "_fetch_claude_quota", return_value=fake_claude),
+            mock.patch.object(insights_mod, "_fetch_codex_quota", return_value=fake_codex),
+        ):
+            q_resp = self._get("/api/quotas?refresh=1")
+            self.assertEqual(q_resp["agy"]["groups"][0]["buckets"][0]["remaining_pct"], 78.0)
+
+            ins = self._get("/api/insights?days=30")
+            summary = ins["analytics"]["summary"]
+            self.assertEqual(summary["total_runs"], 1)
+            self.assertEqual(summary["completed_runs"], 1)
+            self.assertAlmostEqual(summary["avg_duration_seconds"], 330.0, places=1)
+            # agy neon pricing ($2.00 in, $0.20 cache, $12.00 out+thinking):
+            # (200k*2 + 800k*0.2 + 60k*12) / 1M = 0.40 + 0.16 + 0.72 = $1.28
+            self.assertAlmostEqual(summary["estimated_cost_usd"], 1.28, places=2)
+            self.assertAlmostEqual(summary["cache_hit_pct"], 80.0, places=1)
+            self.assertEqual(len(ins["analytics"]["by_project"]), 1)
+            self.assertEqual(ins["analytics"]["by_project"][0]["project_name"], "insights-demo")
+            self.assertEqual(len(ins["analytics"]["by_model"]), 1)
+            self.assertEqual(ins["analytics"]["sprints"][0]["id"], task["id"])
+
+            # Task detail endpoint also includes enriched duration_seconds and estimated_cost_usd
+            detail = self._get(f"/api/tasks/{task['id']}")["task"]
+            self.assertAlmostEqual(detail["duration_seconds"], 330.0, places=1)
+            self.assertAlmostEqual(detail["estimated_cost_usd"], 1.28, places=2)
 
 if __name__ == "__main__":
     unittest.main()

@@ -3,7 +3,9 @@ import type {
   BackendStatus,
   BootstrapData,
   DiffInfo,
+  InsightsData,
   Project,
+  ProviderQuotas,
   ScannedRepo,
   Settings,
   StackTemplate,
@@ -29,6 +31,15 @@ async function req<T>(url: string, init?: RequestInit): Promise<T> {
 export const api = {
   bootstrap: () => req<BootstrapData>("/api/bootstrap"),
   backends: () => req<{ backends: BackendStatus[] }>("/api/backends"),
+  quotas: (refresh = false) => req<ProviderQuotas>(`/api/quotas${refresh ? "?refresh=1" : ""}`),
+  insights: (opts: { days?: number | null; projectId?: string | null; refresh?: boolean } = {}) => {
+    const p = new URLSearchParams();
+    if (opts.days) p.set("days", String(opts.days));
+    if (opts.projectId) p.set("project_id", opts.projectId);
+    if (opts.refresh) p.set("refresh", "1");
+    const q = p.toString();
+    return req<InsightsData>(`/api/insights${q ? `?${q}` : ""}`);
+  },
   scanRepos: () => req<{ repos: ScannedRepo[]; templates: Record<string, StackTemplate> }>("/api/projects/scan"),
   updateSettings: (patch: Partial<Settings>) =>
     req<{ ok: boolean; settings: Settings }>("/api/settings", { method: "POST", body: JSON.stringify(patch) }),
