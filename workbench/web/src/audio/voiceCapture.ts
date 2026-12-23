@@ -7,8 +7,12 @@
  */
 
 export const TARGET_SAMPLE_RATE = 16000;
-export const DEFAULT_SPEECH_RMS_THRESHOLD = 0.012;
-export const DEFAULT_PRE_ROLL_MS = 350;
+export const DEFAULT_SPEECH_RMS_THRESHOLD = 0.008;
+export const DEFAULT_MIN_SPEECH_RMS = 0.006;
+export const DEFAULT_MAX_SPEECH_RMS = 0.045;
+export const DEFAULT_NOISE_FLOOR_MULTIPLIER = 2.6;
+export const DEFAULT_PRE_ROLL_MS = 450;
+export const DEFAULT_SPEECH_HANGOVER_MS = 220;
 
 const PREFERRED_MIMES = [
   "audio/webm;codecs=opus",
@@ -172,7 +176,7 @@ export async function convertBlobToMono16kWav(blob: Blob): Promise<Blob> {
   }
 }
 
-function computeRms(samples: Float32Array): number {
+export function computeRms(samples: Float32Array): number {
   if (samples.length === 0) return 0;
   let sumSq = 0;
   for (let i = 0; i < samples.length; i += 1) {
@@ -184,13 +188,286 @@ function computeRms(samples: Float32Array): number {
 
 export interface LivePcmCaptureOptions {
   speechRmsThreshold?: number;
+  minSpeechRms?: number;
+  maxSpeechRms?: number;
+  adaptiveVad?: boolean;
   preRollMs?: number;
+  speechHangoverMs?: number;
+}
+
+export interface ConsumeSamplesOptions {
+  overlapSamples?: number;
+}
+
+/**
+ * Pure 16 kHz mono PCM segment accumulator with adaptive noise-floor VAD,
+ * rolling pre-roll, low-energy pause-seeking split discovery, and overlap-safe
+ * sample consumption. Separated from Web Audio APIs so it can be thoroughly
+ * tested in Node with deterministic synthetic audio.
+ */
+export class PcmSegmentBuffer {
+  private chunks: Float32Array[] = [];
+  private totalSamples = 0;
+  private lastSnapshotSamples = 0;
+  private retainedOverlapSamples = 0;
+  private segmentHasSpeech = false;
+  private speechSinceSnapshot = false;
+  private lastSpeechAtMs = 0;
+  private noiseFloorRms = 0;
+  private noiseSamplesSeen = 0;
+
+  private readonly baseThreshold: number;
+  private readonly minSpeechRms: number;
+  private readonly maxSpeechRms: number;
+  private readonly adaptiveVad: boolean;
+  private readonly preRollSamples: number;
+  private readonly speechHangoverMs: number;
+
+  constructor(opts: LivePcmCaptureOptions = {}) {
+    this.baseThreshold = opts.speechRmsThreshold ?? DEFAULT_SPEECH_RMS_THRESHOLD;
+    this.minSpeechRms = opts.minSpeechRms ?? Math.min(this.baseThreshold, DEFAULT_MIN_SPEECH_RMS);
+    this.maxSpeechRms = opts.maxSpeechRms ?? Math.max(this.baseThreshold, DEFAULT_MAX_SPEECH_RMS);
+    this.adaptiveVad = opts.adaptiveVad ?? opts.speechRmsThreshold === undefined;
+    this.preRollSamples = Math.round(((opts.preRollMs ?? DEFAULT_PRE_ROLL_MS) / 1000) * TARGET_SAMPLE_RATE);
+    this.speechHangoverMs = opts.speechHangoverMs ?? DEFAULT_SPEECH_HANGOVER_MS;
+  }
+
+  getEffectiveThreshold(): number {
+    if (!this.adaptiveVad || this.noiseSamplesSeen === 0) {
+      return this.baseThreshold;
+    }
+    const adaptive = this.noiseFloorRms * DEFAULT_NOISE_FLOOR_MULTIPLIER;
+    return Math.max(this.minSpeechRms, Math.min(this.maxSpeechRms, Math.max(this.baseThreshold, adaptive)));
+  }
+
+  push(resampled16k: Float32Array, nowMs = performance.now()): void {
+    if (resampled16k.length === 0) return;
+
+    const rms = computeRms(resampled16k);
+    this.chunks.push(resampled16k);
+    this.totalSamples += resampled16k.length;
+
+    // On the very first adaptive frame, calibrate the noise floor from steady low-level
+    // room ambience (<= 0.025 RMS) before evaluating speech so a constant fan/AC hum
+    // never falsely locks the buffer into permanent speech.
+    if (this.adaptiveVad && this.noiseSamplesSeen === 0) {
+      this.noiseFloorRms = rms <= 0.025 ? rms : Math.min(this.baseThreshold * 0.5, rms * 0.25);
+      this.noiseSamplesSeen = 1;
+    }
+
+    const threshold = this.getEffectiveThreshold();
+    const isSpeechFrame = rms >= threshold;
+    if (isSpeechFrame) {
+      this.segmentHasSpeech = true;
+      this.speechSinceSnapshot = true;
+      this.lastSpeechAtMs = nowMs;
+      // If steady low-level ambient noise rises slightly above an old floor (e.g. a fan turning on
+      // mid-dictation), let the noise floor slowly adapt upward so pause detection recovers.
+      if (this.adaptiveVad && rms <= 0.025 && rms < threshold * 1.8) {
+        this.noiseFloorRms = this.noiseFloorRms * 0.95 + rms * 0.05;
+        this.noiseSamplesSeen += 1;
+      }
+    } else {
+      if (this.adaptiveVad) {
+        // Track ambient noise floor from quiet frames so fan/AC hum doesn't block pause commits.
+        const alpha = rms < this.noiseFloorRms ? 0.1 : 0.05;
+        this.noiseFloorRms = this.noiseFloorRms * (1 - alpha) + rms * alpha;
+        this.noiseSamplesSeen += 1;
+      }
+
+      const inHangover =
+        this.segmentHasSpeech &&
+        this.lastSpeechAtMs > 0 &&
+        nowMs - this.lastSpeechAtMs <= this.speechHangoverMs;
+      if (inHangover) {
+        // Keep trailing soft consonants attached to active speech without extending silence indefinitely.
+        this.speechSinceSnapshot = true;
+      } else if (!this.segmentHasSpeech && this.totalSamples > this.preRollSamples) {
+        this.trimLeadingSamples(this.totalSamples - this.preRollSamples);
+      }
+    }
+  }
+
+  private trimLeadingSamples(toDrop: number): void {
+    const drop = Math.max(0, Math.min(toDrop, this.totalSamples));
+    let remaining = drop;
+    while (remaining > 0 && this.chunks.length > 0) {
+      const first = this.chunks[0];
+      if (first.length <= remaining) {
+        this.chunks.shift();
+        this.totalSamples -= first.length;
+        remaining -= first.length;
+      } else {
+        this.chunks[0] = first.subarray(remaining);
+        this.totalSamples -= remaining;
+        remaining = 0;
+      }
+    }
+    this.lastSnapshotSamples = Math.max(0, this.lastSnapshotSamples - drop);
+    this.retainedOverlapSamples = Math.max(0, this.retainedOverlapSamples - drop);
+  }
+
+  getSegmentSampleCount(): number {
+    return this.totalSamples;
+  }
+
+  getSegmentDurationMs(): number {
+    return (this.totalSamples / TARGET_SAMPLE_RATE) * 1000;
+  }
+
+  hasSpeech(): boolean {
+    return this.segmentHasSpeech;
+  }
+
+  hasNewSpeechSinceSnapshot(): boolean {
+    return this.speechSinceSnapshot;
+  }
+
+  getSamplesSinceLastSnapshot(): number {
+    return Math.max(0, this.totalSamples - this.lastSnapshotSamples);
+  }
+
+  getSilenceDurationMs(nowMs = performance.now()): number {
+    if (!this.segmentHasSpeech || this.lastSpeechAtMs <= 0) return 0;
+    return Math.max(0, nowMs - this.lastSpeechAtMs);
+  }
+
+  /**
+   * Copy samples in [0, sampleCount) into a contiguous Float32Array for energy analysis.
+   */
+  private sliceFlat(startSample: number, endSample: number): Float32Array {
+    const start = Math.max(0, Math.min(startSample, this.totalSamples));
+    const end = Math.max(start, Math.min(endSample, this.totalSamples));
+    const out = new Float32Array(end - start);
+    if (out.length === 0) return out;
+
+    let pos = 0;
+    let outIdx = 0;
+    for (let i = 0; i < this.chunks.length && outIdx < out.length; i += 1) {
+      const chunk = this.chunks[i];
+      const chunkEnd = pos + chunk.length;
+      if (chunkEnd > start && pos < end) {
+        const s = Math.max(0, start - pos);
+        const e = Math.min(chunk.length, end - pos);
+        out.set(chunk.subarray(s, e), outIdx);
+        outIdx += e - s;
+      }
+      pos = chunkEnd;
+    }
+    return out;
+  }
+
+  /**
+   * Find the sample index at the center of the lowest-energy trough inside
+   * [minSample, maxSample], allowing forced long-segment commits to split
+   * between words/breaths instead of blindly chopping mid-word.
+   */
+  findLowEnergySplitSample(minSample: number, maxSample: number, windowMs = 160): number {
+    const lo = Math.max(0, Math.min(Math.floor(minSample), this.totalSamples));
+    const hi = Math.max(lo, Math.min(Math.floor(maxSample), this.totalSamples));
+    if (hi <= lo) return hi;
+
+    const windowSamples = Math.max(160, Math.round((windowMs / 1000) * TARGET_SAMPLE_RATE));
+    const hopSamples = Math.max(80, Math.round(0.02 * TARGET_SAMPLE_RATE)); // 20 ms hop
+    const slice = this.sliceFlat(lo, hi);
+    if (slice.length <= windowSamples) {
+      return hi;
+    }
+
+    // Prefix sum of squares for O(n) exact windowed RMS search.
+    const prefixSq = new Float64Array(slice.length + 1);
+    for (let i = 0; i < slice.length; i += 1) {
+      const v = slice[i];
+      prefixSq[i + 1] = prefixSq[i] + v * v;
+    }
+
+    let bestCenter = hi;
+    let bestEnergy = Number.POSITIVE_INFINITY;
+    for (let start = 0; start + windowSamples <= slice.length; start += hopSamples) {
+      const energy = (prefixSq[start + windowSamples] - prefixSq[start]) / windowSamples;
+      if (energy <= bestEnergy) {
+        bestEnergy = energy;
+        bestCenter = lo + start + Math.floor(windowSamples / 2);
+      }
+    }
+    return Math.max(lo, Math.min(hi, bestCenter));
+  }
+
+  /** Snapshot [0, sampleCount) (default: entire active segment) into a 16 kHz mono WAV Blob. */
+  snapshotWav(sampleCount?: number): { blob: Blob; sampleCount: number } | null {
+    if (this.totalSamples <= 0) return null;
+    const count =
+      sampleCount === undefined
+        ? this.totalSamples
+        : Math.max(0, Math.min(Math.floor(sampleCount), this.totalSamples));
+    if (count <= 0) return null;
+
+    const blob = encodePcmChunksToWav(this.chunks, count);
+    this.lastSnapshotSamples = Math.max(this.lastSnapshotSamples, count);
+    if (count >= this.totalSamples) {
+      this.speechSinceSnapshot = false;
+    } else {
+      // Tail samples after `count` have not been snapshotted yet.
+      this.speechSinceSnapshot = this.hasSpeechInRange(count, this.totalSamples);
+    }
+    return { blob, sampleCount: count };
+  }
+
+  private hasSpeechInRange(startSample: number, endSample: number): boolean {
+    if (endSample <= startSample) return false;
+    const threshold = this.getEffectiveThreshold();
+    const frameSize = Math.round(0.06 * TARGET_SAMPLE_RATE); // 60 ms analysis frame
+    const slice = this.sliceFlat(startSample, endSample);
+    for (let i = 0; i < slice.length; i += frameSize) {
+      const sub = slice.subarray(i, Math.min(slice.length, i + frameSize));
+      if (computeRms(sub) >= threshold) {
+        return true;
+      }
+    }
+    return false;
+  }
+
+  /**
+   * Drop the first `sampleCount` samples after a segment commit while optionally
+   * retaining a short audio overlap (`overlapSamples`) so forced mid-speech splits
+   * never slice a word in half, and preserving any new speech captured during the
+   * in-flight HTTP request.
+   */
+  consumeSamples(sampleCount: number, opts: ConsumeSamplesOptions = {}, nowMs = performance.now()): void {
+    const clampedCount = Math.max(0, Math.min(Math.floor(sampleCount), this.totalSamples));
+    const overlap = Math.max(0, Math.min(Math.floor(opts.overlapSamples ?? 0), clampedCount));
+    const drop = Math.max(0, clampedCount - overlap);
+    if (drop > 0) {
+      this.trimLeadingSamples(drop);
+    }
+    this.retainedOverlapSamples = Math.min(overlap, this.totalSamples);
+    this.lastSnapshotSamples = 0;
+
+    // Check whether new samples *beyond* the retained overlap contain speech so
+    // an overlap commit followed by silence does not trigger spurious re-transcriptions.
+    const freshHasSpeech = this.hasSpeechInRange(this.retainedOverlapSamples, this.totalSamples);
+    const anyHasSpeech = freshHasSpeech || this.hasSpeechInRange(0, this.totalSamples);
+
+    this.segmentHasSpeech = freshHasSpeech || (this.retainedOverlapSamples > 0 && anyHasSpeech && this.totalSamples > this.retainedOverlapSamples);
+    this.speechSinceSnapshot = freshHasSpeech;
+    this.lastSpeechAtMs = freshHasSpeech ? nowMs : 0;
+  }
+
+  resetSegment(): void {
+    this.chunks = [];
+    this.totalSamples = 0;
+    this.lastSnapshotSamples = 0;
+    this.retainedOverlapSamples = 0;
+    this.segmentHasSpeech = false;
+    this.speechSinceSnapshot = false;
+    this.lastSpeechAtMs = 0;
+  }
 }
 
 /**
  * Continuous 16 kHz mono PCM microphone capture with rolling pre-roll,
- * voice activity tracking, zero-loss segment trimming, and shared AnalyserNode
- * for ref-driven level metering.
+ * adaptive voice activity tracking, low-energy pause-seeking splits,
+ * overlap-safe segment trimming, and shared AnalyserNode for level metering.
  */
 export class LivePcmCapture {
   private ctx: AudioContext | null = null;
@@ -199,24 +476,15 @@ export class LivePcmCapture {
   private processor: ScriptProcessorNode | null = null;
   private silentGain: GainNode | null = null;
 
-  private chunks: Float32Array[] = [];
-  private totalSamples = 0;
-  private lastSnapshotSamples = 0;
-  private segmentHasSpeech = false;
-  private speechSinceSnapshot = false;
-  private lastSpeechAtMs = 0;
+  private readonly buffer: PcmSegmentBuffer;
   private stopped = false;
-
-  private readonly speechRmsThreshold: number;
-  private readonly preRollSamples: number;
 
   constructor(stream: MediaStream, opts: LivePcmCaptureOptions = {}) {
     const Ctor = getAudioContextCtor();
     if (!Ctor) {
       throw new Error("Web Audio API is not available in this browser");
     }
-    this.speechRmsThreshold = opts.speechRmsThreshold ?? DEFAULT_SPEECH_RMS_THRESHOLD;
-    this.preRollSamples = Math.round(((opts.preRollMs ?? DEFAULT_PRE_ROLL_MS) / 1000) * TARGET_SAMPLE_RATE);
+    this.buffer = new PcmSegmentBuffer(opts);
 
     let ctx: AudioContext;
     try {
@@ -248,18 +516,7 @@ export class LivePcmCapture {
       if (!input || input.length === 0) return;
       const resampled = resampleTo16k(input, ev.inputBuffer.sampleRate || ctx.sampleRate);
       if (resampled.length === 0) return;
-
-      const rms = computeRms(resampled);
-      this.chunks.push(resampled);
-      this.totalSamples += resampled.length;
-
-      if (rms >= this.speechRmsThreshold) {
-        this.segmentHasSpeech = true;
-        this.speechSinceSnapshot = true;
-        this.lastSpeechAtMs = performance.now();
-      } else if (!this.segmentHasSpeech && this.totalSamples > this.preRollSamples) {
-        this.trimLeadingSamples(this.totalSamples - this.preRollSamples);
-      }
+      this.buffer.push(resampled, performance.now());
     };
 
     source.connect(analyser);
@@ -272,92 +529,48 @@ export class LivePcmCapture {
     }
   }
 
-  private trimLeadingSamples(toDrop: number): void {
-    let remaining = Math.min(toDrop, this.totalSamples);
-    while (remaining > 0 && this.chunks.length > 0) {
-      const first = this.chunks[0];
-      if (first.length <= remaining) {
-        this.chunks.shift();
-        this.totalSamples -= first.length;
-        remaining -= first.length;
-      } else {
-        this.chunks[0] = first.subarray(remaining);
-        this.totalSamples -= remaining;
-        remaining = 0;
-      }
-    }
-    this.lastSnapshotSamples = Math.max(0, this.lastSnapshotSamples - toDrop);
-  }
-
   getAnalyser(): AnalyserNode | null {
     return this.analyser;
   }
 
   getSegmentSampleCount(): number {
-    return this.totalSamples;
+    return this.buffer.getSegmentSampleCount();
   }
 
   getSegmentDurationMs(): number {
-    return (this.totalSamples / TARGET_SAMPLE_RATE) * 1000;
+    return this.buffer.getSegmentDurationMs();
   }
 
   hasSpeech(): boolean {
-    return this.segmentHasSpeech;
+    return this.buffer.hasSpeech();
   }
 
   hasNewSpeechSinceSnapshot(): boolean {
-    return this.speechSinceSnapshot;
+    return this.buffer.hasNewSpeechSinceSnapshot();
   }
 
   getSamplesSinceLastSnapshot(): number {
-    return Math.max(0, this.totalSamples - this.lastSnapshotSamples);
+    return this.buffer.getSamplesSinceLastSnapshot();
   }
 
   getSilenceDurationMs(now = performance.now()): number {
-    if (!this.segmentHasSpeech || this.lastSpeechAtMs <= 0) return 0;
-    return Math.max(0, now - this.lastSpeechAtMs);
+    return this.buffer.getSilenceDurationMs(now);
   }
 
-  /** Snapshot the current active segment into a 16 kHz mono WAV Blob. */
-  snapshotWav(): { blob: Blob; sampleCount: number } | null {
-    if (this.totalSamples <= 0) return null;
-    const count = this.totalSamples;
-    const blob = encodePcmChunksToWav(this.chunks, count);
-    this.lastSnapshotSamples = count;
-    this.speechSinceSnapshot = false;
-    return { blob, sampleCount: count };
+  findLowEnergySplitSample(minSample: number, maxSample: number, windowMs = 160): number {
+    return this.buffer.findLowEnergySplitSample(minSample, maxSample, windowMs);
   }
 
-  /**
-   * Drop the first `sampleCount` samples after a segment commit while preserving
-   * any new speech captured during the in-flight HTTP request.
-   */
-  consumeSamples(sampleCount: number): void {
-    const drop = Math.max(0, Math.min(sampleCount, this.totalSamples));
-    if (drop > 0) {
-      this.trimLeadingSamples(drop);
-    }
-    this.lastSnapshotSamples = 0;
-    // Check whether retained tail samples already contain speech for the next segment.
-    let tailHasSpeech = false;
-    for (let i = 0; i < this.chunks.length; i += 1) {
-      if (computeRms(this.chunks[i]) >= this.speechRmsThreshold) {
-        tailHasSpeech = true;
-        break;
-      }
-    }
-    this.segmentHasSpeech = tailHasSpeech;
-    this.speechSinceSnapshot = tailHasSpeech;
-    this.lastSpeechAtMs = tailHasSpeech ? performance.now() : 0;
+  snapshotWav(sampleCount?: number): { blob: Blob; sampleCount: number } | null {
+    return this.buffer.snapshotWav(sampleCount);
+  }
+
+  consumeSamples(sampleCount: number, opts?: ConsumeSamplesOptions): void {
+    this.buffer.consumeSamples(sampleCount, opts, performance.now());
   }
 
   resetSegment(): void {
-    this.chunks = [];
-    this.totalSamples = 0;
-    this.lastSnapshotSamples = 0;
-    this.segmentHasSpeech = false;
-    this.speechSinceSnapshot = false;
-    this.lastSpeechAtMs = 0;
+    this.buffer.resetSegment();
   }
 
   stop(): void {
@@ -396,6 +609,169 @@ export class LivePcmCapture {
       ctx.close().catch(() => {});
     }
   }
+}
+
+interface WordToken {
+  raw: string;
+  norm: string;
+  start: number;
+  end: number;
+}
+
+function tokenizeWords(text: string): WordToken[] {
+  const tokens: WordToken[] = [];
+  const re = /\S+/g;
+  let m: RegExpExecArray | null;
+  while ((m = re.exec(text)) !== null) {
+    const raw = m[0];
+    const norm = raw.toLowerCase().replace(/^[^a-z0-9']+|[^a-z0-9']+$/g, "");
+    tokens.push({ raw, norm, start: m.index, end: m.index + raw.length });
+  }
+  return tokens;
+}
+
+function joinWithSmartSpace(left: string, right: string): string {
+  const a = left.trim();
+  const b = right.trim();
+  if (!a) return b;
+  if (!b) return a;
+  if (/^[,.;:!?)\]}]/.test(b)) return `${a}${b}`;
+  return `${a} ${b}`;
+}
+
+/**
+ * Deduplicate overlapping boundary words when a long continuous-speech segment
+ * was split with brief audio overlap (~700ms). Strips only the matched prefix of
+ * `nextSegmentText` that already appears at the tail of `committedTail`.
+ */
+export function dedupeSegmentOverlap(committedTail: string, nextSegmentText: string): string {
+  const prevClean = committedTail.trim();
+  const nextClean = nextSegmentText.trim();
+  if (!prevClean || !nextClean) return nextClean;
+
+  const prevTokens = tokenizeWords(prevClean).filter((t) => t.norm.length > 0);
+  const nextTokens = tokenizeWords(nextClean);
+  const nextNonEmpty = nextTokens.filter((t) => t.norm.length > 0);
+  if (prevTokens.length === 0 || nextNonEmpty.length === 0) return nextClean;
+
+  const maxOverlap = Math.min(12, prevTokens.length, nextNonEmpty.length);
+  for (let k = maxOverlap; k >= 1; k -= 1) {
+    let match = true;
+    for (let i = 0; i < k; i += 1) {
+      if (prevTokens[prevTokens.length - k + i].norm !== nextNonEmpty[i].norm) {
+        match = false;
+        break;
+      }
+    }
+    if (!match) continue;
+    // Require either >= 2 matching words or a single distinctive (>= 4 char) word
+    // to avoid accidentally stripping common filler/articles ("a", "I", "to", "the").
+    if (k === 1 && nextNonEmpty[0].norm.length < 4) {
+      continue;
+    }
+    if (k >= nextNonEmpty.length) {
+      return "";
+    }
+    const cutStart = nextNonEmpty[k].start;
+    return nextClean.slice(cutStart).trim();
+  }
+
+  return nextClean;
+}
+
+/**
+ * Reconcile a new snapshot or final transcription against the already-previewed
+ * text for the same active segment.
+ *
+ * Allows normal incremental growth and minor word/punctuation refinements, while
+ * preventing truncated/partial responses (especially on Stop) from erasing earlier
+ * words the user already saw during live preview.
+ */
+export function reconcileSegmentTranscript(
+  prevText: string,
+  nextText: string,
+  opts: { isFinal?: boolean } = {}
+): string {
+  const prevClean = prevText.trim();
+  const nextClean = nextText.trim();
+  if (!nextClean) return prevClean;
+  if (!prevClean) return nextClean;
+
+  const prevTokens = tokenizeWords(prevClean);
+  const nextTokens = tokenizeWords(nextClean);
+  const prevNorms = prevTokens.map((t) => t.norm).filter(Boolean);
+  const nextNorms = nextTokens.map((t) => t.norm).filter(Boolean);
+
+  if (prevNorms.length < 4 || nextNorms.length === 0) {
+    return nextClean;
+  }
+
+  // Case 1: `next` dropped a leading prefix of `prev` and starts somewhere inside/at the tail of `prev`.
+  // Example: prev = "could you review the transcription system because I feel like it drops words"
+  //          next = "because I feel like it drops words at the end"
+  // Look for a contiguous >= 2-word anchor at the start of `next` appearing at index >= 2 in `prev`.
+  if (nextNorms.length >= 2) {
+    const anchorLen = Math.min(3, nextNorms.length);
+    const nextStartPos = nextTokens.findIndex((t) => t.norm.length > 0);
+    const prevNonEmpty = prevTokens.filter((t) => t.norm.length > 0);
+
+    // First verify `next` does NOT already start near the beginning of `prev`.
+    let startsAtBeginning = false;
+    for (let p = 0; p <= Math.min(1, prevNonEmpty.length - 1); p += 1) {
+      if (prevNonEmpty[p].norm === nextNorms[0]) {
+        startsAtBeginning = true;
+        break;
+      }
+    }
+
+    if (!startsAtBeginning && nextStartPos >= 0) {
+      for (let p = 2; p <= prevNonEmpty.length - anchorLen; p += 1) {
+        let matched = true;
+        for (let j = 0; j < anchorLen; j += 1) {
+          if (prevNonEmpty[p + j].norm !== nextNorms[j]) {
+            matched = false;
+            break;
+          }
+        }
+        if (matched) {
+          const preservedPrefix = prevClean.slice(0, prevNonEmpty[p].start).trim();
+          return joinWithSmartSpace(preservedPrefix, nextClean);
+        }
+      }
+    }
+  }
+
+  // Case 2: Severe unexpected shrinkage (>40% of words lost on a substantial preview).
+  // During Stop finalization or a transient decode glitch, never let a much shorter
+  // transcript silently wipe out a long already-visible preview.
+  const shrinkThreshold = opts.isFinal ? 0.65 : 0.55;
+  if (prevNorms.length >= 6 && nextNorms.length < Math.ceil(prevNorms.length * shrinkThreshold)) {
+    // Check if `next` is a continuation/tail appended after the end of `prev`.
+    const deduped = dedupeSegmentOverlap(prevClean, nextClean);
+    if (!deduped) {
+      // `next` was already a suffix of `prev` — keep full `prev`.
+      return prevClean;
+    }
+    if (deduped !== nextClean) {
+      // `next` overlapped the tail of `prev` and added new words — append only the new words.
+      return joinWithSmartSpace(prevClean, deduped);
+    }
+
+    // Check if `next` starts with the beginning of `prev` (meaning the tail was truncated!).
+    const startsWithPrevHead =
+      prevNorms[0] === nextNorms[0] &&
+      (nextNorms.length === 1 || prevNorms[1] === nextNorms[1]);
+    if (startsWithPrevHead) {
+      return prevClean;
+    }
+
+    // Otherwise on Stop finalization, preserve the longer preview instead of dropping half the sentence.
+    if (opts.isFinal) {
+      return prevClean;
+    }
+  }
+
+  return nextClean;
 }
 
 /**
@@ -666,4 +1042,88 @@ export function getBrowserSpeechRecognitionCtor(): BrowserSpeechRecognitionCtor 
     webkitSpeechRecognition?: BrowserSpeechRecognitionCtor;
   };
   return w.SpeechRecognition || w.webkitSpeechRecognition || null;
+}
+
+export interface BrowserSpeechTracker {
+  /** Next result index in `ev.results` that has NOT yet been committed. */
+  committedUpTo: number;
+  /** Latest preview text for the currently uncommitted range `[committedUpTo .. end)`. */
+  uncommittedPreview: string;
+}
+
+export function createBrowserSpeechTracker(): BrowserSpeechTracker {
+  return { committedUpTo: 0, uncommittedPreview: "" };
+}
+
+/**
+ * Process a Web Speech API `onresult` event without losing earlier interim
+ * text when browsers jump `resultIndex` or emit partial finalization on Stop.
+ *
+ * Returns any newly finalized contiguous segments to commit (in order) plus the
+ * remaining live interim text for the active segment.
+ */
+export function processBrowserSpeechResult(
+  tracker: BrowserSpeechTracker,
+  ev: BrowserSpeechRecognitionEvent,
+  opts: { isStopping?: boolean } = {}
+): {
+  nextTracker: BrowserSpeechTracker;
+  commitSegments: string[];
+  liveInterim: string;
+} {
+  const results = ev.results;
+  const total = results?.length ?? 0;
+
+  // If the browser reset its internal results list (shorter than our cursor), reset cursor safely.
+  let cursor = tracker.committedUpTo <= total ? tracker.committedUpTo : 0;
+  let prevPreview = tracker.uncommittedPreview;
+  const commitSegments: string[] = [];
+
+  // Advance contiguously through finalized results starting at `cursor`.
+  // Never skip over an unfinalized earlier index — that is what caused earlier
+  // preview text to vanish when a later index finalized on Stop.
+  const newlyFinalParts: string[] = [];
+  while (cursor < total && results[cursor]?.isFinal) {
+    const piece = (results[cursor]?.[0]?.transcript || "").trim();
+    if (piece) newlyFinalParts.push(piece);
+    cursor += 1;
+  }
+
+  // Collect all remaining uncommitted results (both interim and any out-of-order finals).
+  const remainingParts: string[] = [];
+  for (let i = cursor; i < total; i += 1) {
+    const piece = (results[i]?.[0]?.transcript || "").trim();
+    if (piece) remainingParts.push(piece);
+  }
+  const remainingText = remainingParts.join(" ").trim();
+
+  if (newlyFinalParts.length > 0) {
+    const finalizedText = newlyFinalParts.join(" ").trim();
+    if (!remainingText) {
+      // Everything uncommitted finalized at once — reconcile against prior preview
+      // so a truncated final emission on Stop cannot wipe earlier previewed words.
+      const safeFinal = reconcileSegmentTranscript(prevPreview, finalizedText, {
+        isFinal: opts.isStopping ?? true,
+      });
+      if (safeFinal) commitSegments.push(safeFinal);
+      prevPreview = "";
+    } else {
+      // Only a prefix finalized while newer interim speech continues after it.
+      commitSegments.push(finalizedText);
+      prevPreview = remainingText;
+    }
+  } else if (remainingText) {
+    prevPreview = reconcileSegmentTranscript(prevPreview, remainingText, {
+      isFinal: opts.isStopping,
+    });
+  }
+
+  return {
+    nextTracker: {
+      committedUpTo: cursor,
+      uncommittedPreview: prevPreview,
+    },
+    commitSegments,
+    liveInterim: remainingText ? prevPreview : "",
+  };
 }

@@ -143,8 +143,11 @@ export function TaskComposer({
 
     requestAnimationFrame(() => {
       const target = textareaRef.current;
-      if (target && wasAtLiveEnd && document.activeElement === target) {
-        target.setSelectionRange(nextCursor, nextCursor);
+      if (target && wasAtLiveEnd) {
+        if (document.activeElement === target) {
+          target.setSelectionRange(nextCursor, nextCursor);
+        }
+        target.scrollTop = target.scrollHeight;
       }
     });
   }

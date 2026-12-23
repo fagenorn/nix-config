@@ -217,6 +217,7 @@ export function TaskDetail({
   async function sendSteering() {
     if (!reply.trim() || replyDictationPhase !== "idle") return;
     const text = reply.trim();
+    replyRef.current = "";
     setReply("");
     await runAction("message", () => api.sendMessage(taskId, text));
   }

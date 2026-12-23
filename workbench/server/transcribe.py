@@ -8,12 +8,15 @@ base64 overhead and zero ffmpeg subprocess latency. Non-WAV containers
 
 from __future__ import annotations
 
+import array
 import base64
 from email.parser import BytesParser
 from email.policy import default as email_policy
+import io
 import json
 import os
 from pathlib import Path
+import re
 import shutil
 import subprocess
 import tempfile
@@ -24,11 +27,15 @@ import urllib.error
 import urllib.parse
 import urllib.request
 import uuid
+import wave
 
 DEFAULT_OMLX_URL = "http://127.0.0.1:8000"
 DEFAULT_STT_MODEL = "parakeet-v3"
 DEFAULT_STT_MODEL_ID = "parakeet-tdt-0.6b-v3"
 MAX_AUDIO_BYTES = 25 * 1024 * 1024
+LONG_WAV_CHUNK_SECONDS = 22.0
+LONG_WAV_OVERLAP_SECONDS = 1.0
+LONG_WAV_SEARCH_WINDOW_SECONDS = 4.0
 
 DOWNLOADING_MESSAGE = "Voice model is finishing its one-time download — try again in a moment."
 
@@ -925,6 +932,182 @@ def _post_transcription_once(
         raise TranscriptionError(f"Transcription error: {safe}", status_code=502) from exc
 
 
+def _parse_pcm16_mono_wav(data: bytes) -> tuple[int, bytes] | None:
+    """Parse standard 16-bit mono PCM WAV returning (sample_rate, pcm_frames) or None."""
+    if not is_wav_bytes(data):
+        return None
+    try:
+        with wave.open(io.BytesIO(data), "rb") as wf:
+            if wf.getnchannels() != 1 or wf.getsampwidth() != 2 or wf.getcomptype() != "NONE":
+                return None
+            rate = wf.getframerate()
+            if rate <= 0:
+                return None
+            frames = wf.readframes(wf.getnframes())
+            return rate, frames
+    except (wave.Error, EOFError, ValueError):
+        return None
+
+
+def _encode_pcm16_mono_wav(sample_rate: int, pcm_frames: bytes) -> bytes:
+    buf = io.BytesIO()
+    with wave.open(buf, "wb") as wf:
+        wf.setnchannels(1)
+        wf.setsampwidth(2)
+        wf.setframerate(sample_rate)
+        wf.writeframes(pcm_frames)
+    return buf.getvalue()
+
+
+def _find_low_energy_split_sample(
+    samples: array.array,
+    min_sample: int,
+    max_sample: int,
+    sample_rate: int,
+    window_ms: int = 160,
+) -> int:
+    """Locate the center of the lowest-energy trough in [min_sample, max_sample]."""
+    total = len(samples)
+    lo = max(0, min(min_sample, total))
+    hi = max(lo, min(max_sample, total))
+    win = max(160, int(round((window_ms / 1000.0) * sample_rate)))
+    hop = max(80, int(round(0.02 * sample_rate)))
+    if hi - lo <= win:
+        return hi
+
+    best_center = hi
+    best_energy: float | None = None
+    # Prefix sum of squared sample values over [lo, hi) for O(n) scan.
+    prefix = [0.0] * (hi - lo + 1)
+    acc = 0.0
+    for idx in range(hi - lo):
+        v = float(samples[lo + idx])
+        acc += v * v
+        prefix[idx + 1] = acc
+
+    for start in range(0, (hi - lo) - win + 1, hop):
+        energy = (prefix[start + win] - prefix[start]) / win
+        if best_energy is None or energy <= best_energy:
+            best_energy = energy
+            best_center = lo + start + (win // 2)
+    return max(lo, min(hi, best_center))
+
+
+def split_long_wav_chunks(
+    data: bytes,
+    *,
+    max_chunk_seconds: float = LONG_WAV_CHUNK_SECONDS,
+    overlap_seconds: float = LONG_WAV_OVERLAP_SECONDS,
+    search_window_seconds: float = LONG_WAV_SEARCH_WINDOW_SECONDS,
+) -> list[bytes]:
+    """Split long 16-bit mono PCM WAV audio into <= max_chunk_seconds low-energy chunks.
+
+    Short WAV files (<= max_chunk_seconds) and non-PCM16-mono payloads return `[data]`
+    untouched with zero re-encoding overhead. Long recordings are split at low-energy
+    pauses with brief overlap so unchunked Parakeet v3 inference never truncates or
+    degrades early speech.
+    """
+    parsed = _parse_pcm16_mono_wav(data)
+    if parsed is None:
+        return [data]
+
+    sample_rate, pcm_frames = parsed
+    total_samples = len(pcm_frames) // 2
+    max_samples = max(sample_rate, int(round(max_chunk_seconds * sample_rate)))
+    if total_samples <= max_samples:
+        return [data]
+
+    overlap_samples = max(0, min(max_samples // 4, int(round(overlap_seconds * sample_rate))))
+    search_samples = max(0, min(max_samples // 2, int(round(search_window_seconds * sample_rate))))
+
+    samples = array.array("h")
+    samples.frombytes(pcm_frames[: total_samples * 2])
+    # WAV PCM16 is little-endian; byteswap on big-endian hosts.
+    if array.array("H", [1]).tobytes() != b"\x01\x00":
+        samples.byteswap()
+
+    chunks: list[bytes] = []
+    start = 0
+    while start < total_samples:
+        remaining = total_samples - start
+        if remaining <= max_samples:
+            end = total_samples
+        else:
+            target_end = start + max_samples
+            min_split = max(start + overlap_samples + sample_rate, target_end - search_samples)
+            end = _find_low_energy_split_sample(samples, min_split, target_end, sample_rate)
+            if end <= start + overlap_samples:
+                end = target_end
+
+        chunk_bytes = pcm_frames[start * 2 : end * 2]
+        if chunk_bytes:
+            chunks.append(_encode_pcm16_mono_wav(sample_rate, chunk_bytes))
+
+        if end >= total_samples:
+            break
+        next_start = max(start + 1, end - overlap_samples)
+        start = next_start
+
+    return chunks or [data]
+
+
+_WORD_RE = re.compile(r"\S+")
+
+
+def _norm_word(raw: str) -> str:
+    return re.sub(r"^[^a-z0-9']+|[^a-z0-9']+$", "", raw.lower())
+
+
+def merge_chunk_transcripts(parts: list[str]) -> str:
+    """Join overlapping chunk transcripts while stripping duplicated boundary words."""
+    merged = ""
+    for raw_part in parts:
+        piece = (raw_part or "").strip()
+        if not piece:
+            continue
+        if not merged:
+            merged = piece
+            continue
+
+        prev_words = [_norm_word(m.group(0)) for m in _WORD_RE.finditer(merged)]
+        prev_words = [w for w in prev_words if w]
+        next_matches = list(_WORD_RE.finditer(piece))
+        next_non_empty = [(m, _norm_word(m.group(0))) for m in next_matches]
+        next_non_empty = [(m, w) for m, w in next_non_empty if w]
+
+        cut_text = piece
+        max_k = min(12, len(prev_words), len(next_non_empty))
+        for k in range(max_k, 0, -1):
+            if all(prev_words[len(prev_words) - k + i] == next_non_empty[i][1] for i in range(k)):
+                if k == 1 and len(next_non_empty[0][1]) < 4:
+                    continue
+                if k >= len(next_non_empty):
+                    cut_text = ""
+                else:
+                    cut_text = piece[next_non_empty[k][0].start() :].strip()
+                break
+
+        if not cut_text:
+            continue
+        if re.match(r"^[,.;:!?)\]}]", cut_text):
+            merged = f"{merged}{cut_text}"
+        else:
+            merged = f"{merged} {cut_text}"
+    return merged.strip()
+
+
+def _extract_transcription_text(raw_resp: str) -> str:
+    try:
+        parsed = json.loads(raw_resp)
+        if isinstance(parsed, dict):
+            return str(parsed.get("text") or "").strip()
+        if isinstance(parsed, str):
+            return parsed.strip()
+    except ValueError:
+        return raw_resp.strip()
+    return ""
+
+
 def transcribe_audio(
     data: bytes,
     *,
@@ -938,6 +1121,10 @@ def transcribe_audio(
     timeout: float = 60.0,
 ) -> dict[str, Any]:
     """Transcribe audio bytes via local oMLX /v1/audio/transcriptions.
+
+    Long 16-bit mono WAV recordings (>22 s) are automatically split at low-energy
+    pauses with brief overlap and stitched back together so Parakeet v3 never
+    truncates or drops early speech on multi-minute clips.
 
     If oMLX reports the model is not loaded / not found (or HTTP 400/404/503),
     automatically reloads/loads the model via ensure_stt_model_loaded(force=True)
@@ -960,61 +1147,63 @@ def transcribe_audio(
     if _is_model_downloading_on_disk(candidates, home_dir):
         raise TranscriptionError(DOWNLOADING_MESSAGE, status_code=503)
 
+    wav_chunks = split_long_wav_chunks(prepared_bytes) if out_mime == "audio/wav" else [prepared_bytes]
     used_model = effective_model
-    ok, raw_resp, err_code, err_detail = _post_transcription_once(
-        url=url,
-        model_name=used_model,
-        language=language,
-        out_filename=out_filename,
-        out_mime=out_mime,
-        prepared_bytes=prepared_bytes,
-        secret=secret,
-        timeout=timeout,
-    )
+    reloaded_once = False
+    chunk_texts: list[str] = []
 
-    if not ok and _should_auto_load_and_retry(err_code, err_detail):
-        ensure_res = ensure_stt_model_loaded(
-            model=effective_model,
-            omlx_url=url,
-            api_key=secret,
-            omlx_home=home_dir,
-            force=True,
-            timeout=min(timeout, 45.0),
+    for chunk_bytes in wav_chunks:
+        ok, raw_resp, err_code, err_detail = _post_transcription_once(
+            url=url,
+            model_name=used_model,
+            language=language,
+            out_filename=out_filename,
+            out_mime=out_mime,
+            prepared_bytes=chunk_bytes,
+            secret=secret,
+            timeout=timeout,
         )
-        if ensure_res.get("state") == "downloading":
-            raise TranscriptionError(DOWNLOADING_MESSAGE, status_code=503)
-        if ensure_res.get("ok"):
-            used_model = str(ensure_res.get("resolved_id") or effective_model).strip() or effective_model
-            ok, raw_resp, err_code, err_detail = _post_transcription_once(
-                url=url,
-                model_name=used_model,
-                language=language,
-                out_filename=out_filename,
-                out_mime=out_mime,
-                prepared_bytes=prepared_bytes,
-                secret=secret,
-                timeout=timeout,
+
+        if not ok and not reloaded_once and _should_auto_load_and_retry(err_code, err_detail):
+            reloaded_once = True
+            ensure_res = ensure_stt_model_loaded(
+                model=effective_model,
+                omlx_url=url,
+                api_key=secret,
+                omlx_home=home_dir,
+                force=True,
+                timeout=min(timeout, 45.0),
             )
+            if ensure_res.get("state") == "downloading":
+                raise TranscriptionError(DOWNLOADING_MESSAGE, status_code=503)
+            if ensure_res.get("ok"):
+                used_model = str(ensure_res.get("resolved_id") or effective_model).strip() or effective_model
+                ok, raw_resp, err_code, err_detail = _post_transcription_once(
+                    url=url,
+                    model_name=used_model,
+                    language=language,
+                    out_filename=out_filename,
+                    out_mime=out_mime,
+                    prepared_bytes=chunk_bytes,
+                    secret=secret,
+                    timeout=timeout,
+                )
 
-    if not ok:
-        status = err_code if 400 <= err_code < 600 else 502
-        msg = f"oMLX transcription failed (HTTP {err_code})" + (f": {err_detail}" if err_detail else "")
-        raise TranscriptionError(msg, status_code=status)
+        if not ok:
+            status = err_code if 400 <= err_code < 600 else 502
+            msg = f"oMLX transcription failed (HTTP {err_code})" + (f": {err_detail}" if err_detail else "")
+            raise TranscriptionError(msg, status_code=status)
 
-    text = ""
-    try:
-        parsed = json.loads(raw_resp)
-        if isinstance(parsed, dict):
-            text = str(parsed.get("text") or "")
-        elif isinstance(parsed, str):
-            text = parsed
-    except ValueError:
-        text = raw_resp
+        chunk_texts.append(_extract_transcription_text(raw_resp))
 
+    text = merge_chunk_transcripts(chunk_texts) if len(chunk_texts) > 1 else (chunk_texts[0] if chunk_texts else "")
     duration_ms = max(0, int(round((time.monotonic() - t0) * 1000)))
-    return {
+    result: dict[str, Any] = {
         "ok": True,
         "text": text.strip(),
         "model": used_model,
         "duration_ms": duration_ms,
     }
+    if len(wav_chunks) > 1:
+        result["chunks"] = len(wav_chunks)
+    return result

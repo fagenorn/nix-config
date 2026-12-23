@@ -2161,6 +2161,120 @@ class WorkbenchEndToEndTest(unittest.TestCase):
                 )
                 self.assertEqual(res.returncode, 0, f"voiceCapture.test.mjs failed:\n{res.stdout}\n{res.stderr}")
 
+    def test_voice_transcribe_long_wav_chunks_at_low_energy_and_dedupes_overlap(self) -> None:
+        """Long (>22s) PCM WAV recordings are split at low-energy pauses and merged without dropping or doubling words."""
+        import array
+        import io
+        import math
+        import os
+        import wave
+        from http.server import BaseHTTPRequestHandler, HTTPServer
+        from workbench.server import transcribe as transcribe_mod
+
+        def _make_pcm_segment(seconds: float, amplitude: int, sample_rate: int = 16000) -> array.array:
+            n = int(round(seconds * sample_rate))
+            if amplitude == 0:
+                return array.array("h", [0] * n)
+            return array.array(
+                "h",
+                (int(amplitude * math.sin(2.0 * math.pi * 440.0 * i / sample_rate)) for i in range(n)),
+            )
+
+        def _encode_wav(samples: array.array, sample_rate: int = 16000) -> bytes:
+            buf = io.BytesIO()
+            with wave.open(buf, "wb") as wf:
+                wf.setnchannels(1)
+                wf.setsampwidth(2)
+                wf.setframerate(sample_rate)
+                wf.writeframes(samples.tobytes())
+            return buf.getvalue()
+
+        # 1. Short WAV (<= 22s) stays a single untouched chunk.
+        short_wav = _encode_wav(_make_pcm_segment(5.0, 4000))
+        self.assertEqual(transcribe_mod.split_long_wav_chunks(short_wav), [short_wav])
+
+        # 2. 55-second WAV with clear low-energy pauses at ~20.0s and ~40.0s.
+        long_samples = array.array("h")
+        long_samples.extend(_make_pcm_segment(19.8, 5000))
+        long_samples.extend(_make_pcm_segment(0.4, 0))  # quiet trough around 20.0s
+        long_samples.extend(_make_pcm_segment(19.6, 5000))
+        long_samples.extend(_make_pcm_segment(0.4, 0))  # quiet trough around 40.0s
+        long_samples.extend(_make_pcm_segment(14.8, 5000))
+        long_wav = _encode_wav(long_samples)
+
+        chunks = transcribe_mod.split_long_wav_chunks(long_wav)
+        self.assertEqual(len(chunks), 3)
+        for chunk in chunks:
+            with wave.open(io.BytesIO(chunk), "rb") as wf:
+                dur = wf.getnframes() / float(wf.getframerate())
+                self.assertLessEqual(dur, 22.05)
+                self.assertGreater(dur, 5.0)
+
+        # 3. End-to-end POST /api/transcribe merges overlapping boundary words across all 3 chunks.
+        received_durations: list[float] = []
+        chunk_replies = [
+            "At the start of this long recording we explain the dropped text issue",
+            "dropped text issue and then walk through the second part of the memo",
+            "part of the memo before finishing cleanly when clicking stop.",
+        ]
+
+        class _ChunkFakeOMLX(BaseHTTPRequestHandler):
+            def log_message(self, fmt: str, *args: object) -> None:
+                return
+
+            def do_POST(self) -> None:
+                length = int(self.headers.get("Content-Length") or "0")
+                raw = self.rfile.read(length)
+                ctype = self.headers.get("Content-Type") or ""
+                audio_bytes, _mime, _fname, _model, _lang = transcribe_mod.parse_multipart_upload(ctype, raw)
+                with wave.open(io.BytesIO(audio_bytes), "rb") as wf:
+                    received_durations.append(wf.getnframes() / float(wf.getframerate()))
+                idx = len(received_durations) - 1
+                reply_text = chunk_replies[idx] if idx < len(chunk_replies) else ""
+                body = json.dumps({"text": reply_text}).encode("utf-8")
+                self.send_response(200)
+                self.send_header("Content-Type", "application/json")
+                self.send_header("Content-Length", str(len(body)))
+                self.end_headers()
+                self.wfile.write(body)
+
+        fake_omlx = HTTPServer(("127.0.0.1", 0), _ChunkFakeOMLX)
+        fake_port = fake_omlx.server_address[1]
+        t = threading.Thread(target=fake_omlx.serve_forever, daemon=True)
+        t.start()
+        try:
+            omlx_home = Path(self.tmp.name) / "omlx-long-chunk-home"
+            (omlx_home / "models" / "parakeet-tdt-0.6b-v3").mkdir(parents=True, exist_ok=True)
+            env_patch = {
+                "SWARM_OMLX_URL": f"http://127.0.0.1:{fake_port}",
+                "SWARM_OMLX_API_KEY": "test-key",
+                "SWARM_STT_MODEL": "parakeet-v3",
+                "SWARM_OMLX_HOME": str(omlx_home),
+            }
+            with mock.patch.dict(os.environ, env_patch, clear=False):
+                req = urllib.request.Request(
+                    f"http://127.0.0.1:{self.server.port}/api/transcribe?filename=long.wav",
+                    data=long_wav,
+                    headers={"Content-Type": "audio/wav"},
+                    method="POST",
+                )
+                with urllib.request.urlopen(req, timeout=15) as resp:
+                    self.assertEqual(resp.status, 200)
+                    res = json.loads(resp.read().decode("utf-8"))
+        finally:
+            fake_omlx.shutdown()
+            fake_omlx.server_close()
+
+        self.assertTrue(res["ok"])
+        self.assertEqual(res["chunks"], 3)
+        self.assertEqual(len(received_durations), 3)
+        self.assertEqual(
+            res["text"],
+            "At the start of this long recording we explain the dropped text issue "
+            "and then walk through the second part of the memo "
+            "before finishing cleanly when clicking stop.",
+        )
+
     def test_quick_ask_to_sprint_handoff_bundle_and_behavior(self) -> None:
         """Built frontend locks converted Quick Ask drafts into sprint mode and passes handoff JS tests."""
         import re

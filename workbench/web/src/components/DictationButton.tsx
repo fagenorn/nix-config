@@ -3,12 +3,17 @@ import { Loader2, Mic, Square, X } from "lucide-react";
 import { api } from "../api";
 import {
   type BrowserSpeechRecognition,
+  type BrowserSpeechTracker,
   convertBlobToMono16kWav,
+  createBrowserSpeechTracker,
+  dedupeSegmentOverlap,
   type DictationPhase,
   getBrowserSpeechRecognitionCtor,
   LivePcmCapture,
   mimeToFilename,
   pickSupportedAudioMime,
+  processBrowserSpeechResult,
+  reconcileSegmentTranscript,
   TARGET_SAMPLE_RATE,
 } from "../audio/voiceCapture";
 import type { TranscribeStatus } from "../types";
@@ -25,7 +30,7 @@ interface Props {
   onBeforeStart?: () => void;
   /** Called as live words arrive for the active utterance segment. */
   onLiveTranscript?: (text: string) => void;
-  /** Called when the active utterance segment is committed (natural pause, ~12s cap, or Stop). */
+  /** Called when the active utterance segment is committed (natural pause, long-segment split, or Stop). */
   onCommitSegment?: () => void;
   /** Called when a recording session finishes normally after Stop. */
   onSessionEnd?: () => void;
@@ -40,10 +45,16 @@ interface Props {
   compact?: boolean;
 }
 
-const LIVE_CADENCE_MS = 700;
-const MIN_SNAPSHOT_SAMPLES = Math.round(TARGET_SAMPLE_RATE * 0.25); // 250ms
-const SILENCE_COMMIT_MS = 1400; // ~1.4s natural pause commits active segment
-const MAX_SEGMENT_DURATION_MS = 12_000; // ~12s cap keeps every request sub-250ms
+const LIVE_CADENCE_MS = 650;
+const MIN_SNAPSHOT_SAMPLES = Math.round(TARGET_SAMPLE_RATE * 0.25); // 250 ms
+const SILENCE_COMMIT_MS = 1200; // 1.2 s natural pause commits the active segment cleanly
+const SOFT_SEGMENT_DURATION_MS = 10_000; // after 10 s, split at the first brief breath pause
+const SOFT_PAUSE_COMMIT_MS = 260; // micro-pause threshold once past soft segment duration
+const MAX_SEGMENT_DURATION_MS = 15_000; // hard cap for non-stop speech (split at low-energy trough + overlap)
+const SPLIT_SEARCH_WINDOW_MS = 2500; // look back up to 2.5 s to split between words, not mid-word
+const SEGMENT_OVERLAP_MS = 700; // keep 700 ms overlap across forced mid-speech splits so no word is cut
+const SEGMENT_OVERLAP_SAMPLES = Math.round((SEGMENT_OVERLAP_MS / 1000) * TARGET_SAMPLE_RATE);
+const FAILSAFE_BUFFER_DURATION_MS = 24_000; // if commits keep failing, advance safely so buffer never snowballs
 
 // Shared short-TTL status probe so multiple composers don't repeat /api/transcribe/status on mount.
 let cachedStatus: { value: TranscribeStatus; at: number } | null = null;
@@ -153,9 +164,14 @@ export const DictationButton = forwardRef<DictationHandle, Props>(function Dicta
   const cancelledRef = useRef(false);
   const stoppingRef = useRef(false);
   const segmentTextRef = useRef("");
+  const lastGoodSnapshotSamplesRef = useRef(0);
+  const lastCommittedTailRef = useRef("");
+  const pendingOverlapDedupeRef = useRef(false);
   const committedPartsRef = useRef<string[]>([]);
 
   const speechRecRef = useRef<BrowserSpeechRecognition | null>(null);
+  const speechTrackerRef = useRef<BrowserSpeechTracker>(createBrowserSpeechTracker());
+  const speechRestartsRef = useRef(0);
 
   // Direct DOM refs for the 3 hairline level bars — zero React re-renders per animation frame.
   const bar0Ref = useRef<HTMLSpanElement>(null);
@@ -245,29 +261,57 @@ export const DictationButton = forwardRef<DictationHandle, Props>(function Dicta
     }, 500);
   }, []);
 
-  const commitActiveSegment = useCallback((consumedSamples: number) => {
-    const text = segmentTextRef.current.trim();
-    if (text) {
-      committedPartsRef.current.push(text);
-      cbRef.current.onCommitSegment?.();
+  const applySafeSegmentText = useCallback((rawText: string, isFinal = false): string => {
+    const trimmed = (rawText || "").trim();
+    if (!trimmed) return segmentTextRef.current;
+
+    const deduped = pendingOverlapDedupeRef.current
+      ? dedupeSegmentOverlap(lastCommittedTailRef.current, trimmed)
+      : trimmed;
+    if (!deduped) {
+      return segmentTextRef.current;
     }
-    segmentTextRef.current = "";
-    const capture = captureRef.current;
-    if (capture) {
-      if (consumedSamples > 0) {
-        capture.consumeSamples(consumedSamples);
-      } else {
-        capture.resetSegment();
-      }
+
+    const reconciled = reconcileSegmentTranscript(segmentTextRef.current, deduped, { isFinal });
+    if (reconciled && reconciled !== segmentTextRef.current) {
+      segmentTextRef.current = reconciled;
+      cbRef.current.onLiveTranscript?.(reconciled);
     }
+    return segmentTextRef.current;
   }, []);
 
+  const commitActiveSegment = useCallback(
+    (consumedSamples: number, opts: { overlapSamples?: number } = {}) => {
+      const text = segmentTextRef.current.trim();
+      const overlapSamples = Math.max(0, opts.overlapSamples ?? 0);
+      if (text) {
+        committedPartsRef.current.push(text);
+        lastCommittedTailRef.current = text;
+        pendingOverlapDedupeRef.current = overlapSamples > 0;
+        cbRef.current.onCommitSegment?.();
+      } else {
+        pendingOverlapDedupeRef.current = false;
+      }
+      segmentTextRef.current = "";
+      lastGoodSnapshotSamplesRef.current = 0;
+      const capture = captureRef.current;
+      if (capture) {
+        if (consumedSamples > 0) {
+          capture.consumeSamples(consumedSamples, { overlapSamples });
+        } else {
+          capture.resetSegment();
+        }
+      }
+    },
+    []
+  );
+
   const runLiveSnapshot = useCallback(
-    async (opts: { commitAfter: boolean }) => {
+    async (opts: { commitAfter: boolean; splitSampleCount?: number; overlapSamples?: number }) => {
       const capture = captureRef.current;
       if (!capture || inFlightRef.current || cancelledRef.current || stoppingRef.current) return;
 
-      const snap = capture.snapshotWav();
+      const snap = capture.snapshotWav(opts.splitSampleCount);
       if (!snap) return;
 
       const mySession = sessionIdRef.current;
@@ -284,11 +328,19 @@ export const DictationButton = forwardRef<DictationHandle, Props>(function Dicta
 
         const clean = (res.text || "").trim();
         if (clean) {
-          segmentTextRef.current = clean;
-          cbRef.current.onLiveTranscript?.(clean);
+          applySafeSegmentText(clean, opts.commitAfter);
+          lastGoodSnapshotSamplesRef.current = Math.max(lastGoodSnapshotSamplesRef.current, snap.sampleCount);
         }
+
         if (opts.commitAfter && !stoppingRef.current) {
-          commitActiveSegment(snap.sampleCount);
+          if (clean) {
+            commitActiveSegment(snap.sampleCount, { overlapSamples: opts.overlapSamples ?? 0 });
+          } else if (segmentTextRef.current.trim() && lastGoodSnapshotSamplesRef.current > 0) {
+            // Empty decode on a forced commit: preserve earlier preview and only consume up to what decoded cleanly.
+            commitActiveSegment(lastGoodSnapshotSamplesRef.current, {
+              overlapSamples: Math.min(SEGMENT_OVERLAP_SAMPLES, lastGoodSnapshotSamplesRef.current),
+            });
+          }
         }
       } catch (err: unknown) {
         if (isAbortError(err) || cancelledRef.current || mySession !== sessionIdRef.current) {
@@ -296,6 +348,22 @@ export const DictationButton = forwardRef<DictationHandle, Props>(function Dicta
         }
         cachedStatus = null;
         cbRef.current.onError?.(err instanceof Error ? err.message : "Voice transcription failed");
+
+        // Failsafe: if server errors keep blocking commits past the ceiling, commit the
+        // already-previewed portion so the buffer cannot grow unboundedly into a huge clip.
+        const curCapture = captureRef.current;
+        if (
+          opts.commitAfter &&
+          !stoppingRef.current &&
+          curCapture &&
+          curCapture.getSegmentDurationMs() >= FAILSAFE_BUFFER_DURATION_MS &&
+          segmentTextRef.current.trim() &&
+          lastGoodSnapshotSamplesRef.current > 0
+        ) {
+          commitActiveSegment(lastGoodSnapshotSamplesRef.current, {
+            overlapSamples: Math.min(SEGMENT_OVERLAP_SAMPLES, lastGoodSnapshotSamplesRef.current),
+          });
+        }
       } finally {
         if (abortRef.current === ctrl) {
           abortRef.current = null;
@@ -303,7 +371,7 @@ export const DictationButton = forwardRef<DictationHandle, Props>(function Dicta
         inFlightRef.current = false;
       }
     },
-    [commitActiveSegment]
+    [applySafeSegmentText, commitActiveSegment]
   );
 
   const pollLiveTick = useCallback(() => {
@@ -316,23 +384,43 @@ export const DictationButton = forwardRef<DictationHandle, Props>(function Dicta
     const silenceMs = capture.getSilenceDurationMs(now);
     const durationMs = capture.getSegmentDurationMs();
 
-    // 1. Natural pause (~1.4s of silence once text is present) commits the live segment.
+    // 1. Natural pause (~1.2 s of silence once text is present) commits cleanly with zero overlap.
     if (hasLiveText && silenceMs >= SILENCE_COMMIT_MS) {
       if (capture.hasNewSpeechSinceSnapshot()) {
-        void runLiveSnapshot({ commitAfter: true });
+        void runLiveSnapshot({ commitAfter: true, overlapSamples: 0 });
       } else {
-        commitActiveSegment(capture.getSegmentSampleCount());
+        commitActiveSegment(capture.getSegmentSampleCount(), { overlapSamples: 0 });
       }
       return;
     }
 
-    // 2. Cap active segment at ~12s so every transcription stays sub-250ms even during long memos.
-    if (durationMs >= MAX_SEGMENT_DURATION_MS && capture.hasSpeech()) {
-      void runLiveSnapshot({ commitAfter: true });
+    // 2. Soft cap (~10 s): commit at the first natural breath / micro-pause (~260 ms)
+    // so long memos split cleanly between phrases without cutting mid-word.
+    if (durationMs >= SOFT_SEGMENT_DURATION_MS && capture.hasSpeech() && silenceMs >= SOFT_PAUSE_COMMIT_MS) {
+      if (hasLiveText && !capture.hasNewSpeechSinceSnapshot()) {
+        commitActiveSegment(capture.getSegmentSampleCount(), { overlapSamples: 0 });
+      } else {
+        void runLiveSnapshot({ commitAfter: true, overlapSamples: 0 });
+      }
       return;
     }
 
-    // 3. Responsive live update whenever new speech has arrived (skipping pure silence).
+    // 3. Hard cap (~15 s) for non-stop rapid speech: split at the lowest-energy trough
+    // in the trailing 2.5 s window and retain a brief audio overlap + word deduplication.
+    if (durationMs >= MAX_SEGMENT_DURATION_MS && capture.hasSpeech()) {
+      const totalSamples = capture.getSegmentSampleCount();
+      const searchBack = Math.round((SPLIT_SEARCH_WINDOW_MS / 1000) * TARGET_SAMPLE_RATE);
+      const minSplit = Math.max(MIN_SNAPSHOT_SAMPLES, totalSamples - searchBack);
+      const splitSample = capture.findLowEnergySplitSample(minSplit, totalSamples);
+      void runLiveSnapshot({
+        commitAfter: true,
+        splitSampleCount: splitSample,
+        overlapSamples: Math.min(SEGMENT_OVERLAP_SAMPLES, splitSample),
+      });
+      return;
+    }
+
+    // 4. Responsive live preview update whenever new speech has arrived (skipping pure silence).
     if (
       capture.hasSpeech() &&
       capture.hasNewSpeechSinceSnapshot() &&
@@ -387,9 +475,15 @@ export const DictationButton = forwardRef<DictationHandle, Props>(function Dicta
     }
     chunksRef.current = [];
     segmentTextRef.current = "";
+    lastGoodSnapshotSamplesRef.current = 0;
+    lastCommittedTailRef.current = "";
+    pendingOverlapDedupeRef.current = false;
     committedPartsRef.current = [];
+    speechTrackerRef.current = createBrowserSpeechTracker();
+    speechRestartsRef.current = 0;
 
     releaseTracks();
+    phaseRef.current = "idle";
     setPhase("idle");
     setElapsedSec(0);
     if (wasActive) {
@@ -398,7 +492,7 @@ export const DictationButton = forwardRef<DictationHandle, Props>(function Dicta
   }, [releaseTracks, stopMeterAndTimer, stopPollingTimer]);
 
   const stopAndTranscribe = useCallback(async () => {
-    if (phaseRef.current !== "recording") return;
+    if (phaseRef.current !== "recording" || stoppingRef.current) return;
     cancelledRef.current = false;
     stoppingRef.current = true;
     stopPollingTimer();
@@ -412,6 +506,7 @@ export const DictationButton = forwardRef<DictationHandle, Props>(function Dicta
       } catch {
         speechRecRef.current = null;
         stoppingRef.current = false;
+        phaseRef.current = "idle";
         setPhase("idle");
       }
       return;
@@ -424,6 +519,7 @@ export const DictationButton = forwardRef<DictationHandle, Props>(function Dicta
       if (mr.state === "inactive") {
         releaseTracks();
         stoppingRef.current = false;
+        phaseRef.current = "idle";
         setPhase("idle");
         return;
       }
@@ -432,6 +528,7 @@ export const DictationButton = forwardRef<DictationHandle, Props>(function Dicta
       } catch {
         releaseTracks();
         stoppingRef.current = false;
+        phaseRef.current = "idle";
         setPhase("idle");
       }
       return;
@@ -442,15 +539,17 @@ export const DictationButton = forwardRef<DictationHandle, Props>(function Dicta
     captureRef.current = null;
     const mySession = sessionIdRef.current;
 
-    const hasTrailingAudio = Boolean(
+    const alreadyHasPreview = segmentTextRef.current.trim().length > 0;
+    // Only re-transcribe on Stop if there is actual untranscribed speech (an in-flight
+    // live pass, new speech since the last snapshot, or speech with no preview text yet).
+    // Skipping redundant re-decodes during trailing silence makes Stop instant and avoids
+    // overwriting accurate preview text with mouse-click noise.
+    const needsFinalPass = Boolean(
       capture &&
         capture.hasSpeech() &&
-        (inFlightRef.current ||
-          capture.hasNewSpeechSinceSnapshot() ||
-          capture.getSamplesSinceLastSnapshot() > 0 ||
-          !segmentTextRef.current.trim())
+        (inFlightRef.current || capture.hasNewSpeechSinceSnapshot() || !alreadyHasPreview)
     );
-    const finalSnap = hasTrailingAudio && capture ? capture.snapshotWav() : null;
+    const finalSnap = needsFinalPass && capture ? capture.snapshotWav() : null;
 
     // Immediately stop audio capture & release microphone so the OS mic indicator turns off at once.
     capture?.stop();
@@ -468,6 +567,7 @@ export const DictationButton = forwardRef<DictationHandle, Props>(function Dicta
     inFlightRef.current = false;
 
     if (finalSnap) {
+      phaseRef.current = "transcribing";
       setPhase("transcribing");
       const ctrl = new AbortController();
       abortRef.current = ctrl;
@@ -479,13 +579,13 @@ export const DictationButton = forwardRef<DictationHandle, Props>(function Dicta
         if (!cancelledRef.current && mySession === sessionIdRef.current) {
           const clean = (res.text || "").trim();
           if (clean) {
-            segmentTextRef.current = clean;
-            cbRef.current.onLiveTranscript?.(clean);
+            applySafeSegmentText(clean, true);
           }
         }
       } catch (err: unknown) {
         if (!isAbortError(err) && !cancelledRef.current && mySession === sessionIdRef.current) {
           cachedStatus = null;
+          // Preserve any already-previewed segment text even if the final pass errored.
           cbRef.current.onError?.(err instanceof Error ? err.message : "Voice transcription failed");
         }
       } finally {
@@ -509,86 +609,131 @@ export const DictationButton = forwardRef<DictationHandle, Props>(function Dicta
     }
 
     segmentTextRef.current = "";
+    lastGoodSnapshotSamplesRef.current = 0;
+    lastCommittedTailRef.current = "";
+    pendingOverlapDedupeRef.current = false;
     committedPartsRef.current = [];
     stoppingRef.current = false;
+    phaseRef.current = "idle";
     setPhase("idle");
     setElapsedSec(0);
-  }, [releaseTracks, stopMeterAndTimer, stopPollingTimer]);
+  }, [applySafeSegmentText, releaseTracks, stopMeterAndTimer, stopPollingTimer]);
 
   const startBrowserSpeechFallback = useCallback((): boolean => {
     const SpeechCtor = getBrowserSpeechRecognitionCtor();
     if (!SpeechCtor) return false;
 
-    try {
-      const rec = new SpeechCtor();
-      rec.continuous = true;
-      rec.interimResults = true;
-      rec.lang = navigator.language || "en-US";
-      committedPartsRef.current = [];
-      segmentTextRef.current = "";
-      cancelledRef.current = false;
-      stoppingRef.current = false;
+    const attachAndStart = (isRestart: boolean): boolean => {
+      try {
+        const rec = new SpeechCtor();
+        rec.continuous = true;
+        rec.interimResults = true;
+        rec.lang = navigator.language || "en-US";
+        speechTrackerRef.current = createBrowserSpeechTracker();
 
-      rec.onresult = (ev) => {
-        if (cancelledRef.current) return;
-        let interim = "";
-        for (let i = ev.resultIndex; i < ev.results.length; i += 1) {
-          const item = ev.results[i];
-          const text = item?.[0]?.transcript?.trim() || "";
-          if (!text) continue;
-          if (item.isFinal) {
-            segmentTextRef.current = text;
-            cbRef.current.onLiveTranscript?.(text);
-            committedPartsRef.current.push(text);
+        if (!isRestart) {
+          committedPartsRef.current = [];
+          segmentTextRef.current = "";
+          lastCommittedTailRef.current = "";
+          pendingOverlapDedupeRef.current = false;
+          cancelledRef.current = false;
+          stoppingRef.current = false;
+          speechRestartsRef.current = 0;
+        }
+
+        rec.onresult = (ev) => {
+          if (cancelledRef.current) return;
+          const processed = processBrowserSpeechResult(speechTrackerRef.current, ev, {
+            isStopping: stoppingRef.current,
+          });
+          speechTrackerRef.current = processed.nextTracker;
+
+          for (const seg of processed.commitSegments) {
+            segmentTextRef.current = seg;
+            cbRef.current.onLiveTranscript?.(seg);
+            committedPartsRef.current.push(seg);
+            lastCommittedTailRef.current = seg;
             cbRef.current.onCommitSegment?.();
             segmentTextRef.current = "";
-          } else {
-            interim = interim ? `${interim} ${text}` : text;
           }
-        }
-        if (interim) {
-          segmentTextRef.current = interim;
-          cbRef.current.onLiveTranscript?.(interim);
-        }
-      };
 
-      rec.onerror = (ev) => {
-        if (cancelledRef.current) return;
-        const code = ev?.error || "unknown";
-        if (code !== "no-speech" && code !== "aborted") {
-          cbRef.current.onError?.(`Voice input error (${code})`);
-        }
-      };
+          if (processed.liveInterim) {
+            segmentTextRef.current = processed.liveInterim;
+            cbRef.current.onLiveTranscript?.(processed.liveInterim);
+          }
+        };
 
-      rec.onend = () => {
-        speechRecRef.current = null;
-        stopMeterAndTimer();
-        setPhase("idle");
-        setElapsedSec(0);
-        if (!cancelledRef.current) {
+        rec.onerror = (ev) => {
+          if (cancelledRef.current) return;
+          const code = ev?.error || "unknown";
+          if (code !== "no-speech" && code !== "aborted") {
+            cbRef.current.onError?.(`Voice input error (${code})`);
+          }
+        };
+
+        rec.onend = () => {
+          speechRecRef.current = null;
+          if (cancelledRef.current) {
+            stopMeterAndTimer();
+            phaseRef.current = "idle";
+            setPhase("idle");
+            setElapsedSec(0);
+            segmentTextRef.current = "";
+            committedPartsRef.current = [];
+            stoppingRef.current = false;
+            return;
+          }
+
+          // Commit any remaining uncommitted preview before restarting or finishing.
           if (segmentTextRef.current.trim()) {
-            committedPartsRef.current.push(segmentTextRef.current.trim());
+            const trailing = segmentTextRef.current.trim();
+            committedPartsRef.current.push(trailing);
+            lastCommittedTailRef.current = trailing;
             cbRef.current.onCommitSegment?.();
+            segmentTextRef.current = "";
           }
+
+          // Browsers (especially Chrome/Safari) auto-end SpeechRecognition after ~60 s.
+          // If the user has NOT clicked Stop, seamlessly restart recognition so long
+          // dictations keep going without silently dropping out or losing text.
+          if (!stoppingRef.current && speechRestartsRef.current < 8) {
+            speechRestartsRef.current += 1;
+            if (attachAndStart(true)) {
+              return;
+            }
+          }
+
+          stopMeterAndTimer();
+          phaseRef.current = "idle";
+          setPhase("idle");
+          setElapsedSec(0);
           if (!cbRef.current.onLiveTranscript && cbRef.current.onTranscript) {
             const full = committedPartsRef.current.join(" ").trim();
             if (full) cbRef.current.onTranscript(full);
           }
           cbRef.current.onSessionEnd?.();
-        }
-        segmentTextRef.current = "";
-        committedPartsRef.current = [];
-        stoppingRef.current = false;
-      };
+          segmentTextRef.current = "";
+          committedPartsRef.current = [];
+          stoppingRef.current = false;
+        };
 
-      speechRecRef.current = rec;
-      rec.start();
-      setPhase("recording");
-      startElapsedTimer();
-      return true;
-    } catch {
-      return false;
-    }
+        speechRecRef.current = rec;
+        if (!isRestart) {
+          cbRef.current.onBeforeStart?.();
+        }
+        rec.start();
+        if (!isRestart) {
+          phaseRef.current = "recording";
+          setPhase("recording");
+          startElapsedTimer();
+        }
+        return true;
+      } catch {
+        return false;
+      }
+    };
+
+    return attachAndStart(false);
   }, [startElapsedTimer, stopMeterAndTimer]);
 
   const startMediaRecorderFallback = useCallback(
@@ -620,6 +765,7 @@ export const DictationButton = forwardRef<DictationHandle, Props>(function Dicta
 
         if (cancelledRef.current) {
           stoppingRef.current = false;
+          phaseRef.current = "idle";
           setPhase("idle");
           setElapsedSec(0);
           return;
@@ -629,11 +775,13 @@ export const DictationButton = forwardRef<DictationHandle, Props>(function Dicta
         const rawBlob = new Blob(recordedChunks, { type: rawMime });
         if (rawBlob.size === 0) {
           stoppingRef.current = false;
+          phaseRef.current = "idle";
           setPhase("idle");
           setElapsedSec(0);
           return;
         }
 
+        phaseRef.current = "transcribing";
         setPhase("transcribing");
         const ctrl = new AbortController();
         abortRef.current = ctrl;
@@ -658,13 +806,16 @@ export const DictationButton = forwardRef<DictationHandle, Props>(function Dicta
         } finally {
           if (abortRef.current === ctrl) abortRef.current = null;
           stoppingRef.current = false;
+          phaseRef.current = "idle";
           setPhase("idle");
           setElapsedSec(0);
         }
       };
 
+      cbRef.current.onBeforeStart?.();
       recorderRef.current = mr;
       mr.start();
+      phaseRef.current = "recording";
       setPhase("recording");
       startElapsedTimer();
     },
@@ -690,8 +841,6 @@ export const DictationButton = forwardRef<DictationHandle, Props>(function Dicta
       );
       return;
     }
-
-    cbRef.current.onBeforeStart?.();
 
     // If local oMLX is unreachable, gracefully fall back to browser SpeechRecognition if available.
     if (!status.available) {
@@ -737,11 +886,15 @@ export const DictationButton = forwardRef<DictationHandle, Props>(function Dicta
     streamRef.current = stream;
     sessionIdRef.current += 1;
     segmentTextRef.current = "";
+    lastGoodSnapshotSamplesRef.current = 0;
+    lastCommittedTailRef.current = "";
+    pendingOverlapDedupeRef.current = false;
     committedPartsRef.current = [];
     inFlightRef.current = false;
 
     try {
       const capture = new LivePcmCapture(stream);
+      cbRef.current.onBeforeStart?.();
       captureRef.current = capture;
       phaseRef.current = "recording";
       setPhase("recording");
