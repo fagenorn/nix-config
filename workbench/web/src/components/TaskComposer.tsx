@@ -1,5 +1,5 @@
 import { useRef, useState } from "react";
-import { ArrowUp, ImagePlus, Loader2, Paperclip, X } from "lucide-react";
+import { ArrowUp, ImagePlus, Loader2, Paperclip, SlidersHorizontal, X } from "lucide-react";
 import { api } from "../api";
 import type { Attachment, BackendStatus, Project, Settings, Task } from "../types";
 
@@ -17,18 +17,23 @@ export function TaskComposer({ projects, selectedProjectId, backends, settings, 
   const activeProject = projects.find((p) => p.id === effectiveProjectId);
 
   const [prompt, setPrompt] = useState("");
-  const [mode, setMode] = useState<Task["mode"]>("ship");
-  const [backend, setBackend] = useState<string>(
-    activeProject?.default_backend || settings.default_backend || "agy"
-  );
-  const [model, setModel] = useState<string>(activeProject?.default_model || settings.default_model || "");
+  const [overrideBackend, setOverrideBackend] = useState<string | null>(null);
+  const [overrideModel, setOverrideModel] = useState<string | null>(null);
+  const [showModelPicker, setShowModelPicker] = useState(false);
   const [attachments, setAttachments] = useState<Attachment[]>([]);
   const [submitting, setSubmitting] = useState(false);
   const [error, setError] = useState("");
   const fileRef = useRef<HTMLInputElement>(null);
 
+  const defaultBackend = activeProject?.default_backend || settings.default_backend || "agy";
+  const defaultModel = activeProject?.default_model || settings.default_model || "";
+  const backend = overrideBackend ?? defaultBackend;
+  const model = overrideModel ?? (overrideBackend ? "" : defaultModel);
+
   const activeBackendObj = backends.find((b) => b.id === backend) || backends[0];
   const models = activeBackendObj?.models || [];
+  const activeModelLabel = models.find((m) => m.id === model)?.label || model;
+  const hasCustomOverride = overrideBackend !== null || overrideModel !== null;
 
   async function handleFiles(files: FileList | File[]) {
     for (const file of Array.from(files)) {
@@ -57,14 +62,14 @@ export function TaskComposer({ projects, selectedProjectId, backends, settings, 
       const res = await api.createTask({
         project_id: effectiveProjectId,
         prompt: prompt.trim(),
-        mode,
+        mode: "ship",
         backend,
         model,
         attachment_ids: attachments.map((a) => a.id),
       });
       setPrompt("");
       setAttachments([]);
-      onCreated(res.task.id, mode);
+      onCreated(res.task.id, "ship");
     } catch (e: unknown) {
       setError(e instanceof Error ? e.message : "Failed to start task");
     } finally {
@@ -117,6 +122,7 @@ export function TaskComposer({ projects, selectedProjectId, backends, settings, 
                 <Paperclip className="w-3 h-3 text-zinc-500" />
                 <span className="max-w-[160px] truncate">{att.filename}</span>
                 <button
+                  type="button"
                   onClick={() => setAttachments((p) => p.filter((a) => a.id !== att.id))}
                   className="text-zinc-500 hover:text-zinc-200"
                 >
@@ -145,57 +151,6 @@ export function TaskComposer({ projects, selectedProjectId, backends, settings, 
             </select>
           )}
 
-          {/* Mode */}
-          <div className="inline-flex rounded-md border border-zinc-800 bg-zinc-950 p-0.5 text-xs">
-            {[
-              { id: "ship" as const, label: "Auto", tip: "Single agent for normal tasks; splits automatically if large" },
-              { id: "swarm" as const, label: "Parallel", tip: "Split into 2–5 parallel agents in isolated worktrees" },
-              { id: "plan" as const, label: "Plan", tip: "Review a concise plan before editing" },
-            ].map((opt) => (
-              <button
-                key={opt.id}
-                type="button"
-                onClick={() => setMode(opt.id)}
-                title={opt.tip}
-                className={`rounded px-2 py-0.5 font-medium transition ${
-                  mode === opt.id
-                    ? "bg-zinc-800 text-zinc-100"
-                    : "text-zinc-500 hover:text-zinc-300"
-                }`}
-              >
-                {opt.label}
-              </button>
-            ))}
-          </div>
-
-          <select
-            value={backend}
-            onChange={(e) => {
-              setBackend(e.target.value);
-              setModel("");
-            }}
-            className="rounded-md border border-zinc-800 bg-zinc-900 px-2 py-1 text-xs text-zinc-300 focus:outline-none focus:border-zinc-700"
-          >
-            {backends.map((b) => (
-              <option key={b.id} value={b.id}>
-                {b.id}{b.installed ? (b.authenticated ? "" : " (sign in)") : " (missing)"}
-              </option>
-            ))}
-          </select>
-
-          <select
-            value={model}
-            onChange={(e) => setModel(e.target.value)}
-            className="rounded-md border border-zinc-800 bg-zinc-900 px-2 py-1 text-xs text-zinc-300 max-w-[180px] focus:outline-none focus:border-zinc-700"
-          >
-            <option value="">Default model</option>
-            {models.map((m) => (
-              <option key={m.id} value={m.id}>
-                {m.label}
-              </option>
-            ))}
-          </select>
-
           <input
             ref={fileRef}
             type="file"
@@ -215,6 +170,64 @@ export function TaskComposer({ projects, selectedProjectId, backends, settings, 
           >
             <ImagePlus className="w-3.5 h-3.5" />
           </button>
+
+          {!showModelPicker ? (
+            <button
+              type="button"
+              onClick={() => setShowModelPicker(true)}
+              className={`inline-flex items-center gap-1.5 rounded-md border px-2 py-1 text-[11px] transition ${
+                hasCustomOverride
+                  ? "border-zinc-700 bg-zinc-900 text-zinc-200 hover:border-zinc-600"
+                  : "border-zinc-800/80 bg-zinc-950/60 text-zinc-500 hover:text-zinc-300 hover:border-zinc-700"
+              }`}
+              title="Switch AI provider or model"
+            >
+              <SlidersHorizontal className="w-3 h-3" />
+              <span className="truncate max-w-[180px]">
+                {backend}
+                {activeModelLabel ? ` · ${activeModelLabel}` : ""}
+              </span>
+            </button>
+          ) : (
+            <div className="inline-flex flex-wrap items-center gap-1.5">
+              <select
+                value={backend}
+                onChange={(e) => {
+                  setOverrideBackend(e.target.value);
+                  setOverrideModel("");
+                }}
+                className="rounded-md border border-zinc-800 bg-zinc-900 px-2 py-1 text-xs text-zinc-300 focus:outline-none focus:border-zinc-700"
+              >
+                {backends.map((b) => (
+                  <option key={b.id} value={b.id}>
+                    {b.id}{b.installed ? (b.authenticated ? "" : " (sign in)") : " (missing)"}
+                  </option>
+                ))}
+              </select>
+
+              <select
+                value={model}
+                onChange={(e) => setOverrideModel(e.target.value)}
+                className="rounded-md border border-zinc-800 bg-zinc-900 px-2 py-1 text-xs text-zinc-300 max-w-[180px] focus:outline-none focus:border-zinc-700"
+              >
+                <option value="">Default model</option>
+                {models.map((m) => (
+                  <option key={m.id} value={m.id}>
+                    {m.label}
+                  </option>
+                ))}
+              </select>
+
+              <button
+                type="button"
+                onClick={() => setShowModelPicker(false)}
+                className="rounded-md p-1 text-zinc-500 hover:text-zinc-200 hover:bg-zinc-900 transition"
+                title="Hide model options"
+              >
+                <X className="w-3.5 h-3.5" />
+              </button>
+            </div>
+          )}
         </div>
 
         <button
@@ -224,7 +237,7 @@ export function TaskComposer({ projects, selectedProjectId, backends, settings, 
           className="inline-flex items-center gap-1.5 rounded-md bg-zinc-100 px-3 py-1.5 text-xs font-medium text-zinc-950 hover:bg-white disabled:opacity-35 disabled:cursor-not-allowed transition"
         >
           {submitting ? <Loader2 className="w-3.5 h-3.5 animate-spin" /> : <ArrowUp className="w-3.5 h-3.5" />}
-          {mode === "swarm" ? "Run parallel" : "Run"}
+          Run
         </button>
       </div>
     </div>

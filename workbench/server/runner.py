@@ -40,6 +40,7 @@ CLARIFY_SCHEMA: dict[str, Any] = {
     "type": "object",
     "properties": {
         "clear": {"type": "boolean"},
+        "needs_plan_approval": {"type": "boolean"},
         "title": {"type": "string"},
         "plan_summary": {"type": "string"},
         "scope": {"type": "string", "enum": ["single", "swarm"]},
@@ -67,7 +68,7 @@ CLARIFY_SCHEMA: dict[str, Any] = {
             },
         },
     },
-    "required": ["clear", "title", "plan_summary", "scope", "subtasks", "questions"],
+    "required": ["clear", "needs_plan_approval", "title", "plan_summary", "scope", "subtasks", "questions"],
 }
 
 SUMMARY_SCHEMA: dict[str, Any] = {
@@ -143,6 +144,7 @@ def _build_clarify_prompt(project: dict[str, Any], task: dict[str, Any], db: Dat
     extra_instructions = f"\nProject notes:\n{project['instructions']}\n" if project.get("instructions") else ""
     att = _attachment_context(db, task["id"])
     force_swarm = task.get("mode") == "swarm"
+    force_plan = task.get("mode") == "plan"
     if not allow_swarm:
         swarm_rule = '4. Set `scope: "single"` and `subtasks: []`.'
     elif force_swarm:
@@ -154,8 +156,18 @@ def _build_clarify_prompt(project: dict[str, Any], task: dict[str, Any], db: Dat
     else:
         swarm_rule = (
             '4. Adaptive Swarm Fan-Out: Set `scope: "single"` and `subtasks: []` for 80% of tasks (normal features, bugfixes, single pages, localized changes). '
-            'ONLY set `scope: "swarm"` with 2–5 independent `subtasks` when the request is genuinely huge and cleanly splits into parallel non-overlapping tracks '
+            'ONLY set `scope: "swarm"` with 2–5 independent `subtasks` when the request is genuinely large and cleanly splits into parallel non-overlapping tracks '
             '(e.g. multiple separate pages, independent backend + frontend + docs tracks). Never split simple or medium tasks!'
+        )
+    if force_plan:
+        plan_rule = (
+            '5. Plan Approval: The user explicitly requested Plan mode — set `needs_plan_approval: true` and provide a crisp, plain-English `plan_summary` for 1-click approval before editing.'
+        )
+    else:
+        plan_rule = (
+            '5. Automatic Plan Approval (`needs_plan_approval`): Set `needs_plan_approval: false` for 90%+ of tasks (normal features, UI tweaks, bugfixes, refactors) so they execute immediately and ship. '
+            'ONLY set `needs_plan_approval: true` when the request is high-risk, irreversible, or a major architectural/schema/infra change (e.g. destructive data migration, auth/billing rewrite, deleting services/packages), '
+            'OR when the user explicitly asks to review a plan before editing (e.g. "propose a plan first", "show me the plan before making changes").'
         )
     return f"""You are triaging a software task for project "{project['name']}" ({project.get('stack', 'General')}).
 
@@ -165,12 +177,13 @@ User request:
 {att}{extra_instructions}Repository files (sample):
 {tree}
 
-Decide FAST (do NOT edit any files):
-1. Set `clear: true` for 90%+ of requests — whenever the request is reasonably actionable or technical choices can be made sensibly from the codebase.
-2. ONLY set `clear: false` and add 1–3 crisp questions if there is a genuine product ambiguity, missing external secret/credential, or irreversible choice the user did NOT already specify. Never re-ask information already given in the user request!
+Decide FAST (do NOT edit any files) across all four autonomous paths:
+1. Clear normal request -> `clear: true`, `needs_plan_approval: false`, `scope: "single"`, `subtasks: []`, `questions: []` (executes immediately with 1 agent and ships). Use this for most routine requests whenever actionable or technical choices can be made sensibly from the codebase.
+2. Ambiguous request -> `clear: false` and add 1–3 crisp `questions` ONLY if there is a genuine product ambiguity, missing external secret/credential, or unspecified choice the user did NOT already state. Never re-ask information already given in the user request!
 3. Give a short, clear `title` (<= 70 chars) and a crisp 2–5 bullet `plan_summary` of what will be changed.
 {swarm_rule}
-5. For every question, include 2–4 concise clickable `options` and set `recommended` to the best default option.
+{plan_rule}
+6. For every question, include 2–4 concise clickable `options` and set `recommended` to the best default option.
 """
 
 
@@ -680,7 +693,7 @@ class TaskRunner:
                     self.db.update_task(task_id, {"status": "needs_input"})
                     return
 
-                if task["mode"] == "plan":
+                if task["mode"] == "plan" or bool(s.get("needs_plan_approval", False)):
                     self.db.add_message(
                         task_id,
                         "assistant",

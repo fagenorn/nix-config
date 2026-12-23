@@ -803,5 +803,197 @@ class WorkbenchEndToEndTest(unittest.TestCase):
             self.assertEqual(p["release_pending_count"], 0)
             self.assertEqual(mock_merge.call_count, 1)
 
+    def test_ship_mode_auto_plan_approval(self) -> None:
+        """Default ship mode pauses in awaiting_approval when triage sets needs_plan_approval=True, then runs on 1-click approve."""
+        repo = _init_repo(self.tmp / "plan-approval-repo")
+
+        class AutoPlanBackend(AgentBackend):
+            id = "agy"
+            label = "AutoPlan Fake"
+
+            def __init__(self) -> None:
+                self.triage_prompts: list[str] = []
+                self.exec_turns = 0
+
+            def binary(self) -> str | None:
+                return "/usr/bin/true"
+
+            def status(self) -> dict[str, Any]:
+                return {"id": "agy", "label": "AutoPlan Fake", "installed": True, "authenticated": True, "version": "1", "auth_detail": "ok", "binary": "/usr/bin/true", "models": []}
+
+            def list_models(self) -> list[dict[str, str]]:
+                return []
+
+            def run_turn(self, *, cwd: Path, prompt: str, json_schema=None, session_id: str = "", **kwargs: Any) -> TurnResult:
+                if json_schema is not None and "needs_plan_approval" in (json_schema.get("properties") or {}):
+                    self.triage_prompts.append(prompt)
+                    return TurnResult(
+                        ok=True,
+                        session_id="plan-triage-1",
+                        structured={
+                            "clear": True,
+                            "needs_plan_approval": True,
+                            "title": "Migrate billing schema safely",
+                            "plan_summary": "- Back up existing tables\n- Run billing migration\n- Verify rollback path",
+                            "scope": "single",
+                            "subtasks": [],
+                            "questions": [],
+                        },
+                        usage=TokenUsage(input_tokens=120, output_tokens=45),
+                    )
+                if json_schema is not None:
+                    return TurnResult(
+                        ok=True,
+                        session_id="sum-1",
+                        structured={"headline": "Migrated billing schema.", "what_changed": ["Applied migration"], "why_it_matters": "Safer billing", "status_note": "Ready"},
+                    )
+                self.exec_turns += 1
+                (cwd / "migration.sql").write_text("-- billing v2\n")
+                subprocess.run(["git", "-C", str(cwd), "add", "migration.sql"], check=True)
+                subprocess.run(["git", "-C", str(cwd), "commit", "-m", "Add billing migration", "--no-gpg-sign"], check=True, capture_output=True)
+                return TurnResult(ok=True, session_id="plan-exec-1", text="Migration implemented cleanly.")
+
+        fake_b = AutoPlanBackend()
+        self.backends._map["agy"] = fake_b
+        proj = onboard_local_project(self.db, path=str(repo), name="billing-demo", verify_cmd="", ship_mode="manual")
+
+        created = self._post(
+            "/api/tasks",
+            {"project_id": proj["id"], "prompt": "Propose a plan first to migrate our billing schema", "mode": "ship"},
+        )
+        tid = created["task"]["id"]
+
+        paused = self._wait_status(tid, {"awaiting_approval"}, timeout=10.0)
+        self.assertEqual(paused["mode"], "ship")
+        self.assertEqual(fake_b.exec_turns, 0)
+        self.assertIn("Back up existing tables", paused["plan_text"])
+        self.assertTrue(fake_b.triage_prompts and "needs_plan_approval" in fake_b.triage_prompts[0])
+        msgs = self.db.list_messages(tid)
+        self.assertTrue(any("### Proposed Plan" in m["content"] for m in msgs))
+
+        # 1-click approve resumes and completes the implementation
+        approve = self._post(f"/api/tasks/{tid}/approve", {})
+        self.assertTrue(approve["ok"])
+        ready = self._wait_status(tid, {"ready"}, timeout=10.0)
+        self.assertEqual(fake_b.exec_turns, 1)
+        self.assertIn("+1 -0", ready["diff_summary"])
+
+    def test_task_archive_and_insights_preservation(self) -> None:
+        """Task archiving endpoints toggle/bulk-archive cleanly, migrate legacy DBs, and preserve all Insights analytics."""
+        import sqlite3
+        from datetime import datetime, timedelta, timezone
+        from workbench.server import insights as insights_mod
+
+        # Verify safe ALTER TABLE migration on a legacy DB missing tasks.archived
+        legacy_path = self.tmp / "legacy.db"
+        conn = sqlite3.connect(str(legacy_path))
+        conn.executescript(
+            """
+            CREATE TABLE projects (
+                id TEXT PRIMARY KEY, name TEXT NOT NULL, path TEXT NOT NULL UNIQUE,
+                created_at TEXT NOT NULL, updated_at TEXT NOT NULL
+            );
+            CREATE TABLE tasks (
+                id TEXT PRIMARY KEY, project_id TEXT NOT NULL, title TEXT NOT NULL,
+                prompt TEXT NOT NULL, mode TEXT NOT NULL DEFAULT 'ship', status TEXT NOT NULL DEFAULT 'shipped',
+                created_at TEXT NOT NULL, updated_at TEXT NOT NULL
+            );
+            INSERT INTO projects (id, name, path, created_at, updated_at)
+            VALUES ('p1', 'legacy', '/tmp/legacy', '2026-01-01T00:00:00Z', '2026-01-01T00:00:00Z');
+            INSERT INTO tasks (id, project_id, title, prompt, created_at, updated_at)
+            VALUES ('t_leg', 'p1', 'Old task', 'Do stuff', '2026-01-01T00:00:00Z', '2026-01-01T00:00:00Z');
+            """
+        )
+        conn.commit()
+        conn.close()
+        migrated_db = Database(legacy_path)
+        try:
+            row = migrated_db.query_one("SELECT archived FROM tasks WHERE id = 't_leg'")
+            self.assertIsNotNone(row)
+            self.assertEqual(row["archived"], 0)
+        finally:
+            migrated_db.close()
+
+        repo = _init_repo(self.tmp / "archive-repo")
+        proj = onboard_local_project(self.db, path=str(repo), name="archive-demo", verify_cmd="", ship_mode="manual")
+
+        now = datetime.now(timezone.utc)
+        old_ts = (now - timedelta(hours=72)).strftime("%Y-%m-%dT%H:%M:%S.000000Z")
+        recent_ts = (now - timedelta(hours=1)).strftime("%Y-%m-%dT%H:%M:%S.000000Z")
+
+        t_old = self.db.create_task(project_id=proj["id"], title="Old published sprint", prompt="Old work", backend="agy", model="neon-high")
+        self.db.update_task(
+            t_old["id"],
+            {
+                "status": "shipped",
+                "started_at": old_ts,
+                "finished_at": old_ts,
+                "input_tokens": 100_000,
+                "output_tokens": 25_000,
+            },
+        )
+        t_recent = self.db.create_task(project_id=proj["id"], title="Recent published sprint", prompt="Recent work", backend="agy", model="neon-high")
+        self.db.update_task(
+            t_recent["id"],
+            {
+                "status": "shipped",
+                "started_at": recent_ts,
+                "finished_at": recent_ts,
+                "input_tokens": 150_000,
+                "output_tokens": 30_000,
+            },
+        )
+        t_ready = self.db.create_task(project_id=proj["id"], title="Still ready sprint", prompt="Ready work", backend="agy", model="neon-high")
+        self.db.update_task(t_ready["id"], {"status": "ready"})
+
+        # Toggle archive on single task (preserves updated_at)
+        before_updated = self.db.get_task(t_recent["id"])["updated_at"]
+        res1 = self._post(f"/api/tasks/{t_recent['id']}/archive", {})
+        self.assertTrue(res1["ok"])
+        self.assertTrue(res1["archived"])
+        self.assertEqual(res1["task"]["archived"], 1)
+        self.assertEqual(res1["task"]["updated_at"], before_updated)
+
+        # Explicitly unarchive
+        res2 = self._post(f"/api/tasks/{t_recent['id']}/archive", {"archived": False})
+        self.assertTrue(res2["ok"])
+        self.assertFalse(res2["archived"])
+        self.assertEqual(res2["task"]["archived"], 0)
+
+        # Archive only older-than-48h published tasks
+        res_older = self._post("/api/tasks/archive-completed", {"project_id": proj["id"], "older_than_hours": 48})
+        self.assertTrue(res_older["ok"])
+        self.assertEqual(res_older["archived_count"], 1)
+        self.assertEqual(res_older["task_ids"], [t_old["id"]])
+        self.assertEqual(self.db.get_task(t_old["id"])["archived"], 1)
+        self.assertEqual(self.db.get_task(t_recent["id"])["archived"], 0)
+        self.assertEqual(self.db.get_task(t_ready["id"])["archived"], 0)
+
+        # Archive all remaining completed tasks (leaves ready task untouched)
+        res_all = self._post("/api/tasks/archive-completed", {"project_id": proj["id"]})
+        self.assertTrue(res_all["ok"])
+        self.assertEqual(res_all["archived_count"], 1)
+        self.assertEqual(res_all["task_ids"], [t_recent["id"]])
+        self.assertEqual(self.db.get_task(t_recent["id"])["archived"], 1)
+        self.assertEqual(self.db.get_task(t_ready["id"])["archived"], 0)
+
+        # Verify /api/insights still includes all archived tasks in analytics!
+        empty_q = {"provider": "agy", "label": "Agy", "installed": False, "authenticated": False, "account": "", "groups": [], "error": ""}
+        empty_c = {"provider": "claude", "label": "Claude", "installed": False, "authenticated": False, "accounts": [], "error": ""}
+        empty_x = {"provider": "codex", "label": "Codex", "installed": False, "authenticated": False, "account": "", "buckets": [], "credits_balance": None, "last_seen_at": "", "error": ""}
+        with (
+            mock.patch.object(insights_mod, "_fetch_agy_quota", return_value=empty_q),
+            mock.patch.object(insights_mod, "_fetch_claude_quota", return_value=empty_c),
+            mock.patch.object(insights_mod, "_fetch_codex_quota", return_value=empty_x),
+        ):
+            ins = self._get(f"/api/insights?project_id={proj['id']}")
+            summary = ins["analytics"]["summary"]
+            self.assertEqual(summary["total_runs"], 3)
+            self.assertEqual(summary["completed_runs"], 3)
+            self.assertGreater(summary["estimated_cost_usd"], 0.0)
+            sprint_ids = {s["id"] for s in ins["analytics"]["sprints"]}
+            self.assertIn(t_old["id"], sprint_ids)
+            self.assertIn(t_recent["id"], sprint_ids)
+
 if __name__ == "__main__":
     unittest.main()

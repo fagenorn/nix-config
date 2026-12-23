@@ -92,6 +92,16 @@ export const api = {
       method: "POST",
       body: JSON.stringify({ force }),
     }),
+  archiveTask: (taskId: string, archived?: boolean) =>
+    req<{ ok: boolean; archived: boolean; task: Task }>(`/api/tasks/${taskId}/archive`, {
+      method: "POST",
+      body: JSON.stringify(archived === undefined ? {} : { archived }),
+    }),
+  archiveCompleted: (opts: { project_id?: string; older_than_hours?: number; keep_recent?: number } = {}) =>
+    req<{ ok: boolean; archived_count: number; task_ids: string[] }>("/api/tasks/archive-completed", {
+      method: "POST",
+      body: JSON.stringify(opts),
+    }),
   deleteTask: (taskId: string) =>
     req<{ ok: boolean }>(`/api/tasks/${taskId}`, { method: "DELETE" }),
 

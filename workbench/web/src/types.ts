@@ -115,6 +115,7 @@ export interface Task {
   cache_read_tokens: number;
   thinking_tokens: number;
   cost_usd: number;
+  archived?: number;
   duration_seconds?: number;
   estimated_cost_usd?: number;
   open_questions?: number;

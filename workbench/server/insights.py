@@ -442,7 +442,7 @@ class InsightsService:
     def get_analytics(self, *, days: int | None = None, project_id: str | None = None) -> dict[str, Any]:
         now_ts = time.time()
         cutoff = (now_ts - days * 86400.0) if (days and days > 0) else None
-        tasks = self.db.list_tasks(project_id=project_id, limit=500)
+        tasks = self.db.list_tasks(project_id=project_id, include_archived=True, limit=500)
 
         rows: list[dict[str, Any]] = []
         by_project: dict[str, dict[str, Any]] = {}

@@ -1,5 +1,7 @@
 import { useCallback, useEffect, useMemo, useState } from "react";
 import {
+  Archive,
+  ArchiveRestore,
   BarChart3,
   Bell,
   ChevronDown,
@@ -43,6 +45,15 @@ import type { BootstrapData, Project, ProviderQuotas, Question, SwarmEvent, Task
 
 type NavMode = "all" | "needs_you" | "project" | "insights" | "settings";
 
+const RECENT_PUBLISHED_MAX_HOURS = 48;
+const RECENT_PUBLISHED_LIMIT = 6;
+
+function taskTimestampMs(t: Task): number {
+  const raw = t.finished_at || t.updated_at || t.created_at || "";
+  const ts = Date.parse(raw);
+  return Number.isNaN(ts) ? 0 : ts;
+}
+
 export default function App() {
   const [data, setData] = useState<BootstrapData | null>(null);
   const [connected, setConnected] = useState(false);
@@ -53,6 +64,9 @@ export default function App() {
   const [search, setSearch] = useState("");
   const [sidebarOpen, setSidebarOpen] = useState(false);
   const [collapsedMissions, setCollapsedMissions] = useState<Record<string, boolean>>({});
+  const [showArchivedOlder, setShowArchivedOlder] = useState(false);
+  const [archivingId, setArchivingId] = useState<string>("");
+  const [archivingOlder, setArchivingOlder] = useState(false);
 
   const [showNewProject, setShowNewProject] = useState(false);
   const [editingProject, setEditingProject] = useState<Project | null>(null);
@@ -200,14 +214,15 @@ export default function App() {
 
   const projects = data.projects;
   const openQuestions = data.open_questions;
-  const needsYouTasks = tasks.filter((t) => NEEDS_YOU_STATUSES.includes(t.status));
+  const needsYouTasks = tasks.filter((t) => NEEDS_YOU_STATUSES.includes(t.status) && !t.archived);
   const activeProject = selectedProjectId ? projects.find((p) => p.id === selectedProjectId) || null : null;
 
   // Global active swarming agents count (workers + standalone + missions still decomposing)
   const globalSwarmingCount = tasks.filter(
     (t) =>
-      LIVE_AGENT_STATUSES.includes(t.status) ||
-      (t.status === "swarming" && (childrenByParent.get(t.id)?.length || 0) === 0)
+      !t.archived &&
+      (LIVE_AGENT_STATUSES.includes(t.status) ||
+        (t.status === "swarming" && (childrenByParent.get(t.id)?.length || 0) === 0))
   ).length;
 
   // Current scope tasks (for All or specific Project view)
@@ -222,15 +237,16 @@ export default function App() {
       ? []
       : viewTasks.filter(
           (t) =>
-            LIVE_AGENT_STATUSES.includes(t.status) ||
-            (t.status === "swarming" && (childrenByParent.get(t.id)?.length || 0) === 0)
+            !t.archived &&
+            (LIVE_AGENT_STATUSES.includes(t.status) ||
+              (t.status === "swarming" && (childrenByParent.get(t.id)?.length || 0) === 0))
         );
 
   const deckMissions =
     nav === "needs_you"
       ? []
       : viewTasks
-          .filter((t) => !t.parent_task_id)
+          .filter((t) => !t.parent_task_id && !t.archived)
           .map((mission) => ({ mission, workers: childrenByParent.get(mission.id) || [] }))
           .filter(
             ({ mission, workers }) =>
@@ -238,14 +254,48 @@ export default function App() {
               (mission.status === "swarming" || workers.some((w) => LIVE_AGENT_STATUSES.includes(w.status)))
           );
 
+  // Track IDs already shown in the top In Progress panel so the default All list never duplicates them
+  const deckDisplayedIds = new Set<string>();
+  for (const a of deckAgents) deckDisplayedIds.add(a.id);
+  for (const { mission, workers } of deckMissions) {
+    if (!workers.some((w) => NEEDS_YOU_STATUSES.includes(w.status))) {
+      deckDisplayedIds.add(mission.id);
+    }
+  }
+
+  // Top-level tasks in the current view scope
+  const viewTopLevel = viewTasks.filter((t) => !(t.parent_task_id && taskById.has(t.parent_task_id)));
+
+  // Recently Published = non-archived shipped sprints within last 48h, capped to the 6 most recent
+  const recentCutoffMs = Date.now() - RECENT_PUBLISHED_MAX_HOURS * 3_600_000;
+  const unarchivedPublished = viewTopLevel
+    .filter((t) => t.status === "shipped" && !t.archived)
+    .sort((a, b) => taskTimestampMs(b) - taskTimestampMs(a));
+  const recentPublishedIds = new Set(
+    unarchivedPublished
+      .filter((t) => taskTimestampMs(t) >= recentCutoffMs)
+      .slice(0, RECENT_PUBLISHED_LIMIT)
+      .map((t) => t.id)
+  );
+  const unarchivedOlderPublished = unarchivedPublished.filter((t) => !recentPublishedIds.has(t.id));
+  const archivedCountInView = viewTopLevel.filter((t) => Boolean(t.archived)).length;
+
+  const isDefaultAllView = nav !== "needs_you" && statusFilter === "all" && !search.trim();
+
   const matchesTaskFilter = (t: Task): boolean => {
-    if (nav === "needs_you" && !NEEDS_YOU_STATUSES.includes(t.status)) return false;
+    const isArch = Boolean(t.archived);
+    if (nav === "needs_you" && (!NEEDS_YOU_STATUSES.includes(t.status) || isArch)) return false;
     if (nav === "project" && selectedProjectId && t.project_id !== selectedProjectId) return false;
-    if (statusFilter === "active" && !ACTIVE_STATUSES.includes(t.status)) return false;
-    if (statusFilter === "needs_you" && !NEEDS_YOU_STATUSES.includes(t.status)) return false;
-    if (statusFilter === "ready" && t.status !== "ready") return false;
-    if (statusFilter === "shipped" && t.status !== "shipped") return false;
-    if (statusFilter === "failed" && t.status !== "failed" && t.status !== "stopped") return false;
+    if (statusFilter === "archived") {
+      if (!isArch) return false;
+    } else if (statusFilter !== "all") {
+      if (isArch) return false;
+      if (statusFilter === "active" && !ACTIVE_STATUSES.includes(t.status)) return false;
+      if (statusFilter === "needs_you" && !NEEDS_YOU_STATUSES.includes(t.status)) return false;
+      if (statusFilter === "ready" && t.status !== "ready") return false;
+      if (statusFilter === "shipped" && t.status !== "shipped") return false;
+      if (statusFilter === "failed" && t.status !== "failed" && t.status !== "stopped") return false;
+    }
     if (search.trim()) {
       const s = search.toLowerCase();
       if (!t.title.toLowerCase().includes(s) && !(t.project_name || "").toLowerCase().includes(s)) return false;
@@ -261,21 +311,59 @@ export default function App() {
   }
 
   const groupedRows: TaskRowGroup[] = [];
-  for (const t of tasks) {
-    if (t.parent_task_id && taskById.has(t.parent_task_id)) {
-      // Rendered nested underneath its parent mission
-      continue;
-    }
-    const allKids = childrenByParent.get(t.id) || [];
-    const matchingKids = allKids.filter(matchesTaskFilter);
-    const parentMatches = matchesTaskFilter(t);
-    if (!parentMatches && matchingKids.length === 0) continue;
+  const priorityRows: TaskRowGroup[] = [];
+  const recentPublishedRows: TaskRowGroup[] = [];
+  const archivedAndOlderRows: TaskRowGroup[] = [];
 
-    // If a narrow filter or search matched specific kids, show those; otherwise show all kids
-    const narrowFilter = nav === "needs_you" || statusFilter !== "all" || Boolean(search.trim());
-    const shownKids = narrowFilter && !parentMatches ? matchingKids : allKids;
-    groupedRows.push({ task: t, children: shownKids, allChildren: allKids });
+  if (isDefaultAllView) {
+    for (const t of viewTopLevel) {
+      const allKids = childrenByParent.get(t.id) || [];
+      const row: TaskRowGroup = { task: t, children: allKids, allChildren: allKids };
+      if (t.archived) {
+        archivedAndOlderRows.push(row);
+        continue;
+      }
+      if (deckDisplayedIds.has(t.id)) {
+        // Already shown in the compact top In Progress panel — never duplicate on default All view
+        continue;
+      }
+      if (t.status === "shipped") {
+        if (recentPublishedIds.has(t.id)) {
+          recentPublishedRows.push(row);
+        } else {
+          archivedAndOlderRows.push(row);
+        }
+        continue;
+      }
+      priorityRows.push(row);
+    }
+    recentPublishedRows.sort((a, b) => taskTimestampMs(b.task) - taskTimestampMs(a.task));
+    archivedAndOlderRows.sort((a, b) => taskTimestampMs(b.task) - taskTimestampMs(a.task));
+    groupedRows.push(...priorityRows, ...recentPublishedRows);
+  } else {
+    for (const t of tasks) {
+      if (t.parent_task_id && taskById.has(t.parent_task_id)) {
+        // Rendered nested underneath its parent mission
+        continue;
+      }
+      const allKids = childrenByParent.get(t.id) || [];
+      const matchingKids = allKids.filter(matchesTaskFilter);
+      const parentMatches = matchesTaskFilter(t);
+      if (!parentMatches && matchingKids.length === 0) continue;
+
+      // If a narrow filter or search matched specific kids, show those; otherwise show all kids
+      const narrowFilter = nav === "needs_you" || statusFilter !== "all" || Boolean(search.trim());
+      const shownKids = narrowFilter && !parentMatches ? matchingKids : allKids;
+      groupedRows.push({ task: t, children: shownKids, allChildren: allKids });
+    }
   }
+
+  const showArchiveOlderAction =
+    nav !== "needs_you" &&
+    statusFilter !== "archived" &&
+    (unarchivedOlderPublished.length > 0 ||
+      unarchivedPublished.length >= 3 ||
+      (statusFilter === "shipped" && unarchivedPublished.length > 0));
 
   const agyBackend = data.backends.find((b) => b.id === "agy");
   const showAgyAuthBanner =
@@ -295,6 +383,207 @@ export default function App() {
   async function stopAgent(taskId: string) {
     await api.stopTask(taskId);
     refresh();
+  }
+
+  async function toggleArchive(t: Task) {
+    setArchivingId(t.id);
+    try {
+      await api.archiveTask(t.id, !Boolean(t.archived));
+      await refresh();
+    } finally {
+      setArchivingId("");
+    }
+  }
+
+  async function archiveOlderPublished() {
+    setArchivingOlder(true);
+    try {
+      const projectOpt = activeProject ? { project_id: activeProject.id } : {};
+      if (unarchivedOlderPublished.length > 0) {
+        await api.archiveCompleted({
+          ...projectOpt,
+          older_than_hours: RECENT_PUBLISHED_MAX_HOURS,
+          keep_recent: RECENT_PUBLISHED_LIMIT,
+        });
+      } else {
+        await api.archiveCompleted(projectOpt);
+      }
+      await refresh();
+    } finally {
+      setArchivingOlder(false);
+    }
+  }
+
+  function renderTaskRowGroup({ task: t, children, allChildren }: TaskRowGroup, opts?: { muted?: boolean }) {
+    const isMission = allChildren.length > 0;
+    const isCollapsed = Boolean(collapsedMissions[t.id]);
+    const readyKids = allChildren.filter((w) => w.status === "ready" || w.status === "shipped").length;
+    const activeKids = allChildren.filter((w) => ACTIVE_STATUSES.includes(w.status)).length;
+    const donePct = isMission ? Math.round((readyKids / allChildren.length) * 100) : 0;
+    const activePct = isMission ? Math.round((activeKids / allChildren.length) * 100) : 0;
+    const isArchived = Boolean(t.archived);
+    const canArchiveToggle = t.status === "shipped" || isArchived;
+    const isBusyArchive = archivingId === t.id;
+
+    return (
+      <div key={t.id} className={isMission ? "bg-[#111116]/60" : ""}>
+        <div
+          className={`flex items-center justify-between gap-3 px-4 py-3 hover:bg-zinc-900/70 transition group ${
+            opts?.muted ? "opacity-80 hover:opacity-100" : ""
+          }`}
+        >
+          <div className="flex items-center gap-2.5 min-w-0 flex-1">
+            {isMission ? (
+              <button
+                onClick={(e) => {
+                  e.stopPropagation();
+                  toggleMissionCollapse(t.id);
+                }}
+                className="rounded p-0.5 text-zinc-500 hover:text-zinc-200 hover:bg-zinc-800 shrink-0"
+                title={isCollapsed ? "Expand parallel tracks" : "Collapse parallel tracks"}
+              >
+                {isCollapsed ? (
+                  <ChevronRight className="w-3.5 h-3.5" />
+                ) : (
+                  <ChevronDown className="w-3.5 h-3.5" />
+                )}
+              </button>
+            ) : (
+              <StatusDot status={t.status} />
+            )}
+
+            <button
+              onClick={() => openTask(t.id)}
+              className="min-w-0 flex-1 text-left"
+            >
+              <div className="flex items-center gap-2 flex-wrap">
+                {isMission && (
+                  <span className="inline-flex items-center rounded border border-zinc-700/80 bg-zinc-900 px-1.5 py-0.5 text-[10px] font-medium text-zinc-300 shrink-0">
+                    Parallel
+                  </span>
+                )}
+                <span className="text-sm font-medium text-zinc-100 truncate group-hover:text-white">
+                  {t.title}
+                </span>
+                {!activeProject && (
+                  <span className="rounded bg-zinc-800/90 px-1.5 py-0.5 text-[10px] text-zinc-400 shrink-0">
+                    {t.project_name}
+                  </span>
+                )}
+                {isArchived && (
+                  <span className="rounded border border-zinc-800 bg-zinc-950 px-1.5 py-0.5 text-[10px] text-zinc-500 shrink-0">
+                    Archived
+                  </span>
+                )}
+              </div>
+
+              <div className="flex items-center gap-2.5 mt-0.5 text-[11px] text-zinc-500 flex-wrap">
+                {isMission ? (
+                  <>
+                    <span className="font-mono text-zinc-400 tabular-nums">
+                      <span className="text-zinc-200">{readyKids}</span>/{allChildren.length} complete
+                    </span>
+                    <div className="w-20 h-1 rounded-full bg-zinc-800 overflow-hidden flex">
+                      {donePct > 0 && (
+                        <div
+                          className="h-full bg-emerald-400/90 transition-all duration-500"
+                          style={{ width: `${donePct}%` }}
+                        />
+                      )}
+                      {activePct > 0 && (
+                        <div
+                          className="h-full bg-zinc-400/50 transition-all duration-500"
+                          style={{ width: `${Math.min(100 - donePct, activePct)}%` }}
+                        />
+                      )}
+                    </div>
+                  </>
+                ) : null}
+                {t.diff_summary && !isMission && (
+                  <span className="text-zinc-400">{humanizeDiffSummary(t.diff_summary)}</span>
+                )}
+                {t.error && (
+                  <span className="text-rose-400 truncate max-w-[260px]">{t.error}</span>
+                )}
+                <span>{timeAgo(t.finished_at || t.updated_at)}</span>
+              </div>
+            </button>
+          </div>
+
+          <div className="flex items-center gap-2 shrink-0">
+            {canArchiveToggle && (
+              <button
+                type="button"
+                onClick={(e) => {
+                  e.stopPropagation();
+                  toggleArchive(t);
+                }}
+                disabled={isBusyArchive}
+                className={`inline-flex items-center justify-center rounded-md border border-zinc-800 bg-zinc-950/80 p-1.5 text-zinc-400 hover:text-zinc-100 hover:border-zinc-700 disabled:opacity-50 transition ${
+                  isBusyArchive
+                    ? "opacity-100"
+                    : "opacity-0 group-hover:opacity-100 focus:opacity-100"
+                }`}
+                title={isArchived ? "Restore to activity" : "Archive"}
+                aria-label={isArchived ? `Restore ${t.title}` : `Archive ${t.title}`}
+              >
+                {isBusyArchive ? (
+                  <Loader2 className="w-3.5 h-3.5 animate-spin" />
+                ) : isArchived ? (
+                  <ArchiveRestore className="w-3.5 h-3.5" />
+                ) : (
+                  <Archive className="w-3.5 h-3.5" />
+                )}
+              </button>
+            )}
+            <button
+              onClick={() => openTask(t.id)}
+              className="flex items-center gap-2 shrink-0"
+            >
+              <StatusBadge status={t.status} compact />
+              <ChevronRight className="w-4 h-4 text-zinc-600 group-hover:text-zinc-400" />
+            </button>
+          </div>
+        </div>
+
+        {/* Nested Parallel Tracks */}
+        {isMission && !isCollapsed && children.length > 0 && (
+          <div className="pl-6 pr-3 pb-2.5 space-y-1">
+            <div className="border-l border-zinc-800 pl-3 space-y-1">
+              {children.map((w) => (
+                <button
+                  key={w.id}
+                  onClick={() => openTask(w.id)}
+                  className="w-full flex items-center justify-between gap-3 rounded-lg px-3 py-2 text-left bg-zinc-950/60 hover:bg-zinc-900/90 border border-zinc-800/60 hover:border-zinc-700 transition group"
+                >
+                  <div className="flex items-center gap-2.5 min-w-0">
+                    <StatusDot status={w.status} />
+                    <div className="min-w-0">
+                      <div className="text-xs font-medium text-zinc-200 truncate group-hover:text-white">
+                        {w.title}
+                      </div>
+                      <div className="flex items-center gap-2 mt-0.5 text-[10px] text-zinc-500">
+                        {w.diff_summary && (
+                          <span className="text-zinc-400">{humanizeDiffSummary(w.diff_summary)}</span>
+                        )}
+                        {w.error && (
+                          <span className="text-rose-400 truncate max-w-[220px]">{w.error}</span>
+                        )}
+                        <span>{timeAgo(w.updated_at)}</span>
+                      </div>
+                    </div>
+                  </div>
+                  <div className="flex items-center gap-1.5 shrink-0">
+                    <StatusBadge status={w.status} compact />
+                    <ChevronRight className="w-3.5 h-3.5 text-zinc-600 group-hover:text-zinc-400" />
+                  </div>
+                </button>
+              ))}
+            </div>
+          </div>
+        )}
+      </div>
+    );
   }
 
   function openProject(pid: string) {
@@ -840,6 +1129,10 @@ export default function App() {
                     { id: "ready", label: "Ready" },
                     { id: "shipped", label: "Published" },
                     { id: "failed", label: "Needs Attention" },
+                    {
+                      id: "archived",
+                      label: archivedCountInView > 0 ? `Archived (${archivedCountInView})` : "Archived",
+                    },
                   ].map((f) => (
                     <button
                       key={f.id}
@@ -854,164 +1147,120 @@ export default function App() {
                     </button>
                   ))}
                 </div>
-                <div className="relative">
-                  <Search className="w-3.5 h-3.5 text-zinc-500 absolute left-2.5 top-1/2 -translate-y-1/2" />
-                  <input
-                    value={search}
-                    onChange={(e) => setSearch(e.target.value)}
-                    placeholder="Filter tasks..."
-                    className="rounded-lg border border-zinc-800 bg-zinc-950 pl-8 pr-3 py-1 text-xs text-zinc-200 placeholder-zinc-600 focus:outline-none focus:border-zinc-600 w-44 sm:w-56"
-                  />
+                <div className="flex items-center gap-2">
+                  {showArchiveOlderAction && (
+                    <button
+                      type="button"
+                      onClick={archiveOlderPublished}
+                      disabled={archivingOlder}
+                      className="inline-flex items-center gap-1.5 rounded-lg border border-zinc-800/90 bg-zinc-950/70 px-2.5 py-1 text-xs text-zinc-400 hover:text-zinc-200 hover:border-zinc-700 disabled:opacity-50 transition"
+                      title="Move older published items to Archived without losing usage history"
+                    >
+                      {archivingOlder ? (
+                        <Loader2 className="w-3 h-3 animate-spin" />
+                      ) : (
+                        <Archive className="w-3 h-3" />
+                      )}
+                      {unarchivedOlderPublished.length > 0 ? "Archive older" : "Archive published"}
+                    </button>
+                  )}
+                  <div className="relative">
+                    <Search className="w-3.5 h-3.5 text-zinc-500 absolute left-2.5 top-1/2 -translate-y-1/2" />
+                    <input
+                      value={search}
+                      onChange={(e) => setSearch(e.target.value)}
+                      placeholder="Filter tasks..."
+                      className="rounded-lg border border-zinc-800 bg-zinc-950 pl-8 pr-3 py-1 text-xs text-zinc-200 placeholder-zinc-600 focus:outline-none focus:border-zinc-600 w-44 sm:w-56"
+                    />
+                  </div>
                 </div>
               </div>
 
               {/* Tasks & Missions List */}
               {groupedRows.length === 0 ? (
-                <div className="rounded-xl border border-zinc-800/80 bg-[#111114]/60 p-10 text-center space-y-2">
-                  <Sparkles className="w-6 h-6 text-zinc-600 mx-auto" />
-                  <p className="text-sm text-zinc-300 font-medium">
-                    {nav === "needs_you" ? "Nothing waiting on you right now." : "No tasks yet."}
-                  </p>
-                  <p className="text-xs text-zinc-500">
-                    {nav === "needs_you"
-                      ? "Everything is running or shipped."
-                      : "Describe what you want above to launch an agent in an isolated worktree."}
-                  </p>
+                isDefaultAllView && (deckAgents.length > 0 || deckMissions.length > 0 || archivedAndOlderRows.length > 0) ? (
+                  archivedAndOlderRows.length === 0 ? (
+                    <div className="rounded-xl border border-zinc-800/70 bg-[#111114]/40 px-4 py-3 text-center text-xs text-zinc-500">
+                      All active sprints are shown in progress above.
+                    </div>
+                  ) : null
+                ) : (
+                  <div className="rounded-xl border border-zinc-800/80 bg-[#111114]/60 p-10 text-center space-y-2">
+                    <Sparkles className="w-6 h-6 text-zinc-600 mx-auto" />
+                    <p className="text-sm text-zinc-300 font-medium">
+                      {nav === "needs_you"
+                        ? "Nothing waiting on you right now."
+                        : statusFilter === "archived"
+                        ? "No archived sprints yet."
+                        : "No tasks yet."}
+                    </p>
+                    <p className="text-xs text-zinc-500">
+                      {nav === "needs_you"
+                        ? "Everything is running or published."
+                        : statusFilter === "archived"
+                        ? "Archived sprints stay out of your main feed while preserving all usage insights."
+                        : "Describe what you want above to launch an agent in an isolated worktree."}
+                    </p>
+                  </div>
+                )
+              ) : isDefaultAllView && priorityRows.length > 0 && recentPublishedRows.length > 0 ? (
+                <div className="space-y-4">
+                  <div className="rounded-xl border border-zinc-800/90 bg-[#111114] divide-y divide-zinc-800/70 overflow-hidden">
+                    {priorityRows.map((row) => renderTaskRowGroup(row))}
+                  </div>
+                  <div className="space-y-2">
+                    <div className="flex items-center justify-between px-0.5">
+                      <span className="text-xs font-medium text-zinc-400">Recently published</span>
+                      <span className="text-[11px] text-zinc-500">Last 48 hours</span>
+                    </div>
+                    <div className="rounded-xl border border-zinc-800/90 bg-[#111114] divide-y divide-zinc-800/70 overflow-hidden">
+                      {recentPublishedRows.map((row) => renderTaskRowGroup(row))}
+                    </div>
+                  </div>
+                </div>
+              ) : isDefaultAllView && priorityRows.length === 0 && recentPublishedRows.length > 0 ? (
+                <div className="space-y-2">
+                  <div className="flex items-center justify-between px-0.5">
+                    <span className="text-xs font-medium text-zinc-400">Recently published</span>
+                    <span className="text-[11px] text-zinc-500">Last 48 hours</span>
+                  </div>
+                  <div className="rounded-xl border border-zinc-800/90 bg-[#111114] divide-y divide-zinc-800/70 overflow-hidden">
+                    {recentPublishedRows.map((row) => renderTaskRowGroup(row))}
+                  </div>
                 </div>
               ) : (
                 <div className="rounded-xl border border-zinc-800/90 bg-[#111114] divide-y divide-zinc-800/70 overflow-hidden">
-                  {groupedRows.map(({ task: t, children, allChildren }) => {
-                    const isMission = allChildren.length > 0;
-                    const isCollapsed = Boolean(collapsedMissions[t.id]);
-                    const readyKids = allChildren.filter((w) => w.status === "ready" || w.status === "shipped").length;
-                    const activeKids = allChildren.filter((w) => ACTIVE_STATUSES.includes(w.status)).length;
-                    const donePct = isMission ? Math.round((readyKids / allChildren.length) * 100) : 0;
-                    const activePct = isMission ? Math.round((activeKids / allChildren.length) * 100) : 0;
+                  {groupedRows.map((row) => renderTaskRowGroup(row))}
+                </div>
+              )}
 
-                    return (
-                      <div key={t.id} className={isMission ? "bg-[#111116]/60" : ""}>
-                        <div className="flex items-center justify-between gap-3 px-4 py-3 hover:bg-zinc-900/70 transition group">
-                          <div className="flex items-center gap-2.5 min-w-0 flex-1">
-                            {isMission ? (
-                              <button
-                                onClick={(e) => {
-                                  e.stopPropagation();
-                                  toggleMissionCollapse(t.id);
-                                }}
-                                className="rounded p-0.5 text-zinc-500 hover:text-zinc-200 hover:bg-zinc-800 shrink-0"
-                                title={isCollapsed ? "Expand parallel tracks" : "Collapse parallel tracks"}
-                              >
-                                {isCollapsed ? (
-                                  <ChevronRight className="w-3.5 h-3.5" />
-                                ) : (
-                                  <ChevronDown className="w-3.5 h-3.5" />
-                                )}
-                              </button>
-                            ) : (
-                              <StatusDot status={t.status} />
-                            )}
+              {/* Collapsible Archived & Older Section on default All view */}
+              {isDefaultAllView && archivedAndOlderRows.length > 0 && (
+                <div className="space-y-2 pt-1">
+                  <button
+                    type="button"
+                    onClick={() => setShowArchivedOlder((v) => !v)}
+                    className="w-full flex items-center justify-between rounded-xl border border-zinc-800/80 bg-[#0d0d10] hover:border-zinc-700 px-3.5 py-2.5 text-xs text-zinc-400 hover:text-zinc-200 transition"
+                  >
+                    <span className="inline-flex items-center gap-2 font-medium">
+                      {showArchivedOlder ? (
+                        <ChevronDown className="w-3.5 h-3.5 text-zinc-500" />
+                      ) : (
+                        <ChevronRight className="w-3.5 h-3.5 text-zinc-500" />
+                      )}
+                      <Archive className="w-3.5 h-3.5 text-zinc-500" />
+                      Archived & Older ({archivedAndOlderRows.length})
+                    </span>
+                    <span className="text-[11px] text-zinc-500">
+                      {showArchivedOlder ? "Hide" : "Show"}
+                    </span>
+                  </button>
 
-                            <button
-                              onClick={() => openTask(t.id)}
-                              className="min-w-0 flex-1 text-left"
-                            >
-                              <div className="flex items-center gap-2 flex-wrap">
-                                {isMission && (
-                                  <span className="inline-flex items-center rounded border border-zinc-700/80 bg-zinc-900 px-1.5 py-0.5 text-[10px] font-medium text-zinc-300 shrink-0">
-                                    Parallel
-                                  </span>
-                                )}
-                                <span className="text-sm font-medium text-zinc-100 truncate group-hover:text-white">
-                                  {t.title}
-                                </span>
-                                {!activeProject && (
-                                  <span className="rounded bg-zinc-800/90 px-1.5 py-0.5 text-[10px] text-zinc-400 shrink-0">
-                                    {t.project_name}
-                                  </span>
-                                )}
-                              </div>
-
-                              <div className="flex items-center gap-2.5 mt-0.5 text-[11px] text-zinc-500 flex-wrap">
-                                {isMission ? (
-                                  <>
-                                    <span className="font-mono text-zinc-400 tabular-nums">
-                                      <span className="text-zinc-200">{readyKids}</span>/{allChildren.length} complete
-                                    </span>
-                                    <div className="w-20 h-1 rounded-full bg-zinc-800 overflow-hidden flex">
-                                      {donePct > 0 && (
-                                        <div
-                                          className="h-full bg-emerald-400/90 transition-all duration-500"
-                                          style={{ width: `${donePct}%` }}
-                                        />
-                                      )}
-                                      {activePct > 0 && (
-                                        <div
-                                          className="h-full bg-zinc-400/50 transition-all duration-500"
-                                          style={{ width: `${Math.min(100 - donePct, activePct)}%` }}
-                                        />
-                                      )}
-                                    </div>
-                                  </>
-                                ) : null}
-                                {t.diff_summary && !isMission && (
-                                  <span className="text-zinc-400">{humanizeDiffSummary(t.diff_summary)}</span>
-                                )}
-                                {t.error && (
-                                  <span className="text-rose-400 truncate max-w-[260px]">{t.error}</span>
-                                )}
-                                <span>{timeAgo(t.updated_at)}</span>
-                              </div>
-                            </button>
-                          </div>
-
-                          <button
-                            onClick={() => openTask(t.id)}
-                            className="flex items-center gap-2 shrink-0"
-                          >
-                            <StatusBadge status={t.status} compact />
-                            <ChevronRight className="w-4 h-4 text-zinc-600 group-hover:text-zinc-400" />
-                          </button>
-                        </div>
-
-                        {/* Nested Parallel Tracks */}
-                        {isMission && !isCollapsed && children.length > 0 && (
-                          <div className="pl-6 pr-3 pb-2.5 space-y-1">
-                            <div className="border-l border-zinc-800 pl-3 space-y-1">
-                              {children.map((w) => (
-                                <button
-                                  key={w.id}
-                                  onClick={() => openTask(w.id)}
-                                  className="w-full flex items-center justify-between gap-3 rounded-lg px-3 py-2 text-left bg-zinc-950/60 hover:bg-zinc-900/90 border border-zinc-800/60 hover:border-zinc-700 transition group"
-                                >
-                                  <div className="flex items-center gap-2.5 min-w-0">
-                                    <StatusDot status={w.status} />
-                                    <div className="min-w-0">
-                                      <div className="text-xs font-medium text-zinc-200 truncate group-hover:text-white">
-                                        {w.title}
-                                      </div>
-                                      <div className="flex items-center gap-2 mt-0.5 text-[10px] text-zinc-500">
-                                        {w.diff_summary && (
-                                          <span className="text-zinc-400">{humanizeDiffSummary(w.diff_summary)}</span>
-                                        )}
-                                        {w.error && (
-                                          <span className="text-rose-400 truncate max-w-[220px]">{w.error}</span>
-                                        )}
-                                        <span>{timeAgo(w.updated_at)}</span>
-                                      </div>
-                                    </div>
-                                  </div>
-                                  <div className="flex items-center gap-1.5 shrink-0">
-                                    <StatusBadge status={w.status} compact />
-                                    <ChevronRight className="w-3.5 h-3.5 text-zinc-600 group-hover:text-zinc-400" />
-                                  </div>
-                                </button>
-                              ))}
-                            </div>
-                          </div>
-                        )}
-                      </div>
-                    );
-                  })}
+                  {showArchivedOlder && (
+                    <div className="rounded-xl border border-zinc-800/80 bg-[#111114]/80 divide-y divide-zinc-800/60 overflow-hidden">
+                      {archivedAndOlderRows.map((row) => renderTaskRowGroup(row, { muted: true }))}
+                    </div>
+                  )}
                 </div>
               )}
             </div>

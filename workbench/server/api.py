@@ -421,6 +421,20 @@ def _make_handler(app: WorkbenchApp) -> type[BaseHTTPRequestHandler]:
                     self._send_json({"ok": True, "results": summarized})
                     return
 
+                if path == "/api/tasks/archive-completed":
+                    pid_opt = str(body.get("project_id") or "").strip() or None
+                    older_raw = body.get("older_than_hours")
+                    older_h = float(older_raw) if older_raw is not None and str(older_raw) != "" else None
+                    keep_raw = body.get("keep_recent")
+                    keep_n = int(keep_raw) if keep_raw is not None and str(keep_raw) != "" else 0
+                    archived_ids = app.db.archive_completed_tasks(
+                        project_id=pid_opt,
+                        older_than_hours=older_h,
+                        keep_recent=max(0, keep_n),
+                    )
+                    self._send_json({"ok": True, "archived_count": len(archived_ids), "task_ids": archived_ids})
+                    return
+
                 # Project actions: /api/projects/<id>/release
                 pparts = [p for p in path.split("/") if p]
                 if len(pparts) == 4 and pparts[0] == "api" and pparts[1] == "projects" and pparts[3] == "release":
@@ -513,6 +527,15 @@ def _make_handler(app: WorkbenchApp) -> type[BaseHTTPRequestHandler]:
                     if action == "summarize":
                         res = app.runner.summarize_task_sync(tid, force=bool(body.get("force", True)))
                         self._send_json(res, 200 if res.get("ok") else 400)
+                        return
+
+                    if action == "archive":
+                        if "archived" in body:
+                            new_val = 1 if bool(body["archived"]) else 0
+                        else:
+                            new_val = 0 if int(task.get("archived") or 0) else 1
+                        updated = app.db.update_task(tid, {"archived": new_val}, touch_updated_at=False)
+                        self._send_json({"ok": True, "archived": bool(new_val), "task": updated})
                         return
 
                 self._send_json({"error": "Not found"}, 404)

@@ -1,6 +1,8 @@
 import { useEffect, useRef, useState } from "react";
 import {
   AlertCircle,
+  Archive,
+  ArchiveRestore,
   ArrowLeft,
   Check,
   ChevronDown,
@@ -249,6 +251,23 @@ export function TaskDetail({
                 className="inline-flex items-center gap-1 rounded-lg border border-zinc-700 bg-zinc-900 px-2.5 py-1.5 text-xs text-zinc-200 hover:bg-zinc-800"
               >
                 <RotateCcw className="w-3.5 h-3.5" /> Try Again
+              </button>
+            )}
+            {(task.status === "shipped" || Boolean(task.archived)) && (
+              <button
+                onClick={() => runAction("archive", () => api.archiveTask(taskId, !Boolean(task.archived)))}
+                disabled={busy === "archive"}
+                className="inline-flex items-center gap-1 rounded-lg border border-zinc-800 bg-zinc-900 px-2.5 py-1.5 text-xs text-zinc-300 hover:text-zinc-100 hover:bg-zinc-800"
+                title={task.archived ? "Restore to activity feed" : "Archive sprint (keeps usage history)"}
+              >
+                {busy === "archive" ? (
+                  <Loader2 className="w-3.5 h-3.5 animate-spin" />
+                ) : task.archived ? (
+                  <ArchiveRestore className="w-3.5 h-3.5" />
+                ) : (
+                  <Archive className="w-3.5 h-3.5" />
+                )}
+                {task.archived ? "Restore" : "Archive"}
               </button>
             )}
             <button

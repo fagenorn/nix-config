@@ -83,7 +83,8 @@ CREATE TABLE IF NOT EXISTS tasks (
     output_tokens INTEGER NOT NULL DEFAULT 0,
     cache_read_tokens INTEGER NOT NULL DEFAULT 0,
     thinking_tokens INTEGER NOT NULL DEFAULT 0,
-    cost_usd REAL NOT NULL DEFAULT 0.0
+    cost_usd REAL NOT NULL DEFAULT 0.0,
+    archived INTEGER NOT NULL DEFAULT 0
 );
 
 CREATE INDEX IF NOT EXISTS idx_tasks_project ON tasks(project_id, updated_at DESC);
@@ -187,6 +188,8 @@ class Database:
                 self._conn.execute("ALTER TABLE tasks ADD COLUMN parent_task_id TEXT NOT NULL DEFAULT ''")
             if "summary_json" not in tcols:
                 self._conn.execute("ALTER TABLE tasks ADD COLUMN summary_json TEXT NOT NULL DEFAULT ''")
+            if "archived" not in tcols:
+                self._conn.execute("ALTER TABLE tasks ADD COLUMN archived INTEGER NOT NULL DEFAULT 0")
             pcols = {r[1] for r in self._conn.execute("PRAGMA table_info(projects)").fetchall()}
             for col, ddl in [
                 ("release_branch", "TEXT NOT NULL DEFAULT ''"),
@@ -337,7 +340,7 @@ class Database:
             SELECT p.*,
                 (SELECT COUNT(*) FROM tasks t WHERE t.project_id = p.id AND t.status IN ('queued','triaging','planning','swarming','running','verifying','watching_ci','shipping')) AS active_count,
                 (SELECT COUNT(*) FROM tasks t WHERE t.project_id = p.id AND t.status IN ('needs_input','awaiting_approval')) AS needs_you_count,
-                (SELECT COUNT(*) FROM tasks t WHERE t.project_id = p.id AND t.status = 'ready') AS ready_count,
+                (SELECT COUNT(*) FROM tasks t WHERE t.project_id = p.id AND t.status = 'ready' AND t.archived = 0) AS ready_count,
                 (SELECT COUNT(*) FROM tasks t WHERE t.project_id = p.id) AS total_tasks
             FROM projects p
             {where}
@@ -443,6 +446,7 @@ class Database:
         *,
         project_id: str | None = None,
         status: str | None = None,
+        include_archived: bool = True,
         limit: int = 200,
     ) -> list[dict[str, Any]]:
         clauses = []
@@ -453,6 +457,8 @@ class Database:
         if status:
             clauses.append("t.status = ?")
             params.append(status)
+        if not include_archived:
+            clauses.append("t.archived = 0")
         where = f"WHERE {' AND '.join(clauses)}" if clauses else ""
         params.append(limit)
         rows = self.query_all(
@@ -463,6 +469,7 @@ class Database:
             JOIN projects p ON p.id = t.project_id
             {where}
             ORDER BY
+                t.archived ASC,
                 CASE t.status
                     WHEN 'needs_input' THEN 0
                     WHEN 'awaiting_approval' THEN 1
@@ -559,7 +566,14 @@ class Database:
             (parent_task_id,),
         )
 
-    def update_task(self, task_id: str, patch: dict[str, Any], *, emit_event: bool = True) -> dict[str, Any] | None:
+    def update_task(
+        self,
+        task_id: str,
+        patch: dict[str, Any],
+        *,
+        emit_event: bool = True,
+        touch_updated_at: bool = True,
+    ) -> dict[str, Any] | None:
         allowed = {
             "title",
             "mode",
@@ -584,11 +598,13 @@ class Database:
             "cache_read_tokens",
             "thinking_tokens",
             "cost_usd",
+            "archived",
         }
         fields = {k: v for k, v in patch.items() if k in allowed}
         if not fields:
             return self.get_task(task_id)
-        fields["updated_at"] = utcnow()
+        if touch_updated_at:
+            fields["updated_at"] = utcnow()
         sets = ", ".join(f"{k} = ?" for k in fields)
         vals = list(fields.values()) + [task_id]
         with self.tx() as conn:
@@ -597,6 +613,91 @@ class Database:
         if task and emit_event:
             self.emit("task.updated", {"task": task}, task_id=task_id, project_id=task["project_id"])
         return task
+
+    def archive_completed_tasks(
+        self,
+        *,
+        project_id: str | None = None,
+        older_than_hours: float | None = None,
+        keep_recent: int = 0,
+    ) -> list[str]:
+        """Archive non-archived published (shipped) tasks without deleting analytics history."""
+        clauses = ["status = 'shipped'", "archived = 0"]
+        params: list[Any] = []
+        if project_id:
+            clauses.append("project_id = ?")
+            params.append(project_id)
+        rows = self.query_all(
+            f"""
+            SELECT id, project_id, parent_task_id, finished_at, updated_at, created_at
+            FROM tasks
+            WHERE {' AND '.join(clauses)}
+            ORDER BY COALESCE(NULLIF(finished_at, ''), updated_at) DESC
+            """,
+            tuple(params),
+        )
+        if not rows:
+            return []
+
+        has_age_rule = older_than_hours is not None and older_than_hours > 0
+        has_keep_rule = keep_recent is not None and keep_recent > 0
+        now_ts = datetime.now(timezone.utc).timestamp()
+
+        def _is_older(r: dict[str, Any]) -> bool:
+            if not has_age_rule:
+                return False
+            raw = r.get("finished_at") or r.get("updated_at") or r.get("created_at") or ""
+            if not raw:
+                return False
+            try:
+                clean = raw.strip()
+                if clean.endswith("Z"):
+                    clean = clean[:-1] + "+00:00"
+                ts = datetime.fromisoformat(clean).timestamp()
+                return (now_ts - ts) > (float(older_than_hours or 0) * 3600.0)
+            except Exception:
+                return False
+
+        top_level = [r for r in rows if not r.get("parent_task_id")]
+        children_by_parent: dict[str, list[dict[str, Any]]] = {}
+        orphan_children: list[dict[str, Any]] = []
+        top_ids = {r["id"] for r in top_level}
+        for r in rows:
+            pid = r.get("parent_task_id") or ""
+            if pid:
+                if pid in top_ids:
+                    children_by_parent.setdefault(pid, []).append(r)
+                else:
+                    orphan_children.append(r)
+
+        to_archive: list[dict[str, Any]] = []
+        for idx, r in enumerate(top_level):
+            if not has_age_rule and not has_keep_rule:
+                match = True
+            else:
+                match = (has_keep_rule and idx >= int(keep_recent)) or _is_older(r)
+            if match:
+                to_archive.append(r)
+                to_archive.extend(children_by_parent.get(r["id"], []))
+
+        for r in orphan_children:
+            if (not has_age_rule and not has_keep_rule) or _is_older(r):
+                to_archive.append(r)
+
+        ids = [r["id"] for r in to_archive]
+        if not ids:
+            return []
+
+        placeholders = ", ".join("?" for _ in ids)
+        with self.tx() as conn:
+            conn.execute(f"UPDATE tasks SET archived = 1 WHERE id IN ({placeholders})", tuple(ids))
+        self.emit(
+            "task.updated",
+            {"archived_ids": ids, "archived_count": len(ids)},
+            project_id=project_id or "",
+            persist=False,
+        )
+        return ids
 
     def add_usage(
         self,
