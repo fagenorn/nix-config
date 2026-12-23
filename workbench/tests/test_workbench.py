@@ -2161,6 +2161,44 @@ class WorkbenchEndToEndTest(unittest.TestCase):
                 )
                 self.assertEqual(res.returncode, 0, f"voiceCapture.test.mjs failed:\n{res.stdout}\n{res.stderr}")
 
+    def test_quick_ask_to_sprint_handoff_bundle_and_behavior(self) -> None:
+        """Built frontend locks converted Quick Ask drafts into sprint mode and passes handoff JS tests."""
+        import re
+        import shutil
+
+        with urllib.request.urlopen(self.base + "/", timeout=5) as resp:
+            self.assertEqual(resp.status, 200)
+            html = resp.read().decode("utf-8")
+
+        m = re.search(r'<script[^>]+src="(/assets/[^"]+\.js)"', html)
+        self.assertIsNotNone(m, "Built index.html must reference a compiled JS asset")
+        assert m is not None
+        with urllib.request.urlopen(self.base + m.group(1), timeout=5) as resp:
+            self.assertEqual(resp.status, 200)
+            js_bundle = resp.read().decode("utf-8")
+
+        for marker in (
+            "data-sprint-handoff-banner",
+            "data-composer-primary-action",
+            "data-composer-primary-button",
+            "Sprint draft from Quick Ask",
+            "Start sprint",
+        ):
+            self.assertIn(marker, js_bundle, f"Expected compiled bundle to contain {marker!r}")
+
+        node_bin = shutil.which("node")
+        if node_bin:
+            ver = subprocess.run([node_bin, "-p", "process.versions.node.split('.')[0]"], capture_output=True, text=True)
+            if ver.returncode == 0 and int(ver.stdout.strip() or "0") >= 22:
+                web_dir = self.static_dir.parent
+                res = subprocess.run(
+                    [node_bin, "--test", "tests/composerHandoff.test.mjs"],
+                    cwd=str(web_dir),
+                    capture_output=True,
+                    text=True,
+                )
+                self.assertEqual(res.returncode, 0, f"composerHandoff.test.mjs failed:\n{res.stdout}\n{res.stderr}")
+
     def test_spa_deep_link_fallback_and_missing_asset_404(self) -> None:
         """SPA deep-link routes serve index.html with 200 while missing /assets/* and /api/* return 404."""
         index_html = (self.static_dir / "index.html").read_bytes()

@@ -701,10 +701,15 @@ export function QuickAskDrawer({
 
               <button
                 type="button"
-                onClick={() => onTurnIntoSprint(activeThread)}
-                disabled={isRunning}
+                onClick={() => {
+                  if (dictationRef.current?.isRecording()) {
+                    dictationRef.current.cancel();
+                  }
+                  onTurnIntoSprint(activeThread);
+                }}
+                disabled={isRunning || dictationUi.isLocked}
                 className="inline-flex items-center gap-1.5 rounded-md border border-zinc-800 bg-[#111114] px-2.5 py-1 text-xs font-medium text-zinc-200 hover:bg-zinc-900 hover:border-zinc-700 hover:text-white disabled:opacity-40 transition"
-                title="Pre-fill a sprint from this Q&A thread"
+                title="Draft a sprint from this Q&A thread"
               >
                 Turn into sprint
                 <ArrowRight className="w-3 h-3" />

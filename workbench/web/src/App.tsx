@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useMemo, useState } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import {
   Archive,
   ArchiveRestore,
@@ -40,7 +40,8 @@ import {
   StatusDot,
   timeAgo,
 } from "./components/StatusBadge";
-import { type ComposerDraft, TaskComposer } from "./components/TaskComposer";
+import { TaskComposer } from "./components/TaskComposer";
+import { buildSprintDraftFromAskThread, type ComposerDraft } from "./components/composerHandoff";
 import { TaskDetail } from "./components/TaskDetail";
 import { humanizeDiffSummary } from "./components/humanize";
 import {
@@ -123,6 +124,10 @@ export default function App() {
   const [askLiveToolsById, setAskLiveToolsById] = useState<Record<string, AskTool[]>>({});
   const [askLiveStatusById, setAskLiveStatusById] = useState<Record<string, AskLiveStatus>>({});
   const [composerDraft, setComposerDraft] = useState<ComposerDraft | null>(null);
+  const draftNonceRef = useRef(0);
+  const consumeComposerDraftInApp = useCallback((nonce: number) => {
+    setComposerDraft((cur) => (cur?.nonce === nonce ? null : cur));
+  }, []);
 
   // Inline quick-answer state for open questions
   const [inlineAnswers, setInlineAnswers] = useState<Record<string, string>>({});
@@ -936,32 +941,18 @@ export default function App() {
   }
 
   function turnAskIntoSprint(thread: AskThread) {
-    const msgs = thread.messages || [];
-    const userQs = msgs.filter((m) => m.role === "user").map((m) => m.content.trim());
-    const lastAns = [...msgs].reverse().find((m) => m.role === "assistant")?.content.trim() || "";
-    const parts: string[] = [];
-    if (userQs.length > 0) {
-      parts.push(userQs.join("\n\n"));
-    } else {
-      parts.push(thread.title);
-    }
-    if (lastAns) {
-      const clipped = lastAns.length > 1600 ? `${lastAns.slice(0, 1600)}…` : lastAns;
-      parts.push(`Context from Quick Ask:\n${clipped}`);
-    }
-    const draftText = parts.join("\n\n");
+    const nextNonce = Math.max(Date.now(), draftNonceRef.current + 1);
+    draftNonceRef.current = nextNonce;
+    const draft = buildSprintDraftFromAskThread(thread, nextNonce);
 
     setAskOpen(false);
-    if (nav === "all") {
+    const hasThreadProject = projects.some((p) => p.id === thread.project_id);
+    if (nav === "all" || !hasThreadProject) {
       navigate(HOME_ROUTE);
     } else {
       navigate({ nav: "project", selectedProjectId: thread.project_id, selectedTaskId: null });
     }
-    setComposerDraft({
-      text: draftText,
-      projectId: thread.project_id,
-      nonce: Date.now(),
-    });
+    setComposerDraft(draft);
   }
 
   const sidebarContent = (
@@ -1552,6 +1543,7 @@ export default function App() {
                   backends={data.backends}
                   settings={data.settings}
                   draft={composerDraft}
+                  onDraftConsumed={consumeComposerDraftInApp}
                   onCreated={() => {
                     refresh();
                   }}
