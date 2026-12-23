@@ -665,6 +665,20 @@ export default function App() {
                       const pending = activeProject.release_pending_count || 0;
                       const rStatus = activeProject.release_status || "";
                       const isRel = releasingId === activeProject.id || rStatus === "releasing";
+                      if (rStatus === "healing") {
+                        return (
+                          <a
+                            href={activeProject.release_pr_url || undefined}
+                            target={activeProject.release_pr_url ? "_blank" : undefined}
+                            rel="noreferrer"
+                            className="inline-flex items-center gap-1.5 rounded-lg border border-amber-500/30 bg-amber-500/10 px-3 py-1.5 text-xs text-amber-200 hover:bg-amber-500/15"
+                            title={activeProject.release_error || "Automatically fixing a failing release check"}
+                          >
+                            <Loader2 className="w-3.5 h-3.5 animate-spin text-amber-400" />
+                            Auto-fixing release checks…
+                          </a>
+                        );
+                      }
                       if (rStatus === "watching_ci" || isRel) {
                         return (
                           <a

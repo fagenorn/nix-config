@@ -737,5 +737,71 @@ class WorkbenchEndToEndTest(unittest.TestCase):
             self.assertAlmostEqual(detail["duration_seconds"], 330.0, places=1)
             self.assertAlmostEqual(detail["estimated_cost_usd"], 1.28, places=2)
 
+    def test_auto_release_self_heals_and_resumes_without_manual_retry(self) -> None:
+        """Auto-release PR CI failure enters 'healing' (not 'needs_attention'), spawns fix, then auto-merges when green."""
+        from unittest import mock
+        from workbench.server import runner as runner_mod
+
+        repo = _init_repo(self.tmp / "heal-repo")
+        subprocess.run(["git", "-C", str(repo), "checkout", "-b", "dev"], check=True, capture_output=True)
+        (repo / "app.txt").write_text("v2\n")
+        subprocess.run(["git", "-C", str(repo), "add", "app.txt"], check=True)
+        subprocess.run(["git", "-C", str(repo), "commit", "-m", "Add v2", "--no-gpg-sign"], check=True, capture_output=True)
+        # Create a matching origin/dev ref so rev-parse origin/dev works offline
+        head_sha = subprocess.run(["git", "-C", str(repo), "rev-parse", "HEAD"], check=True, capture_output=True, text=True).stdout.strip()
+        subprocess.run(["git", "-C", str(repo), "update-ref", "refs/remotes/origin/dev", head_sha], check=True)
+
+        proj = onboard_local_project(self.db, path=str(repo), name="heal-demo", verify_cmd="", ship_mode="auto_merge")
+        self.db.update_project(
+            proj["id"],
+            {
+                "release_branch": "main",
+                "release_mode": "auto",
+                "release_status": "watching_ci",
+                "release_pr_url": "https://github.com/org/heal-demo/pull/99",
+            },
+        )
+
+        # 1. Failing check on release PR -> spawns swarm-release fix task and transitions to 'healing' (NOT needs_attention)
+        failing_pr = {
+            "ok": True,
+            "state": "OPEN",
+            "is_draft": False,
+            "merge_state": "BLOCKED",
+            "checks_pending": [],
+            "checks_failed": [{"name": "Lint", "run_id": ""}],
+        }
+        with (
+            mock.patch.object(runner_mod, "count_unreleased_commits", return_value=(1, ["Add v2"])),
+            mock.patch.object(runner_mod, "inspect_pull_request", return_value=failing_pr),
+            mock.patch.object(self.runner, "enqueue") as mock_enq,
+        ):
+            self.runner.poll_releases_once()
+            p = self.db.get_project(proj["id"])
+            assert p is not None
+            self.assertEqual(p["release_status"], "healing")
+            self.assertEqual(mock_enq.call_count, 1)
+
+        # 2. Once CI turns green on the PR (even while in 'healing'), poll_releases_once auto-merges -> 'released'!
+        green_pr = {
+            "ok": True,
+            "state": "OPEN",
+            "is_draft": False,
+            "merge_state": "CLEAN",
+            "checks_pending": [],
+            "checks_failed": [],
+        }
+        with (
+            mock.patch.object(runner_mod, "count_unreleased_commits", return_value=(1, ["Add v2"])),
+            mock.patch.object(runner_mod, "inspect_pull_request", return_value=green_pr),
+            mock.patch.object(runner_mod, "merge_pull_request", return_value={"ok": True}) as mock_merge,
+        ):
+            self.runner.poll_releases_once()
+            p = self.db.get_project(proj["id"])
+            assert p is not None
+            self.assertEqual(p["release_status"], "released")
+            self.assertEqual(p["release_pending_count"], 0)
+            self.assertEqual(mock_merge.call_count, 1)
+
 if __name__ == "__main__":
     unittest.main()

@@ -396,6 +396,7 @@ class TaskRunner:
         self._release_last_ship_ts: dict[str, float] = {}
         self._release_busy: set[str] = set()
         self._release_fixed_heads: dict[str, str] = {}
+        self._release_fix_attempts: dict[str, int] = {}
         self._release_last_poll_ts: float = 0.0
         self._ci_thread = threading.Thread(target=self._ci_watch_loop, name="wb-ci-watch", daemon=True)
         self._ci_thread.start()
@@ -1183,6 +1184,10 @@ class TaskRunner:
         # Notify smart release batching if project has a separate production release branch
         if project.get("release_branch") and project.get("release_mode") in ("auto", "manual"):
             self._release_last_ship_ts[project["id"]] = time.monotonic()
+            fresh_proj = self.db.get_project(project["id"]) or project
+            if fresh_proj.get("release_mode") == "auto" and fresh_proj.get("release_status") in ("healing", "needs_attention"):
+                next_st = "watching_ci" if fresh_proj.get("release_pr_url") else "batching"
+                self.db.update_project(project["id"], {"release_status": next_st, "release_error": ""})
             self._ci_wake.set()
         return {"ok": True, "head": head}
 
@@ -1375,8 +1380,16 @@ STRICT RULES (never violate):
             with self._lock:
                 self._release_busy.discard(project_id)
 
+    def _has_active_release_fix(self, project_id: str) -> bool:
+        """Return True if an autonomous swarm-release fix task is already queued or running for this project."""
+        active_states = {"queued", "triaging", "planning", "swarming", "running", "verifying", "watching_ci", "shipping"}
+        for t in self.db.list_tasks(project_id=project_id, limit=30):
+            if t.get("created_by") == "swarm-release" and t.get("status") in active_states:
+                return True
+        return False
+
     def poll_releases_once(self) -> None:
-        """Poll projects with release_branch configured: refresh pending counts, batch auto-releases, merge green release PRs."""
+        """Poll projects with release_branch configured: refresh pending counts, batch auto-releases, self-heal, and merge green release PRs."""
         projects = self.db.list_projects()
         now_m = time.monotonic()
         for proj in projects:
@@ -1404,8 +1417,16 @@ STRICT RULES (never violate):
             pr_url = proj.get("release_pr_url") or ""
 
             if cnt == 0:
-                if cur_status in ("batching", "watching_ci", "needs_attention") or pr_url:
-                    patch.update({"release_status": "released" if cur_status == "watching_ci" else "", "release_pr_url": "", "release_error": ""})
+                if cur_status in ("batching", "watching_ci", "healing", "needs_attention") or pr_url:
+                    patch.update(
+                        {
+                            "release_status": "released" if cur_status in ("watching_ci", "healing") else "",
+                            "release_pr_url": "",
+                            "release_error": "",
+                        }
+                    )
+                self._release_fix_attempts.pop(pid, None)
+                self._release_fixed_heads.pop(pid, None)
                 if patch:
                     self.db.update_project(pid, patch)
                 continue
@@ -1413,13 +1434,16 @@ STRICT RULES (never violate):
             if patch:
                 self.db.update_project(pid, patch)
 
-            # 1. Watch an active release PR -> auto-merge when CI turns green!
-            if cur_status == "watching_ci" and pr_url:
+            # 1. Watch an active release PR -> auto-merge when green, auto-heal on failure in auto mode!
+            if pr_url and cur_status in ("watching_ci", "healing", "needs_attention"):
+                # In manual mode, don't auto-heal a failed PR; still detect if user/CI turned it green or merged it.
                 info = inspect_pull_request(repo, pr_url)
                 if not info.get("ok"):
                     continue
                 st = info.get("state", "")
                 if st == "MERGED":
+                    self._release_fix_attempts.pop(pid, None)
+                    self._release_fixed_heads.pop(pid, None)
                     self.db.update_project(
                         pid,
                         {
@@ -1432,14 +1456,20 @@ STRICT RULES (never violate):
                     )
                     continue
                 if st == "CLOSED":
-                    self.db.update_project(pid, {"release_status": "", "release_pr_url": ""})
+                    self._release_fix_attempts.pop(pid, None)
+                    self._release_fixed_heads.pop(pid, None)
+                    self.db.update_project(pid, {"release_status": "", "release_pr_url": "", "release_error": ""})
                     continue
+
                 pending = info.get("checks_pending") or []
                 failed = info.get("checks_failed") or []
                 merge_state = info.get("merge_state", "UNKNOWN")
+
                 if not pending and not failed and not info.get("is_draft") and merge_state in ("CLEAN", "HAS_HOOKS"):
                     mres = merge_pull_request(repo, pr_url, delete_branch=False)
                     if mres.get("ok"):
+                        self._release_fix_attempts.pop(pid, None)
+                        self._release_fixed_heads.pop(pid, None)
                         self.db.update_project(
                             pid,
                             {
@@ -1450,41 +1480,85 @@ STRICT RULES (never violate):
                                 "release_error": "",
                             },
                         )
+                    elif cur_status != "watching_ci":
+                        self.db.update_project(pid, {"release_status": "watching_ci", "release_error": ""})
                     continue
+
+                # Checks are actively running again (e.g. after an auto-fix pushed to dev) -> resume watching_ci!
+                if pending:
+                    if cur_status in ("healing", "needs_attention") and rel_mode == "auto":
+                        self.db.update_project(pid, {"release_status": "watching_ci", "release_error": ""})
+                    continue
+
                 if failed and not pending:
                     names = ", ".join(f["name"] for f in failed[:3])
-                    self.db.update_project(
-                        pid,
-                        {"release_status": "needs_attention", "release_error": f"Release check failed: {names}"},
-                    )
-                    # In auto mode, spawn ONE automatic fix task per failing head commit on default_branch!
-                    if rel_mode == "auto":
-                        head_r = subprocess.run(
-                            ["git", "-C", str(repo), "rev-parse", f"origin/{def_branch}"],
-                            capture_output=True,
-                            text=True,
-                        )
-                        head_sha = head_r.stdout.strip()
-                        if head_sha and self._release_fixed_heads.get(pid) != head_sha:
-                            self._release_fixed_heads[pid] = head_sha
-                            run_id = failed[0].get("run_id") or ""
-                            log_txt = fetch_failed_run_logs(repo, run_id) if run_id else ""
-                            fix_task = self.db.create_task(
-                                project_id=pid,
-                                title=f"Fix release check failure ({names})",
-                                prompt=(
-                                    f"Production release PR ({pr_url}) from `{def_branch}` to `{rel_branch}` failed CI checks ({names}).\n\n"
-                                    f"Failed log excerpt:\n```\n{log_txt or '(inspect failing workflow run via gh)'}\n```\n\n"
-                                    "Fix the root cause cleanly, verify locally, and commit so the release PR turns green and deploys automatically."
-                                ),
-                                mode="ship",
-                                created_by="swarm-release",
+                    if rel_mode != "auto":
+                        if cur_status != "needs_attention":
+                            self.db.update_project(
+                                pid,
+                                {"release_status": "needs_attention", "release_error": f"Release check failed: {names}"},
                             )
-                            self.enqueue(fix_task["id"], skip_clarify=True)
+                        continue
+
+                    # Auto mode: NEVER leave the user with a manual Retry while we can self-heal!
+                    if self._has_active_release_fix(pid):
+                        if cur_status != "healing":
+                            self.db.update_project(
+                                pid,
+                                {"release_status": "healing", "release_error": f"Auto-fixing release checks: {names}"},
+                            )
+                        continue
+
+                    # Grace window right after a fix ships to default_branch while GitHub queues fresh CI checks
+                    last_ship = self._release_last_ship_ts.get(pid, 0.0)
+                    if last_ship > 0 and (now_m - last_ship) < 45.0:
+                        if cur_status != "watching_ci":
+                            self.db.update_project(pid, {"release_status": "watching_ci", "release_error": ""})
+                        continue
+
+                    head_r = subprocess.run(
+                        ["git", "-C", str(repo), "rev-parse", f"origin/{def_branch}"],
+                        capture_output=True,
+                        text=True,
+                    )
+                    head_sha = head_r.stdout.strip()
+                    attempts = self._release_fix_attempts.get(pid, 0)
+
+                    # Spawn an autonomous fix sprint (up to 3 consecutive attempts per release cycle, once per failing head SHA)
+                    if head_sha and self._release_fixed_heads.get(pid) != head_sha and attempts < 3:
+                        self._release_fixed_heads[pid] = head_sha
+                        self._release_fix_attempts[pid] = attempts + 1
+                        run_id = failed[0].get("run_id") or ""
+                        log_txt = fetch_failed_run_logs(repo, run_id) if run_id else ""
+                        fix_task = self.db.create_task(
+                            project_id=pid,
+                            title=f"Fix release check failure ({names})",
+                            prompt=(
+                                f"Production release PR ({pr_url}) from `{def_branch}` to `{rel_branch}` failed CI checks ({names}).\n\n"
+                                f"Failed log excerpt:\n```\n{log_txt or '(inspect failing workflow run via gh)'}\n```\n\n"
+                                "Fix the root cause cleanly, verify locally (including lint and affected tests), and commit so the release PR turns green and deploys automatically."
+                            ),
+                            mode="ship",
+                            created_by="swarm-release",
+                        )
+                        self.enqueue(fix_task["id"], skip_clarify=True)
+                        self.db.update_project(
+                            pid,
+                            {"release_status": "healing", "release_error": f"Auto-fixing release checks: {names}"},
+                        )
+                    elif cur_status != "needs_attention":
+                        # Only escalate after retries are exhausted or a fix finished without advancing default_branch
+                        self.db.update_project(
+                            pid,
+                            {
+                                "release_status": "needs_attention",
+                                "release_error": f"Release check still failing after {attempts} auto-fix attempt(s): {names}",
+                            },
+                        )
                 continue
 
             # 2. Smart Auto-Release with Batching: wait for in-flight project tasks + short quiet window
-            if rel_mode == "auto" and cur_status not in ("releasing", "watching_ci", "needs_attention"):
+            if rel_mode == "auto" and cur_status not in ("releasing", "watching_ci", "healing", "needs_attention"):
                 active_on_proj = int(proj.get("active_count") or 0)
                 last_ship = self._release_last_ship_ts.get(pid, 0.0)
                 if active_on_proj > 0 or (last_ship > 0 and (now_m - last_ship) < self._release_debounce_seconds):
