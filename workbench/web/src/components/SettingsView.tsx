@@ -26,6 +26,8 @@ export function SettingsView({ backends, settings, host, onRefresh }: Props) {
   const [authBusy, setAuthBusy] = useState(false);
   const [authMsg, setAuthMsg] = useState("");
 
+  const agyBackend = backends.find((b) => b.id === "agy");
+  const agySignedIn = Boolean(agyBackend?.authenticated);
   const activeB = backends.find((b) => b.id === defaultBackend);
 
   async function saveGlobal() {
@@ -146,10 +148,14 @@ export function SettingsView({ backends, settings, host, onRefresh }: Props) {
           <button
             onClick={startAgyLogin}
             disabled={authBusy}
-            className="inline-flex items-center gap-1.5 rounded-lg bg-emerald-500 px-3.5 py-1.5 text-xs font-semibold text-zinc-950 hover:bg-emerald-400 disabled:opacity-40"
+            className={
+              agySignedIn
+                ? "inline-flex items-center gap-1.5 rounded-lg border border-zinc-700 bg-zinc-900 px-3.5 py-1.5 text-xs font-medium text-zinc-200 hover:bg-zinc-800 disabled:opacity-40"
+                : "inline-flex items-center gap-1.5 rounded-lg bg-emerald-500 px-3.5 py-1.5 text-xs font-semibold text-zinc-950 hover:bg-emerald-400 disabled:opacity-40"
+            }
           >
             {authBusy ? <Loader2 className="w-3.5 h-3.5 animate-spin" /> : <LogIn className="w-3.5 h-3.5" />}
-            Sign in with Google
+            {agySignedIn ? "Switch account / Re-sign in" : "Sign in with Google"}
           </button>
         </div>
 
