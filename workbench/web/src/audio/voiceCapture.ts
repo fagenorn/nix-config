@@ -591,17 +591,15 @@ export interface DictationInputPresentation {
   isActive: boolean;
   isRecording: boolean;
   isTranscribing: boolean;
+  isLocked: boolean;
   placeholder: string;
-  badgeLabel: string;
-  compactBadgeLabel: string;
-  hintLabel: string;
   ariaLabel: string;
 }
 
 /**
- * Pure presentation descriptor for inputs that accept live voice dictation.
- * Keeps placeholder, active status badge, and accessibility metadata consistent
- * across multi-line and single-line composers while keeping inputs editable.
+ * Pure presentation descriptor for inputs during live voice dictation.
+ * Locks inputs as read-only while recording or finalizing transcription,
+ * then restores normal editing once dictation returns to idle.
  */
 export function getDictationInputPresentation(
   phase: DictationPhase,
@@ -612,10 +610,8 @@ export function getDictationInputPresentation(
       isActive: true,
       isRecording: true,
       isTranscribing: false,
-      placeholder: "Listening — speak to transcribe here (editable anytime)…",
-      badgeLabel: "Transcribing live",
-      compactBadgeLabel: "Transcribing",
-      hintLabel: "Editable while speaking · Esc to revert",
+      isLocked: true,
+      placeholder: "Listening…",
       ariaLabel: "Voice transcription active",
     };
   }
@@ -624,10 +620,8 @@ export function getDictationInputPresentation(
       isActive: true,
       isRecording: false,
       isTranscribing: true,
-      placeholder: "Finalizing voice transcript…",
-      badgeLabel: "Finalizing transcript…",
-      compactBadgeLabel: "Finalizing…",
-      hintLabel: "Finishing last words",
+      isLocked: true,
+      placeholder: "Finalizing transcript…",
       ariaLabel: "Finalizing voice transcription",
     };
   }
@@ -635,10 +629,8 @@ export function getDictationInputPresentation(
     isActive: false,
     isRecording: false,
     isTranscribing: false,
+    isLocked: false,
     placeholder: idlePlaceholder,
-    badgeLabel: "",
-    compactBadgeLabel: "",
-    hintLabel: "",
     ariaLabel: "",
   };
 }

@@ -2,7 +2,6 @@ import { useEffect, useRef, useState } from "react";
 import { ArrowUp, ImagePlus, Loader2, MessageSquare, Paperclip, SlidersHorizontal, X } from "lucide-react";
 import { api } from "../api";
 import {
-  adjustSessionForUserEdit,
   applyLiveSegment,
   commitLiveSegment,
   createDictationSession,
@@ -211,7 +210,7 @@ export function TaskComposer({
   }
 
   async function submit() {
-    if (!prompt.trim() || !effectiveProjectId || submitting) return;
+    if (!prompt.trim() || !effectiveProjectId || submitting || dictationPhase !== "idle") return;
     setSubmitting(true);
     setError("");
     try {
@@ -234,7 +233,7 @@ export function TaskComposer({
   }
 
   function triggerAsk() {
-    if (!effectiveProjectId || submitting) return;
+    if (!effectiveProjectId || submitting || dictationPhase !== "idle") return;
     const q = prompt.trim();
     if (q) setPrompt("");
     setError("");
@@ -249,46 +248,38 @@ export function TaskComposer({
   return (
     <div
       data-dictation-phase={dictationPhase}
+      data-dictation-locked={dictationUi.isLocked ? "true" : undefined}
       className={`relative rounded-xl border transition-all duration-200 ${
         dictationPhase === "recording"
-          ? "border-rose-500/45 bg-[#151115] ring-1 ring-rose-500/20 focus-within:border-rose-400/65 shadow-[0_0_24px_-12px_rgba(244,63,94,0.45)]"
+          ? "border-rose-500/45 bg-zinc-900/60 ring-1 ring-rose-500/20 shadow-[0_0_24px_-12px_rgba(244,63,94,0.45)]"
           : dictationPhase === "transcribing"
-          ? "border-rose-400/35 bg-[#131115] ring-1 ring-rose-400/15 focus-within:border-rose-400/50"
+          ? "border-rose-400/35 bg-zinc-900/60 ring-1 ring-rose-400/15"
           : "border-zinc-800/90 bg-[#111114] focus-within:border-zinc-700"
       }`}
       onDragOver={(e) => e.preventDefault()}
       onDrop={(e) => {
         e.preventDefault();
+        if (dictationUi.isLocked) return;
         if (e.dataTransfer.files?.length) handleFiles(e.dataTransfer.files);
       }}
     >
-      {dictationUi.isActive && (
-        <div
-          aria-hidden="true"
-          className={`pointer-events-none absolute inset-x-0 top-0 h-[2px] rounded-t-xl animate-pulse ${
-            dictationUi.isRecording
-              ? "bg-gradient-to-r from-rose-500/20 via-rose-400/80 to-rose-500/20"
-              : "bg-gradient-to-r from-zinc-600/20 via-rose-300/65 to-zinc-600/20"
-          }`}
-        />
-      )}
       <div className="p-3.5 pb-2">
         <textarea
           ref={textareaRef}
           value={prompt}
+          readOnly={dictationUi.isLocked}
+          aria-readonly={dictationUi.isLocked || undefined}
           onChange={(e) => {
+            if (dictationUi.isLocked) return;
             const nextVal = e.target.value;
-            if (dictationSessionRef.current) {
-              dictationSessionRef.current = adjustSessionForUserEdit(
-                promptRef.current,
-                nextVal,
-                dictationSessionRef.current
-              );
-            }
             promptRef.current = nextVal;
             setPrompt(nextVal);
           }}
           onPaste={(e) => {
+            if (dictationUi.isLocked) {
+              e.preventDefault();
+              return;
+            }
             const imgs = Array.from(e.clipboardData.items)
               .filter((i) => i.kind === "file")
               .map((i) => i.getAsFile())
@@ -296,6 +287,19 @@ export function TaskComposer({
             if (imgs.length) handleFiles(imgs);
           }}
           onKeyDown={(e) => {
+            if (e.altKey && e.code === "Space") {
+              e.preventDefault();
+              dictationRef.current?.toggle();
+              return;
+            }
+            if (e.key === "Escape" && dictationRef.current?.isRecording()) {
+              e.preventDefault();
+              dictationRef.current.cancel();
+              return;
+            }
+            if (dictationUi.isLocked) {
+              return;
+            }
             if ((e.metaKey || e.ctrlKey) && e.key === "Enter") {
               e.preventDefault();
               if (questionDetected) {
@@ -309,46 +313,19 @@ export function TaskComposer({
               } else {
                 submit();
               }
-              return;
-            }
-            if (e.altKey && e.code === "Space") {
-              e.preventDefault();
-              dictationRef.current?.toggle();
-              return;
-            }
-            if (e.key === "Escape" && dictationRef.current?.isRecording()) {
-              e.preventDefault();
-              dictationRef.current.cancel();
             }
           }}
           rows={3}
           placeholder={dictationUi.placeholder}
           aria-busy={dictationUi.isTranscribing || undefined}
           data-dictation-phase={dictationPhase}
-          className={`w-full resize-none bg-transparent text-sm text-zinc-100 focus:outline-none leading-relaxed ${
-            dictationUi.isActive ? "placeholder-rose-300/55" : "placeholder-zinc-500"
+          data-dictation-locked={dictationUi.isLocked ? "true" : undefined}
+          className={`w-full resize-none bg-transparent text-sm focus:outline-none leading-relaxed transition-colors ${
+            dictationUi.isLocked
+              ? "text-zinc-500 placeholder-zinc-600 cursor-not-allowed opacity-70"
+              : "text-zinc-100 placeholder-zinc-500"
           }`}
         />
-
-        {dictationUi.isActive && (
-          <div
-            className="mt-1.5 flex items-center justify-between gap-2 rounded-md border border-rose-500/20 bg-rose-500/[0.06] px-2.5 py-1 text-[11px] select-none"
-            aria-label={dictationUi.ariaLabel}
-            data-dictation-banner={dictationPhase}
-          >
-            <span className="inline-flex items-center gap-1.5 font-medium text-rose-200/95">
-              {dictationUi.isTranscribing ? (
-                <Loader2 className="w-3 h-3 animate-spin text-rose-300 shrink-0" />
-              ) : (
-                <span className="w-1.5 h-1.5 rounded-full bg-rose-400 animate-pulse shrink-0" />
-              )}
-              <span>{dictationUi.badgeLabel}</span>
-            </span>
-            <span className="text-[10px] text-rose-200/60 hidden sm:inline">
-              {dictationUi.hintLabel}
-            </span>
-          </div>
-        )}
 
         {attachments.length > 0 && (
           <div className="flex flex-wrap gap-2 mt-2">
@@ -496,7 +473,7 @@ export function TaskComposer({
               <button
                 type="button"
                 onClick={submit}
-                disabled={!prompt.trim() || !effectiveProjectId || submitting}
+                disabled={!prompt.trim() || !effectiveProjectId || submitting || dictationUi.isLocked}
                 title="Launch a full sprint instead (⌘⇧Enter)"
                 className="inline-flex items-center gap-1.5 rounded-md border border-zinc-800 bg-zinc-900/90 px-2.5 py-1.5 text-xs font-medium text-zinc-300 hover:text-zinc-100 hover:bg-zinc-800 hover:border-zinc-700 disabled:opacity-35 disabled:cursor-not-allowed transition"
               >
@@ -511,7 +488,7 @@ export function TaskComposer({
               <button
                 type="button"
                 onClick={triggerAsk}
-                disabled={!effectiveProjectId || submitting}
+                disabled={!effectiveProjectId || submitting || dictationUi.isLocked}
                 title={
                   activeProject
                     ? `Answer directly about ${activeProject.name} (⌘Enter)`
@@ -528,7 +505,7 @@ export function TaskComposer({
               <button
                 type="button"
                 onClick={triggerAsk}
-                disabled={!effectiveProjectId || submitting}
+                disabled={!effectiveProjectId || submitting || dictationUi.isLocked}
                 title={
                   activeProject
                     ? `Quick read-only question about ${activeProject.name} (⌘⇧Enter)`
@@ -543,7 +520,7 @@ export function TaskComposer({
               <button
                 type="button"
                 onClick={submit}
-                disabled={!prompt.trim() || !effectiveProjectId || submitting}
+                disabled={!prompt.trim() || !effectiveProjectId || submitting || dictationUi.isLocked}
                 className="inline-flex items-center gap-1.5 rounded-md bg-zinc-100 px-3 py-1.5 text-xs font-medium text-zinc-950 hover:bg-white disabled:opacity-35 disabled:cursor-not-allowed transition"
               >
                 {submitting ? <Loader2 className="w-3.5 h-3.5 animate-spin" /> : <ArrowUp className="w-3.5 h-3.5" />}

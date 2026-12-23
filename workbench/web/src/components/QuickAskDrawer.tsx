@@ -17,7 +17,6 @@ import {
   X,
 } from "lucide-react";
 import {
-  adjustSessionForUserEdit,
   applyLiveSegment,
   commitLiveSegment,
   createDictationSession,
@@ -273,6 +272,7 @@ export function QuickAskDrawer({
   }
 
   async function send(text?: string) {
+    if (!text && dictationPhase !== "idle") return;
     const q = (text ?? inputValRef.current).trim();
     if (!q || !effectiveProjectId || submitting || isRunning) return;
     if (dictationRef.current?.isRecording()) {
@@ -714,46 +714,28 @@ export function QuickAskDrawer({
 
           <div
             data-dictation-phase={dictationPhase}
+            data-dictation-locked={dictationUi.isLocked ? "true" : undefined}
             className={`relative rounded-xl border transition-all duration-200 ${
               dictationPhase === "recording"
-                ? "border-rose-500/45 bg-[#151115] ring-1 ring-rose-500/20 focus-within:border-rose-400/65 shadow-[0_0_24px_-12px_rgba(244,63,94,0.45)]"
+                ? "border-rose-500/45 bg-zinc-900/60 ring-1 ring-rose-500/20 shadow-[0_0_24px_-12px_rgba(244,63,94,0.45)]"
                 : dictationPhase === "transcribing"
-                ? "border-rose-400/35 bg-[#131115] ring-1 ring-rose-400/15 focus-within:border-rose-400/50"
+                ? "border-rose-400/35 bg-zinc-900/60 ring-1 ring-rose-400/15"
                 : "border-zinc-800/80 bg-[#111114] focus-within:border-zinc-700"
             }`}
           >
-            {dictationUi.isActive && (
-              <div
-                aria-hidden="true"
-                className={`pointer-events-none absolute inset-x-0 top-0 h-[2px] rounded-t-xl animate-pulse ${
-                  dictationUi.isRecording
-                    ? "bg-gradient-to-r from-rose-500/20 via-rose-400/80 to-rose-500/20"
-                    : "bg-gradient-to-r from-zinc-600/20 via-rose-300/65 to-zinc-600/20"
-                }`}
-              />
-            )}
             <div className="px-3 pt-2.5 pb-1.5">
               <textarea
                 ref={inputRef}
                 value={input}
+                readOnly={dictationUi.isLocked}
+                aria-readonly={dictationUi.isLocked || undefined}
                 onChange={(e) => {
+                  if (dictationUi.isLocked) return;
                   const nextVal = e.target.value;
-                  if (dictationSessionRef.current) {
-                    dictationSessionRef.current = adjustSessionForUserEdit(
-                      inputValRef.current,
-                      nextVal,
-                      dictationSessionRef.current
-                    );
-                  }
                   inputValRef.current = nextVal;
                   setInput(nextVal);
                 }}
                 onKeyDown={(e) => {
-                  if (e.key === "Enter" && !e.shiftKey) {
-                    e.preventDefault();
-                    send();
-                    return;
-                  }
                   if (e.altKey && e.code === "Space") {
                     e.preventDefault();
                     dictationRef.current?.toggle();
@@ -763,6 +745,14 @@ export function QuickAskDrawer({
                     e.preventDefault();
                     e.stopPropagation();
                     dictationRef.current.cancel();
+                    return;
+                  }
+                  if (dictationUi.isLocked) {
+                    return;
+                  }
+                  if (e.key === "Enter" && !e.shiftKey) {
+                    e.preventDefault();
+                    send();
                   }
                 }}
                 rows={2}
@@ -770,29 +760,13 @@ export function QuickAskDrawer({
                 placeholder={dictationUi.placeholder}
                 aria-busy={dictationUi.isTranscribing || undefined}
                 data-dictation-phase={dictationPhase}
-                className={`w-full resize-none bg-transparent text-[13px] text-zinc-100 focus:outline-none leading-relaxed max-h-32 ${
-                  dictationUi.isActive ? "placeholder-rose-300/55" : "placeholder-zinc-500"
+                data-dictation-locked={dictationUi.isLocked ? "true" : undefined}
+                className={`w-full resize-none bg-transparent text-[13px] focus:outline-none leading-relaxed max-h-32 transition-colors ${
+                  dictationUi.isLocked
+                    ? "text-zinc-500 placeholder-zinc-600 cursor-not-allowed opacity-70"
+                    : "text-zinc-100 placeholder-zinc-500"
                 }`}
               />
-              {dictationUi.isActive && (
-                <div
-                  className="mt-1 flex items-center justify-between gap-2 rounded-md border border-rose-500/20 bg-rose-500/[0.06] px-2 py-1 text-[11px] select-none"
-                  aria-label={dictationUi.ariaLabel}
-                  data-dictation-banner={dictationPhase}
-                >
-                  <span className="inline-flex items-center gap-1.5 font-medium text-rose-200/95">
-                    {dictationUi.isTranscribing ? (
-                      <Loader2 className="w-3 h-3 animate-spin text-rose-300 shrink-0" />
-                    ) : (
-                      <span className="w-1.5 h-1.5 rounded-full bg-rose-400 animate-pulse shrink-0" />
-                    )}
-                    <span>{dictationUi.badgeLabel}</span>
-                  </span>
-                  <span className="text-[10px] text-rose-200/60 hidden sm:inline">
-                    {dictationUi.hintLabel}
-                  </span>
-                </div>
-              )}
             </div>
 
             <div
@@ -831,7 +805,7 @@ export function QuickAskDrawer({
                 <button
                   type="button"
                   onClick={() => send()}
-                  disabled={!input.trim() || !effectiveProjectId || submitting}
+                  disabled={!input.trim() || !effectiveProjectId || submitting || dictationUi.isLocked}
                   className="inline-flex items-center gap-1 rounded-md bg-zinc-100 px-2.5 py-1 text-xs font-medium text-zinc-950 hover:bg-white disabled:opacity-35 disabled:cursor-not-allowed transition shrink-0"
                   title="Send (Enter)"
                 >

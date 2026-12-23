@@ -2133,15 +2133,19 @@ class WorkbenchEndToEndTest(unittest.TestCase):
             self.assertEqual(resp.status, 200)
             js_bundle = resp.read().decode("utf-8")
 
-        # Compiled UI bundle reflects active dictation state directly on input containers & status banners
+        # Compiled UI bundle exposes active dictation state & locked input without redundant inline banners
         for marker in (
             "data-dictation-phase",
-            "data-dictation-banner",
-            "Transcribing live",
-            "Finalizing transcript",
-            "Editable while speaking",
+            "data-dictation-locked",
         ):
             self.assertIn(marker, js_bundle, f"Expected compiled bundle to contain {marker!r}")
+
+        for removed in (
+            "data-dictation-banner",
+            "Transcribing live",
+            "Editable while speaking",
+        ):
+            self.assertNotIn(removed, js_bundle, f"Expected redundant banner text {removed!r} to be removed")
 
         # Run real TypeScript dictation state & concurrent-editing behavioral tests when Node >= 22 is available
         node_bin = shutil.which("node")
