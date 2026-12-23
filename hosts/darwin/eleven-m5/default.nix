@@ -48,6 +48,7 @@ in
 {
   imports = [
     ./background-load.nix
+    ./china-vpn.nix
     ./omlx.nix
     ./docker.nix
     ./github-runners.nix
