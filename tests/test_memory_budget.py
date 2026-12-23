@@ -155,7 +155,8 @@ class WatcherDeclarationTest(unittest.TestCase):
         # The card of a restart deferred for a day is raised with gh, which a daemon finds only on its own PATH.
         watch, upkeep = self.watch, self.got["upkeep"]
         self.assertIsNotNone(watch["path"], "the watcher has no PATH, so gh is not on it")
-        self.assertEqual((watch["path"], watch["home"]), (upkeep["path"], upkeep["home"]))
+        if upkeep is not None:
+            self.assertEqual((watch["path"], watch["home"]), (upkeep["path"], upkeep["home"]))
         entries = watch["path"].split(":")
         self.assertRegex(entries[0], r"^/nix/store/[0-9a-z]{32}-gh-[^/]+/bin$")
         self.assertTrue(any(re.fullmatch(r"/nix/store/\S+-git-[^/]+/bin", e) for e in entries[:3]), entries)

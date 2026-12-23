@@ -613,8 +613,11 @@ CI_EVAL = (
     "nix eval --show-trace \\\n"
     "  --extra-experimental-features 'nix-command flakes' \\\n"
     "  --raw '.#nixosConfigurations.anis-desktop.config.system.build.toplevel.drvPath'")
+NIX_PYTHON = (
+    "nix --extra-experimental-features 'nix-command flakes' shell --inputs-from . "
+    "nixpkgs#python3 --command python3")
 SUITE_TIMING_COMPARE = (
-    'PYTHONPATH=python python3 -m agent_tools.delivery.suite_timing compare '
+    f'PYTHONPATH=python {NIX_PYTHON} -m agent_tools.delivery.suite_timing compare '
     '--head suite-timing/head/suite-timing.json --base suite-timing/base/suite-timing.json '
     '--base-label "$BASE_REF" >> "$GITHUB_STEP_SUMMARY"')
 BASE_PLATFORM_READ = "\n".join([
@@ -627,36 +630,106 @@ BASE_PLATFORM_READ = "\n".join([
     "jq -e '.compatibility.compatible' \"$RUNNER_TEMP/base-status.json\"",
 ])
 CHECKOUT, INSTALL = "actions/checkout@v4", "DeterminateSystems/nix-installer-action@v4"
-CONSOLE_BROWSER_PATHS = "\n".join([
-    'if [ "$EVENT" != pull_request ]; then',
-    '  echo "run=true" >> "$GITHUB_OUTPUT"',
-    '  exit 0',
-    'fi',
-    'files=$(git diff --name-only "$BASE_SHA...$HEAD_SHA")',
-    "if printf '%s\\n' \"$files\" | grep -Eq '^(python/agent_tools/(claims|console|delivery|guard|hosts|project_contract|release|system|verification)/"
-    "|python/agent_tools/canonical\\.py$|tests/test_console_[^/]*\\.py$|tests/console_[^/]*\\.py$"
-    "|tests/(accounts_sandbox|forge_world|test_forge_owner_action)\\.py$|flake\\.(lock|nix)$|justfile$"
-    "|\\.github/workflows/console-browser\\.yaml$)'; then",
-    '  echo "run=true" >> "$GITHUB_OUTPUT"',
-    'else',
-    '  echo "run=false" >> "$GITHUB_OUTPUT"',
-    'fi',
-])
-CONSOLE_BROWSER_GATE = "\n".join([
-    'if [ "$CHANGES" != success ]; then',
-    '  echo "the console path check ended $CHANGES"',
-    '  exit 1',
-    'fi',
-    'if [ "$RUN" = false ] && [ "$TESTS" = skipped ]; then',
-    '  echo "no console path changed; the browser tests were not due"',
-    '  exit 0',
-    'fi',
-    'if [ "$TESTS" != success ]; then',
-    '  echo "the console browser tests ended $TESTS"',
-    '  exit 1',
-    'fi',
-])
 QUICK_INSTALL, NIX_CACHE = "nixbuild/nix-quick-install-action@v36", "nix-community/cache-nix-action@v7"
+CI_CHANGES_CLASSIFY = "\n".join([
+    'if [ "$EVENT" = workflow_dispatch ]; then',
+    '  {',
+    '    echo "swarm=true"',
+    '    echo "flake=true"',
+    '    echo "nix=true"',
+    '    echo "dotnet=true"',
+    '    echo "dotnet_suite=true"',
+    '    echo "python_suite=true"',
+    '  } >> "$GITHUB_OUTPUT"',
+    '  exit 0',
+    'fi',
+    '',
+    'if [ "$EVENT" = pull_request ]; then',
+    '  files=$(git diff --name-only "$BASE_SHA...$HEAD_SHA")',
+    'elif [ -n "$BEFORE_SHA" ] && [ "$BEFORE_SHA" != "0000000000000000000000000000000000000000" ] && git cat-file -e "${BEFORE_SHA}^{commit}" 2>/dev/null; then',
+    '  files=$(git diff --name-only "$BEFORE_SHA..$HEAD_SHA")',
+    'else',
+    '  files=$(git diff-tree --no-commit-id --name-only -r "$HEAD_SHA")',
+    'fi',
+    '',
+    'has_match() {',
+    '  printf \'%s\\n\' "$files" | grep -Eq "$1"',
+    '}',
+    '',
+    'emit() {',
+    '  echo "$1=$2" >> "$GITHUB_OUTPUT"',
+    '  echo "change-filter: $1=$2"',
+    '}',
+    '',
+    "if has_match '^(workbench/|lib/workbench\\.nix$|justfile$|\\.github/workflows/ci\\.yaml$)'; then",
+    '  emit swarm true',
+    'else',
+    '  emit swarm false',
+    'fi',
+    '',
+    "if has_match '^flake\\.(nix|lock)$'; then",
+    '  emit flake true',
+    'else',
+    '  emit flake false',
+    'fi',
+    '',
+    "if has_match '^(flake\\.(nix|lock)$|lib/|hosts/|home/|data/|homebrew/|patches/|secrets/|vars/|\\.sops\\.yaml$|dotnet/|docs/guides/architecture\\.md$|python/agent_tools/delivery/agnostic_lint\\.py$|\\.github/workflows/ci\\.yaml$)'; then",
+    '  emit nix true',
+    'else',
+    '  emit nix false',
+    'fi',
+    '',
+    "if has_match '^(dotnet/|lib/agent-tools\\.nix$|lib/agent-tools-dotnet\\.nix$|flake\\.(nix|lock)$|docs/guides/architecture\\.md$|python/agent_tools/delivery/dotnet_format_lint\\.py$|tests/claims_parity.*\\.py$|\\.github/workflows/ci\\.yaml$)'; then",
+    '  emit dotnet true',
+    'else',
+    '  emit dotnet false',
+    'fi',
+    '',
+    '# Heavy test shards run on pull_request (and workflow_dispatch above), never',
+    '# duplicated on push to main after a PR has already been verified.',
+    "if [ \"$EVENT\" = pull_request ] && has_match '^(dotnet/|python/agent_tools/|tests/test_.*_on_dotnet\\.py$|tests/dotnet_.*\\.py$|tests/engine_.*\\.py$|tests/forge_world\\.py$|tests/accounts_sandbox\\.py$|lib/agent-tools\\.nix$|lib/agent-tools-dotnet\\.nix$|flake\\.(nix|lock)$|justfile$|\\.github/workflows/ci\\.yaml$)'; then",
+    '  emit dotnet_suite true',
+    'else',
+    '  emit dotnet_suite false',
+    'fi',
+    '',
+    "if [ \"$EVENT\" = pull_request ] && has_match '^(python/|tests/|home/common/agent-skills/|home/common/claude-code/|home/common/agent-guidance/|home/common/verify-pending/|hosts/common/darwin-(github-runners|owner-services|verify-pending|user-agent-reload)|hosts/darwin/eleven-m5/(default|github-runners|memory-budget|memory-watch|omlx|docker)\\.nix$|lib/agent-tools.*\\.nix$|lib/omlx-check\\.nix$|lib/impeccable\\.nix$|flake\\.(nix|lock)$|justfile$|\\.github/(branch-protection\\.json|workflows/ci\\.yaml)$|CLAUDE\\.md$|\\.agents/)'; then",
+    '  emit python_suite true',
+    'else',
+    '  emit python_suite false',
+    'fi',
+])
+PLAIN_SUITE_GATE = "\n".join([
+    'if [ "$CHANGES" != success ]; then',
+    '  echo "change detection ended $CHANGES"',
+    '  exit 1',
+    'fi',
+    'if [ "$RUN" != true ]; then',
+    '  if [ "$SHARDS" != skipped ]; then',
+    '    echo "plain shards ended $SHARDS unexpectedly"',
+    '    exit 1',
+    '  fi',
+    '  echo "no plain-suite path changed (or push already verified on PR); skipping Agent Workflow Tests"',
+    '  exit 0',
+    'fi',
+])
+DOTNET_SUITE_GATE = "\n".join([
+    'if [ "$CHANGES" != success ]; then',
+    '  echo "change detection ended $CHANGES"',
+    '  exit 1',
+    'fi',
+    'if [ "$RUN" != true ]; then',
+    '  if [ "$SHARDS" != skipped ]; then',
+    '    echo ".NET shards ended $SHARDS unexpectedly"',
+    '    exit 1',
+    '  fi',
+    '  echo "no .NET-suite path changed (or push already verified on PR); skipping Agent Workflow Tests .NET"',
+    '  exit 0',
+    'fi',
+])
+SWARM_TESTS_RUN = (
+    "nix --extra-experimental-features 'nix-command flakes' shell --inputs-from . "
+    "nixpkgs#just nixpkgs#python3 --command just swarm-test")
 DOTNET_FORMAT_PROOF = "\n".join([
     "PYTHONPATH=python python3 -m agent_tools.delivery.dotnet_format_lint "
     '--root "$GITHUB_WORKSPACE"',
@@ -739,7 +812,7 @@ DOTNET_PARITY_REPLAY = "\n".join([
     'test "$code" = 0',
     'test "$(tail -n 1 "$RUNNER_TEMP/parity-owner-action.txt")" = "parity: 71 cases, 0 differ"',
 ])
-REFRESH_MODULE = "PYTHONPATH=python python3 -m agent_tools.delivery.suite_refresh"
+REFRESH_MODULE = f"PYTHONPATH=python {NIX_PYTHON} -m agent_tools.delivery.suite_refresh"
 SCHEDULE_WRITE = "\n".join([
     "mkdir suite-schedule",
     f"{REFRESH_MODULE} schedule --committed python/agent_tools/delivery/suite_timings.json "
@@ -748,12 +821,14 @@ SCHEDULE_WRITE = "\n".join([
 MAIN_REPORTS = ("--report suite-timing/plain/suite-timing.json --report suite-timing/dotnet/dotnet-joined.json")
 REFRESH_AND_RECORD = "\n".join([
     "export PYTHONPATH=python",
-    "python3 -m agent_tools.delivery.suite_refresh base --committed python/agent_tools/delivery/suite_timings.json "
+    "nix --extra-experimental-features 'nix-command flakes' shell --inputs-from . nixpkgs#python3 --command sh -eu -c '",
+    "  python3 -m agent_tools.delivery.suite_refresh base --committed python/agent_tools/delivery/suite_timings.json "
     '--cache suite-refresh --out "$RUNNER_TEMP/base.json"',
-    "python3 -m agent_tools.delivery.suite_refresh refresh --timings \"$RUNNER_TEMP/base.json\" "
+    "  python3 -m agent_tools.delivery.suite_refresh refresh --timings \"$RUNNER_TEMP/base.json\" "
     f"{MAIN_REPORTS} --out \"$RUNNER_TEMP/refreshed.json\"",
-    "python3 -m agent_tools.delivery.suite_refresh record --base \"$RUNNER_TEMP/base.json\" "
+    "  python3 -m agent_tools.delivery.suite_refresh record --base \"$RUNNER_TEMP/base.json\" "
     f"{MAIN_REPORTS} --timings \"$RUNNER_TEMP/refreshed.json\" --out suite-refresh",
+    "'",
 ])
 
 
@@ -768,8 +843,13 @@ def drift_run(main, timings, reports):
 SETUP = ("not-lint", "runner setup")
 
 CI_STEP_CLASSES = {
+    ("ci.yaml", "changes", CHECKOUT): SETUP,
+    ("ci.yaml", "changes", CI_CHANGES_CLASSIFY):
+        ("not-lint", "classifies changed paths to skip unrelated heavy jobs"),
+    ("ci.yaml", "swarm-tests", CHECKOUT): SETUP,
+    ("ci.yaml", "swarm-tests", SWARM_TESTS_RUN):
+        ("not-lint", "runs Swarm unit and end-to-end tests via just swarm-test"),
     ("ci.yaml", "flake-checker", CHECKOUT): SETUP,
-    ("ci.yaml", "flake-checker", INSTALL): SETUP,
     ("ci.yaml", "nix-eval", CHECKOUT): SETUP,
     ("ci.yaml", "nix-eval", QUICK_INSTALL): SETUP,
     ("ci.yaml", "nix-eval", NIX_CACHE): ("not-lint", "restores the .NET Solution job's Nix store"),
@@ -804,6 +884,8 @@ CI_STEP_CLASSES = {
         ("not-lint", "the suite's .NET-driven members, the test member agent-workflow-tests-on-dotnet"),
     ("ci.yaml", DOTNET_CHECK, "actions/upload-artifact@v4"):
         ("not-lint", "uploads the .NET shard's suite timing report"),
+    ("ci.yaml", DOTNET_JOIN_JOB, DOTNET_SUITE_GATE):
+        ("not-lint", "gates the .NET shard join on change detection"),
     ("ci.yaml", DOTNET_JOIN_JOB, CHECKOUT): SETUP,
     ("ci.yaml", DOTNET_JOIN_JOB, "actions/download-artifact@v4 (Download shard timings)"):
         ("not-lint", "downloads the .NET shards' suite timing reports"),
@@ -840,14 +922,18 @@ CI_STEP_CLASSES = {
     ("ci.yaml", "agent-workflow-tests-shard", "actions/download-artifact@v4"):
         ("not-lint", "downloads the run's suite schedule"),
     ("ci.yaml", DOTNET_JOIN_JOB,
-     "PYTHONPATH=python python3 -m agent_tools.delivery.suite_timing join "
+     f"PYTHONPATH=python {NIX_PYTHON} -m agent_tools.delivery.suite_timing join "
      "--workflow .github/workflows/ci.yaml --shard-job agent-workflow-tests-dotnet-shard "
      "--shards-dir suite-timing/dotnet-shards --artifact-prefix suite-timing-dotnet-shard- "
      '--out suite-timing/dotnet-joined.json --needs-result "$SHARDS_RESULT" '
      "--allowed-skips python/agent_tools/delivery/allowed_skips.json"):
         ("not-lint", "joins the .NET shard reports and fails naming each failed shard"),
     ("ci.yaml", "agent-workflow-tests-shard", CHECKOUT): SETUP,
-    ("ci.yaml", "agent-workflow-tests-shard", INSTALL): SETUP,
+    ("ci.yaml", "agent-workflow-tests-shard", QUICK_INSTALL): SETUP,
+    ("ci.yaml", "agent-workflow-tests-shard", NIX_CACHE):
+        ("not-lint", "restores the plain Nix store cache and saves on shard 1 misses"),
+    ("ci.yaml", "agent-workflow-tests", PLAIN_SUITE_GATE):
+        ("not-lint", "gates the plain shard join on change detection"),
     ("ci.yaml", "agent-workflow-tests", CHECKOUT): SETUP,
     ("ci.yaml", "flake-checker", "DeterminateSystems/flake-checker-action@v5"):
         ("not-lint", "annotates flake.lock health and never fails a run"),
@@ -875,7 +961,7 @@ CI_STEP_CLASSES = {
                                                   "--report suite-timing/suite-timing.json")):
         ("not-lint", "fails when the refresh loses a member main measured, over the plain joined report"),
     ("ci.yaml", "agent-workflow-tests",
-     "PYTHONPATH=python python3 -m agent_tools.delivery.suite_timing join "
+     f"PYTHONPATH=python {NIX_PYTHON} -m agent_tools.delivery.suite_timing join "
      "--workflow .github/workflows/ci.yaml --shard-job agent-workflow-tests-shard "
      "--shards-dir suite-timing/shards --out suite-timing/suite-timing.json "
      '--needs-result "$SHARDS_RESULT" --allowed-skips python/agent_tools/delivery/allowed_skips.json'):
@@ -903,36 +989,6 @@ CI_STEP_CLASSES = {
         ("not-lint", "runs the conformance engine against the checkout"),
     ("conformance.yaml", "conformance", BASE_PLATFORM_READ):
         ("not-lint", "reads the head contract with the base platform"),
-    ("console-browser.yaml", "console-browser-changes", CHECKOUT): SETUP,
-    ("console-browser.yaml", "console-browser-changes", CONSOLE_BROWSER_PATHS):
-        ("not-lint", "decides from the pull request's diff whether it touches what the console browser tests run on"),
-    ("console-browser.yaml", "console-browser-tests", CHECKOUT): SETUP,
-    ("console-browser.yaml", "console-browser-tests", INSTALL): SETUP,
-    ("console-browser.yaml", "console-browser-tests", "actions/cache/restore@v4"):
-        ("not-lint", "restores the newest console browser retry history on a push to main"),
-    ("console-browser.yaml", "console-browser-tests",
-     "nix shell --inputs-from . nixpkgs#just --command just console-browser-tests console-browser/report.json"):
-        ("not-lint", "runs every console browser test file with a Chromium required"),
-    ("console-browser.yaml", "console-browser-tests", "actions/upload-artifact@v4"):
-        ("not-lint", "uploads the console browser tier report"),
-    ("console-browser.yaml", "console-browser-tests",
-     "PYTHONPATH=python python3 -m agent_tools.delivery.browser_tier history "
-     "--report console-browser/report.json --history console-browser-retries/history.json"):
-        ("not-lint", "adds this run's retried files to the retry history"),
-    ("console-browser.yaml", "console-browser-tests", "actions/cache/save@v4"):
-        ("not-lint", "keeps the console browser retry history in the Actions cache"),
-    ("console-browser.yaml", "console-browser-gate", CONSOLE_BROWSER_GATE):
-        ("not-lint", "requires the console browser tests unless the change touched no console path"),
-    ("console-browser.yaml", "console-browser-flaky", CHECKOUT): SETUP,
-    ("console-browser.yaml", "console-browser-flaky", "actions/cache/restore@v4"):
-        ("not-lint", "restores this run's console browser retry history"),
-    ("console-browser.yaml", "console-browser-flaky",
-     "printf '%s\\n' \"$TOKEN\" | gh auth login --with-token --insecure-storage"):
-        ("not-lint", "stores the workflow token as gh's credential"),
-    ("console-browser.yaml", "console-browser-flaky",
-     "PYTHONPATH=python python3 -m agent_tools.delivery.browser_tier flaky "
-     "--repo \"$GITHUB_REPOSITORY\" --history console-browser-retries/history.json"):
-        ("not-lint", "files one flaky-test issue for each file retried on three runs"),
 }
 
 

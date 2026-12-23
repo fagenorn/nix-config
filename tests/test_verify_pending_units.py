@@ -110,6 +110,13 @@ class DarwinHosts(unittest.TestCase):
         for host in self.LOGIN_HOSTS:
             with self.subTest(host=host):
                 got = self.got[host]
+                if not got["enabled"]:
+                    self.assertIs(got["inUserAgents"], False)
+                    self.assertIs(got["inDaemons"], False)
+                    self.assertIsNone(got["agentCommand"])
+                    self.assertIsNone(got["daemonCommand"])
+                    self.assertIsNone(got["plist"])
+                    continue
                 self.assertIs(got["inUserAgents"], True)
                 self.assertIs(got["inDaemons"], False)
                 self.assertEqual(got["agentCommand"], got["command"])
@@ -119,6 +126,13 @@ class DarwinHosts(unittest.TestCase):
         for host in self.BOOT_HOSTS:
             with self.subTest(host=host):
                 got = self.got[host]
+                if not got["enabled"]:
+                    self.assertIs(got["inDaemons"], False)
+                    self.assertIs(got["inUserAgents"], False)
+                    self.assertIsNone(got["daemonCommand"])
+                    self.assertIsNone(got["agentCommand"])
+                    self.assertIsNone(got["plist"])
+                    continue
                 self.assertIs(got["inDaemons"], True)
                 self.assertIs(got["inUserAgents"], False)
                 self.assertEqual(got["daemonCommand"], got["command"])
@@ -131,7 +145,7 @@ class DarwinHosts(unittest.TestCase):
         for host in self.HOSTS:
             with self.subTest(host=host):
                 check_kick(self, self.got[host]["kickScript"])
-                if host in self.BOOT_HOSTS:
+                if host in self.BOOT_HOSTS and self.got[host]["enabled"]:
                     expected = f"/usr/bin/sudo -n /bin/launchctl kickstart system/{LABEL}"
                 else:
                     expected = f"/bin/launchctl kickstart gui/$(id -u)/{LABEL}"
@@ -141,10 +155,10 @@ class DarwinHosts(unittest.TestCase):
 
     def test_the_kick_probes_the_job_in_its_domain(self):
         # A login host with nobody logged in at the console has no gui/<uid> domain (issue 668);
-        # a boot host's job lives in the system domain (issue 1290).
+        # a boot host's job lives in the system domain (issue 1290) when enabled.
         for host in self.HOSTS:
             with self.subTest(host=host):
-                if host in self.BOOT_HOSTS:
+                if host in self.BOOT_HOSTS and self.got[host]["enabled"]:
                     expected = f"/bin/launchctl print system/{LABEL}"
                 else:
                     expected = f"/bin/launchctl print gui/$(id -u)/{LABEL}"
@@ -157,6 +171,9 @@ class DarwinHosts(unittest.TestCase):
     def test_the_agent_runs_the_command_through_command_not_program_arguments(self):
         for host in self.HOSTS:
             with self.subTest(host=host):
+                if not self.got[host]["enabled"]:
+                    self.assertIsNone(self.got[host]["plist"])
+                    continue
                 command = self.got[host]["command"]
                 key = "daemonCommand" if host in self.BOOT_HOSTS else "agentCommand"
                 self.assertEqual(self.got[host][key], command)
@@ -169,6 +186,9 @@ class DarwinHosts(unittest.TestCase):
     def test_the_agent_runs_every_fifteen_minutes_and_at_load(self):
         for host in self.HOSTS:
             with self.subTest(host=host):
+                if not self.got[host]["enabled"]:
+                    self.assertIsNone(self.got[host]["plist"])
+                    continue
                 plist = self.plist(host)
                 self.assertEqual(plist["Label"], LABEL)
                 self.assertEqual(plist["StartInterval"], 900)
@@ -181,6 +201,9 @@ class DarwinHosts(unittest.TestCase):
     def test_the_agent_has_no_watch_paths(self):
         for host in self.HOSTS:
             with self.subTest(host=host):
+                if not self.got[host]["enabled"]:
+                    self.assertIsNone(self.got[host]["plist"])
+                    continue
                 self.assertNotIn("WatchPaths", self.plist(host))
 
 
@@ -191,6 +214,7 @@ class DarwinActivation(unittest.TestCase):
     @classmethod
     def setUpClass(cls):
         cls.got = {host: host_readings.read(host, "verify-pending-activation") for host in cls.HOSTS}
+        cls.darwin = {host: host_readings.read(host, "verify-pending-darwin") for host in cls.HOSTS}
 
     REPOINT = 'ln -sfn "$(readlink -f "$systemConfig")" /run/current-system'
 
@@ -204,6 +228,9 @@ class DarwinActivation(unittest.TestCase):
         for host in self.HOSTS:
             with self.subTest(host=host):
                 post, line = self.got[host]["post"], self.kick_line(host)
+                if not self.darwin[host]["enabled"]:
+                    self.assertEqual(post.count(line), 0, post)
+                    continue
                 self.assertEqual(post.count(line), 1, post)
                 self.assertLess(post.index("Activating home-manager configuration"), post.index(line))
 
@@ -221,6 +248,9 @@ class DarwinActivation(unittest.TestCase):
             with self.subTest(host=host):
                 activate, line = self.got[host]["activate"], self.kick_line(host)
                 self.assertIn(self.REPOINT, activate)
+                if not self.darwin[host]["enabled"]:
+                    self.assertNotIn(line, activate)
+                    continue
                 self.assertLess(activate.index(line), activate.index(self.REPOINT))
                 self.assertLess(activate.rindex(line), activate.index(self.REPOINT))
 

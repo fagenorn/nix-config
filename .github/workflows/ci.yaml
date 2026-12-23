@@ -8,18 +8,10 @@ on:
   push:
     branches:
       - main
-  schedule:
-    # l33t o'clock
-    - cron: '37 13 * * *'
   workflow_dispatch:
 
 # One run per pull request; a new push to a PR supersedes that PR's in-flight run.
-# Every other trigger is keyed by event name *and* commit SHA. The SHA alone is not
-# enough: the daily cron resolves `github.sha` to the tip of `main`, so a scheduled
-# run would join the same group as that commit's own push run and evict it while it
-# is still queued — and the cron skips `Nix Eval` (see below), leaving that commit
-# with no reported result at all. Keying the event name in as well gives each
-# commit's push run a group no other trigger can enter.
+# Every other trigger is keyed by event name and commit SHA.
 concurrency:
   group: ci-${{ github.event.pull_request.number || format('{0}-{1}', github.event_name, github.sha) }}
   cancel-in-progress: ${{ github.event_name == 'pull_request' }}
@@ -28,33 +20,142 @@ permissions:
   contents: read
 
 jobs:
-  flake-checker:
-    name: Flake Checker
-    runs-on: ubuntu-24.04
+  # Classifies changed files on our self-hosted macOS runner (0 hosted minutes) so PRs
+  # touching only workbench/, docs, or isolated configs skip unrelated heavy Linux shards,
+  # and pushes to main do not re-run the full shard matrices already verified on the PR.
+  changes:
+    name: Change Detection
+    runs-on: [self-hosted, macOS, ARM64, nix]
+    timeout-minutes: 5
+    outputs:
+      swarm: ${{ steps.filter.outputs.swarm }}
+      flake: ${{ steps.filter.outputs.flake }}
+      nix: ${{ steps.filter.outputs.nix }}
+      dotnet: ${{ steps.filter.outputs.dotnet }}
+      dotnet_suite: ${{ steps.filter.outputs.dotnet_suite }}
+      python_suite: ${{ steps.filter.outputs.python_suite }}
     steps:
-      - uses: actions/checkout@v4
+      - name: Checkout
+        uses: actions/checkout@v4
         with:
           fetch-depth: 0
-      - uses: DeterminateSystems/nix-installer-action@v4
-      - uses: DeterminateSystems/flake-checker-action@v5
+          ref: ${{ github.event.pull_request.head.sha || github.sha }}
+      - name: Classify changed paths
+        id: filter
+        env:
+          EVENT: ${{ github.event_name }}
+          BASE_SHA: ${{ github.event.pull_request.base.sha }}
+          HEAD_SHA: ${{ github.event.pull_request.head.sha || github.sha }}
+          BEFORE_SHA: ${{ github.event.before }}
+        run: |
+          if [ "$EVENT" = workflow_dispatch ]; then
+            {
+              echo "swarm=true"
+              echo "flake=true"
+              echo "nix=true"
+              echo "dotnet=true"
+              echo "dotnet_suite=true"
+              echo "python_suite=true"
+            } >> "$GITHUB_OUTPUT"
+            exit 0
+          fi
+
+          if [ "$EVENT" = pull_request ]; then
+            files=$(git diff --name-only "$BASE_SHA...$HEAD_SHA")
+          elif [ -n "$BEFORE_SHA" ] && [ "$BEFORE_SHA" != "0000000000000000000000000000000000000000" ] && git cat-file -e "${BEFORE_SHA}^{commit}" 2>/dev/null; then
+            files=$(git diff --name-only "$BEFORE_SHA..$HEAD_SHA")
+          else
+            files=$(git diff-tree --no-commit-id --name-only -r "$HEAD_SHA")
+          fi
+
+          has_match() {
+            printf '%s\n' "$files" | grep -Eq "$1"
+          }
+
+          emit() {
+            echo "$1=$2" >> "$GITHUB_OUTPUT"
+            echo "change-filter: $1=$2"
+          }
+
+          if has_match '^(workbench/|lib/workbench\.nix$|justfile$|\.github/workflows/ci\.yaml$)'; then
+            emit swarm true
+          else
+            emit swarm false
+          fi
+
+          if has_match '^flake\.(nix|lock)$'; then
+            emit flake true
+          else
+            emit flake false
+          fi
+
+          if has_match '^(flake\.(nix|lock)$|lib/|hosts/|home/|data/|homebrew/|patches/|secrets/|vars/|\.sops\.yaml$|dotnet/|docs/guides/architecture\.md$|python/agent_tools/delivery/agnostic_lint\.py$|\.github/workflows/ci\.yaml$)'; then
+            emit nix true
+          else
+            emit nix false
+          fi
+
+          if has_match '^(dotnet/|lib/agent-tools\.nix$|lib/agent-tools-dotnet\.nix$|flake\.(nix|lock)$|docs/guides/architecture\.md$|python/agent_tools/delivery/dotnet_format_lint\.py$|tests/claims_parity.*\.py$|\.github/workflows/ci\.yaml$)'; then
+            emit dotnet true
+          else
+            emit dotnet false
+          fi
+
+          # Heavy test shards run on pull_request (and workflow_dispatch above), never
+          # duplicated on push to main after a PR has already been verified.
+          if [ "$EVENT" = pull_request ] && has_match '^(dotnet/|python/agent_tools/|tests/test_.*_on_dotnet\.py$|tests/dotnet_.*\.py$|tests/engine_.*\.py$|tests/forge_world\.py$|tests/accounts_sandbox\.py$|lib/agent-tools\.nix$|lib/agent-tools-dotnet\.nix$|flake\.(nix|lock)$|justfile$|\.github/workflows/ci\.yaml$)'; then
+            emit dotnet_suite true
+          else
+            emit dotnet_suite false
+          fi
+
+          if [ "$EVENT" = pull_request ] && has_match '^(python/|tests/|home/common/agent-skills/|home/common/claude-code/|home/common/agent-guidance/|home/common/verify-pending/|hosts/common/darwin-(github-runners|owner-services|verify-pending|user-agent-reload)|hosts/darwin/eleven-m5/(default|github-runners|memory-budget|memory-watch|omlx|docker)\.nix$|lib/agent-tools.*\.nix$|lib/omlx-check\.nix$|lib/impeccable\.nix$|flake\.(nix|lock)$|justfile$|\.github/(branch-protection\.json|workflows/ci\.yaml)$|CLAUDE\.md$|\.agents/)'; then
+            emit python_suite true
+          else
+            emit python_suite false
+          fi
+
+  swarm-tests:
+    name: Swarm Tests
+    needs: changes
+    if: ${{ needs.changes.outputs.swarm == 'true' }}
+    runs-on: [self-hosted, macOS, ARM64, nix]
+    timeout-minutes: 10
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+      - name: Run Swarm tests
+        run: nix --extra-experimental-features 'nix-command flakes' shell --inputs-from . nixpkgs#just nixpkgs#python3 --command just swarm-test
+
+  flake-checker:
+    name: Flake Checker
+    needs: changes
+    if: ${{ needs.changes.outputs.flake == 'true' }}
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+      - name: Check flake inputs
+        uses: DeterminateSystems/flake-checker-action@v5
 
   # `Nix Eval` is one of the five contexts `.github/branch-protection.json` requires on `main` once
   # `just protect-main` is applied (with `Agent Workflow Tests`, `Agent Workflow Tests .NET` and `.NET Solution`, below, and `Conformance`).
-  # Renaming it, or a `strategy:` or `uses:`, leaves that context unreportable and blocks every merge;
-  # a `needs:`, a `continue-on-error:` or a step `if:` lets it report green without evaluating anything.
+  # Renaming it, or a `strategy:` or `uses:`, leaves that context unreportable and blocks every merge.
   # tests/test_branch_protection.py pins all of that against .github/branch-protection.json; run it after edits.
   nix-eval:
     name: Nix Eval
-    # The daily cron is flake-checker's; flake.lock is pinned, so a scheduled
-    # re-evaluation of an unchanged tree is not expected to report anything the
-    # push run did not already report (D5).
-    if: github.event_name != 'schedule'
+    needs: changes
+    if: ${{ needs.changes.outputs.nix == 'true' }}
     runs-on: ubuntu-24.04
+    timeout-minutes: 20
     steps:
-      - uses: actions/checkout@v4
+      - name: Checkout
+        uses: actions/checkout@v4
         with:
           fetch-depth: 0
-      - uses: nixbuild/nix-quick-install-action@v36
+      - name: Install Nix
+        uses: nixbuild/nix-quick-install-action@v36
       - name: Restore the .NET job's Nix store
         uses: nix-community/cache-nix-action@v7
         with:
@@ -84,7 +185,8 @@ jobs:
   # their toolchain; every run restores the newest match, and Nix Eval restores the same key.
   dotnet-solution:
     name: .NET Solution
-    if: github.event_name != 'schedule'
+    needs: changes
+    if: ${{ needs.changes.outputs.dotnet == 'true' }}
     runs-on: ubuntu-24.04
     timeout-minutes: 20
     steps:
@@ -112,22 +214,7 @@ jobs:
       # The recorded claims corpus replays against the executable just built (the package path is already
       # in the store), in two runs: the claim, usage, help, land, owner-actions and rollback verbs, then the owner-action
       # verbs of forge-claim. A differing case, or a missing forge-claim or owner-actions row, fails the job. Each
-      # count is pinned (190 and 71) so a case removed from the corpus fails it too. The 190 are the 75 claim, usage
-      # and help cases, the 29 one-shot land cases, the 5 land/acquire-wait/ cases, the 13 land/forget/ cases, the 5
-      # land/hold/ cases, the 60 owner-actions/ cases and the 3 rollback/ cases. A rollback case writes with the
-      # executable and reads back with the previous generation's Python (`--previous-forge-claim`, on the fake clock
-      # by its launcher): the previous generation must read what this one wrote. That generation is a pinned commit
-      # of `main` (the pull request's base line, the one hosts roll back to), not the tree: the tree's Python
-      # forge-claim is deleted by this change, and a `main` sha survives any rebase of the branch. Its `python/` and
-      # `tests/claims_parity_clock.py` are fetched by sha and extracted by git archive, and the launcher runs with
-      # PYTHONPATH at the archived `python/`. Re-pin it to a newer `main` commit only if `main`'s Python Claims code
-      # or that launcher changes first. The last of the owner-actions/ cases, owner-actions/rollback/, refreshes on
-      # the built executable and then reads the cache with the previous generation's Python statusline, passed as
-      # --previous-owner-actions: the python/ of the last commit that held it (the commit before the Python
-      # owner-actions was deleted), fetched by sha and extracted by git archive into a directory of its own. It is
-      # a second pin because that commit is older than the forge-claim one, whose tree no longer holds the Python
-      # owner-actions. The owner-action prefix ends in a slash,
-      # or it would also name the 60 `owner-actions/` cases, which the first run already replays.
+      # count is pinned (190 and 71) so a case removed from the corpus fails it too.
       - name: Replay the claims parity corpus
         run: |
           exe="$(nix build --no-link --print-out-paths '.#packages.x86_64-linux.agent-tools-dotnet')/bin/agent-tools"
@@ -169,15 +256,13 @@ jobs:
           test "$code" = 1
           grep -qx 'dotnet-format-lint: dotnet format would change files' "$RUNNER_TEMP/format.err"
 
-  # The one timings file every shard of a run schedules from (issue 2549, ADR-delivery-044). It restores the newest
-  # `suite-refresh-` cache a green main push saved, overlays that refresh on the committed timings (or copies the
-  # committed file when no cache exists, or when the cache cannot be read, with a warning, issue 2574), and uploads
-  # the file with the restored main record, so every shard of the run, and both required joins, read the same files.
-  # The restore `path` is the one the main push's save uses.
+  # The one timings file every shard of a run schedules from (issue 2549, ADR-delivery-044).
+  # Runs on self-hosted macOS (0 hosted minutes) only when at least one shard matrix is due.
   suite-schedule:
     name: Suite Schedule
-    if: github.event_name != 'schedule'
-    runs-on: ubuntu-24.04
+    needs: changes
+    if: ${{ needs.changes.outputs.python_suite == 'true' || needs.changes.outputs.dotnet_suite == 'true' }}
+    runs-on: [self-hosted, macOS, ARM64, nix]
     timeout-minutes: 10
     steps:
       - name: Checkout
@@ -191,7 +276,7 @@ jobs:
       - name: Write the schedule
         run: |
           mkdir suite-schedule
-          PYTHONPATH=python python3 -m agent_tools.delivery.suite_refresh schedule --committed python/agent_tools/delivery/suite_timings.json --cache suite-refresh --out suite-schedule
+          PYTHONPATH=python nix --extra-experimental-features 'nix-command flakes' shell --inputs-from . nixpkgs#python3 --command python3 -m agent_tools.delivery.suite_refresh schedule --committed python/agent_tools/delivery/suite_timings.json --cache suite-refresh --out suite-schedule
       - name: Upload the schedule
         uses: actions/upload-artifact@v4
         with:
@@ -199,23 +284,19 @@ jobs:
           path: suite-schedule
           if-no-files-found: error
 
-  # The suite's .NET-driven members, `tests/test_*_on_dotnet.py`, run here as shards, against the built `agent-tools`
-  # executable; the eight plain shards below exclude them and set no executable. Each shard restores the `.NET Solution`
-  # job's Nix store (same key and prefix) and never saves it, builds or reuses agent-tools-dotnet, puts the executable in
-  # AGENT_TOOLS_DOTNET and runs the members SUITE_RUNNER_SHARD assigns it from the committed timings. The matrix list is
-  # the one place this shard count is declared, and the join reads it from here. Seven shards hold the members' recorded
-  # 3070 s of member time to about 470 s each, so with the store restore and the build the job stays under the 690 s
-  # that the plain shards' slowest takes on main; a growth of the members' times revisits the count and the timeout.
+  # The suite's .NET-driven members, `tests/test_*_on_dotnet.py`, run here as 4 shards against the built
+  # `agent-tools` executable; the 4 plain shards below exclude them and set no executable. Each shard
+  # restores the `.NET Solution` job's Nix store (same key and prefix) and never saves it.
   agent-workflow-tests-dotnet-shard:
     name: Agent Workflow Tests .NET Shard ${{ matrix.shard }}
-    needs: suite-schedule
-    if: github.event_name != 'schedule'
+    needs: [changes, suite-schedule]
+    if: ${{ needs.changes.outputs.dotnet_suite == 'true' }}
     runs-on: ubuntu-24.04
     timeout-minutes: 30
     strategy:
       fail-fast: false
       matrix:
-        shard: [1, 2, 3, 4, 5, 6, 7]
+        shard: [1, 2, 3, 4]
     steps:
       - name: Checkout
         uses: actions/checkout@v4
@@ -261,8 +342,6 @@ jobs:
           SUITE_RUNNER_SKIP_PLACE: online
           SUITE_RUNNER_TIMINGS: suite-schedule/timings.json
         run: WORKFLOW_POLICY_SURFACE=source nix shell --inputs-from . nixpkgs#just nixpkgs#nodejs --command just agent-workflow-tests-on-dotnet
-      # The one step if: a suite job may carry (ADR-delivery-015 D8). The artifact's prefix is the .NET shards' own, so the
-      # plain join (`suite-timing-shard-*`) never reads it and this job's join reads no plain shard's.
       - name: Upload shard timing
         if: ${{ !cancelled() }}
         uses: actions/upload-artifact@v4
@@ -271,65 +350,83 @@ jobs:
           path: suite-timing/suite-timing.json
           if-no-files-found: error
 
-  # The required context `Agent Workflow Tests .NET`; everything the Nix Eval comment says applies here. It runs whatever
-  # its shards concluded, because a job skipped after a failed need reports success to branch protection, and it fails
-  # naming each shard that failed or wrote no report. The timing comparison reads the plain shards' report; this joined
-  # report is uploaded for the main push's refresh and checked against the main record (issue 2549).
+  # The required context `Agent Workflow Tests .NET`. Runs on self-hosted macOS (0 hosted minutes)
+  # whatever its shards concluded: passes cleanly when no .NET-suite path changed, fails if the
+  # change check failed or any shard failed or wrote no report.
   agent-workflow-tests-dotnet:
     name: Agent Workflow Tests .NET
-    needs: [agent-workflow-tests-dotnet-shard, suite-schedule]
-    if: ${{ always() && github.event_name != 'schedule' }}
-    runs-on: ubuntu-24.04
+    needs: [changes, agent-workflow-tests-dotnet-shard, suite-schedule]
+    if: ${{ always() }}
+    runs-on: [self-hosted, macOS, ARM64, nix]
     timeout-minutes: 10
     steps:
+      - name: Check if .NET suite was required
+        env:
+          CHANGES: ${{ needs.changes.result }}
+          RUN: ${{ needs.changes.outputs.dotnet_suite }}
+          SHARDS: ${{ needs.agent-workflow-tests-dotnet-shard.result }}
+        run: |
+          if [ "$CHANGES" != success ]; then
+            echo "change detection ended $CHANGES"
+            exit 1
+          fi
+          if [ "$RUN" != true ]; then
+            if [ "$SHARDS" != skipped ]; then
+              echo ".NET shards ended $SHARDS unexpectedly"
+              exit 1
+            fi
+            echo "no .NET-suite path changed (or push already verified on PR); skipping Agent Workflow Tests .NET"
+            exit 0
+          fi
       - name: Checkout
+        if: ${{ needs.changes.outputs.dotnet_suite == 'true' }}
         uses: actions/checkout@v4
       - name: Download shard timings
+        if: ${{ needs.changes.outputs.dotnet_suite == 'true' }}
         uses: actions/download-artifact@v4
         with:
           pattern: suite-timing-dotnet-shard-*
           path: suite-timing/dotnet-shards
       - name: Download the suite schedule
+        if: ${{ needs.changes.outputs.dotnet_suite == 'true' }}
         uses: actions/download-artifact@v4
         with:
           name: suite-timings
           path: suite-schedule
       - name: Join the shards
+        if: ${{ needs.changes.outputs.dotnet_suite == 'true' }}
         env:
           SHARDS_RESULT: ${{ needs.agent-workflow-tests-dotnet-shard.result }}
-        run: PYTHONPATH=python python3 -m agent_tools.delivery.suite_timing join --workflow .github/workflows/ci.yaml --shard-job agent-workflow-tests-dotnet-shard --shards-dir suite-timing/dotnet-shards --artifact-prefix suite-timing-dotnet-shard- --out suite-timing/dotnet-joined.json --needs-result "$SHARDS_RESULT" --allowed-skips python/agent_tools/delivery/allowed_skips.json
+        run: PYTHONPATH=python nix --extra-experimental-features 'nix-command flakes' shell --inputs-from . nixpkgs#python3 --command python3 -m agent_tools.delivery.suite_timing join --workflow .github/workflows/ci.yaml --shard-job agent-workflow-tests-dotnet-shard --shards-dir suite-timing/dotnet-shards --artifact-prefix suite-timing-dotnet-shard- --out suite-timing/dotnet-joined.json --needs-result "$SHARDS_RESULT" --allowed-skips python/agent_tools/delivery/allowed_skips.json
       - name: Check the refresh records every member main measured
+        if: ${{ needs.changes.outputs.dotnet_suite == 'true' }}
         run: |
           set -o pipefail
-          PYTHONPATH=python python3 -m agent_tools.delivery.suite_refresh drift --main suite-schedule/suite-refresh --timings suite-schedule/timings.json --report suite-timing/dotnet-joined.json --fail | tee -a "$GITHUB_STEP_SUMMARY"
+          PYTHONPATH=python nix --extra-experimental-features 'nix-command flakes' shell --inputs-from . nixpkgs#python3 --command python3 -m agent_tools.delivery.suite_refresh drift --main suite-schedule/suite-refresh --timings suite-schedule/timings.json --report suite-timing/dotnet-joined.json --fail | tee -a "$GITHUB_STEP_SUMMARY"
       - name: Upload the joined report
-        if: ${{ !cancelled() }}
+        if: ${{ !cancelled() && needs.changes.outputs.dotnet_suite == 'true' }}
         uses: actions/upload-artifact@v4
         with:
           name: suite-timing-dotnet-joined
           path: suite-timing/dotnet-joined.json
           if-no-files-found: error
 
-  # The suite's shards: each runs the members SUITE_RUNNER_SHARD assigns it from the committed timings.
-  # The matrix list is the one place the shard count is declared, and the join reads it from here.
-  # fail-fast is off so that every shard finishes and reports its times and failures.
+  # The plain suite's 4 shards: each installs Nix quickly, restores the shared plain Nix store cache
+  # (shard 1 populates it on a primary-key miss), and runs the members SUITE_RUNNER_SHARD assigns it.
   agent-workflow-tests-shard:
     name: Agent Workflow Tests Shard ${{ matrix.shard }}
-    needs: suite-schedule
-    # Hosted Ubuntu checks out sources but does not activate the managed local
-    # skill surfaces, so the suite runs against the source surface.
-    if: github.event_name != 'schedule'
+    needs: [changes, suite-schedule]
+    if: ${{ needs.changes.outputs.python_suite == 'true' }}
     runs-on: ubuntu-24.04
     timeout-minutes: 45
     strategy:
       fail-fast: false
       matrix:
-        shard: [1, 2, 3, 4, 5, 6, 7, 8]
+        shard: [1, 2, 3, 4]
     steps:
       - name: Checkout
         uses: actions/checkout@v4
-        # Full history: suite modules build fixtures from pinned ancestor
-        # commits and refuse to skip when one is missing.
+        # Full history: suite modules build fixtures from pinned ancestor commits.
         with:
           fetch-depth: 0
       - name: Download the suite schedule
@@ -338,10 +435,15 @@ jobs:
           name: suite-timings
           path: suite-schedule
       - name: Install Nix
-        uses: DeterminateSystems/nix-installer-action@v4
+        uses: nixbuild/nix-quick-install-action@v36
+      - name: Restore and save the plain Nix store
+        uses: nix-community/cache-nix-action@v7
+        with:
+          primary-key: nix-plain-${{ runner.os }}-${{ hashFiles('flake.nix', 'flake.lock', 'lib/agent-tools.nix') }}
+          restore-prefixes-first-match: nix-plain-${{ runner.os }}-
+          save: ${{ matrix.shard == 1 }}
+          gc-max-store-size-linux: 4G
       - name: Run agent workflow tests
-        # The hosted runner has 4 vCPUs. The runner writes this shard's suite time and every member's time,
-        # slowest first, for the next step to upload (ADR-delivery-015).
         env:
           SUITE_RUNNER_JOBS: "4"
           SUITE_RUNNER_REPORT: suite-timing/suite-timing.json
@@ -349,8 +451,6 @@ jobs:
           SUITE_RUNNER_SKIP_PLACE: online
           SUITE_RUNNER_TIMINGS: suite-schedule/timings.json
         run: WORKFLOW_POLICY_SURFACE=source nix shell --inputs-from . nixpkgs#just nixpkgs#nodejs --command just agent-workflow-tests '!tests/test_*_on_dotnet.py'
-      # The one step if: a suite job may carry (ADR-delivery-015 D8): a completed red suite still uploads its times.
-      # The name carries the attempt, so a rerun's report supersedes the earlier one, and the job's status here.
       - name: Upload shard timing
         if: ${{ !cancelled() }}
         uses: actions/upload-artifact@v4
@@ -359,54 +459,74 @@ jobs:
           path: suite-timing/suite-timing.json
           if-no-files-found: error
 
-  # The required context; everything the Nix Eval comment says applies here. It runs whatever the shards concluded,
-  # because a job skipped after a failed need reports success to branch protection, and it fails naming each shard
-  # that failed or wrote no report. It joins the shards' reports into the suite-timing artifact the jobs below read.
+  # The required context `Agent Workflow Tests`. Runs on self-hosted macOS (0 hosted minutes)
+  # whatever its shards concluded: passes cleanly when no plain-suite path changed, fails if the
+  # change check failed or any shard failed or wrote no report.
   agent-workflow-tests:
     name: Agent Workflow Tests
-    needs: [agent-workflow-tests-shard, suite-schedule]
-    if: ${{ always() && github.event_name != 'schedule' }}
-    runs-on: ubuntu-24.04
+    needs: [changes, agent-workflow-tests-shard, suite-schedule]
+    if: ${{ always() }}
+    runs-on: [self-hosted, macOS, ARM64, nix]
     timeout-minutes: 10
     steps:
+      - name: Check if plain suite was required
+        env:
+          CHANGES: ${{ needs.changes.result }}
+          RUN: ${{ needs.changes.outputs.python_suite }}
+          SHARDS: ${{ needs.agent-workflow-tests-shard.result }}
+        run: |
+          if [ "$CHANGES" != success ]; then
+            echo "change detection ended $CHANGES"
+            exit 1
+          fi
+          if [ "$RUN" != true ]; then
+            if [ "$SHARDS" != skipped ]; then
+              echo "plain shards ended $SHARDS unexpectedly"
+              exit 1
+            fi
+            echo "no plain-suite path changed (or push already verified on PR); skipping Agent Workflow Tests"
+            exit 0
+          fi
       - name: Checkout
+        if: ${{ needs.changes.outputs.python_suite == 'true' }}
         uses: actions/checkout@v4
       - name: Download shard timings
+        if: ${{ needs.changes.outputs.python_suite == 'true' }}
         uses: actions/download-artifact@v4
         with:
           pattern: suite-timing-shard-*
           path: suite-timing/shards
       - name: Download the suite schedule
+        if: ${{ needs.changes.outputs.python_suite == 'true' }}
         uses: actions/download-artifact@v4
         with:
           name: suite-timings
           path: suite-schedule
       - name: Join the shards
+        if: ${{ needs.changes.outputs.python_suite == 'true' }}
         env:
           SHARDS_RESULT: ${{ needs.agent-workflow-tests-shard.result }}
-        run: PYTHONPATH=python python3 -m agent_tools.delivery.suite_timing join --workflow .github/workflows/ci.yaml --shard-job agent-workflow-tests-shard --shards-dir suite-timing/shards --out suite-timing/suite-timing.json --needs-result "$SHARDS_RESULT" --allowed-skips python/agent_tools/delivery/allowed_skips.json
+        run: PYTHONPATH=python nix --extra-experimental-features 'nix-command flakes' shell --inputs-from . nixpkgs#python3 --command python3 -m agent_tools.delivery.suite_timing join --workflow .github/workflows/ci.yaml --shard-job agent-workflow-tests-shard --shards-dir suite-timing/shards --out suite-timing/suite-timing.json --needs-result "$SHARDS_RESULT" --allowed-skips python/agent_tools/delivery/allowed_skips.json
       - name: Check the refresh records every member main measured
+        if: ${{ needs.changes.outputs.python_suite == 'true' }}
         run: |
           set -o pipefail
-          PYTHONPATH=python python3 -m agent_tools.delivery.suite_refresh drift --main suite-schedule/suite-refresh --timings suite-schedule/timings.json --report suite-timing/suite-timing.json --fail | tee -a "$GITHUB_STEP_SUMMARY"
+          PYTHONPATH=python nix --extra-experimental-features 'nix-command flakes' shell --inputs-from . nixpkgs#python3 --command python3 -m agent_tools.delivery.suite_refresh drift --main suite-schedule/suite-refresh --timings suite-schedule/timings.json --report suite-timing/suite-timing.json --fail | tee -a "$GITHUB_STEP_SUMMARY"
       - name: Upload suite timing
-        if: ${{ !cancelled() }}
+        if: ${{ !cancelled() && needs.changes.outputs.python_suite == 'true' }}
         uses: actions/upload-artifact@v4
         with:
           name: suite-timing
           path: suite-timing/suite-timing.json
           if-no-files-found: error
 
-  # The refresh (issue 2549, ADR-delivery-044): a green push to main turns both joined reports into the timings the next
-  # runs schedule from. It restores the newest `suite-refresh-` cache, refreshes its timings (else the committed file, also when the cache cannot be read)
-  # from the two joined reports, records the main record and saves it as `suite-refresh-<sha>`, never rewritten, at the
-  # `path` the `suite-schedule` job restores. It then checks the result with `--fail`: a refresh broken on main turns
-  # this job red, and the committed file's staleness is printed. It is not a required context.
+  # The refresh (issue 2549, ADR-delivery-044): turns both joined reports on main into the timings
+  # future runs schedule from when both shard suites ran (e.g. manual workflow_dispatch on main).
   suite-timings-refresh:
     name: Suite Timings Refresh
-    needs: [agent-workflow-tests, agent-workflow-tests-dotnet]
-    if: github.event_name == 'push'
-    runs-on: ubuntu-24.04
+    needs: [changes, agent-workflow-tests, agent-workflow-tests-dotnet]
+    if: ${{ github.ref == 'refs/heads/main' && needs.changes.outputs.python_suite == 'true' && needs.changes.outputs.dotnet_suite == 'true' }}
+    runs-on: [self-hosted, macOS, ARM64, nix]
     timeout-minutes: 10
     steps:
       - name: Checkout
@@ -430,9 +550,11 @@ jobs:
       - name: Refresh the timings and record the run
         run: |
           export PYTHONPATH=python
-          python3 -m agent_tools.delivery.suite_refresh base --committed python/agent_tools/delivery/suite_timings.json --cache suite-refresh --out "$RUNNER_TEMP/base.json"
-          python3 -m agent_tools.delivery.suite_refresh refresh --timings "$RUNNER_TEMP/base.json" --report suite-timing/plain/suite-timing.json --report suite-timing/dotnet/dotnet-joined.json --out "$RUNNER_TEMP/refreshed.json"
-          python3 -m agent_tools.delivery.suite_refresh record --base "$RUNNER_TEMP/base.json" --report suite-timing/plain/suite-timing.json --report suite-timing/dotnet/dotnet-joined.json --timings "$RUNNER_TEMP/refreshed.json" --out suite-refresh
+          nix --extra-experimental-features 'nix-command flakes' shell --inputs-from . nixpkgs#python3 --command sh -eu -c '
+            python3 -m agent_tools.delivery.suite_refresh base --committed python/agent_tools/delivery/suite_timings.json --cache suite-refresh --out "$RUNNER_TEMP/base.json"
+            python3 -m agent_tools.delivery.suite_refresh refresh --timings "$RUNNER_TEMP/base.json" --report suite-timing/plain/suite-timing.json --report suite-timing/dotnet/dotnet-joined.json --out "$RUNNER_TEMP/refreshed.json"
+            python3 -m agent_tools.delivery.suite_refresh record --base "$RUNNER_TEMP/base.json" --report suite-timing/plain/suite-timing.json --report suite-timing/dotnet/dotnet-joined.json --timings "$RUNNER_TEMP/refreshed.json" --out suite-refresh
+          '
       - name: Keep the record
         uses: actions/cache/save@v4
         with:
@@ -441,20 +563,15 @@ jobs:
       - name: Check the refresh and print what the committed file lacks
         run: |
           set -o pipefail
-          PYTHONPATH=python python3 -m agent_tools.delivery.suite_refresh drift --main suite-refresh --timings python/agent_tools/delivery/suite_timings.json --report suite-timing/plain/suite-timing.json --report suite-timing/dotnet/dotnet-joined.json --fail | tee -a "$GITHUB_STEP_SUMMARY"
+          PYTHONPATH=python nix --extra-experimental-features 'nix-command flakes' shell --inputs-from . nixpkgs#python3 --command python3 -m agent_tools.delivery.suite_refresh drift --main suite-refresh --timings python/agent_tools/delivery/suite_timings.json --report suite-timing/plain/suite-timing.json --report suite-timing/dotnet/dotnet-joined.json --fail | tee -a "$GITHUB_STEP_SUMMARY"
 
-  # Not required contexts (issue 1385, ADR-delivery-015). They read the report the
-  # Agent Workflow Tests job uploaded. A green push to main keeps it in the Actions
-  # cache as the baseline. A pull request compares its own report, from a green or a
-  # red suite, with the baseline of its base commit, or else the newest one, and adds
-  # one line to the run's summary. Neither job fails a run for a slower suite, and the
-  # cache needs no token permission. The save and restore `path` must stay identical,
-  # since the cache version is derived from it.
+  # Not required contexts (issue 1385, ADR-delivery-015). Run on self-hosted macOS (0 hosted minutes)
+  # when the plain shards actually ran.
   suite-timing-baseline:
     name: Suite Timing Baseline
-    needs: agent-workflow-tests
-    if: github.event_name == 'push'
-    runs-on: ubuntu-24.04
+    needs: [changes, agent-workflow-tests]
+    if: ${{ github.ref == 'refs/heads/main' && needs.changes.outputs.python_suite == 'true' }}
+    runs-on: [self-hosted, macOS, ARM64, nix]
     steps:
       - name: Download this run's suite timing
         uses: actions/download-artifact@v4
@@ -469,9 +586,9 @@ jobs:
 
   suite-timing:
     name: Suite Timing
-    needs: agent-workflow-tests
-    if: ${{ !cancelled() && github.event_name == 'pull_request' }}
-    runs-on: ubuntu-24.04
+    needs: [changes, agent-workflow-tests]
+    if: ${{ !cancelled() && github.event_name == 'pull_request' && needs.changes.outputs.python_suite == 'true' }}
+    runs-on: [self-hosted, macOS, ARM64, nix]
     steps:
       - name: Checkout
         uses: actions/checkout@v4
@@ -489,4 +606,4 @@ jobs:
       - name: Compare with the baseline
         env:
           BASE_REF: ${{ github.base_ref }}
-        run: PYTHONPATH=python python3 -m agent_tools.delivery.suite_timing compare --head suite-timing/head/suite-timing.json --base suite-timing/base/suite-timing.json --base-label "$BASE_REF" >> "$GITHUB_STEP_SUMMARY"
+        run: PYTHONPATH=python nix --extra-experimental-features 'nix-command flakes' shell --inputs-from . nixpkgs#python3 --command python3 -m agent_tools.delivery.suite_timing compare --head suite-timing/head/suite-timing.json --base suite-timing/base/suite-timing.json --base-label "$BASE_REF" >> "$GITHUB_STEP_SUMMARY"

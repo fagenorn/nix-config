@@ -590,8 +590,8 @@ class DotnetCheck(unittest.TestCase):
         self.assertEqual(
             [
                 f"    name: {DOTNET_SHARD_JOB_NAME}",
-                "    needs: suite-schedule",
-                "    if: github.event_name != 'schedule'",
+                "    needs: [changes, suite-schedule]",
+                "    if: ${{ needs.changes.outputs.dotnet_suite == 'true' }}",
                 "    runs-on: ubuntu-24.04",
                 "    timeout-minutes: 30",
                 "    strategy:",
@@ -599,7 +599,7 @@ class DotnetCheck(unittest.TestCase):
             ],
             attributes,
         )
-        self.assertEqual("github.event_name != 'schedule'", job_if_expression(DOTNET_CHECK, WORKFLOW))
+        self.assertEqual("${{ needs.changes.outputs.dotnet_suite == 'true' }}", job_if_expression(DOTNET_CHECK, WORKFLOW))
         self.assertEqual(DOTNET_CHECK, job_names(WORKFLOW)[DOTNET_SHARD_JOB_NAME])
         self.assertEqual(DOTNET_FINAL_JOB, job_names(WORKFLOW)[DOTNET_CHECK_NAME])
         self.assertIn(DOTNET_CHECK_NAME, REQUIRED_CONTEXTS)

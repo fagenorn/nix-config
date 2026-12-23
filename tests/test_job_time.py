@@ -781,20 +781,14 @@ class WrapperTest(unittest.TestCase):
 
 
 class JobTimeWorkflowTest(unittest.TestCase):
-    """The job that files the job-time issue when a push run of CI on main completes."""
+    """The manual-dispatch job that files the job-time issue (switched to workflow_dispatch-only)."""
 
-    def test_runs_when_a_push_run_of_ci_on_main_completes_with_issue_write_and_no_other_write(self):
+    def test_runs_on_workflow_dispatch_only_with_issue_write_and_no_other_write(self):
         self.assertEqual(
-            ["  workflow_run:", "    workflows:", "      - CI", "    types:", "      - completed",
-             "    branches:", "      - main"],
+            ["  workflow_dispatch:"],
             [line for line in _top_level_block("on", JOB_TIME_WORKFLOW) if line.strip()],
         )
-        # `workflows:` names the workflow by its `name:`.
-        self.assertIn("name: CI", WORKFLOW.read_text(encoding="utf-8").splitlines())
-        self.assertEqual(
-            "github.event.workflow_run.event == 'push'",
-            job_if_expression("job-time", JOB_TIME_WORKFLOW),
-        )
+        self.assertIsNone(job_if_expression("job-time", JOB_TIME_WORKFLOW))
         self.assertEqual(
             {"actions": "read", "contents": "read", "issues": "write"},
             workflow_permissions(JOB_TIME_WORKFLOW),
@@ -840,8 +834,8 @@ class JobTimeWorkflowTest(unittest.TestCase):
         for key in ("defaults:", "shell:", "working-directory:", "continue-on-error:"):
             self.assertNotIn(key, text)
         self.assertEqual(
-            ["    name: Job Time", "    if: github.event.workflow_run.event == 'push'",
-             "    runs-on: ubuntu-24.04", "    timeout-minutes: 10", "    steps:"],
+            ["    name: Job Time", "    runs-on: ubuntu-24.04", "    timeout-minutes: 10",
+             "    steps:"],
             [line for line in job_blocks(JOB_TIME_WORKFLOW)["job-time"]
              if line.startswith("    ") and not line.startswith("     ")],
         )

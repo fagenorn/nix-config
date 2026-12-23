@@ -21,6 +21,10 @@ class ScheduleTest(unittest.TestCase):
         cls.owner = host_readings.username()
 
     def test_eleven_m5_runs_the_upkeep_weekly_through_command(self):
+        if not self.got["enabled"]:
+            self.assertIsNone(self.got["command"])
+            self.assertIsNone(self.got["plist"])
+            return
         plist = plistlib.loads(self.got["plist"].encode())
 
         self.assertRegex(self.got["command"],

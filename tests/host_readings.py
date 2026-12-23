@@ -171,6 +171,7 @@ PARTS: dict[str, Part] = {
         }""", ("anis-desktop",)),
     "verify-pending-darwin": Part("""c: u: {
           atBoot = c.ownerServices.atBoot;
+          enabled = c.ownerServices.verifyPending;
           user = u.home.username;
           home = u.home.homeDirectory;
           command = u.verifyPending.command;
@@ -184,7 +185,7 @@ PARTS: dict[str, Part] = {
           daemonCommand = if c.launchd.daemons ? verify-pending then c.launchd.daemons.verify-pending.command else null;
           inUserAgents = c.environment.userLaunchAgents ? "org.nixos.verify-pending.plist";
           inDaemons = c.environment.launchDaemons ? "org.nixos.verify-pending.plist";
-          plist = (c.environment.userLaunchAgents // c.environment.launchDaemons)."org.nixos.verify-pending.plist".text;
+          plist = let p = c.environment.userLaunchAgents // c.environment.launchDaemons; in if p ? "org.nixos.verify-pending.plist" then p."org.nixos.verify-pending.plist".text else null;
         }""", DARWIN_HOSTS),
     "verify-pending-activation": Part("""c: u: {
           user = u.home.username;
@@ -245,6 +246,8 @@ PARTS: dict[str, Part] = {
         ALL_HOSTS),
     "owner-services": Part("""c: u: {
       atBoot = c.ownerServices.atBoot;
+      claudeCacheProxy = c.ownerServices.claudeCacheProxy;
+      verifyPending = c.ownerServices.verifyPending;
       user = u.home.username; home = u.home.homeDirectory;
       homeAgents = builtins.filter (n: u.launchd.agents.${n}.enable) (builtins.attrNames u.launchd.agents);
       userAgents = builtins.attrNames c.launchd.user.agents;
@@ -261,12 +264,14 @@ PARTS: dict[str, Part] = {
       launchdText = c.system.activationScripts.launchd.text;
     }""", DARWIN_HOSTS),
     "proof-run": Part("""c: u: {
-      command = c.launchd.daemons.proof-run.command;
-      plist = c.environment.launchDaemons."org.nixos.proof-run.plist".text;
+      enabled = c.launchd.daemons ? proof-run;
+      command = if c.launchd.daemons ? proof-run then c.launchd.daemons.proof-run.command else null;
+      plist = if c.environment.launchDaemons ? "org.nixos.proof-run.plist" then c.environment.launchDaemons."org.nixos.proof-run.plist".text else null;
     }""", ("eleven-m5",)),
     "suite-upkeep": Part("""c: u: {
-      command = c.launchd.daemons.suite-upkeep.command;
-      plist = c.environment.launchDaemons."org.nixos.suite-upkeep.plist".text;
+      enabled = c.launchd.daemons ? suite-upkeep;
+      command = if c.launchd.daemons ? suite-upkeep then c.launchd.daemons.suite-upkeep.command else null;
+      plist = if c.environment.launchDaemons ? "org.nixos.suite-upkeep.plist" then c.environment.launchDaemons."org.nixos.suite-upkeep.plist".text else null;
     }""", ("eleven-m5",)),
     "owner-activation": Part("""c: u: {
           pre = c.system.activationScripts.preActivation.text;
@@ -350,10 +355,10 @@ in {
     home = d.serviceConfig.EnvironmentVariables.HOME;
     path = d.serviceConfig.EnvironmentVariables.PATH or null;
   };
-  upkeep = let d = c.launchd.daemons.suite-upkeep; in {
+  upkeep = if c.launchd.daemons ? suite-upkeep then let d = c.launchd.daemons.suite-upkeep; in {
     home = d.serviceConfig.EnvironmentVariables.HOME;
     path = d.serviceConfig.EnvironmentVariables.PATH;
-  };
+  } else null;
   trim = let d = c.launchd.daemons.fseventsd-trim; in {
     inherit (d) command;
     inherit (d.serviceConfig) UserName StartInterval KeepAlive;

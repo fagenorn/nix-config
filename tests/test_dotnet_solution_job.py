@@ -243,7 +243,8 @@ class DotnetSolutionJobTest(unittest.TestCase):
         self.assertEqual(
             [
                 "    name: .NET Solution",
-                "    if: github.event_name != 'schedule'",
+                "    needs: changes",
+                "    if: ${{ needs.changes.outputs.dotnet == 'true' }}",
                 "    runs-on: ubuntu-24.04",
                 "    timeout-minutes: 20",
                 "    steps:",
@@ -387,11 +388,12 @@ class DotnetSolutionJobTest(unittest.TestCase):
     def test_the_job_is_a_required_context(self):
         self.assertIn(DOTNET_CONTEXT, required_contexts())
         self.assertEqual(DOTNET_CONTEXT, REQUIRED_CONTEXTS[3])  # the fourth; the .NET-driven suite's is the fifth
-        self.assertEqual(6, len(REQUIRED_CONTEXTS))  # the sixth is the console browser gate
+        self.assertEqual(5, len(REQUIRED_CONTEXTS))
 
-    def test_the_job_runs_on_pull_requests_and_pushes_but_not_the_schedule(self):
-        self.assertEqual("github.event_name != 'schedule'",
+    def test_the_job_is_gated_by_change_detection_and_ci_has_no_schedule(self):
+        self.assertEqual("${{ needs.changes.outputs.dotnet == 'true' }}",
                          job_if_expression(DOTNET_JOB, WORKFLOW))
+        self.assertIsNone(trigger_block("schedule", WORKFLOW))
 
     def test_the_push_trigger_is_main_only_so_no_tag_push_runs_the_job(self):
         self.assertEqual(

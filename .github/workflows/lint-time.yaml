@@ -1,16 +1,15 @@
-# Files one lint-time issue when the lints of the Conformance runs on main take too long
-# (ADR-delivery-020). It reads the Conformance runs and their job logs (actions: read) and may
-# write issues and nothing else; tests/test_branch_protection.py pins this file's shape. One
-# concurrency group that cancels nothing and queues up to 100 waiting runs (queue: max) runs
-# pushes one after another, so two pushes never both find no open lint-time issue. forge_api
-# drops token variables, so the token is stored for gh before the command runs. The command
-# exits 0 whatever it reads, and the job is no required context, so a slow run fails no change.
+# Manual-dispatch check that files one lint-time issue when the lints of the Conformance runs
+# on main take too long (ADR-delivery-020). Switched to workflow_dispatch-only so it stops
+# spawning hosted runners on every push to main. It reads the Conformance runs and their job
+# logs (actions: read) and may write issues and nothing else; tests/test_branch_protection.py
+# pins this file's shape. One concurrency group that cancels nothing and queues up to 100
+# waiting runs (queue: max) runs dispatches one after another. forge_api drops token variables,
+# so the token is stored for gh before the command runs. The command exits 0 whatever it reads,
+# and the job is no required context, so a slow run fails no change.
 name: Lint Time
 
 on:
-  push:
-    branches:
-      - main
+  workflow_dispatch:
 
 concurrency:
   group: lint-time

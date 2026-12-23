@@ -461,10 +461,10 @@ class JoinCommandTest(unittest.TestCase):
             "suite-timing: failed shards: 1, 2, 3, 4"])
         self.assertFalse(self.out.exists())
 
-    def test_the_real_workflow_join_names_a_failed_and_a_missing_shard_of_eight(self):
-        for index in (1, 2, 3, 4, 5, 6, 8):
-            failed = index == 3
-            write_artifact(self.shards, shard_report(index, 8, {f"m{index}": 10, f"n{index}": 5},
+    def test_the_real_workflow_join_names_a_failed_and_a_missing_shard_of_four(self):
+        for index in (1, 2, 4):
+            failed = index == 2
+            write_artifact(self.shards, shard_report(index, 4, {f"m{index}": 10, f"n{index}": 5},
                                                      failed=(f"m{index}",) if failed else ()),
                            status="failure" if failed else "success")
         result = run_module(
@@ -472,10 +472,10 @@ class JoinCommandTest(unittest.TestCase):
             "--shard-job", "agent-workflow-tests-shard", "--shards-dir", str(self.shards),
             "--out", str(self.out), "--needs-result", "failure")
         self.assertEqual(result.returncode, 1, result.stderr)
-        self.assertIn("suite-timing: shard 3 of 8 failed: 1 of 2 members failed: tests/test_m3.py",
+        self.assertIn("suite-timing: shard 2 of 4 failed: 1 of 2 members failed: tests/test_m2.py",
                       self.lines(result))
-        self.assertIn("suite-timing: shard 7 of 8 failed: it wrote no report", self.lines(result))
-        self.assertEqual(self.lines(result)[-1], "suite-timing: failed shards: 3, 7")
+        self.assertIn("suite-timing: shard 3 of 4 failed: it wrote no report", self.lines(result))
+        self.assertEqual(self.lines(result)[-1], "suite-timing: failed shards: 2, 3")
 
     def test_a_join_of_another_artifact_prefix_names_a_failed_and_a_missing_shard_and_reads_no_other_artifact(self):
         workflow(self.root, "1, 2, 3")
@@ -907,13 +907,16 @@ class RefreshWorkflowTest(unittest.TestCase):
     def test_main_pushes_refresh_the_timings_every_shard_schedules_from_one_file_and_both_required_joins_fail_on_a_broken_refresh(self):
         schedule_restore = self.step_using(self.SCHEDULE_JOB, "actions/cache/restore@v4")
         restore_path = with_value(schedule_restore, "path")
-        self.assertEqual(job_if_expression(self.SCHEDULE_JOB), "github.event_name != 'schedule'")
+        self.assertEqual(
+            job_if_expression(self.SCHEDULE_JOB),
+            "${{ needs.changes.outputs.python_suite == 'true' || needs.changes.outputs.dotnet_suite == 'true' }}",
+        )
         upload = self.step_using(self.SCHEDULE_JOB, "actions/upload-artifact@v4")
         self.assertEqual(with_value(upload, "name"), "suite-timings")
 
-        with self.subTest("a push job refreshes, records and saves the cache at the schedule's restore path"):
+        with self.subTest("a main refresh job refreshes, records and saves the cache at the schedule's restore path"):
             pushing = [key for key in job_blocks()
-                       if "github.event_name == 'push'" in (job_if_expression(key) or "")
+                       if "refs/heads/main" in (job_if_expression(key) or "")
                        and f"{self.REFRESH} refresh" in job_body(key)]
             self.assertEqual(len(pushing), 1, pushing)
             body = job_body(pushing[0])
@@ -923,7 +926,7 @@ class RefreshWorkflowTest(unittest.TestCase):
             self.assertEqual(save_key, "suite-refresh-${{ github.sha }}")
             self.assertEqual(with_value(schedule_restore, "restore-keys"), "suite-refresh-")
             self.assertEqual(with_value(self.step_using(pushing[0], "actions/cache/restore@v4"), "path"), restore_path)
-            self.assertEqual(sorted(self.needs(pushing[0])), ["agent-workflow-tests", "agent-workflow-tests-dotnet"])
+            self.assertEqual(sorted(self.needs(pushing[0])), ["agent-workflow-tests", "agent-workflow-tests-dotnet", "changes"])
             self.assertRegex(body, rf"{self.REFRESH} drift --main {restore_path} --timings "
                                    r"python/agent_tools/delivery/suite_timings.json --report \S+ --report \S+ --fail")
 
@@ -952,7 +955,6 @@ class RefreshWorkflowTest(unittest.TestCase):
                 checking = [step for title, step in steps.items() if title.startswith("Check the refresh")]
                 self.assertEqual(len(checking), 1)
                 self.assertEqual(checking[0][0], "      - name: Check the refresh records every member main measured")
-                self.assertTrue(all(not line.startswith("        if:") for line in checking[0]))
                 self.assertLess(list(steps).index("Join the shards"), list(steps).index(checking[0][0].split(": ", 1)[1]))
                 text = self.run_text(checking[0])
                 self.assertIn(f"{self.REFRESH} drift", text)

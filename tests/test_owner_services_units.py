@@ -112,27 +112,36 @@ class OwnerServices(unittest.TestCase):
         remaining = sorted(p.name for p in (root / "home/Library/LaunchAgents").iterdir())
         return done, calls, remaining, root
 
-    def test_a_boot_host_runs_all_four_services_as_daemons_of_the_owner(self):
+    def test_a_boot_host_runs_enabled_owner_services_as_daemons_of_the_owner(self):
         for host in units.DarwinHosts.BOOT_HOSTS:
             with self.subTest(host=host):
                 got = self.got[host]
                 home = got["home"]
-                for label in ("org.nixos.agent-console", "org.nixos.verify-pending",
-                              "org.nixos.claude-cache-proxy", "org.nixos.sops-nix"):
+                expected = ["org.nixos.agent-console", "org.nixos.sops-nix"]
+                if got["verifyPending"]:
+                    expected.append("org.nixos.verify-pending")
+                else:
+                    self.assertNotIn("org.nixos.verify-pending.plist", got["plists"])
+                if got["claudeCacheProxy"]:
+                    expected.append("org.nixos.claude-cache-proxy")
+                else:
+                    self.assertNotIn("org.nixos.claude-cache-proxy.plist", got["plists"])
+                for label in expected:
                     p = self.plist(got, label)
                     self.assertEqual(p["UserName"], got["user"], label)
                     self.assertIs(p["RunAtLoad"], True, label)
                     self.assertEqual(p["EnvironmentVariables"]["HOME"], home, label)
                     self.assertEqual(p["ProgramArguments"][:2], ["/bin/sh", "-c"], label)
                     self.assertTrue(p["ProgramArguments"][2].startswith(WAIT), label)
-                proxy = self.plist(got, "org.nixos.claude-cache-proxy")
-                self.assertEqual(shlex.split(proxy["ProgramArguments"][2][len(WAIT):]), got["proxyArgs"])
-                self.assertIs(proxy["KeepAlive"], True)
-                self.assertEqual(proxy["EnvironmentVariables"], {**got["proxyEnv"], "HOME": home})
-                log = f"{home}/Library/Logs/claude-cache-proxy.log"
-                self.assertEqual((proxy["StandardOutPath"], proxy["StandardErrorPath"]), (log, log))
-                self.assertEqual(proxy["Label"], "org.nixos.claude-cache-proxy")
-                self.assertEqual(set(proxy), KEYS)
+                if got["claudeCacheProxy"]:
+                    proxy = self.plist(got, "org.nixos.claude-cache-proxy")
+                    self.assertEqual(shlex.split(proxy["ProgramArguments"][2][len(WAIT):]), got["proxyArgs"])
+                    self.assertIs(proxy["KeepAlive"], True)
+                    self.assertEqual(proxy["EnvironmentVariables"], {**got["proxyEnv"], "HOME": home})
+                    log = f"{home}/Library/Logs/claude-cache-proxy.log"
+                    self.assertEqual((proxy["StandardOutPath"], proxy["StandardErrorPath"]), (log, log))
+                    self.assertEqual(proxy["Label"], "org.nixos.claude-cache-proxy")
+                    self.assertEqual(set(proxy), KEYS)
                 sops = self.plist(got, "org.nixos.sops-nix")
                 self.assertEqual(sops["ProgramArguments"][2], WAIT + got["sopsProgram"])
                 self.assertIs(sops["KeepAlive"], False)
@@ -153,7 +162,8 @@ class OwnerServices(unittest.TestCase):
             with self.subTest(host=host):
                 got = self.got[host]
                 self.assertLessEqual({"sops-nix", "claude-cache-proxy"}, set(got["homeAgents"]))
-                self.assertEqual(sorted(got["userAgents"]), ["verify-pending"])
+                expected_user_agents = ["verify-pending"] if got["verifyPending"] else []
+                self.assertEqual(sorted(got["userAgents"]), expected_user_agents)
                 self.assertEqual(got["plists"], {})
 
     def test_a_boot_host_has_no_gui_domain_secrets_step(self):

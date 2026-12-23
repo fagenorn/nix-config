@@ -92,14 +92,19 @@ UPLOAD_ACTION = "        uses: actions/upload-artifact@v4"
 
 # The suite runs as the shards of one matrix job, and the required job joins their reports. The
 # matrix list is the one place the shard count is declared; the join reads it from the workflow.
+NIX_PYTHON = "nix --extra-experimental-features 'nix-command flakes' shell --inputs-from . nixpkgs#python3 --command python3"
 SHARD_JOB = "agent-workflow-tests-shard"
 SHARD_JOB_NAME = "Agent Workflow Tests Shard ${{ matrix.shard }}"
 SHARD_ARTIFACT = "suite-timing-shard-${{ matrix.shard }}-attempt-${{ github.run_attempt }}-${{ job.status }}"
-FINAL_JOB_IF = "${{ always() && github.event_name != 'schedule' }}"
+FINAL_JOB_IF = "${{ always() }}"
 SCHEDULE_JOB = "suite-schedule"
-FINAL_JOB_NEEDS = f"    needs: [agent-workflow-tests-shard, {SCHEDULE_JOB}]"
-SHARD_NEEDS = f"    needs: {SCHEDULE_JOB}"
-JOIN = ("PYTHONPATH=python python3 -m agent_tools.delivery.suite_timing join "
+CHANGES_JOB = "changes"
+FINAL_JOB_NEEDS = f"    needs: [{CHANGES_JOB}, agent-workflow-tests-shard, {SCHEDULE_JOB}]"
+SHARD_NEEDS = f"    needs: [{CHANGES_JOB}, {SCHEDULE_JOB}]"
+PLAIN_SUITE_IF = "${{ needs.changes.outputs.python_suite == 'true' }}"
+PLAIN_SUITE_STEP_IF = f"        if: {PLAIN_SUITE_IF}"
+PLAIN_UPLOAD_IF = "        if: ${{ !cancelled() && needs.changes.outputs.python_suite == 'true' }}"
+JOIN = (f"PYTHONPATH=python {NIX_PYTHON} -m agent_tools.delivery.suite_timing join "
         "--workflow .github/workflows/ci.yaml --shard-job agent-workflow-tests-shard "
         "--shards-dir suite-timing/shards --out suite-timing/suite-timing.json "
         '--needs-result "$SHARDS_RESULT" --allowed-skips python/agent_tools/delivery/allowed_skips.json')
@@ -107,20 +112,27 @@ SHARD_ENV = ['SUITE_RUNNER_JOBS: "4"', "SUITE_RUNNER_REPORT: suite-timing/suite-
              "SUITE_RUNNER_SHARD: ${{ matrix.shard }}/${{ strategy.job-total }}",
              "SUITE_RUNNER_SKIP_PLACE: online", "SUITE_RUNNER_TIMINGS: suite-schedule/timings.json"]
 SHARD_MATRIX_RE = re.compile(r"^        shard: \[(\d+(?:, \d+)*)\]$")
-# Each required join runs the drift check after its join (issue 2549): no `if:`, so it runs only after a successful join,
-# and no `continue-on-error:`, so a broken refresh fails the context. The output also goes to the step summary.
+# Each required join runs the drift check after its join (issue 2549), gated on the suite running.
 CHECK_STEP = "Check the refresh records every member main measured"
 SCHEDULE_DOWNLOAD = "Download the suite schedule"
-FINAL_STEPS = ["Checkout", "Download shard timings", SCHEDULE_DOWNLOAD, "Join the shards", CHECK_STEP,
+PLAIN_GATE_STEP = "Check if plain suite was required"
+FINAL_STEPS = [PLAIN_GATE_STEP, "Checkout", "Download shard timings", SCHEDULE_DOWNLOAD, "Join the shards", CHECK_STEP,
                "Upload suite timing"]
-SHARD_STEPS = ["Checkout", SCHEDULE_DOWNLOAD, "Install Nix", "Run agent workflow tests", "Upload shard timing"]
+SHARD_STEPS = ["Checkout", SCHEDULE_DOWNLOAD, "Install Nix", "Restore and save the plain Nix store",
+               "Run agent workflow tests", "Upload shard timing"]
 
 
-def check_step_code(joined):
-    return [f"      - name: {CHECK_STEP}", "        run: |", "          set -o pipefail",
-            "          PYTHONPATH=python python3 -m agent_tools.delivery.suite_refresh drift "
-            f"--main suite-schedule/suite-refresh --timings suite-schedule/timings.json --report {joined} --fail "
-            '| tee -a "$GITHUB_STEP_SUMMARY"']
+def check_step_code(joined, step_if=None):
+    lines = [f"      - name: {CHECK_STEP}"]
+    if step_if is not None:
+        lines.append(step_if)
+    lines.extend([
+        "        run: |", "          set -o pipefail",
+        f"          PYTHONPATH=python {NIX_PYTHON} -m agent_tools.delivery.suite_refresh drift "
+        f"--main suite-schedule/suite-refresh --timings suite-schedule/timings.json --report {joined} --fail "
+        '| tee -a "$GITHUB_STEP_SUMMARY"',
+    ])
+    return lines
 
 
 
@@ -133,16 +145,20 @@ DOTNET_FINAL_JOB = "agent-workflow-tests-dotnet"
 DOTNET_FINAL_JOB_NAME = "Agent Workflow Tests .NET"
 DOTNET_SHARD_ARTIFACT_PREFIX = "suite-timing-dotnet-shard-"
 DOTNET_SHARD_ARTIFACT = DOTNET_SHARD_ARTIFACT_PREFIX + "${{ matrix.shard }}-attempt-${{ github.run_attempt }}-${{ job.status }}"
-DOTNET_FINAL_NEEDS = f"    needs: [{DOTNET_SHARD_JOB}, {SCHEDULE_JOB}]"
-DOTNET_JOIN = ("PYTHONPATH=python python3 -m agent_tools.delivery.suite_timing join "
+DOTNET_FINAL_NEEDS = f"    needs: [{CHANGES_JOB}, {DOTNET_SHARD_JOB}, {SCHEDULE_JOB}]"
+DOTNET_SUITE_IF = "${{ needs.changes.outputs.dotnet_suite == 'true' }}"
+DOTNET_SUITE_STEP_IF = f"        if: {DOTNET_SUITE_IF}"
+DOTNET_UPLOAD_IF = "        if: ${{ !cancelled() && needs.changes.outputs.dotnet_suite == 'true' }}"
+DOTNET_GATE_STEP = "Check if .NET suite was required"
+DOTNET_JOIN = (f"PYTHONPATH=python {NIX_PYTHON} -m agent_tools.delivery.suite_timing join "
                f"--workflow .github/workflows/ci.yaml --shard-job {DOTNET_SHARD_JOB} "
                "--shards-dir suite-timing/dotnet-shards "
                f"--artifact-prefix {DOTNET_SHARD_ARTIFACT_PREFIX} --out suite-timing/dotnet-joined.json "
                '--needs-result "$SHARDS_RESULT" --allowed-skips python/agent_tools/delivery/allowed_skips.json')
 DOTNET_SUITE_INVOCATION = ("WORKFLOW_POLICY_SURFACE=source nix shell --inputs-from . nixpkgs#just "
                            "nixpkgs#nodejs --command just agent-workflow-tests-on-dotnet")
-DOTNET_FINAL_STEPS = ["Checkout", "Download shard timings", SCHEDULE_DOWNLOAD, "Join the shards", CHECK_STEP,
-                      "Upload the joined report"]
+DOTNET_FINAL_STEPS = [DOTNET_GATE_STEP, "Checkout", "Download shard timings", SCHEDULE_DOWNLOAD, "Join the shards",
+                      CHECK_STEP, "Upload the joined report"]
 DOTNET_SHARD_STEPS = ["Checkout", SCHEDULE_DOWNLOAD, "Install Nix", "Restore the .NET job's Nix store", "Build the .NET executable",
                       "Print the executable's commands", "Run the .NET-driven agent workflow tests",
                       "Upload shard timing"]
@@ -150,11 +166,17 @@ EVALUATION_RUNS = {"Agent Workflow Tests": JOIN, DOTNET_FINAL_JOB_NAME: DOTNET_J
 # Lines of a required job `green_without_work` finds and the job is nonetheless allowed to carry.
 GATE_JOB_NAME = "Console Browser Gate"
 GATE_NEEDS = "    needs: [console-browser-changes, console-browser-tests]"
-ALLOWED_GREEN_LINES = {"Agent Workflow Tests": (FINAL_JOB_NEEDS,), DOTNET_FINAL_JOB_NAME: (DOTNET_FINAL_NEEDS,),
-                       GATE_JOB_NAME: (GATE_NEEDS,)}
+CHANGES_NEEDS = f"    needs: {CHANGES_JOB}"
+ALLOWED_GREEN_LINES = {
+    "Nix Eval": (CHANGES_NEEDS,),
+    ".NET Solution": (CHANGES_NEEDS,),
+    "Agent Workflow Tests": (FINAL_JOB_NEEDS, PLAIN_SUITE_STEP_IF, PLAIN_UPLOAD_IF),
+    DOTNET_FINAL_JOB_NAME: (DOTNET_FINAL_NEEDS, DOTNET_SUITE_STEP_IF, DOTNET_UPLOAD_IF),
+    GATE_JOB_NAME: (GATE_NEEDS,),
+}
 
 # The step that compares a pull request's suite timing report with main's baseline.
-COMPARE = ('PYTHONPATH=python python3 -m agent_tools.delivery.suite_timing compare '
+COMPARE = (f'PYTHONPATH=python {NIX_PYTHON} -m agent_tools.delivery.suite_timing compare '
            '--head suite-timing/head/suite-timing.json --base suite-timing/base/suite-timing.json '
            '--base-label "$BASE_REF" >> "$GITHUB_STEP_SUMMARY"')
 
@@ -188,8 +210,7 @@ BASE_PLATFORM_STEP = [
     "          jq -e '.compatibility.compatible' \"$RUNNER_TEMP/base-status.json\"",
 ]
 CONFORMANCE_CHECKOUT_REF = "          ref: ${{ github.event.pull_request.head.sha || github.sha }}"
-REQUIRED_CONTEXTS = ("Nix Eval", "Agent Workflow Tests", "Conformance", ".NET Solution", DOTNET_FINAL_JOB_NAME,
-                     GATE_JOB_NAME)
+REQUIRED_CONTEXTS = ("Nix Eval", "Agent Workflow Tests", "Conformance", ".NET Solution", DOTNET_FINAL_JOB_NAME)
 EXPECTED_PROTECTION_PAYLOAD = {
     "required_status_checks": {
         "strict": False,
@@ -509,17 +530,17 @@ def final_job_problems(path=WORKFLOW):
     report = with_value(upload, "path")
     if with_value(download, "pattern") != "suite-timing-shard-*":
         problems.append("the download pattern is not the shard artifacts")
-    if _code(join) != ["      - name: Join the shards", "        env:",
+    if _code(join) != ["      - name: Join the shards", PLAIN_SUITE_STEP_IF, "        env:",
                        "          SHARDS_RESULT: ${{ needs.agent-workflow-tests-shard.result }}",
                        f"        run: {JOIN}"]:
         problems.append(f"the join step is {_code(join)}")
-    if _code(check) != check_step_code(report):
+    if _code(check) != check_step_code(report, PLAIN_SUITE_STEP_IF):
         problems.append(f"the check step is {_code(check)}")
     for flag, value in (("--workflow", ".github/workflows/ci.yaml"), ("--shard-job", SHARD_JOB),
                         ("--shards-dir", shards_dir), ("--out", report)):
         if f"{flag} {value} " not in JOIN:
             problems.append(f"the join {flag} is not {value}")
-    if UPLOAD_AFTER_EVALUATION_IF not in upload or UPLOAD_ACTION not in upload:
+    if PLAIN_UPLOAD_IF not in upload or UPLOAD_ACTION not in upload:
         problems.append("the upload is not an upload after the join")
     if "          if-no-files-found: error" not in upload:
         problems.append("the upload tolerates a missing report")
@@ -542,8 +563,8 @@ def shard_job_problems(path=WORKFLOW):
     if job_names(path).get(SHARD_JOB_NAME) != SHARD_JOB:
         problems.append("the job is not named Agent Workflow Tests Shard <shard>")
     job = job_blocks(path)[SHARD_JOB]
-    if job_if_expression(SHARD_JOB, path) != "github.event_name != 'schedule'":
-        problems.append("the job if: is not the schedule guard")
+    if job_if_expression(SHARD_JOB, path) != PLAIN_SUITE_IF:
+        problems.append("the job if: is not the change-detection guard")
     for line in ("    runs-on: ubuntu-24.04", "    timeout-minutes: 45"):
         if line not in job:
             problems.append(f"the job lacks {line.strip()}")
@@ -621,13 +642,13 @@ def dotnet_final_job_problems(path=WORKFLOW):
         problems.append("the download pattern is not the .NET shard artifacts")
     if with_value(download, "path") != "suite-timing/dotnet-shards":
         problems.append("the download path is not the one the join reads")
-    if _code(join) != ["      - name: Join the shards", "        env:",
+    if _code(join) != ["      - name: Join the shards", DOTNET_SUITE_STEP_IF, "        env:",
                        f"          SHARDS_RESULT: ${{{{ needs.{DOTNET_SHARD_JOB}.result }}}}",
                        f"        run: {DOTNET_JOIN}"]:
         problems.append(f"the join step is {_code(join)}")
-    if _code(check) != check_step_code(with_value(upload, "path")):
+    if _code(check) != check_step_code(with_value(upload, "path"), DOTNET_SUITE_STEP_IF):
         problems.append(f"the check step is {_code(check)}")
-    if with_value(upload, "path") != "suite-timing/dotnet-joined.json" or UPLOAD_AFTER_EVALUATION_IF not in upload:
+    if with_value(upload, "path") != "suite-timing/dotnet-joined.json" or DOTNET_UPLOAD_IF not in upload:
         problems.append("the joined report is not uploaded after the join")
     offenders = green_without_work(job, DOTNET_JOIN, ALLOWED_GREEN_LINES[DOTNET_FINAL_JOB_NAME])
     if offenders:
@@ -645,8 +666,8 @@ def dotnet_shard_job_problems(path=WORKFLOW):
     if job_names(path).get(DOTNET_SHARD_JOB_NAME) != DOTNET_SHARD_JOB:
         problems.append("the job is not named Agent Workflow Tests .NET Shard <shard>")
     job = job_blocks(path)[DOTNET_SHARD_JOB]
-    if job_if_expression(DOTNET_SHARD_JOB, path) != "github.event_name != 'schedule'":
-        problems.append("the job if: is not the schedule guard")
+    if job_if_expression(DOTNET_SHARD_JOB, path) != DOTNET_SUITE_IF:
+        problems.append("the job if: is not the change-detection guard")
     for line in ("    runs-on: ubuntu-24.04", "    timeout-minutes: 30"):
         if line not in job:
             problems.append(f"the job lacks {line.strip()}")
@@ -778,11 +799,11 @@ class WorkflowShape(unittest.TestCase):
             "join failure ignored": (join_run, [join_run, "        continue-on-error: true"]),
             "join skipped": (join_step, [join_step, "        if: always()"]),
             "check skipped": (f"      - name: {CHECK_STEP}", [f"      - name: {CHECK_STEP}", "        if: always()"]),
-            "check failure ignored": (check_step_code("suite-timing/suite-timing.json")[1],
-                                      [check_step_code("suite-timing/suite-timing.json")[1],
+            "check failure ignored": (check_step_code("suite-timing/suite-timing.json", PLAIN_SUITE_STEP_IF)[2],
+                                      [check_step_code("suite-timing/suite-timing.json", PLAIN_SUITE_STEP_IF)[2],
                                        "        continue-on-error: true"]),
-            "check without fail": (check_step_code("suite-timing/suite-timing.json")[3],
-                                   [check_step_code("suite-timing/suite-timing.json")[3].replace(" --fail", "")]),
+            "check without fail": (check_step_code("suite-timing/suite-timing.json", PLAIN_SUITE_STEP_IF)[4],
+                                   [check_step_code("suite-timing/suite-timing.json", PLAIN_SUITE_STEP_IF)[4].replace(" --fail", "")]),
             "job strategy": (name, [name, "    strategy:", "      fail-fast: false"]),
             "download pattern": ("          pattern: suite-timing-shard-*",
                                  ["          pattern: suite-timing-*"]),
@@ -820,8 +841,8 @@ class WorkflowShape(unittest.TestCase):
             "join failure ignored": (join_run, [join_run, "        continue-on-error: true"]),
             "join skipped": (join_step, [join_step, "        if: always()"]),
             "check skipped": (f"      - name: {CHECK_STEP}", [f"      - name: {CHECK_STEP}", "        if: always()"]),
-            "check without fail": (check_step_code("suite-timing/dotnet-joined.json")[3],
-                                   [check_step_code("suite-timing/dotnet-joined.json")[3].replace(" --fail", "")]),
+            "check without fail": (check_step_code("suite-timing/dotnet-joined.json", DOTNET_SUITE_STEP_IF)[4],
+                                   [check_step_code("suite-timing/dotnet-joined.json", DOTNET_SUITE_STEP_IF)[4].replace(" --fail", "")]),
             "job strategy": (name, [name, "    strategy:", "      fail-fast: false"]),
             "download pattern": ("          pattern: " + DOTNET_SHARD_ARTIFACT_PREFIX + "*",
                                  ["          pattern: suite-timing-*"]),
@@ -834,22 +855,22 @@ class WorkflowShape(unittest.TestCase):
                     self.assertNotEqual([], dotnet_final_job_problems())
 
         self.assertEqual([], dotnet_shard_job_problems())
-        matrix_line = "        shard: [1, 2, 3, 4, 5, 6, 7]"
+        matrix_line = "        shard: [1, 2, 3, 4]"
         self.assertIn(matrix_line, lines)
         fail_fast = "      fail-fast: false"
         suite_run = f"        run: {DOTNET_SUITE_INVOCATION}"
         shard_line = "          SUITE_RUNNER_SHARD: ${{ matrix.shard }}/${{ strategy.job-total }}"
         shard_mutations = {
             "fail-fast dropped": (fail_fast, []),
-            "a shard missing": (matrix_line, ["        shard: [1, 2, 3, 4, 5, 6, 8]"]),
+            "a shard missing": (matrix_line, ["        shard: [1, 2, 3, 5]"]),
             "one shard": (matrix_line, ["        shard: [1]"]),
             "shard line dropped": (shard_line, []),
-            "shard count fixed": (shard_line, [shard_line.replace("${{ strategy.job-total }}", "7")]),
+            "shard count fixed": (shard_line, [shard_line.replace("${{ strategy.job-total }}", "4")]),
             "artifact of the plain shards": (f"          name: {DOTNET_SHARD_ARTIFACT}",
                                              ["          name: suite-timing-shard-${{ matrix.shard }}"]),
             "suite failure ignored": (suite_run, [suite_run, "        continue-on-error: true"]),
             "suite replaced": (suite_run, ["        run: true"]),
-            "job skipped": ("    if: github.event_name != 'schedule'", ["    if: false"]),
+            "job skipped": (f"    if: {DOTNET_SUITE_IF}", ["    if: false"]),
         }
         for label, (anchor, replacement) in shard_mutations.items():
             with self.subTest(mutation=label):
@@ -885,24 +906,24 @@ class WorkflowShape(unittest.TestCase):
         self.assertEqual(
             len(SHARD_MATRIX_RE.match(listed[0]).group(1).split(", ")),
             suite_timing.declared_shard_count(WORKFLOW.read_text(), SHARD_JOB))
-        matrix_line = "        shard: [1, 2, 3, 4, 5, 6, 7, 8]"
+        matrix_line = "        shard: [1, 2, 3, 4]"
         self.assertIn(matrix_line, lines)
-        self.assertEqual(8, suite_timing.declared_shard_count(WORKFLOW.read_text(), SHARD_JOB))
+        self.assertEqual(4, suite_timing.declared_shard_count(WORKFLOW.read_text(), SHARD_JOB))
         fail_fast = "      fail-fast: false"
         suite_run = f"        run: {SUITE_INVOCATION}"
         shard_line = "          SUITE_RUNNER_SHARD: ${{ matrix.shard }}/${{ strategy.job-total }}"
         mutations = {
             "fail-fast dropped": (fail_fast, []),
             "shards serialised": (fail_fast, [fail_fast, "      max-parallel: 1"]),
-            "a shard missing": (matrix_line, ["        shard: [1, 2, 3, 4, 5, 6, 8]"]),
+            "a shard missing": (matrix_line, ["        shard: [1, 2, 3, 5]"]),
             "one shard": (matrix_line, ["        shard: [1]"]),
             "shard line dropped": (shard_line, []),
-            "shard count fixed": (shard_line, [shard_line.replace("${{ strategy.job-total }}", "8")]),
+            "shard count fixed": (shard_line, [shard_line.replace("${{ strategy.job-total }}", "4")]),
             "artifact without attempt": (
                 f"          name: {SHARD_ARTIFACT}", ["          name: suite-timing-shard-${{ matrix.shard }}"]),
             "suite failure ignored": (suite_run, [suite_run, "        continue-on-error: true"]),
             "suite replaced": (suite_run, ["        run: true"]),
-            "job skipped": ("    if: github.event_name != 'schedule'", ["    if: false"]),
+            "job skipped": (f"    if: {PLAIN_SUITE_IF}", ["    if: false"]),
         }
         for label, (anchor, replacement) in mutations.items():
             with self.subTest(mutation=label):
@@ -955,11 +976,12 @@ class WorkflowShape(unittest.TestCase):
         self.assertEqual("suite-timing-baseline", names["Suite Timing Baseline"])
         for context in ("Suite Timing", "Suite Timing Baseline"):
             self.assertNotIn(context, required_contexts())
-        self.assertEqual("${{ !cancelled() && github.event_name == 'pull_request' }}",
+        self.assertEqual("${{ !cancelled() && github.event_name == 'pull_request' && needs.changes.outputs.python_suite == 'true' }}",
                          job_if_expression("suite-timing"))
-        self.assertEqual("github.event_name == 'push'", job_if_expression("suite-timing-baseline"))
+        self.assertEqual("${{ github.ref == 'refs/heads/main' && needs.changes.outputs.python_suite == 'true' }}",
+                         job_if_expression("suite-timing-baseline"))
         for key in ("suite-timing", "suite-timing-baseline"):
-            self.assertIn("    needs: agent-workflow-tests", job_body(key))
+            self.assertIn("    needs: [changes, agent-workflow-tests]", job_body(key))
         baseline = step_blocks("suite-timing-baseline")
         self.assertEqual(["Download this run's suite timing", "Keep it as the baseline"],
                          list(baseline))
@@ -992,7 +1014,7 @@ class WorkflowShape(unittest.TestCase):
         # job's `needs:` is the one line of `green_without_work` left.
         for key in ("suite-timing", "suite-timing-baseline"):
             with self.subTest(job=key):
-                self.assertEqual(["needs: agent-workflow-tests"],
+                self.assertEqual(["needs: [changes, agent-workflow-tests]"],
                                  green_without_work(job_body(key).splitlines(), None))
 
     def test_agent_workflow_tests_job_has_the_required_triggers_without_schedule(self):
@@ -1000,13 +1022,58 @@ class WorkflowShape(unittest.TestCase):
         self.assertEqual(["main"], trigger_branches("pull_request"))
         self.assertEqual(["main"], trigger_branches("push"))
         self.assertIsNotNone(trigger_block("workflow_dispatch"))
-        self.assertIsNotNone(trigger_block("schedule"))
+        self.assertIsNone(trigger_block("schedule"))
         for trigger in ("pull_request", "push"):
             self.assertFalse(
                 any(line.startswith("    paths") for line in trigger_block(trigger))
             )
         self.assertEqual(FINAL_JOB_IF, job_if_expression("agent-workflow-tests"))
-        self.assertEqual("github.event_name != 'schedule'", job_if_expression(SHARD_JOB))
+        self.assertEqual(PLAIN_SUITE_IF, job_if_expression(SHARD_JOB))
+
+    def test_change_detection_routes_workbench_and_docs_away_from_heavy_shards(self):
+        script = run_body(step_blocks(CHANGES_JOB)["Classify changed paths"])
+        self.assertIn("Swarm Tests", job_names())
+        self.assertEqual("swarm-tests", job_names()["Swarm Tests"])
+        self.assertIn("    runs-on: [self-hosted, macOS, ARM64, nix]", job_blocks()["swarm-tests"])
+        self.assertIn("just swarm-test", job_body("swarm-tests"))
+
+        def classify(event, path):
+            with tempfile.TemporaryDirectory() as root:
+                base, head = commit_touching(root, path)
+                out = Path(root) / "github-output"
+                env = {**os.environ, "EVENT": event, "BASE_SHA": base, "HEAD_SHA": head,
+                       "BEFORE_SHA": base, "GITHUB_OUTPUT": str(out)}
+                done = subprocess.run(["bash", "-e", "-c", script], cwd=root, env=env,
+                                      capture_output=True, text=True)
+                self.assertEqual(0, done.returncode, done.stderr)
+                return dict(line.split("=", 1) for line in out.read_text(encoding="utf-8").splitlines())
+
+        workbench_pr = classify("pull_request", "workbench/server/api.py")
+        self.assertEqual("true", workbench_pr["swarm"])
+        self.assertEqual("false", workbench_pr["nix"])
+        self.assertEqual("false", workbench_pr["dotnet"])
+        self.assertEqual("false", workbench_pr["dotnet_suite"])
+        self.assertEqual("false", workbench_pr["python_suite"])
+
+        docs_pr = classify("pull_request", "README.md")
+        self.assertEqual("false", docs_pr["swarm"])
+        self.assertEqual("false", docs_pr["nix"])
+        self.assertEqual("false", docs_pr["dotnet"])
+        self.assertEqual("false", docs_pr["dotnet_suite"])
+        self.assertEqual("false", docs_pr["python_suite"])
+
+        python_push = classify("push", "python/agent_tools/delivery/suite_timing.py")
+        self.assertEqual("false", python_push["python_suite"])
+        self.assertEqual("false", python_push["dotnet_suite"])
+
+        dotnet_pr = classify("pull_request", "dotnet/AgentTools/Program.cs")
+        self.assertEqual("true", dotnet_pr["dotnet"])
+        self.assertEqual("true", dotnet_pr["dotnet_suite"])
+        self.assertEqual("true", dotnet_pr["nix"])
+
+        dispatch = classify("workflow_dispatch", "README.md")
+        self.assertEqual({"swarm": "true", "flake": "true", "nix": "true", "dotnet": "true",
+                          "dotnet_suite": "true", "python_suite": "true"}, dispatch)
 
     def test_workflow_uses_only_minimum_permissions(self):
         self.assertEqual(EXPECTED_WORKFLOW_PERMISSIONS, workflow_permissions())
@@ -1124,14 +1191,20 @@ class WorkflowShape(unittest.TestCase):
         contexts = required_contexts()
         self.assertTrue(contexts, "branch protection requires at least one context")
         jobs = required_jobs()
+        expected_ifs = {
+            "Nix Eval": ("${{ needs.changes.outputs.nix == 'true' }}",),
+            ".NET Solution": ("${{ needs.changes.outputs.dotnet == 'true' }}",),
+            "Conformance": (None,),
+            "Agent Workflow Tests": (FINAL_JOB_IF,),
+            DOTNET_FINAL_JOB_NAME: (FINAL_JOB_IF,),
+        }
         for context in contexts:
             self.assertIn(context, jobs)
             path, key = jobs[context]
             expression = job_if_expression(key, path)
             self.assertIn(
                 expression,
-                (FINAL_JOB_IF,) if context in ("Agent Workflow Tests", DOTNET_FINAL_JOB_NAME, GATE_JOB_NAME)
-                else (None, "github.event_name != 'schedule'"),
+                expected_ifs[context],
                 f"job {key!r} in {path.name} backs required context {context!r} and "
                 f"carries an unreviewed `if:` ({expression!r}); if it can skip a "
                 f"pull request, that PR blocks forever on a context that never "
@@ -1514,14 +1587,13 @@ class CleanupIssueWorkflowTest(unittest.TestCase):
 
 
 class LintTimeWorkflowTest(unittest.TestCase):
-    """The push-to-main job that files the lint-time issue (ADR-delivery-020)."""
+    """The manual-dispatch job that files the lint-time issue (switched to workflow_dispatch-only)."""
 
-    def test_runs_on_push_to_main_only_with_issue_write_and_no_other_write(self):
+    def test_runs_on_workflow_dispatch_only_with_issue_write_and_no_other_write(self):
         triggers = [
             line for line in _top_level_block("on", LINT_TIME_WORKFLOW) if re.match(r"^  \S", line)
         ]
-        self.assertEqual(["  push:"], triggers)
-        self.assertEqual(["main"], trigger_branches("push", LINT_TIME_WORKFLOW))
+        self.assertEqual(["  workflow_dispatch:"], triggers)
         self.assertIsNone(job_if_expression("lint-time", LINT_TIME_WORKFLOW))
         self.assertEqual(
             {"actions": "read", "contents": "read", "issues": "write"},
@@ -1625,12 +1697,15 @@ def commit_touching(root, path):
 
 
 class ConsoleBrowserWorkflowTest(unittest.TestCase):
-    """The job that runs the console browser test files with a Chromium, and the gate that requires it (issues 2586, 2599)."""
+    """The manual-dispatch browser test workflow for the retired legacy console (replaced by Swarm in workbench/)."""
 
-    def test_the_job_runs_the_browser_files_on_a_push_to_main_and_on_every_pull_request_to_main(self):
-        self.assertEqual(["main"], trigger_branches("push", CONSOLE_BROWSER_WORKFLOW))
-        self.assertNotIn("    paths:", trigger_block("push", CONSOLE_BROWSER_WORKFLOW))
-        self.assertEqual([], pull_request_trigger_problems(CONSOLE_BROWSER_WORKFLOW))
+    def test_the_workflow_is_workflow_dispatch_only_and_uses_cached_nix(self):
+        triggers = [
+            line for line in _top_level_block("on", CONSOLE_BROWSER_WORKFLOW) if re.match(r"^  \S", line)
+        ]
+        self.assertEqual(["  workflow_dispatch:"], triggers)
+        self.assertIsNone(trigger_block("push", CONSOLE_BROWSER_WORKFLOW))
+        self.assertIsNone(trigger_block("pull_request", CONSOLE_BROWSER_WORKFLOW))
         self.assertIsNone(trigger_block("pull_request_target", CONSOLE_BROWSER_WORKFLOW))
 
         self.assertEqual({"Console Browser Changes": "console-browser-changes",
@@ -1639,10 +1714,12 @@ class ConsoleBrowserWorkflowTest(unittest.TestCase):
                           "Console Browser Flaky": "console-browser-flaky"},
                          job_names(CONSOLE_BROWSER_WORKFLOW))
         steps = step_blocks("console-browser-tests", CONSOLE_BROWSER_WORKFLOW)
-        self.assertEqual(["Checkout", "Install Nix", "Restore the newest retry history",
+        self.assertEqual(["Checkout", "Install Nix", "Restore the Nix store", "Restore the newest retry history",
                           "Run the console browser tests", "Upload the tier report",
                           "Add this run to the retry history", "Keep the retry history"],
                          list(steps))
+        self.assertIn("        uses: nixbuild/nix-quick-install-action@v36", steps["Install Nix"])
+        self.assertIn("        uses: nix-community/cache-nix-action@v7", steps["Restore the Nix store"])
         blocks = job_blocks(CONSOLE_BROWSER_WORKFLOW)
         self.assertIn("    needs: console-browser-changes", blocks["console-browser-tests"])
         self.assertEqual("${{ needs.console-browser-changes.outputs.run == 'true' }}",
@@ -1705,20 +1782,20 @@ class ConsoleBrowserWorkflowTest(unittest.TestCase):
                                  decide(script, root, "pull_request", base, head))
         with tempfile.TemporaryDirectory() as root:
             base, head = commit_touching(root, "README.md")
-            self.assertEqual((0, ["run=true"]), decide(script, root, "push", base, head))
+            self.assertEqual((0, ["run=true"]), decide(script, root, "workflow_dispatch", base, head))
             status, written = decide(script, root, "pull_request", "0" * 40, head)
             self.assertNotEqual(0, status, "an unreadable diff must fail the step, never report that no path changed")
             self.assertEqual([], written)
 
-    def test_the_gate_reports_on_every_pull_request_and_is_green_only_when_the_tests_ran_or_were_not_due(self):
+    def test_the_gate_is_not_a_required_context_and_checks_tests_when_dispatched(self):
         self.assertEqual((CONSOLE_BROWSER_WORKFLOW, "console-browser-gate"), required_jobs()[GATE_JOB_NAME])
-        self.assertIn(GATE_JOB_NAME, required_contexts())
+        self.assertNotIn(GATE_JOB_NAME, required_contexts())
         self.assertNotIn("Console Browser Tests", required_contexts())
         self.assertNotIn("Console Browser Changes", required_contexts())
         self.assertNotIn("Console Browser Flaky", required_contexts())
         gate = job_blocks(CONSOLE_BROWSER_WORKFLOW)["console-browser-gate"]
         self.assertIn(GATE_NEEDS, gate)
-        self.assertEqual("${{ always() && github.event_name != 'schedule' }}",
+        self.assertEqual("${{ always() }}",
                          job_if_expression("console-browser-gate", CONSOLE_BROWSER_WORKFLOW))
         self.assertEqual([], green_without_work(gate, None, (GATE_NEEDS,)))
         steps = step_blocks("console-browser-gate", CONSOLE_BROWSER_WORKFLOW)

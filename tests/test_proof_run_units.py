@@ -25,6 +25,10 @@ class ElevenM5ProofRun(unittest.TestCase):
         cls.owner = host_readings.username()
 
     def test_the_generated_plist_waits_for_the_store_and_runs_daily_at_six_as_the_owner(self):
+        if not self.got["enabled"]:
+            self.assertIsNone(self.got["command"])
+            self.assertIsNone(self.got["plist"])
+            return
         plist = plistlib.loads(self.got["plist"].encode())
 
         self.assertEqual(set(plist), {"Label", "ProgramArguments", "UserName", "StartCalendarInterval",

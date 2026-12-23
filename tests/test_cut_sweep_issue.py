@@ -17,6 +17,7 @@ from agent_tools.delivery.cleanup_issue import Issue
 from agent_tools.delivery.cut_sweep_issue import MARKER, Outcome
 from tests.test_branch_protection import (
     CLEANUP_WORKFLOW,
+    _top_level_block,
     job_blocks,
     job_if_expression,
     job_permission_lines,
@@ -136,6 +137,19 @@ def non_blank(lines):
 
 
 class CutSweepReportWorkflowTest(unittest.TestCase):
+    def test_cut_sweep_is_workflow_dispatch_only_with_nix_store_cache(self):
+        path = CUT_SWEEP_WORKFLOW
+        self.assertEqual(
+            ["  workflow_dispatch:"],
+            [line for line in _top_level_block("on", path) if line.strip()],
+        )
+        steps = step_blocks("cut-sweep", path)
+        self.assertIn("Install Nix", steps)
+        self.assertIn("Restore the .NET job's Nix store", steps)
+        self.assertIn("        uses: nixbuild/nix-quick-install-action@v36", steps["Install Nix"])
+        self.assertIn("        uses: nix-community/cache-nix-action@v7", steps["Restore the .NET job's Nix store"])
+        self.assertIn("          save: false", steps["Restore the .NET job's Nix store"])
+
     def test_the_report_job_runs_only_after_a_red_sweep_on_main_with_issue_write_and_no_other_write(self):
         path = CUT_SWEEP_WORKFLOW
         jobs = job_blocks(path)

@@ -1,13 +1,11 @@
 # Runs the full cut sweep: the stubbed delivery cut after every ledger event and result file, then continued.
-# Agent Workflow Tests runs the sampled chain on every change; this job is no required context.
-# The sweep's setup claims through the .NET executable, so the job builds it first, as the .NET shards of CI do.
+# Agent Workflow Tests runs the sampled chain on every change; this job is manual dispatch only and no required context.
+# The sweep's setup claims through the .NET executable, so the job restores the shared Nix store cache and builds it first.
 # After a red run on main, the report job files one issue, and an open marked one means it files
 # nothing. Its concurrency group runs reports one after another, and a dispatch on another branch never files.
 name: Cut Sweep
 
 on:
-  schedule:
-    - cron: '23 2 * * *'
   workflow_dispatch:
 
 permissions:
@@ -28,7 +26,13 @@ jobs:
         with:
           fetch-depth: 0
       - name: Install Nix
-        uses: DeterminateSystems/nix-installer-action@v4
+        uses: nixbuild/nix-quick-install-action@v36
+      - name: Restore the .NET job's Nix store
+        uses: nix-community/cache-nix-action@v7
+        with:
+          primary-key: nix-dotnet-${{ runner.os }}-${{ hashFiles('flake.nix', 'flake.lock', 'lib/agent-tools.nix', 'lib/agent-tools-dotnet.nix', 'dotnet/**', 'docs/guides/architecture.md') }}
+          restore-prefixes-first-match: nix-dotnet-${{ runner.os }}-
+          save: false
       - name: Build the .NET executable
         run: |
           exe="$(nix build --no-link --print-out-paths '.#packages.x86_64-linux.agent-tools-dotnet')/bin/agent-tools"
