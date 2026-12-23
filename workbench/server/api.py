@@ -304,6 +304,10 @@ def _make_handler(app: WorkbenchApp) -> type[BaseHTTPRequestHandler]:
                     self._send_bytes(Path(att["path"]).read_bytes(), att["mime"], cache="private, max-age=86400")
                     return
 
+                if path == "/api" or path.startswith("/api/"):
+                    self._send_json({"error": "Not found"}, 404)
+                    return
+
                 # Static SPA files
                 self._serve_static(path)
             except Exception as exc:
@@ -770,10 +774,20 @@ def _make_handler(app: WorkbenchApp) -> type[BaseHTTPRequestHandler]:
                 app.db.unsubscribe(q)
 
         def _serve_static(self, req_path: str) -> None:
+            static_root = app.static_dir.resolve()
             rel = req_path.lstrip("/")
-            candidate = (app.static_dir / rel).resolve() if rel else (app.static_dir / "index.html").resolve()
-            if not str(candidate).startswith(str(app.static_dir.resolve())) or not candidate.is_file():
-                candidate = app.static_dir / "index.html"
+            is_asset_path = rel == "assets" or rel.startswith("assets/")
+
+            candidate = (static_root / rel).resolve() if rel else (static_root / "index.html").resolve()
+            in_root = candidate.is_relative_to(static_root)
+
+            if is_asset_path:
+                if not in_root or not candidate.is_file():
+                    self._send_bytes(b"Not Found", "text/plain; charset=utf-8", 404)
+                    return
+            elif not in_root or not candidate.is_file():
+                candidate = static_root / "index.html"
+
             if not candidate.is_file():
                 self._send_bytes(
                     b"<h1>Workbench UI not built yet</h1><p>Run <code>npm run build</code> in <code>workbench/web</code>.</p>",
@@ -781,9 +795,13 @@ def _make_handler(app: WorkbenchApp) -> type[BaseHTTPRequestHandler]:
                     503,
                 )
                 return
+
             mime, _ = mimetypes.guess_type(str(candidate))
-            cache = "public, max-age=31536000, immutable" if "/assets/" in str(candidate) else "no-cache"
-            self._send_bytes(candidate.read_bytes(), mime or "application/octet-stream", cache=cache)
+            content_type = mime or "application/octet-stream"
+            if content_type == "text/html":
+                content_type = "text/html; charset=utf-8"
+            cache = "public, max-age=31536000, immutable" if is_asset_path else "no-cache"
+            self._send_bytes(candidate.read_bytes(), content_type, cache=cache)
 
     return Handler
 

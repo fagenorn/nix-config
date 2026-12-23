@@ -1623,6 +1623,42 @@ class WorkbenchEndToEndTest(unittest.TestCase):
             st_down = self._get("/api/transcribe/status")
             self.assertEqual(st_down, {"available": False, "provider": "omlx", "model": "parakeet-v3"})
 
+    def test_spa_deep_link_fallback_and_missing_asset_404(self) -> None:
+        """SPA deep-link routes serve index.html with 200 while missing /assets/* and /api/* return 404."""
+        index_html = (self.static_dir / "index.html").read_bytes()
+
+        for route in (
+            "/",
+            "/needs-you",
+            "/insights",
+            "/settings",
+            "/projects/proj_demo",
+            "/tasks/task_demo",
+            "/tasks/task_demo?project=proj_demo",
+        ):
+            with urllib.request.urlopen(self.base + route, timeout=5) as resp:
+                self.assertEqual(resp.status, 200, f"Expected 200 for {route}")
+                self.assertIn("text/html", resp.headers.get("Content-Type", ""))
+                self.assertEqual(resp.read(), index_html, f"Expected index.html body for {route}")
+
+        # Existing built asset is served with 200 and immutable caching
+        built_assets = sorted((self.static_dir / "assets").glob("*.js"))
+        self.assertTrue(built_assets, "Expected built JS asset in workbench/web/dist/assets")
+        asset_name = built_assets[0].name
+        with urllib.request.urlopen(self.base + f"/assets/{asset_name}", timeout=5) as resp:
+            self.assertEqual(resp.status, 200)
+            self.assertIn("immutable", resp.headers.get("Cache-Control", ""))
+
+        # Missing asset returns 404 instead of falling back to index.html
+        with self.assertRaises(urllib.error.HTTPError) as ctx_asset:
+            urllib.request.urlopen(self.base + "/assets/does-not-exist.js", timeout=5)
+        self.assertEqual(ctx_asset.exception.code, 404)
+
+        # Unknown /api/* route returns 404 JSON instead of falling back to index.html
+        with self.assertRaises(urllib.error.HTTPError) as ctx_api:
+            urllib.request.urlopen(self.base + "/api/does-not-exist", timeout=5)
+        self.assertEqual(ctx_api.exception.code, 404)
+
 
 if __name__ == "__main__":
     unittest.main()

@@ -42,6 +42,15 @@ import {
 import { type ComposerDraft, TaskComposer } from "./components/TaskComposer";
 import { TaskDetail } from "./components/TaskDetail";
 import { humanizeDiffSummary } from "./components/humanize";
+import {
+  canGoBackInApp,
+  commitHistory,
+  formatDocumentTitle,
+  HOME_ROUTE,
+  readCurrentRoute,
+  syncInitialHistory,
+  type RouteState,
+} from "./router";
 import type {
   AskThread,
   AskTool,
@@ -53,8 +62,6 @@ import type {
   Task,
   ToolEvent,
 } from "./types";
-
-type NavMode = "all" | "needs_you" | "project" | "insights" | "settings";
 
 const RECENT_PUBLISHED_MAX_HOURS = 48;
 const RECENT_PUBLISHED_LIMIT = 6;
@@ -68,9 +75,9 @@ function taskTimestampMs(t: Task): number {
 export default function App() {
   const [data, setData] = useState<BootstrapData | null>(null);
   const [connected, setConnected] = useState(false);
-  const [nav, setNav] = useState<NavMode>("all");
-  const [selectedProjectId, setSelectedProjectId] = useState<string | null>(null);
-  const [selectedTaskId, setSelectedTaskId] = useState<string | null>(null);
+  const [route, setRoute] = useState<RouteState>(() => readCurrentRoute());
+  const { nav, selectedProjectId, selectedTaskId } = route;
+  const [loadedTaskMeta, setLoadedTaskMeta] = useState<{ id: string; title: string } | null>(null);
   const [statusFilter, setStatusFilter] = useState<string>("all");
   const [search, setSearch] = useState("");
   const [sidebarOpen, setSidebarOpen] = useState(false);
@@ -102,6 +109,51 @@ export default function App() {
 
   // Inline quick-answer state for open questions
   const [inlineAnswers, setInlineAnswers] = useState<Record<string, string>>({});
+
+  const navigate = useCallback((next: RouteState, opts?: { replace?: boolean }) => {
+    commitHistory(next, opts);
+    setRoute(next);
+  }, []);
+
+  // Initialize browser history state and handle Back/Forward (popstate)
+  useEffect(() => {
+    syncInitialHistory(readCurrentRoute());
+    const onPopState = () => {
+      const next = readCurrentRoute();
+      syncInitialHistory(next);
+      setRoute(next);
+      setSidebarOpen(false);
+    };
+    window.addEventListener("popstate", onPopState);
+    return () => window.removeEventListener("popstate", onPopState);
+  }, []);
+
+  // Gracefully fall back if a deep-linked project ID does not exist
+  useEffect(() => {
+    if (!data) return;
+    if (selectedProjectId && !data.projects.some((p) => p.id === selectedProjectId)) {
+      if (selectedTaskId) {
+        navigate(
+          { nav: "all", selectedProjectId: null, selectedTaskId },
+          { replace: true }
+        );
+      } else {
+        navigate(HOME_ROUTE, { replace: true });
+      }
+    }
+  }, [data, selectedProjectId, selectedTaskId, navigate]);
+
+  const handleTaskNotFound = useCallback(() => {
+    navigate(HOME_ROUTE, { replace: true });
+  }, [navigate]);
+
+  const handleTaskLoaded = useCallback((task: Task) => {
+    setLoadedTaskMeta((prev) =>
+      prev && prev.id === task.id && prev.title === task.title
+        ? prev
+        : { id: task.id, title: task.title }
+    );
+  }, []);
 
   const refresh = useCallback(async () => {
     try {
@@ -289,6 +341,21 @@ export default function App() {
     }
     return { taskById: byId, childrenByParent: byParent };
   }, [tasks]);
+
+  const activeProjectForTitle = selectedProjectId
+    ? data?.projects.find((p) => p.id === selectedProjectId) || null
+    : null;
+  const activeTaskTitle = selectedTaskId
+    ? taskById.get(selectedTaskId)?.title ||
+      (loadedTaskMeta?.id === selectedTaskId ? loadedTaskMeta.title : null)
+    : null;
+
+  useEffect(() => {
+    document.title = formatDocumentTitle(route, {
+      taskTitle: activeTaskTitle,
+      projectName: activeProjectForTitle?.name || null,
+    });
+  }, [route, activeTaskTitle, activeProjectForTitle?.name]);
 
   if (!data) {
     return (
@@ -673,15 +740,41 @@ export default function App() {
   }
 
   function openProject(pid: string) {
-    setSelectedProjectId(pid);
-    setSelectedTaskId(null);
-    setNav("project");
+    navigate({ nav: "project", selectedProjectId: pid, selectedTaskId: null });
     setSidebarOpen(false);
   }
 
-  function openTask(tid: string) {
-    setSelectedTaskId(tid);
+  function openTask(tid: string, explicitProjectId?: string | null) {
+    let projectContext: string | null = null;
+    if (explicitProjectId !== undefined) {
+      projectContext = explicitProjectId;
+    } else if (nav === "project" && selectedProjectId) {
+      const knownTask = taskById.get(tid);
+      if (!knownTask || knownTask.project_id === selectedProjectId) {
+        projectContext = selectedProjectId;
+      }
+    }
+    const nextNav = projectContext ? "project" : nav === "project" ? "all" : nav;
+    navigate({
+      nav: nextNav,
+      selectedProjectId: projectContext,
+      selectedTaskId: tid,
+    });
     setSidebarOpen(false);
+  }
+
+  function goBackFromTask() {
+    if (canGoBackInApp()) {
+      window.history.back();
+      return;
+    }
+    if (selectedProjectId) {
+      navigate({ nav: "project", selectedProjectId, selectedTaskId: null });
+    } else if (nav === "needs_you" || nav === "insights" || nav === "settings") {
+      navigate({ nav, selectedProjectId: null, selectedTaskId: null });
+    } else {
+      navigate(HOME_ROUTE);
+    }
   }
 
   function toggleMissionCollapse(missionId: string) {
@@ -767,12 +860,10 @@ export default function App() {
     const draftText = parts.join("\n\n");
 
     setAskOpen(false);
-    setSelectedTaskId(null);
-    if (nav !== "all" && nav !== "project") {
-      setNav("project");
-      setSelectedProjectId(thread.project_id);
-    } else if (nav === "project" && selectedProjectId !== thread.project_id) {
-      setSelectedProjectId(thread.project_id);
+    if (nav === "all") {
+      navigate(HOME_ROUTE);
+    } else {
+      navigate({ nav: "project", selectedProjectId: thread.project_id, selectedTaskId: null });
     }
     setComposerDraft({
       text: draftText,
@@ -809,9 +900,7 @@ export default function App() {
       <div className="p-2 space-y-0.5">
         <button
           onClick={() => {
-            setNav("needs_you");
-            setSelectedTaskId(null);
-            setSelectedProjectId(null);
+            navigate({ nav: "needs_you", selectedProjectId: null, selectedTaskId: null });
             setSidebarOpen(false);
           }}
           className={`w-full flex items-center justify-between rounded-lg px-2.5 py-2 text-xs font-medium transition ${
@@ -833,9 +922,7 @@ export default function App() {
 
         <button
           onClick={() => {
-            setNav("all");
-            setSelectedTaskId(null);
-            setSelectedProjectId(null);
+            navigate(HOME_ROUTE);
             setSidebarOpen(false);
           }}
           className={`w-full flex items-center justify-between rounded-lg px-2.5 py-2 text-xs font-medium transition ${
@@ -855,9 +942,7 @@ export default function App() {
 
         <button
           onClick={() => {
-            setNav("insights");
-            setSelectedTaskId(null);
-            setSelectedProjectId(null);
+            navigate({ nav: "insights", selectedProjectId: null, selectedTaskId: null });
             setSidebarOpen(false);
           }}
           className={`w-full flex items-center justify-between rounded-lg px-2.5 py-2 text-xs font-medium transition ${
@@ -947,9 +1032,7 @@ export default function App() {
           return (
             <button
               onClick={() => {
-                setNav("insights");
-                setSelectedTaskId(null);
-                setSelectedProjectId(null);
+                navigate({ nav: "insights", selectedProjectId: null, selectedTaskId: null });
                 setSidebarOpen(false);
               }}
               className="w-full rounded-lg border border-zinc-800/80 bg-[#111114] px-2.5 py-2 text-left hover:border-zinc-700 transition space-y-1.5"
@@ -982,8 +1065,7 @@ export default function App() {
 
         <button
           onClick={() => {
-            setNav("settings");
-            setSelectedTaskId(null);
+            navigate({ nav: "settings", selectedProjectId: null, selectedTaskId: null });
             setSidebarOpen(false);
           }}
           className={`w-full flex items-center justify-between rounded-lg px-2.5 py-2 text-xs font-medium transition ${
@@ -1061,8 +1143,7 @@ export default function App() {
             </span>
             <button
               onClick={() => {
-                setSelectedTaskId(null);
-                setNav("settings");
+                navigate({ nav: "settings", selectedProjectId: null, selectedTaskId: null });
               }}
               className="rounded-md bg-amber-400 px-2.5 py-1 text-[11px] font-semibold text-zinc-950 hover:bg-amber-300 shrink-0"
             >
@@ -1078,12 +1159,19 @@ export default function App() {
             liveText={liveTextByTask[selectedTaskId] || ""}
             liveTools={liveToolsByTask[selectedTaskId] || []}
             refreshTick={refreshTick}
-            onBack={() => setSelectedTaskId(null)}
+            onBack={goBackFromTask}
             onSelectTask={openTask}
             onDeleted={() => {
-              setSelectedTaskId(null);
+              navigate(
+                selectedProjectId
+                  ? { nav: "project", selectedProjectId, selectedTaskId: null }
+                  : HOME_ROUTE,
+                { replace: true }
+              );
               refresh();
             }}
+            onNotFound={handleTaskNotFound}
+            onTaskLoaded={handleTaskLoaded}
           />
         ) : nav === "insights" ? (
           <div className="flex-1 overflow-y-auto">
@@ -1477,7 +1565,7 @@ export default function App() {
             setShowNewProject(false);
             refresh();
             if (taskId) {
-              openTask(taskId);
+              openTask(taskId, proj.id);
             } else {
               openProject(proj.id);
             }
@@ -1492,8 +1580,8 @@ export default function App() {
           onClose={() => setEditingProject(null)}
           onUpdated={refresh}
           onDeleted={() => {
-            setSelectedProjectId(null);
-            setNav("all");
+            setEditingProject(null);
+            navigate(HOME_ROUTE, { replace: true });
             refresh();
           }}
         />
@@ -1511,8 +1599,7 @@ export default function App() {
           }}
           onOpenNewProject={() => setShowNewProject(true)}
           onOpenSettings={() => {
-            setSelectedTaskId(null);
-            setNav("settings");
+            navigate({ nav: "settings", selectedProjectId: null, selectedTaskId: null });
           }}
         />
       )}

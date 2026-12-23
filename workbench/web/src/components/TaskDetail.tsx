@@ -22,7 +22,7 @@ import {
   Terminal,
   Trash2,
 } from "lucide-react";
-import { api } from "../api";
+import { api, ApiError } from "../api";
 import { spliceTranscript } from "../audio/voiceCapture";
 import type { DiffInfo, Task, TaskDetailData, ToolEvent } from "../types";
 import { DictationButton, type DictationHandle } from "./DictationButton";
@@ -47,6 +47,8 @@ interface Props {
   onBack: () => void;
   onSelectTask: (taskId: string) => void;
   onDeleted: () => void;
+  onNotFound?: () => void;
+  onTaskLoaded?: (task: Task) => void;
 }
 
 export function TaskDetail({
@@ -58,6 +60,8 @@ export function TaskDetail({
   onBack,
   onSelectTask,
   onDeleted,
+  onNotFound,
+  onTaskLoaded,
 }: Props) {
   const [detail, setDetail] = useState<TaskDetailData | null>(null);
   const [diff, setDiff] = useState<DiffInfo | null>(null);
@@ -84,14 +88,39 @@ export function TaskDetail({
     };
   }, []);
 
+  const onNotFoundRef = useRef(onNotFound);
+  const onTaskLoadedRef = useRef(onTaskLoaded);
+  onNotFoundRef.current = onNotFound;
+  onTaskLoadedRef.current = onTaskLoaded;
+
+  useEffect(() => {
+    setDetail((prev) => (prev && prev.task.id === taskId ? prev : null));
+    setDiff(null);
+    setTab("overview");
+    setActionError("");
+  }, [taskId]);
+
   useEffect(() => {
     let cancelled = false;
-    api.getTask(taskId).then((d) => {
-      if (!cancelled) setDetail(d);
-    }).catch(() => {});
-    api.getDiff(taskId).then((df) => {
-      if (!cancelled) setDiff(df);
-    }).catch(() => {});
+    api
+      .getTask(taskId)
+      .then((d) => {
+        if (!cancelled) {
+          setDetail(d);
+          onTaskLoadedRef.current?.(d.task);
+        }
+      })
+      .catch((err) => {
+        if (!cancelled && err instanceof ApiError && err.status === 404) {
+          onNotFoundRef.current?.();
+        }
+      });
+    api
+      .getDiff(taskId)
+      .then((df) => {
+        if (!cancelled) setDiff(df);
+      })
+      .catch(() => {});
     return () => {
       cancelled = true;
     };
