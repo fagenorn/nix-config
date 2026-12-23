@@ -43,7 +43,7 @@ export function ProjectReleaseControl({
     const healBase = detail || "Auto-fixing failing checks…";
     const healLabel = elapsed ? `${healBase} · ${elapsed}` : healBase;
     const healTitle = project.release_pr_url
-      ? `${project.release_error || healLabel} — Click to open release PR on GitHub`
+      ? `${project.release_error || healLabel} — Click to open on GitHub`
       : project.release_error || "Automatically fixing a failing release";
     const healBody = (
       <>
@@ -68,6 +68,39 @@ export function ProjectReleaseControl({
         title={healTitle}
       >
         {healBody}
+      </span>
+    );
+  }
+
+  if (rStatus === "deploying") {
+    const deployBase = detail || "Deploying to production…";
+    const deployLabel = elapsed ? `${deployBase} · ${elapsed}` : deployBase;
+    const deployTitle = project.release_pr_url
+      ? `${deployLabel} — Click to open live Deploy workflow run on GitHub`
+      : deployLabel;
+    const deployBody = (
+      <>
+        <Loader2 className="w-3.5 h-3.5 animate-spin text-sky-400 shrink-0" />
+        <span>{deployLabel}</span>
+        {project.release_pr_url && <ExternalLink className="w-3 h-3 text-sky-300/70 shrink-0" />}
+      </>
+    );
+    return project.release_pr_url ? (
+      <a
+        href={project.release_pr_url}
+        target="_blank"
+        rel="noreferrer"
+        className="inline-flex items-center gap-1.5 rounded-lg border border-sky-500/30 bg-sky-500/10 px-3 py-1.5 text-xs text-sky-200 hover:bg-sky-500/15 hover:border-sky-500/40 transition"
+        title={deployTitle}
+      >
+        {deployBody}
+      </a>
+    ) : (
+      <span
+        className="inline-flex items-center gap-1.5 rounded-lg border border-sky-500/30 bg-sky-500/10 px-3 py-1.5 text-xs text-sky-200"
+        title={deployTitle}
+      >
+        {deployBody}
       </span>
     );
   }
@@ -123,6 +156,20 @@ export function ProjectReleaseControl({
   }
 
   if (pending > 0 || rStatus === "needs_attention") {
+    if (rStatus === "needs_attention" && pending === 0 && project.release_pr_url) {
+      return (
+        <a
+          href={project.release_pr_url}
+          target="_blank"
+          rel="noreferrer"
+          className="inline-flex items-center gap-1.5 rounded-lg border border-rose-500/40 bg-rose-500/10 px-3 py-1.5 text-xs font-semibold text-rose-200 hover:bg-rose-500/20 transition"
+          title={`${project.release_error || "Production deploy failed"} — Click to open failed run on GitHub`}
+        >
+          <span>{detail || "Deploy failed"}</span>
+          <ExternalLink className="w-3 h-3 text-rose-300/80 shrink-0" />
+        </a>
+      );
+    }
     return (
       <button
         onClick={() => onTriggerRelease(project.id)}
@@ -138,6 +185,18 @@ export function ProjectReleaseControl({
       >
         {rStatus === "needs_attention" ? "Retry Release" : pending > 0 ? `Release (${pending})` : "Release"}
       </button>
+    );
+  }
+
+  if (rStatus !== "" && rStatus !== "released") {
+    return (
+      <span
+        className="inline-flex items-center gap-1.5 rounded-lg border border-zinc-800 bg-zinc-900/70 px-3 py-1.5 text-xs text-zinc-300"
+        title={project.release_error || detail || "Checking release status…"}
+      >
+        <Loader2 className="w-3 h-3 animate-spin text-zinc-400" />
+        {detail || "Checking release status…"}
+      </span>
     );
   }
 

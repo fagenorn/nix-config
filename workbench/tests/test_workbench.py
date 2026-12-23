@@ -789,7 +789,7 @@ class WorkbenchEndToEndTest(unittest.TestCase):
             self.assertEqual(p["release_status"], "healing")
             self.assertEqual(mock_enq.call_count, 1)
 
-        # 2. Once CI turns green on the PR (even while in 'healing'), poll_releases_once auto-merges -> 'released'!
+        # 2. Once CI turns green on the PR (even while in 'healing'), poll_releases_once auto-merges -> 'deploying' -> 'released'!
         green_pr = {
             "ok": True,
             "state": "OPEN",
@@ -806,9 +806,29 @@ class WorkbenchEndToEndTest(unittest.TestCase):
             self.runner.poll_releases_once()
             p = self.db.get_project(proj["id"])
             assert p is not None
-            self.assertEqual(p["release_status"], "released")
+            self.assertEqual(p["release_status"], "deploying")
             self.assertEqual(p["release_pending_count"], 0)
             self.assertEqual(mock_merge.call_count, 1)
+
+        with (
+            mock.patch.object(git_ops_mod, "count_unreleased_commits", return_value=(0, [])),
+            mock.patch.object(
+                git_ops_mod,
+                "inspect_deploy_runs",
+                return_value={
+                    "ok": True,
+                    "state": "success",
+                    "run_id": "777",
+                    "run_url": "https://github.com/org/heal-demo/actions/runs/777",
+                    "workflow_name": "Deploy",
+                },
+            ),
+        ):
+            self.runner.poll_releases_once()
+            p = self.db.get_project(proj["id"])
+            assert p is not None
+            self.assertEqual(p["release_status"], "released")
+            self.assertEqual(p["release_pending_count"], 0)
 
     def test_ship_mode_auto_plan_approval(self) -> None:
         """Default ship mode pauses in awaiting_approval when triage sets needs_plan_approval=True, then runs on 1-click approve."""
@@ -3846,7 +3866,7 @@ class WorkbenchEndToEndTest(unittest.TestCase):
             self.assertEqual(p3["release_status"], "watching_ci")
             self.assertEqual(p3["release_detail"], "Running checks (2 remaining)")
 
-        # 4. Checks turn green and merge_state becomes CLEAN -> auto-merges, syncs main back to dev, clears detail
+        # 4. Checks turn green and merge_state becomes CLEAN -> auto-merges, syncs main back to dev, enters 'deploying'
         clean_pr = {
             "ok": True,
             "state": "OPEN",
@@ -3872,11 +3892,35 @@ class WorkbenchEndToEndTest(unittest.TestCase):
             self.assertEqual(mock_sync_back.call_args[0], (repo.resolve(), "dev", "main"))
             p4 = self.db.get_project(proj["id"])
             assert p4 is not None
-            self.assertEqual(p4["release_status"], "released")
+            self.assertEqual(p4["release_status"], "deploying")
             self.assertEqual(p4["release_pending_count"], 0)
             self.assertEqual(p4["release_pr_url"], "")
-            self.assertEqual(p4["release_detail"], "")
-            self.assertEqual(p4["release_started_at"], "")
+            self.assertEqual(p4["release_detail"], "Waiting for production deploy…")
+            self.assertTrue(p4["release_last_commit"])
+
+        # 5. Once post-merge Deploy succeeds -> transitions to 'released' and clears detail/started_at
+        with (
+            mock.patch.object(git_ops_mod, "count_unreleased_commits", return_value=(0, [])),
+            mock.patch.object(
+                git_ops_mod,
+                "inspect_deploy_runs",
+                return_value={
+                    "ok": True,
+                    "state": "success",
+                    "run_id": "888",
+                    "run_url": "https://github.com/org/behind-demo/actions/runs/888",
+                    "workflow_name": "Deploy Production",
+                },
+            ),
+        ):
+            self.runner.poll_releases_once()
+            p5 = self.db.get_project(proj["id"])
+            assert p5 is not None
+            self.assertEqual(p5["release_status"], "released")
+            self.assertEqual(p5["release_pending_count"], 0)
+            self.assertEqual(p5["release_pr_url"], "")
+            self.assertEqual(p5["release_detail"], "")
+            self.assertEqual(p5["release_started_at"], "")
 
     def test_sync_release_back_to_default_real_git_remote(self) -> None:
         """Post-merge sync fast-forwards origin/dev to origin/main when undiverged, and refuses to clobber diverged dev."""
@@ -4325,6 +4369,350 @@ class WorkbenchEndToEndTest(unittest.TestCase):
             urllib.request.urlopen(req_missing, timeout=5)
         self.assertEqual(ctx.exception.code, 404)
         self.assertEqual(len(self.db.list_tasks(project_id=proj["id"])), task_count_before)
+
+    def test_inspect_deploy_runs_filters_workflows_and_resolves_states(self) -> None:
+        """inspect_deploy_runs filters deploy/release/publish workflows and prioritizes running > failure > success > none."""
+        from unittest import mock
+        from workbench.server import git_ops as git_ops_mod
+        from workbench.server.git_ops import inspect_deploy_runs
+
+        sha = "a" * 40
+
+        def _run_with_payload(payload: list[dict[str, Any]]) -> dict[str, Any]:
+            with (
+                mock.patch.object(git_ops_mod.shutil, "which", return_value="/usr/bin/gh"),
+                mock.patch.object(
+                    git_ops_mod.subprocess,
+                    "run",
+                    return_value=subprocess.CompletedProcess(["gh"], 0, stdout=json.dumps(payload), stderr=""),
+                ),
+            ):
+                return inspect_deploy_runs(self.tmp, "main", sha)
+
+        # 1. Non-deploy workflows (CI / Lint / Tests) are ignored -> state == "none"
+        r_none = _run_with_payload([
+            {"databaseId": 10, "workflowName": "CI", "status": "in_progress", "conclusion": "", "url": "https://github.com/org/repo/actions/runs/10"},
+            {"databaseId": 11, "workflowName": "Lint & Tests", "status": "completed", "conclusion": "failure", "url": "https://github.com/org/repo/actions/runs/11"},
+        ])
+        self.assertEqual(r_none, {"ok": True, "state": "none", "run_id": "", "run_url": "", "workflow_name": ""})
+
+        # 2. Running deploy workflow wins over completed ones
+        r_running = _run_with_payload([
+            {"databaseId": 20, "workflowName": "Deploy Production", "status": "in_progress", "conclusion": "", "url": "https://github.com/org/repo/actions/runs/20"},
+            {"databaseId": 19, "workflowName": "Publish Docs", "status": "completed", "conclusion": "success", "url": "https://github.com/org/repo/actions/runs/19"},
+        ])
+        self.assertEqual(r_running["state"], "running")
+        self.assertEqual(r_running["run_id"], "20")
+        self.assertEqual(r_running["workflow_name"], "Deploy Production")
+        self.assertEqual(r_running["run_url"], "https://github.com/org/repo/actions/runs/20")
+
+        # 3. Failed/cancelled/timed_out deploy workflow -> state == "failure"
+        r_fail = _run_with_payload([
+            {"databaseId": 30, "workflowName": "Release App", "status": "completed", "conclusion": "timed_out", "url": "https://github.com/org/repo/actions/runs/30"},
+            {"databaseId": 29, "workflowName": "Publish Assets", "status": "completed", "conclusion": "success", "url": "https://github.com/org/repo/actions/runs/29"},
+        ])
+        self.assertEqual(r_fail["state"], "failure")
+        self.assertEqual(r_fail["run_id"], "30")
+        self.assertEqual(r_fail["workflow_name"], "Release App")
+
+        # 4. Newer successful rerun of the same deploy workflow supersedes older failed run -> state == "success"
+        r_rerun = _run_with_payload([
+            {"databaseId": 40, "workflowName": "Deploy", "status": "completed", "conclusion": "failure", "url": "https://github.com/org/repo/actions/runs/40"},
+            {"databaseId": 41, "workflowName": "Deploy", "status": "completed", "conclusion": "success", "url": "https://github.com/org/repo/actions/runs/41"},
+        ])
+        self.assertEqual(r_rerun["state"], "success")
+        self.assertEqual(r_rerun["run_id"], "41")
+        self.assertEqual(r_rerun["run_url"], "https://github.com/org/repo/actions/runs/41")
+
+    def test_branch_promotion_tracks_post_merge_deploy_until_success_and_restart(self) -> None:
+        """Branch Promotion merge enters 'deploying', tracks running Deploy even with cnt==0, survives restart, and marks 'released' on success."""
+        from unittest import mock
+        from workbench.server import git_ops as git_ops_mod
+
+        repo = _init_repo(self.tmp / "deploy-track-repo")
+        subprocess.run(["git", "-C", str(repo), "checkout", "-b", "dev"], check=True, capture_output=True)
+        (repo / "feature.txt").write_text("deploy-v1\n")
+        subprocess.run(["git", "-C", str(repo), "add", "feature.txt"], check=True)
+        subprocess.run(["git", "-C", str(repo), "commit", "-m", "Add deploy feature", "--no-gpg-sign"], check=True, capture_output=True)
+        merge_sha = subprocess.run(["git", "-C", str(repo), "rev-parse", "HEAD"], check=True, capture_output=True, text=True).stdout.strip()
+        subprocess.run(["git", "-C", str(repo), "branch", "-f", "main", merge_sha], check=True)
+
+        proj = onboard_local_project(self.db, path=str(repo), name="deploy-track-demo", verify_cmd="", ship_mode="auto_merge")
+        pr_url = "https://github.com/org/deploy-track-demo/pull/101"
+        self.db.update_project(
+            proj["id"],
+            {
+                "release_branch": "main",
+                "release_mode": "auto",
+                "release_status": "watching_ci",
+                "release_pr_url": pr_url,
+            },
+        )
+
+        # 1. Release PR merges -> transitions to 'deploying' (NOT prematurely 'released'), records merge_sha & monotonic timer
+        clean_pr = {
+            "ok": True,
+            "state": "OPEN",
+            "is_draft": False,
+            "merge_state": "CLEAN",
+            "head_sha": merge_sha,
+            "created_at": "2026-12-23T01:00:00Z",
+            "checks_pending": [],
+            "checks_failed": [],
+            "checks_passed": ["CI"],
+        }
+        with (
+            mock.patch.object(git_ops_mod, "count_unreleased_commits", return_value=(1, ["Add deploy feature"])),
+            mock.patch.object(git_ops_mod, "inspect_pull_request", return_value=clean_pr),
+            mock.patch.object(git_ops_mod, "merge_pull_request", return_value={"ok": True}),
+            mock.patch.object(git_ops_mod, "sync_release_back_to_default", return_value={"ok": True, "synced": True}),
+            mock.patch.object(git_ops_mod, "get_branch_head", return_value=merge_sha),
+        ):
+            self.runner.poll_releases_once()
+
+        p_merged = self.db.get_project(proj["id"])
+        assert p_merged is not None
+        self.assertEqual(p_merged["release_status"], "deploying")
+        self.assertEqual(p_merged["release_pending_count"], 0)
+        self.assertEqual(p_merged["release_last_commit"], merge_sha)
+        self.assertEqual(p_merged["release_detail"], "Waiting for production deploy…")
+        self.assertIn(proj["id"], self.runner._release_deploy_started)
+
+        # 2. Next poll with cnt == 0 while Deploy workflow is running -> stays 'deploying' with live run URL and workflow name
+        deploy_run_url = "https://github.com/org/deploy-track-demo/actions/runs/5001"
+        with (
+            mock.patch.object(git_ops_mod, "count_unreleased_commits", return_value=(0, [])),
+            mock.patch.object(
+                git_ops_mod,
+                "inspect_deploy_runs",
+                return_value={
+                    "ok": True,
+                    "state": "running",
+                    "run_id": "5001",
+                    "run_url": deploy_run_url,
+                    "workflow_name": "Deploy Production",
+                },
+            ) as mock_inspect,
+        ):
+            self.runner.poll_releases_once()
+            mock_inspect.assert_called_once_with(repo.resolve(), "main", merge_sha)
+
+        p_running = self.db.get_project(proj["id"])
+        assert p_running is not None
+        self.assertEqual(p_running["release_status"], "deploying")
+        self.assertEqual(p_running["release_pr_url"], deploy_run_url)
+        self.assertEqual(p_running["release_detail"], "Deploying to production (Deploy Production)…")
+
+        # 3. Simulated Swarm restart (fresh TaskRunner + resume_interrupted) preserves 'deploying' and re-checks merge_sha
+        fresh_runner = TaskRunner(self.db, self.backends, self.tmp / "data-restart", ci_poll_interval=60.0)
+        try:
+            with mock.patch.object(
+                git_ops_mod,
+                "inspect_deploy_runs",
+                return_value={
+                    "ok": True,
+                    "state": "running",
+                    "run_id": "5001",
+                    "run_url": deploy_run_url,
+                    "workflow_name": "Deploy Production",
+                },
+            ) as mock_restart_inspect:
+                fresh_runner.resume_interrupted()
+                mock_restart_inspect.assert_called_once_with(repo.resolve(), "main", merge_sha)
+            p_after_restart = self.db.get_project(proj["id"])
+            assert p_after_restart is not None
+            self.assertEqual(p_after_restart["release_status"], "deploying")
+            self.assertEqual(p_after_restart["release_pr_url"], deploy_run_url)
+
+            # 4. Deploy concludes 'success' -> transitions cleanly to 'released', records release_last_at, clears URL/detail/error
+            with (
+                mock.patch.object(git_ops_mod, "count_unreleased_commits", return_value=(0, [])),
+                mock.patch.object(
+                    git_ops_mod,
+                    "inspect_deploy_runs",
+                    return_value={
+                        "ok": True,
+                        "state": "success",
+                        "run_id": "5001",
+                        "run_url": deploy_run_url,
+                        "workflow_name": "Deploy Production",
+                    },
+                ),
+            ):
+                fresh_runner.poll_releases_once()
+
+            p_done = self.db.get_project(proj["id"])
+            assert p_done is not None
+            self.assertEqual(p_done["release_status"], "released")
+            self.assertTrue(p_done["release_last_at"])
+            self.assertEqual(p_done["release_pr_url"], "")
+            self.assertEqual(p_done["release_detail"], "")
+            self.assertEqual(p_done["release_error"], "")
+            self.assertEqual(p_done["release_started_at"], "")
+        finally:
+            fresh_runner.shutdown()
+
+    def test_branch_promotion_without_deploy_workflow_releases_after_grace_window(self) -> None:
+        """Repo without a post-merge Deploy workflow stays 'deploying' during grace window, then marks 'released'."""
+        from unittest import mock
+        from workbench.server import git_ops as git_ops_mod
+
+        repo = _init_repo(self.tmp / "no-deploy-wf-repo")
+        subprocess.run(["git", "-C", str(repo), "checkout", "-b", "dev"], check=True, capture_output=True)
+        merge_sha = subprocess.run(["git", "-C", str(repo), "rev-parse", "HEAD"], check=True, capture_output=True, text=True).stdout.strip()
+
+        proj = onboard_local_project(self.db, path=str(repo), name="no-deploy-wf", verify_cmd="", ship_mode="auto_merge")
+        pr_url = "https://github.com/org/no-deploy-wf/pull/55"
+        self.db.update_project(
+            proj["id"],
+            {
+                "release_branch": "main",
+                "release_mode": "auto",
+                "release_status": "watching_ci",
+                "release_pr_url": pr_url,
+            },
+        )
+        self.runner._deploy_detect_grace_seconds = 30.0
+
+        # 1. Observed externally MERGED PR (even with cnt == 0!) enters 'deploying'
+        with (
+            mock.patch.object(git_ops_mod, "count_unreleased_commits", return_value=(0, [])),
+            mock.patch.object(git_ops_mod, "inspect_pull_request", return_value={"ok": True, "state": "MERGED"}),
+            mock.patch.object(git_ops_mod, "sync_release_back_to_default", return_value={"ok": True, "synced": False}),
+            mock.patch.object(git_ops_mod, "get_branch_head", return_value=merge_sha),
+        ):
+            self.runner.poll_releases_once()
+
+        p1 = self.db.get_project(proj["id"])
+        assert p1 is not None
+        self.assertEqual(p1["release_status"], "deploying")
+        self.assertEqual(p1["release_last_commit"], merge_sha)
+
+        none_res = {"ok": True, "state": "none", "run_id": "", "run_url": "", "workflow_name": ""}
+
+        # 2. Within grace window -> stays 'deploying' so GitHub Actions has time to register the run
+        with (
+            mock.patch.object(git_ops_mod, "count_unreleased_commits", return_value=(0, [])),
+            mock.patch.object(git_ops_mod, "inspect_deploy_runs", return_value=none_res),
+        ):
+            self.runner.poll_releases_once()
+        p2 = self.db.get_project(proj["id"])
+        assert p2 is not None
+        self.assertEqual(p2["release_status"], "deploying")
+
+        # 3. Once grace window elapses with state == "none" -> cleanly transitions to 'released'
+        self.runner._release_deploy_started[proj["id"]] = time.monotonic() - 60.0
+        with (
+            mock.patch.object(git_ops_mod, "count_unreleased_commits", return_value=(0, [])),
+            mock.patch.object(git_ops_mod, "inspect_deploy_runs", return_value=none_res),
+        ):
+            self.runner.poll_releases_once()
+        p3 = self.db.get_project(proj["id"])
+        assert p3 is not None
+        self.assertEqual(p3["release_status"], "released")
+        self.assertTrue(p3["release_last_at"])
+        self.assertEqual(p3["release_detail"], "")
+        self.assertEqual(p3["release_pr_url"], "")
+
+    def test_branch_promotion_failed_deploy_self_heals_in_auto_and_alerts_in_manual(self) -> None:
+        """Failed post-merge Deploy spawns a swarm-release fix sprint in auto mode and alerts with run URL in manual mode."""
+        from unittest import mock
+        from workbench.server import git_ops as git_ops_mod
+
+        repo = _init_repo(self.tmp / "deploy-fail-repo")
+        subprocess.run(["git", "-C", str(repo), "checkout", "-b", "dev"], check=True, capture_output=True)
+        merge_sha = subprocess.run(["git", "-C", str(repo), "rev-parse", "HEAD"], check=True, capture_output=True, text=True).stdout.strip()
+
+        proj = onboard_local_project(self.db, path=str(repo), name="deploy-fail-auto", verify_cmd="", ship_mode="auto_merge")
+        fail_run_url = "https://github.com/org/deploy-fail-auto/actions/runs/9001"
+        self.db.update_project(
+            proj["id"],
+            {
+                "release_branch": "main",
+                "release_mode": "auto",
+                "release_status": "deploying",
+                "release_last_commit": merge_sha,
+                "release_detail": "Deploying to production (Deploy)…",
+            },
+        )
+        self.runner._release_deploy_started[proj["id"]] = time.monotonic()
+
+        failed_deploy = {
+            "ok": True,
+            "state": "failure",
+            "run_id": "9001",
+            "run_url": fail_run_url,
+            "workflow_name": "Deploy",
+        }
+
+        # 1. Auto mode -> enters 'healing', fetches failed run logs, spawns swarm-release fix sprint
+        with (
+            mock.patch.object(git_ops_mod, "count_unreleased_commits", return_value=(0, [])),
+            mock.patch.object(git_ops_mod, "inspect_deploy_runs", return_value=failed_deploy),
+            mock.patch.object(git_ops_mod, "fetch_failed_run_logs", return_value="ERROR: migration checksum mismatch") as mock_logs,
+            mock.patch.object(self.runner, "enqueue") as mock_enq,
+        ):
+            self.runner.poll_releases_once()
+            mock_logs.assert_called_once_with(repo.resolve(), "9001")
+            self.assertEqual(mock_enq.call_count, 1)
+
+        p_heal = self.db.get_project(proj["id"])
+        assert p_heal is not None
+        self.assertEqual(p_heal["release_status"], "healing")
+        self.assertEqual(p_heal["release_pr_url"], fail_run_url)
+        self.assertIn("Deploy", p_heal["release_error"])
+
+        fix_tasks = [t for t in self.db.list_tasks(project_id=proj["id"], limit=10) if t.get("created_by") == "swarm-release"]
+        self.assertEqual(len(fix_tasks), 1)
+        self.assertIn("migration checksum mismatch", fix_tasks[0]["prompt"])
+        self.assertIn(fail_run_url, fix_tasks[0]["prompt"])
+
+        # 2. Subsequent poll while fix sprint is still active and cnt == 0 MUST NOT clear 'healing' to 'released'
+        with mock.patch.object(git_ops_mod, "count_unreleased_commits", return_value=(0, [])):
+            self.runner.poll_releases_once()
+        p_still_healing = self.db.get_project(proj["id"])
+        assert p_still_healing is not None
+        self.assertEqual(p_still_healing["release_status"], "healing")
+
+        # 3. Manual mode -> enters 'needs_attention' with error and link to run_url (no fix sprint spawned)
+        repo_m = _init_repo(self.tmp / "deploy-fail-manual-repo")
+        subprocess.run(["git", "-C", str(repo_m), "checkout", "-b", "dev"], check=True, capture_output=True)
+        proj_m = onboard_local_project(self.db, path=str(repo_m), name="deploy-fail-manual", verify_cmd="", ship_mode="auto_merge")
+        self.db.update_project(
+            proj_m["id"],
+            {
+                "release_branch": "main",
+                "release_mode": "manual",
+                "release_status": "deploying",
+                "release_last_commit": merge_sha,
+            },
+        )
+        self.runner._release_deploy_started[proj_m["id"]] = time.monotonic()
+
+        with (
+            mock.patch.object(git_ops_mod, "count_unreleased_commits", return_value=(0, [])),
+            mock.patch.object(git_ops_mod, "inspect_deploy_runs", return_value=failed_deploy),
+            mock.patch.object(self.runner, "enqueue") as mock_enq_m,
+        ):
+            self.runner.poll_releases_once()
+            self.assertEqual(mock_enq_m.call_count, 0)
+
+        p_manual = self.db.get_project(proj_m["id"])
+        assert p_manual is not None
+        self.assertEqual(p_manual["release_status"], "needs_attention")
+        self.assertEqual(p_manual["release_pr_url"], fail_run_url)
+        self.assertIn("Deploy", p_manual["release_error"])
+
+        # 4. Subsequent poll with cnt == 0 while Deploy is still failed preserves 'needs_attention' (never wipes to up-to-date)
+        with (
+            mock.patch.object(git_ops_mod, "count_unreleased_commits", return_value=(0, [])),
+            mock.patch.object(git_ops_mod, "inspect_deploy_runs", return_value=failed_deploy),
+        ):
+            self.runner.poll_releases_once()
+        p_manual2 = self.db.get_project(proj_m["id"])
+        assert p_manual2 is not None
+        self.assertEqual(p_manual2["release_status"], "needs_attention")
+        self.assertEqual(p_manual2["release_pr_url"], fail_run_url)
 
     def test_workbench_source_files_stay_under_b17_line_budget(self) -> None:
         """All non-test Workbench server and web source files stay under B17's 1,500-line ceiling."""

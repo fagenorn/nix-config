@@ -725,6 +725,121 @@ def inspect_pull_request(repo_or_wt: Path, pr_ref: str) -> dict[str, Any]:
     }
 
 
+_DEPLOY_WORKFLOW_TOKENS: tuple[str, ...] = ("deploy", "release", "publish")
+_DEPLOY_RUNNING_STATUSES: tuple[str, ...] = ("queued", "in_progress", "waiting", "pending", "requested")
+_DEPLOY_FAILURE_CONCLUSIONS: tuple[str, ...] = (
+    "failure",
+    "timed_out",
+    "cancelled",
+    "startup_failure",
+    "action_required",
+)
+
+
+def inspect_deploy_runs(repo: Path, branch: str, commit_sha: str) -> dict[str, Any]:
+    """Inspect post-merge GitHub Actions deploy/release/publish workflow runs for `commit_sha` on `branch`."""
+    empty: dict[str, Any] = {
+        "ok": True,
+        "state": "none",
+        "run_id": "",
+        "run_url": "",
+        "workflow_name": "",
+    }
+    br = (branch or "").strip()
+    sha = (commit_sha or "").strip()
+    if not repo.is_dir() or not br or not sha:
+        return empty
+    gh = shutil.which("gh")
+    if not gh:
+        return {**empty, "ok": False, "error": "gh CLI not installed"}
+    try:
+        r = subprocess.run(
+            [
+                gh,
+                "run",
+                "list",
+                "--branch",
+                br,
+                "--commit",
+                sha,
+                "--limit",
+                "10",
+                "--json",
+                "databaseId,workflowName,status,conclusion,url",
+            ],
+            cwd=str(repo),
+            capture_output=True,
+            text=True,
+            env=_gh_env(),
+            timeout=30,
+        )
+    except Exception as exc:
+        return {**empty, "ok": False, "error": str(exc)}
+    if r.returncode != 0:
+        return {**empty, "ok": False, "error": (r.stderr or r.stdout).strip()}
+    try:
+        runs = json.loads(r.stdout or "[]")
+    except Exception as exc:
+        return {**empty, "ok": False, "error": f"Failed to parse gh run list: {exc}"}
+    if not isinstance(runs, list) or not runs:
+        return empty
+
+    # Keep the latest run (highest databaseId) per matching deploy workflow name so reruns supersede stale results.
+    latest_by_workflow: dict[str, dict[str, Any]] = {}
+    for run in runs:
+        if not isinstance(run, dict):
+            continue
+        wf_name = str(run.get("workflowName") or "").strip()
+        wf_low = wf_name.lower()
+        if not wf_low or not any(tok in wf_low for tok in _DEPLOY_WORKFLOW_TOKENS):
+            continue
+        try:
+            rid = int(run.get("databaseId") or 0)
+        except (TypeError, ValueError):
+            rid = 0
+        prev = latest_by_workflow.get(wf_low)
+        if prev is None:
+            latest_by_workflow[wf_low] = run
+        else:
+            try:
+                prev_rid = int(prev.get("databaseId") or 0)
+            except (TypeError, ValueError):
+                prev_rid = 0
+            if rid > prev_rid:
+                latest_by_workflow[wf_low] = run
+
+    if not latest_by_workflow:
+        return empty
+
+    def _pack(state: str, run: dict[str, Any]) -> dict[str, Any]:
+        raw_id = run.get("databaseId")
+        return {
+            "ok": True,
+            "state": state,
+            "run_id": "" if raw_id is None else str(raw_id),
+            "run_url": str(run.get("url") or "").strip(),
+            "workflow_name": str(run.get("workflowName") or "").strip(),
+        }
+
+    matched = list(latest_by_workflow.values())
+    for run in matched:
+        st = str(run.get("status") or "").strip().lower()
+        if st in _DEPLOY_RUNNING_STATUSES:
+            return _pack("running", run)
+
+    for run in matched:
+        conc = str(run.get("conclusion") or "").strip().lower()
+        if conc in _DEPLOY_FAILURE_CONCLUSIONS:
+            return _pack("failure", run)
+
+    for run in matched:
+        conc = str(run.get("conclusion") or "").strip().lower()
+        if conc == "success":
+            return _pack("success", run)
+
+    return empty
+
+
 def fetch_failed_run_logs(repo_or_wt: Path, run_id: str) -> str:
     """Pull failed GitHub Actions job logs for a run_id so the agent can self-heal."""
     gh = shutil.which("gh")

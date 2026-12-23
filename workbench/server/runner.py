@@ -116,6 +116,7 @@ class TaskRunner(ReleaseMixin, ShippingMixin, QuickAskMixin):
         # Autonomous CI watcher & ReleaseManager state
         self._ci_poll_interval = max(0.5, ci_poll_interval)
         self._release_debounce_seconds = 45.0
+        self._deploy_detect_grace_seconds = 45.0
         self._release_stuck_timeout_seconds = 1200.0
         self._self_release_max_wait_seconds = 600.0
         self._recovery_backoff_seconds = 3.0
@@ -128,6 +129,9 @@ class TaskRunner(ReleaseMixin, ShippingMixin, QuickAskMixin):
         self._post_merge_done: set[str] = set()
         self._release_last_ship_ts: dict[str, float] = {}
         self._release_wait_since: dict[str, float] = {}
+        self._release_deploy_started: dict[str, float] = {}
+        self._release_deploy_fix_attempts: dict[str, int] = {}
+        self._release_deploy_fixed_commits: dict[str, str] = {}
         self._release_busy: set[str] = set()
         self._release_procs: dict[str, subprocess.Popen[Any]] = {}
         self._release_fixed_heads: dict[str, str] = {}
@@ -284,6 +288,10 @@ class TaskRunner(ReleaseMixin, ShippingMixin, QuickAskMixin):
             pass
         try:
             self.reconcile_command_releases()
+        except Exception:
+            pass
+        try:
+            self.reconcile_deploying_releases()
         except Exception:
             pass
         resumed: list[str] = []

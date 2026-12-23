@@ -177,9 +177,13 @@ class ShippingMixin:
                     if prev_r.returncode == 0 and prev_r.stdout.strip():
                         rel_patch["release_last_commit"] = prev_r.stdout.strip()
             if fresh_proj.get("release_mode") == "auto" and fresh_proj.get("release_status") in ("healing", "needs_attention"):
-                next_st = "watching_ci" if (mech == "branch" and fresh_proj.get("release_pr_url")) else "batching"
+                pr_u = fresh_proj.get("release_pr_url") or ""
+                has_open_pr = mech == "branch" and bool(pr_u) and "/actions/runs/" not in pr_u
+                next_st = "watching_ci" if has_open_pr else "batching"
                 rel_patch["release_status"] = next_st
                 rel_patch["release_error"] = ""
+                if mech == "branch" and not has_open_pr and pr_u:
+                    rel_patch["release_pr_url"] = ""
                 rel_patch["release_detail"] = "Waiting for checks to start…" if next_st == "watching_ci" else ""
             if rel_patch:
                 self.db.update_project(project["id"], rel_patch)

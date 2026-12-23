@@ -187,6 +187,7 @@ export default function App() {
       data?.projects.some((p) =>
         p.release_status === "watching_ci" ||
         p.release_status === "releasing" ||
+        p.release_status === "deploying" ||
         p.release_status === "healing"
       )
     );

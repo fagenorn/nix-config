@@ -518,6 +518,219 @@ class ReleaseMixin:
                     except Exception:
                         pass
 
+    def _finalize_branch_released(self, pid: str, *, pending_count: int = 0) -> None:
+        self._release_deploy_started.pop(pid, None)
+        self._release_deploy_fix_attempts.pop(pid, None)
+        self._release_deploy_fixed_commits.pop(pid, None)
+        self._release_fix_attempts.pop(pid, None)
+        self._release_fixed_heads.pop(pid, None)
+        self._release_updated_heads.pop(pid, None)
+        self.db.update_project(
+            pid,
+            {
+                "release_status": "released",
+                "release_pending_count": pending_count,
+                "release_pr_url": "",
+                "release_last_at": utcnow(),
+                "release_error": "",
+                "release_detail": "",
+                "release_started_at": "",
+            },
+        )
+
+    def _enter_branch_deploying(
+        self,
+        proj: dict[str, Any],
+        *,
+        repo: Path,
+        def_branch: str,
+        rel_branch: str,
+        started_at: str = "",
+    ) -> None:
+        pid = proj["id"]
+        self._release_fix_attempts.pop(pid, None)
+        self._release_fixed_heads.pop(pid, None)
+        self._release_updated_heads.pop(pid, None)
+        try:
+            git_ops.sync_release_back_to_default(repo, def_branch, rel_branch)
+        except Exception:
+            pass
+        merge_sha = git_ops.get_branch_head(repo, rel_branch, fetch=True)
+        self._release_deploy_started[pid] = time.monotonic()
+        eff_started = (started_at or proj.get("release_started_at") or "").strip() or utcnow()
+        self.db.update_project(
+            pid,
+            {
+                "release_status": "deploying",
+                "release_pending_count": 0,
+                "release_last_commit": merge_sha,
+                "release_pr_url": "",
+                "release_error": "",
+                "release_detail": "Waiting for production deploy…",
+                "release_started_at": eff_started,
+            },
+        )
+
+    def _poll_branch_deploying(
+        self,
+        proj: dict[str, Any],
+        *,
+        repo: Path,
+        def_branch: str,
+        rel_branch: str,
+        rel_mode: str,
+        now_m: float,
+        pending_count: int = 0,
+    ) -> None:
+        pid = proj["id"]
+        merge_sha = (proj.get("release_last_commit") or "").strip()
+        if not merge_sha:
+            merge_sha = git_ops.get_branch_head(repo, rel_branch, fetch=True)
+            if merge_sha:
+                self.db.update_project(pid, {"release_last_commit": merge_sha})
+                proj = dict(proj, release_last_commit=merge_sha)
+
+        if not merge_sha:
+            started_m = self._release_deploy_started.setdefault(pid, now_m)
+            if (now_m - started_m) >= self._deploy_detect_grace_seconds:
+                self._finalize_branch_released(pid, pending_count=pending_count)
+            return
+
+        dinfo = git_ops.inspect_deploy_runs(repo, rel_branch, merge_sha)
+        if not dinfo.get("ok"):
+            return
+
+        dstate = dinfo.get("state", "none")
+        run_id = str(dinfo.get("run_id") or "").strip()
+        run_url = str(dinfo.get("run_url") or "").strip()
+        wf_name = str(dinfo.get("workflow_name") or "").strip()
+        started_at = (proj.get("release_started_at") or "").strip() or utcnow()
+
+        if dstate == "running":
+            detail = f"Deploying to production ({wf_name})…" if wf_name else "Deploying to production…"
+            self._update_release_fields_if_changed(
+                proj,
+                {
+                    "release_status": "deploying",
+                    "release_pr_url": run_url,
+                    "release_detail": detail,
+                    "release_error": "",
+                    "release_started_at": started_at,
+                },
+            )
+            return
+
+        if dstate == "success":
+            self._finalize_branch_released(pid, pending_count=pending_count)
+            return
+
+        if dstate == "failure":
+            label = wf_name or "Deploy"
+            self._release_deploy_started.pop(pid, None)
+            if rel_mode == "auto":
+                if self._has_active_release_fix(pid):
+                    self._update_release_fields_if_changed(
+                        proj,
+                        {
+                            "release_status": "healing",
+                            "release_pr_url": run_url,
+                            "release_error": f"Auto-fixing production deploy failure: {label}",
+                            "release_detail": f"Auto-fixing deploy ({label})…",
+                            "release_started_at": started_at,
+                        },
+                    )
+                    return
+                attempts = self._release_deploy_fix_attempts.get(pid, 0)
+                fail_key = run_id or merge_sha
+                if attempts < 3 and self._release_deploy_fixed_commits.get(pid) != fail_key:
+                    self._release_deploy_fixed_commits[pid] = fail_key
+                    self._release_deploy_fix_attempts[pid] = attempts + 1
+                    log_txt = git_ops.fetch_failed_run_logs(repo, run_id) if run_id else ""
+                    fix_task = self.db.create_task(
+                        project_id=pid,
+                        title=f"Fix production deploy failure ({label})",
+                        prompt=(
+                            f"Post-merge production deploy workflow `{label}` failed on `{rel_branch}` at commit `{merge_sha[:12]}`"
+                            f"{f' ({run_url})' if run_url else ''}.\n\n"
+                            f"Failed deploy log excerpt:\n```\n{log_txt or '(inspect failing workflow run via gh)'}\n```\n\n"
+                            f"Diagnose and fix the root cause cleanly on `{def_branch}`, verify locally, and commit so the next release deploys cleanly to `{rel_branch}`."
+                        ),
+                        mode="ship",
+                        created_by="swarm-release",
+                    )
+                    self.enqueue(fix_task["id"], skip_clarify=True)
+                    self.db.update_project(
+                        pid,
+                        {
+                            "release_status": "healing",
+                            "release_pr_url": run_url,
+                            "release_error": f"Auto-fixing production deploy failure ({attempts + 1}/3): {label}",
+                            "release_detail": f"Auto-fixing deploy ({attempts + 1}/3)…",
+                            "release_started_at": started_at,
+                        },
+                    )
+                    return
+                self.db.update_project(
+                    pid,
+                    {
+                        "release_status": "needs_attention",
+                        "release_pr_url": run_url,
+                        "release_error": f"Production deploy `{label}` failed after {attempts} auto-fix attempt(s).",
+                        "release_detail": f"Deploy failed: {label}",
+                        "release_started_at": "",
+                    },
+                )
+                return
+
+            self.db.update_project(
+                pid,
+                {
+                    "release_status": "needs_attention",
+                    "release_pr_url": run_url,
+                    "release_error": f"Production deploy `{label}` failed.",
+                    "release_detail": f"Deploy failed: {label}",
+                    "release_started_at": "",
+                },
+            )
+            return
+
+        # dstate == "none": wait short grace window so GitHub Actions can register push-triggered Deploy workflow
+        started_m = self._release_deploy_started.setdefault(pid, now_m)
+        if (now_m - started_m) >= self._deploy_detect_grace_seconds:
+            self._finalize_branch_released(pid, pending_count=pending_count)
+
+    def reconcile_deploying_releases(self) -> None:
+        """Preserve and immediately re-check any Branch Promotion projects in `deploying` across restarts."""
+        now_m = time.monotonic()
+        any_deploying = False
+        for proj in self.db.list_projects():
+            if _release_mechanism(proj) != "branch":
+                continue
+            if (proj.get("release_status") or "") != "deploying":
+                continue
+            repo = Path(proj["path"])
+            if not repo.is_dir():
+                continue
+            pid = proj["id"]
+            self._release_deploy_started.setdefault(pid, now_m)
+            def_branch = (proj.get("default_branch") or "main").strip()
+            rel_branch = (proj.get("release_branch") or "").strip()
+            rel_mode = (proj.get("release_mode") or "none").strip()
+            self._poll_branch_deploying(
+                proj,
+                repo=repo,
+                def_branch=def_branch,
+                rel_branch=rel_branch,
+                rel_mode=rel_mode,
+                now_m=now_m,
+                pending_count=int(proj.get("release_pending_count") or 0),
+            )
+            fresh = self.db.get_project(pid)
+            if fresh and fresh.get("release_status") == "deploying":
+                any_deploying = True
+        if any_deploying:
+            self._ci_wake.set()
+
     def _update_release_fields_if_changed(self, proj: dict[str, Any], updates: dict[str, Any]) -> None:
         """Persist only changed release fields so polling doesn't emit noisy SSE updates."""
         diff = {k: v for k, v in updates.items() if proj.get(k) != v}
@@ -713,8 +926,131 @@ class ReleaseMixin:
                 patch["release_pending_count"] = cnt
 
             pr_url = proj.get("release_pr_url") or ""
+            is_run_url = "/actions/runs/" in pr_url
+
+            # 0. Track post-merge GitHub Actions Deploy workflows even when cnt == 0!
+            if cur_status == "deploying":
+                if patch:
+                    self.db.update_project(pid, patch)
+                    proj = dict(proj, **patch)
+                self._poll_branch_deploying(
+                    proj,
+                    repo=repo,
+                    def_branch=def_branch,
+                    rel_branch=rel_branch,
+                    rel_mode=rel_mode,
+                    now_m=now_m,
+                    pending_count=cnt,
+                )
+                continue
 
             if cnt == 0:
+                # If a release PR was merged externally and synced dev==main, still enter deploying!
+                if pr_url and not is_run_url and cur_status in ("watching_ci", "healing", "needs_attention"):
+                    info = git_ops.inspect_pull_request(repo, pr_url)
+                    if info.get("ok"):
+                        st = info.get("state", "")
+                        if st == "MERGED":
+                            self._enter_branch_deploying(
+                                proj,
+                                repo=repo,
+                                def_branch=def_branch,
+                                rel_branch=rel_branch,
+                            )
+                            continue
+                        if st == "CLOSED":
+                            self._release_fix_attempts.pop(pid, None)
+                            self._release_fixed_heads.pop(pid, None)
+                            self._release_updated_heads.pop(pid, None)
+                            self.db.update_project(
+                                pid,
+                                {
+                                    "release_status": "",
+                                    "release_pending_count": 0,
+                                    "release_pr_url": "",
+                                    "release_error": "",
+                                    "release_detail": "",
+                                    "release_started_at": "",
+                                },
+                            )
+                            continue
+
+                is_deploy_failure_ctx = is_run_url or ("deploy" in (proj.get("release_error") or "").lower())
+                if cur_status == "healing":
+                    if self._has_active_release_fix(pid):
+                        if patch:
+                            self.db.update_project(pid, patch)
+                        continue
+                    if is_deploy_failure_ctx:
+                        merge_sha = (proj.get("release_last_commit") or "").strip()
+                        if merge_sha:
+                            dinfo = git_ops.inspect_deploy_runs(repo, rel_branch, merge_sha)
+                            if dinfo.get("ok"):
+                                if dinfo.get("state") == "success":
+                                    self._finalize_branch_released(pid, pending_count=0)
+                                    continue
+                                if dinfo.get("state") == "running":
+                                    self._release_deploy_started[pid] = now_m
+                                    wf_name = str(dinfo.get("workflow_name") or "").strip()
+                                    self.db.update_project(
+                                        pid,
+                                        {
+                                            "release_status": "deploying",
+                                            "release_pending_count": 0,
+                                            "release_pr_url": str(dinfo.get("run_url") or pr_url),
+                                            "release_detail": (
+                                                f"Deploying to production ({wf_name})…"
+                                                if wf_name
+                                                else "Deploying to production…"
+                                            ),
+                                            "release_error": "",
+                                        },
+                                    )
+                                    continue
+                        self.db.update_project(
+                            pid,
+                            {
+                                "release_status": "needs_attention",
+                                "release_pending_count": 0,
+                                "release_error": proj.get("release_error")
+                                or "Auto-fix sprint ended without resolving the production deploy failure.",
+                                "release_detail": "Deploy failed",
+                                "release_started_at": "",
+                            },
+                        )
+                        continue
+
+                if cur_status == "needs_attention" and is_deploy_failure_ctx:
+                    merge_sha = (proj.get("release_last_commit") or "").strip()
+                    if merge_sha:
+                        dinfo = git_ops.inspect_deploy_runs(repo, rel_branch, merge_sha)
+                        if dinfo.get("ok"):
+                            if dinfo.get("state") == "success":
+                                self._finalize_branch_released(pid, pending_count=0)
+                                continue
+                            if dinfo.get("state") == "running":
+                                self._release_deploy_started[pid] = now_m
+                                wf_name = str(dinfo.get("workflow_name") or "").strip()
+                                self.db.update_project(
+                                    pid,
+                                    {
+                                        "release_status": "deploying",
+                                        "release_pending_count": 0,
+                                        "release_pr_url": str(dinfo.get("run_url") or pr_url),
+                                        "release_detail": (
+                                            f"Deploying to production ({wf_name})…"
+                                            if wf_name
+                                            else "Deploying to production…"
+                                        ),
+                                        "release_error": "",
+                                        "release_started_at": utcnow(),
+                                    },
+                                )
+                                continue
+                    if patch:
+                        self.db.update_project(pid, patch)
+                    continue
+
                 if cur_status in ("batching", "watching_ci", "healing", "needs_attention") or pr_url:
                     patch.update(
                         {
@@ -736,31 +1072,18 @@ class ReleaseMixin:
                 self.db.update_project(pid, patch)
 
             # 1. Watch an active release PR -> auto-sync BEHIND, auto-merge when green, auto-heal on failure in auto mode!
-            if pr_url and cur_status in ("watching_ci", "healing", "needs_attention"):
+            if pr_url and not is_run_url and cur_status in ("watching_ci", "healing", "needs_attention"):
                 # In manual mode, don't auto-heal a failed PR; still detect if user/CI turned it green or merged it.
                 info = git_ops.inspect_pull_request(repo, pr_url)
                 if not info.get("ok"):
                     continue
                 st = info.get("state", "")
                 if st == "MERGED":
-                    self._release_fix_attempts.pop(pid, None)
-                    self._release_fixed_heads.pop(pid, None)
-                    self._release_updated_heads.pop(pid, None)
-                    try:
-                        git_ops.sync_release_back_to_default(repo, def_branch, rel_branch)
-                    except Exception:
-                        pass
-                    self.db.update_project(
-                        pid,
-                        {
-                            "release_status": "released",
-                            "release_pending_count": 0,
-                            "release_pr_url": "",
-                            "release_last_at": utcnow(),
-                            "release_error": "",
-                            "release_detail": "",
-                            "release_started_at": "",
-                        },
+                    self._enter_branch_deploying(
+                        proj,
+                        repo=repo,
+                        def_branch=def_branch,
+                        rel_branch=rel_branch,
                     )
                     continue
                 if st == "CLOSED":
@@ -792,24 +1115,12 @@ class ReleaseMixin:
                 if not pending and not failed and not info.get("is_draft") and merge_state in ("CLEAN", "HAS_HOOKS"):
                     mres = git_ops.merge_pull_request(repo, pr_url, delete_branch=False)
                     if mres.get("ok"):
-                        self._release_fix_attempts.pop(pid, None)
-                        self._release_fixed_heads.pop(pid, None)
-                        self._release_updated_heads.pop(pid, None)
-                        try:
-                            git_ops.sync_release_back_to_default(repo, def_branch, rel_branch)
-                        except Exception:
-                            pass
-                        self.db.update_project(
-                            pid,
-                            {
-                                "release_status": "released",
-                                "release_pending_count": 0,
-                                "release_pr_url": "",
-                                "release_last_at": utcnow(),
-                                "release_error": "",
-                                "release_detail": "",
-                                "release_started_at": "",
-                            },
+                        self._enter_branch_deploying(
+                            proj,
+                            repo=repo,
+                            def_branch=def_branch,
+                            rel_branch=rel_branch,
+                            started_at=started_at,
                         )
                     else:
                         self._update_release_fields_if_changed(
@@ -988,13 +1299,16 @@ class ReleaseMixin:
                 )
                 continue
 
-            # 1b. If a pre-release default_branch auto-fix finished without opening a PR, recover or escalate cleanly
-            if not pr_url and cur_status == "healing":
+            # 1b. If a pre-release default_branch or deploy auto-fix finished without opening a PR, recover or escalate cleanly
+            if (not pr_url or is_run_url) and cur_status == "healing":
                 if self._has_active_release_fix(pid):
                     continue
                 head_sha = get_branch_head(repo, def_branch, fetch=False)
                 if head_sha and self._release_fixed_heads.get(pid) != head_sha:
-                    self.db.update_project(pid, {"release_status": "batching", "release_error": ""})
+                    self.db.update_project(
+                        pid,
+                        {"release_status": "batching", "release_pr_url": "", "release_error": "", "release_detail": ""},
+                    )
                     cur_status = "batching"
                 else:
                     self.db.update_project(
@@ -1008,7 +1322,7 @@ class ReleaseMixin:
                     continue
 
             # 2. Smart Auto-Release with Batching + Integration-Branch CI Readiness Gate
-            if rel_mode == "auto" and cur_status not in ("releasing", "watching_ci", "healing", "needs_attention"):
+            if rel_mode == "auto" and cur_status not in ("releasing", "watching_ci", "deploying", "healing", "needs_attention"):
                 last_ship = self._release_last_ship_ts.get(pid, 0.0)
                 if active_on_proj > 0 or (last_ship > 0 and (now_m - last_ship) < self._release_debounce_seconds):
                     if cur_status != "batching":
