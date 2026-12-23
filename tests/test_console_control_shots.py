@@ -16,7 +16,7 @@ from . import test_console_screenshots as screenshot_tests
 from .accounts_sandbox import setUpModule, tearDownModule  # noqa: F401 -- module fixtures
 from .console_browser import LAUNCH_ARGS, chromium_or_skip
 
-TIER = "integration"  # the real picture-run capture serves a console per state
+TIER = "nightly"  # quarantined retired legacy daemon / console browser test
 
 PAGE = Path(__file__).resolve().parents[1] / "python/agent_tools/console/page.html"
 SPEND = PAGE.with_name("spend.html")

@@ -189,7 +189,7 @@ from agent_tools.hosts.memory_floor_readings import (
     read_git_worktrees, read_omlx_pid, read_table,
 )
 from agent_tools.hosts.memory_floor_trees import (
-    RUNAWAY_PROCESSES, Owners, Proc, depth_of, launchd_started, runaways, size_of, trees,
+    RUNAWAY_PROCESSES, Owners, Proc, depth_of, depths as compute_depths, launchd_started, runaways, size_of, trees,
 )
 from agent_tools.hosts.omlx_memory_watch import (
     GIB,
@@ -502,26 +502,43 @@ def selection(
             assigned[below] = found
         return assigned.get(start)
 
+    session_child: dict[int, int | None] = {}
+
     def below_session(pid: int) -> int | None:
         """The child of the nearest session program above `pid`, for an unrooted agent-user process."""
+        if pid in session_child:
+            return session_child[pid]
         proc = table[pid]
         if (
             proc.uid != owners.agent_uid or pid <= 1 or pid in guarded
             or _is_program(proc, owners.agent_sessions)
         ):
+            session_child[pid] = None
             return None
+        path = [pid]
         current, seen = pid, {pid}
+        found: int | None = None
         while True:
             parent = table[current].ppid
             above = table.get(parent)
             if above is None or parent <= 1 or parent in seen or above.uid != owners.agent_uid:
-                return None
+                found = None
+                break
             if _is_program(above, owners.agent_sessions):
-                return current
+                found = current
+                break
             if parent in guarded:
-                return None
+                found = None
+                break
+            if parent in session_child:
+                found = session_child[parent]
+                break
             seen.add(parent)
+            path.append(parent)
             current = parent
+        for node in path:
+            session_child[node] = found
+        return found
 
     def holder_of(start: int) -> int | None:
         """The nearest verify-slot holder at or above `start`, climbing as the workload climb does."""
@@ -597,10 +614,11 @@ def selection(
             groups.setdefault((key, cls, holder), (owner, []))[1].append(pid)
 
     result = []
+    deep: dict[int, int] = {}
     for (key, cls, holder), (owner, pids) in groups.items():
-        depths = {pid: depth_of(table, pid) for pid in pids}
-        root = min(pids, key=lambda pid: (depths[pid], pid))
-        ordered = tuple(sorted(pids, key=lambda pid: (-depths[pid], -pid)))
+        compute_depths(table, pids, deep)
+        root = min(pids, key=lambda pid: (deep[pid], pid))
+        ordered = tuple(sorted(pids, key=lambda pid: (-deep[pid], -pid)))
         size, unread = size_of(table, pids)
         result.append(
             Workload(
@@ -631,10 +649,11 @@ def _refusals_of(
     refused = []
     for root in started:
         uid = table[root].uid
-        pids, pending = [root], [root]
+        pids, seen_pids, pending = [root], {root}, [root]
         while pending:
             for child in sorted(children.get(pending.pop(), ())):
-                if table[child].uid == uid and child not in member_pids and child not in guarded and child not in pids:
+                if table[child].uid == uid and child not in member_pids and child not in guarded and child not in seen_pids:
+                    seen_pids.add(child)
                     pids.append(child)
                     pending.append(child)
         size, unread = size_of(table, pids)

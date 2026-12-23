@@ -36,7 +36,7 @@ ANSWERS = {"Approve", "Ask for changes", "Answer"}
 from . import console_test_support as support
 from . import test_console_guest_service as guest_service
 
-TIER = "integration"  # it drives Chromium over a spawned console service
+TIER = "nightly"  # quarantined retired legacy daemon / console browser test
 
 # What is drawn: the body's layout class, the visible elements by selector and the words of the visible text.
 DRAWN = """() => {

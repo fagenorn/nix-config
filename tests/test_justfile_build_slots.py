@@ -55,6 +55,9 @@ EXEMPT = {
     "agent-installed-skill-tests": "nightly tier (docs/standards/testing.md): run by hand after a host build",
     "agent-activated-skill-tests": "nightly tier (docs/standards/testing.md): run by hand on an activated host",
     "engine-cut-reference": "a hand-run rewrite of a committed record",
+    "legacy-daemon-tests": "nightly tier (docs/standards/testing.md): quarantined disabled legacy daemon tests, run by hand only",
+    "retired-console-browser-tests": "nightly tier (docs/standards/testing.md): quarantined retired console browser tests, run by hand only",
+    "swarm-test": "fast standalone Swarm E2E test suite (<10s, no Nix or heavy builds; run directly or via test-touched)",
 }
 # A contract command the host declares short (ADR-delivery-024) takes no build slot: its bound of seconds would end it while it
 # waited for one (`just conformance` ran past its 90 s bound waiting on 9 Dec). The host declaration is the source of the list.

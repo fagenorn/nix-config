@@ -23,7 +23,7 @@ from .test_console_controls import CONSOLE_URL, PAGE_STUBS, SETTLE
 from .test_console_page import question
 from .test_console_view import MIN, R, first_screen_view
 
-TIER = "integration"  # it drives Chromium
+TIER = "nightly"  # quarantined retired legacy daemon / console browser test
 
 WIDTHS = ((1440, 900), (390, 844))
 # What is drawn: the visible elements the page's body holds, and the words of every text node whose element is drawn.

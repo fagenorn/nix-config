@@ -204,8 +204,8 @@ PARTS: dict[str, Part] = {
         }""", ("eleven-m5",)),
     "console": Part("""c: u: {
       command = u.agentConsole.command;
-      lockBump = u.agentConsole.lockBump;
-      launcher = "${c.home-manager.extraSpecialArgs.inputs.self.packages.${c.nixpkgs.hostPlatform.system}.agent-platform.launchers.console}";
+      workbench = "${c.home-manager.extraSpecialArgs.inputs.self.packages.${c.nixpkgs.hostPlatform.system}.workbench}/bin/workbench";
+      agy = "${c.home-manager.extraSpecialArgs.inputs.self.packages.${c.nixpkgs.hostPlatform.system}.agy-cli}";
       home = u.home.homeDirectory;
       path = u.agentConsole.path;
       gh = "${u.programs.gh.package}";
@@ -218,11 +218,11 @@ PARTS: dict[str, Part] = {
     }""", ("anis-desktop",), needs="x86_64-linux-builder"),
     "console-darwin": Part("""c: u: {
       command = u.agentConsole.command;
-      lockBump = u.agentConsole.lockBump;
-      launcher = "${c.home-manager.extraSpecialArgs.inputs.self.packages.${c.nixpkgs.hostPlatform.system}.agent-platform.launchers.console}";
+      workbench = "${c.home-manager.extraSpecialArgs.inputs.self.packages.${c.nixpkgs.hostPlatform.system}.workbench}/bin/workbench";
+      agy = "${c.home-manager.extraSpecialArgs.inputs.self.packages.${c.nixpkgs.hostPlatform.system}.agy-cli}";
+      gh = "${u.programs.gh.package}";
       path = u.agentConsole.path;
       home = u.home.homeDirectory;
-      tailscaleClient = if c.services.tailscale.enable then "${c.services.tailscale.package}/bin/tailscale" else null;
       profile = u.home.profileDirectory;
       user = u.home.username;
       enabled = c.ownerServices.console;

@@ -493,8 +493,12 @@ class FakeIo:
 
     def identity(self, pid):
         """The kernel's `(ppid, start, uid)` of a pid now, read of no table: None once the pid is gone."""
-        row = self._rows().get(pid)
-        return None if row is None else (row.ppid, row.started, row.uid)
+        if pid in self.dead and pid not in self.lingering:
+            return None
+        row = self.base.get(pid)
+        if row is None:
+            return None
+        return (row.ppid, row.started if row.started is not None else pid, row.uid)
 
     def services(self):
         self._read("services")

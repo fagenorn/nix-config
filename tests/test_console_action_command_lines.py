@@ -17,7 +17,7 @@ from .test_console_page import NOW_MS, frame, question
 from .test_console_page_action import ACTION_LINE
 from .console_browser import LAUNCH_ARGS, chromium_or_skip
 
-TIER = "integration"  # it serves the real page and drives Chromium
+TIER = "nightly"  # quarantined retired legacy daemon / console browser test
 
 COMMAND_WRAPS = ("sudo systemctl restart upload-worker.service && journalctl --unit upload-worker.service "
                  "--since '2026-11-28 09:00' --no-pager --output short-precise")

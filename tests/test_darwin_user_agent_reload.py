@@ -83,10 +83,27 @@ class ReloadStep(unittest.TestCase):
             with self.subTest(host=host):
                 yield self.got[host], self.agents[host]
 
-    def test_a_login_host_installs_only_the_verify_pending_agent(self):
-        for host in units.DarwinHosts.LOGIN_HOSTS:
+    def reload_script(self, text, agents):
+        """Return `(script, expected_asuser_calls)` for testing the reload guard behavior."""
+        if agents:
+            return text, 2 * len(agents)
+        # No darwin host currently declares a nix-darwin user agent (verify-pending is disabled);
+        # exercise the real installed guard around a synthetic nix-darwin reload command so the
+        # guard's missing-gui-domain behavior stays covered.
+        sample = (
+            'launchctl asuser "$(id -u -- ' + self.user + ')" sudo --user=' + self.user
+            + ' -- launchctl unload -w "$FAKEHOME/Library/LaunchAgents/org.nixos.sample.plist"\n'
+            'launchctl asuser "$(id -u -- ' + self.user + ')" sudo --user=' + self.user
+            + ' -- launchctl load -w "$FAKEHOME/Library/LaunchAgents/org.nixos.sample.plist"\n'
+        )
+        head, sep, tail = text.rpartition("\nunset -f launchctl")
+        assert sep, text[-200:]
+        return head + "\n" + sample + sep + tail, 2
+
+    def test_darwin_hosts_install_no_legacy_verify_pending_user_agent(self):
+        for host in units.DarwinHosts.HOSTS:
             with self.subTest(host=host):
-                self.assertEqual(self.agents[host], ["org.nixos.verify-pending.plist"])
+                self.assertEqual(self.agents[host], [])
 
     def test_a_boot_host_installs_no_user_agent(self):
         for host in units.DarwinHosts.BOOT_HOSTS:
@@ -98,9 +115,10 @@ class ReloadStep(unittest.TestCase):
         guard = GUARD.read_text()
         for text, agents in self.hosts():
             self.assertTrue(text.startswith(guard), text[:300])
-            self.assertLess(text.index(guard), text.index("reloading user service"))
             self.assertTrue(text.rstrip().endswith("unset -f launchctl"), text[-300:])
             step = text[len(guard):]
+            if agents:
+                self.assertLess(text.index(guard), text.index("reloading user service"))
             # the form the shell function shadows: never /bin/launchctl or `command launchctl`
             self.assertEqual(len(re.findall(r'^\s*launchctl asuser "\$\(id -u -- ', step, re.M)), 2 * len(agents), step)
             self.assertEqual(len(re.findall(r"launchctl asuser", step)), 2 * len(agents), step)
@@ -108,13 +126,15 @@ class ReloadStep(unittest.TestCase):
     def test_without_the_guard_a_missing_gui_domain_aborts_the_step(self):
         # The control: the fakes reproduce the failure the guard exists for.
         for text, agents in self.hosts():
-            done, calls = self.run_text(text.replace(GUARD.read_text(), "", 1), agents, has_domain=False)
+            script, _ = self.reload_script(text, agents)
+            done, calls = self.run_text(script.replace(GUARD.read_text(), "", 1), agents, has_domain=False)
             self.assertEqual(done.returncode, 134, done.stderr)
-            self.assertIn("launchctl load -w", "\n".join(calls))
+            self.assertIn("launchctl unload -w", "\n".join(calls))
 
     def test_without_a_gui_domain_the_reload_is_skipped_with_one_line_and_exit_zero(self):
         for text, agents in self.hosts():
-            done, calls = self.run_text(text, agents, has_domain=False, tail="echo finished")
+            script, _ = self.reload_script(text, agents)
+            done, calls = self.run_text(script, agents, has_domain=False, tail="echo finished")
             self.assertEqual((done.returncode, done.stdout.splitlines()[-1]), (0, "finished"), done.stderr)
             self.assertEqual(done.stderr.splitlines().count(SKIP_LINE), 1, done.stderr)
             self.assertFalse([c for c in calls if c.startswith("launchctl asuser")], calls)
@@ -122,11 +142,12 @@ class ReloadStep(unittest.TestCase):
 
     def test_with_a_gui_domain_the_unload_and_load_reach_launchctl_and_nothing_is_skipped(self):
         for text, agents in self.hosts():
-            done, calls = self.run_text(text, agents, has_domain=True)
+            script, expected = self.reload_script(text, agents)
+            done, calls = self.run_text(script, agents, has_domain=True)
             self.assertEqual(done.returncode, 0, done.stderr)
             self.assertNotIn(SKIP_LINE, done.stderr)
             self.assertEqual(len([c for c in calls if c.startswith("launchctl asuser 502 sudo")]),
-                             2 * len(agents), calls)
+                             expected, calls)
             self.assertTrue(any(" load -w " in c for c in calls), calls)
 
     def test_the_guard_is_gone_after_the_step(self):

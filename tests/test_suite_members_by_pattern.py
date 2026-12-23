@@ -24,7 +24,7 @@ from agent_tools.delivery.touched_tests import SELECTION_ENV, main
 TIER = "integration"  # builds git repositories and runs the suite runner
 
 REPO_ROOT = Path(__file__).resolve().parents[1]
-TEST_DIRECTORIES = ("tests", "home/common/agent-skills/tests")
+TEST_DIRECTORIES = ("tests", "home/common/agent-skills/tests", "workbench/tests")
 SHELL_MEMBER = "home/common/agent-skills/evals/tests/test-run-eval-tree.sh"
 EXCEPTIONS = (
     "tests/test_agent_tools_launchers.py", "tests/test_claude_code_installed.py",

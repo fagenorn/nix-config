@@ -244,20 +244,31 @@ class Bindings(NamedTuple):
     modules: dict[str, dict[str, bool]]
 
 
-def helper_bindings(root: Path, tree: ast.Module, host: Host = ONLINE) -> Bindings:
+def helper_bindings(
+    root: Path, tree: ast.Module, host: Host = ONLINE,
+    helper_cache: dict[tuple[Path, Host], tuple[dict[str, object], dict[str, bool]] | None] | None = None,
+) -> Bindings:
     """What `tree` imports from helper files in `tests/`: the platform values, the platform skip decorators, and per imported module (as written) its decorators."""
     values: dict[str, object] = {}
     decorators: dict[str, bool] = {}
     modules: dict[str, dict[str, bool]] = {}
 
-    def helper(stem: str) -> ast.Module | None:
-        return parse(Path(root) / "tests" / (stem.split(".")[-1] + ".py"))
+    def helper_info(stem: str) -> tuple[dict[str, object], dict[str, bool]] | None:
+        path = Path(root) / "tests" / (stem.split(".")[-1] + ".py")
+        key = (path, host)
+        if helper_cache is not None and key in helper_cache:
+            return helper_cache[key]
+        source = parse(path)
+        info = None if source is None else (module_values(source, host=host), platform_decorators(source, host=host))
+        if helper_cache is not None:
+            helper_cache[key] = info
+        return info
 
     for node in ast.walk(tree):
         if isinstance(node, ast.ImportFrom):
-            source = helper(node.module) if node.module else None
-            if source is not None:
-                bound, skips = module_values(source, host=host), platform_decorators(source, host=host)
+            info = helper_info(node.module) if node.module else None
+            if info is not None:
+                bound, skips = info
                 for alias in node.names:
                     local = alias.asname or alias.name
                     if alias.name in bound:
@@ -270,9 +281,9 @@ def helper_bindings(root: Path, tree: ast.Module, host: Host = ONLINE) -> Bindin
         else:
             continue
         for local, stem in imports:
-            module = helper(stem)
-            if module is not None:
-                modules[local] = platform_decorators(module, host=host)
+            info = helper_info(stem)
+            if info is not None:
+                modules[local] = info[1]
     return Bindings(values, decorators, modules)
 
 
@@ -342,9 +353,12 @@ def collect_units(node: ast.AST, unit: str, top: str, bindings: Bindings, values
         collect_units(part, unit, top, bindings, values, found, host)
 
 
-def skipped_online(root: Path, tree: ast.Module, host: Host = ONLINE) -> list[str]:
+def skipped_online(
+    root: Path, tree: ast.Module, host: Host = ONLINE,
+    helper_cache: dict[tuple[Path, Host], tuple[dict[str, object], dict[str, bool]] | None] | None = None,
+) -> list[str]:
     """The cases `tree` skips on `host` (the online runners unless told), as `""` (the whole file), `Class` or `Class.method`, sorted; a method of a skipped class is not named."""
-    imported = helper_bindings(root, tree, host)
+    imported = helper_bindings(root, tree, host, helper_cache=helper_cache)
     values = module_values(tree, imported.values, host)
     bindings = Bindings(imported.values, {**platform_decorators(tree, imported.values, host), **imported.decorators}, imported.modules)
     found: set[str] = set()
@@ -359,19 +373,45 @@ def skipped_online(root: Path, tree: ast.Module, host: Host = ONLINE) -> list[st
 def platform_skipped(root: Path, members: Sequence[str]) -> list[str]:
     """The `members` whose source skips a case on the online runners, in order."""
     found = []
+    helper_cache: dict[tuple[Path, Host], tuple[dict[str, object], dict[str, bool]] | None] = {}
     for member in members:
-        tree = parse(Path(root) / member) if member.endswith(".py") else None
-        if tree is not None and skipped_online(root, tree):
+        if not member.endswith(".py"):
+            continue
+        path = Path(root) / member
+        try:
+            text = path.read_text(encoding="utf-8")
+        except OSError:
+            continue
+        if "@" not in text and "skipTest" not in text and "SkipTest" not in text:
+            continue
+        try:
+            tree = ast.parse(text)
+        except (SyntaxError, ValueError):
+            continue
+        if skipped_online(root, tree, helper_cache=helper_cache):
             found.append(member)
     return found
 
 
-def local_cases(root: Path, member: str, host: Host | None = None) -> list[str]:
+def local_cases(
+    root: Path, member: str, host: Host | None = None,
+    helper_cache: dict[tuple[Path, Host], tuple[dict[str, object], dict[str, bool]] | None] | None = None,
+) -> list[str]:
     """What of the suite member `member` the online runners skip and `host` (this host unless told) runs, as the entries the suite runner takes: the member whole, or one `member::Class` or `member::Class.method` per case; none when the online runners run it all or `host` skips it too (a run of only skipped cases exits 5)."""
-    tree = parse(Path(root) / member) if member.endswith(".py") else None
-    if tree is None:
+    if not member.endswith(".py"):
         return []
-    here = skipped_online(root, tree, host or local_host())
-    units = [unit for unit in skipped_online(root, tree)
+    path = Path(root) / member
+    try:
+        text = path.read_text(encoding="utf-8")
+    except OSError:
+        return []
+    if "@" not in text and "skipTest" not in text and "SkipTest" not in text:
+        return []
+    try:
+        tree = ast.parse(text)
+    except (SyntaxError, ValueError):
+        return []
+    here = skipped_online(root, tree, host or local_host(), helper_cache=helper_cache)
+    units = [unit for unit in skipped_online(root, tree, helper_cache=helper_cache)
              if "" not in here and unit not in here and unit.partition(".")[0] not in here]
     return [member if not unit else f"{member}::{unit}" for unit in units]

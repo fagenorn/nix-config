@@ -12,7 +12,7 @@ from agent_tools.delivery import proof_watch
 from . import host_readings
 from .accounts_sandbox import setUpModule, tearDownModule  # noqa: F401 -- module fixtures
 
-TIER = "integration"  # evaluates the host configuration
+TIER = "nightly"  # quarantined retired legacy daemon / console browser test
 
 TAIL = ("daily --platform-repo fagenorn/nix-config --branch main "
         "--fixture fagenorn/engine-fixture --fixture-branch main")

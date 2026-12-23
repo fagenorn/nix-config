@@ -27,7 +27,7 @@ from tests.engine_fixture import AdoptedFixtures
 from tests.engine_stubbed_world import IMPLEMENTED, StubbedRun
 from tests.guard_policy_world import REAL_GIT, REPO_ROOT, install_platform_manifest_in_environ
 
-TIER = "integration"  # builds the fixture project and runs the engine as a child process
+TIER = "nightly"  # quarantined retired legacy daemon / console browser test
 
 FIXTURES = AdoptedFixtures()
 ENGINE = [sys.executable, "-m", "agent_tools.delivery.engine"]

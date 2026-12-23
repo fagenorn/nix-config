@@ -769,8 +769,6 @@ class RunReadsEachHostOnce(unittest.TestCase):
         "tests.test_runner_home": ("runner-home",),
         "tests.test_system_packages": ("system-packages",),
         "tests.test_owner_services_units": ("owner-services", "owner-activation"),
-        "tests.test_proof_run_units": ("proof-run",),
-        "tests.test_test_upkeep_schedule": ("suite-upkeep",),
         "tests.test_github_runners": ("runners", "runner-triples"),
         "tests.test_runner_verify_slot": ("runner-verify-slot",),
         "tests.test_runner_verify_slot_built": ("runner-verify-slot", "runner-verify-slot-built"),
@@ -854,8 +852,14 @@ class RunReadsEachHostOnce(unittest.TestCase):
             self.assertEqual(refusals, "", "a reader ran a host evaluation of its own")
 
         paths = set(self.members()) | {f"tests/{path.name}" for path in (ROOT / "tests").glob("test_*.py")}
-        # The suite runner's test lists this file among the slow members; it reads no host.
-        named_only = {"tests/test_host_readings.py", "tests/test_suite_runner.py"}
+        # The suite runner's test lists this file among the slow members; the quarantined nightly daemon tests
+        # are excluded from agent-workflow-tests because their daemons are disabled on eleven-m5.
+        named_only = {
+            "tests/test_host_readings.py",
+            "tests/test_suite_runner.py",
+            "tests/test_proof_run_units.py",
+            "tests/test_test_upkeep_schedule.py",
+        }
         readers = {
             path for path in paths
             if path not in named_only and "host_readings" in (ROOT / path).read_text(encoding="utf-8")

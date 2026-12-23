@@ -17,7 +17,7 @@ from .test_console_inbox import PROJECT, SLUG
 from .test_console_inbox_restart_card_on_dotnet import RestartCardWorld
 from .test_proof_watch import DAYS_NOW, FIXTURE, TZ, greens
 
-TIER = "integration"  # the post runs the built .NET child
+TIER = "nightly"  # quarantined retired legacy daemon / console browser test
 
 
 class ProofCardInboxTest(unittest.TestCase):

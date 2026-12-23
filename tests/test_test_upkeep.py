@@ -17,7 +17,7 @@ from unittest import mock
 from agent_tools.delivery import suite_upkeep
 from agent_tools.verification import verify_exec
 
-TIER = "integration"  # the record files are read from a real git commit
+TIER = "nightly"  # quarantined retired legacy daemon / console browser test
 
 REPO = "octo/widgets"
 TIMINGS, CATCHES = "record/timings.json", "record/catches.json"

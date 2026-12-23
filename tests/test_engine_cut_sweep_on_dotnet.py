@@ -383,7 +383,7 @@ class JudgeTest(unittest.TestCase):
     def test_the_daily_workflow_runs_every_slice_of_the_full_sweep(self):
         text = (REPO_ROOT / ".github/workflows/cut-sweep.yaml").read_text(encoding="utf-8")
 
-        for needle in ("schedule:", "slice: [0, 1, 2, 3]", "ENGINE_CUT_SWEEP_SLICE: ${{ matrix.slice }}/4",
+        for needle in ("workflow_dispatch:", "slice: [0, 1, 2, 3]", "ENGINE_CUT_SWEEP_SLICE: ${{ matrix.slice }}/4",
                        "just engine-cut-sweep"):
             self.assertIn(needle, text)
         justfile = (REPO_ROOT / "justfile").read_text(encoding="utf-8")

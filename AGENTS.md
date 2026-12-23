@@ -4,10 +4,11 @@ Personal Nix flake managing **nix-darwin** (`mbp`, `eleven-m5`), **NixOS-on-WSL*
 
 ## Commands
 
-- Build current host (no activation): `just build` (or `just build <host>`, `just trace` for `--show-trace`)
+- Build current host (no activation): `just build` (or `just build <host>`, `just trace` for `--show-trace`, `just nix-eval-fast` for fast Tier-1 eval)
 - Switch / activate host config: `just switch`
 - Swarm / Workbench tests & UI build: `just swarm-test`, `just swarm-build`, `just swarm`
 - Evaluate workbench Nix package: `nix eval --raw .#packages.aarch64-darwin.workbench.drvPath`
+- Fast affected-only verification (Two-Tier TIA): `just test-touched`
 - Repo lints & agent workflow tests: `just lint`, `just test`, `just conformance`
 - Print generated Claude Code settings: `just show-claude-settings`
 - Advance all flake inputs: `just update`
@@ -33,7 +34,7 @@ Personal Nix flake managing **nix-darwin** (`mbp`, `eleven-m5`), **NixOS-on-WSL*
 
 ### Never
 - Never commit secrets, API keys, age private keys, or credentials to git, logs, or PRs.
-- Never push directly to `main` (required CI contexts enforce PR checks).
+- Never push directly to `main` (**`.github/branch-protection.json` makes five contexts required on `main`: `Nix Eval`, `Agent Workflow Tests`, `Conformance`, `.NET Solution`, `Agent Workflow Tests .NET`**).
 - Never edit `~/.claude/settings.json` directly (it is materialized from `home/common/claude-code/default.nix` on switch).
 - Never use `serviceConfig.ProgramArguments` for nix-darwin `launchd` jobs invoking `/nix/store` binaries — use `command`/`script` so launchd waits for the Nix volume.
 - Never add `CLAUDE.md`, `.claude/`, or `.superpowers/` duplicates (`AGENTS.md` is the single universal entry point).

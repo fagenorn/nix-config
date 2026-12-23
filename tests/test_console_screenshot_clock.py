@@ -27,7 +27,7 @@ from . import console_test_support as support
 from .accounts_sandbox import setUpModule, tearDownModule  # noqa: F401 -- module fixtures
 from .console_browser import LAUNCH_ARGS, chromium_or_skip
 
-TIER = "integration"  # it serves fixture consoles and drives Chromium
+TIER = "nightly"  # quarantined retired legacy daemon / console browser test
 
 JANUARY = datetime(2026, 1, 9, 9, 30, tzinfo=timezone.utc).timestamp()
 FUTURE = datetime(2030, 1, 4, 9, 30, tzinfo=timezone.utc).timestamp()

@@ -19,7 +19,7 @@ from .console_look_screenshots import known_moments
 from .accounts_sandbox import setUpModule, tearDownModule  # noqa: F401 -- module fixtures (#1027)
 from .console_browser import chromium_or_skip
 
-TIER = "integration"  # a real Chromium shoots a fixture console in a child process
+TIER = "nightly"  # quarantined retired legacy daemon / console browser test
 
 REPO_ROOT = Path(__file__).resolve().parent.parent
 

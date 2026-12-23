@@ -21,7 +21,7 @@ from .console_browser import LAUNCH_ARGS, chromium_or_skip
 from .console_test_support import WORK_PAGE_PATH
 from .test_console_controls import PAGE
 
-TIER = "integration"  # it drives Chromium against a local server
+TIER = "nightly"  # quarantined retired legacy daemon / console browser test
 
 HEADLINE = "Refresh survives only until the door refuses"
 FRESH_HEADLINE = "The door admitted the third try"

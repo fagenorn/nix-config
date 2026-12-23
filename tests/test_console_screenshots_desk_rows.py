@@ -9,7 +9,7 @@ from .console_screenshot_desk_rows import DESK_ROWS_STATE, FIT_READING, SPRINT_C
 from .console_browser import LAUNCH_ARGS, chromium_or_skip
 from .test_console_screenshot_clock import own_tempdir
 
-TIER = "integration"  # it serves the seeded console and drives Chromium
+TIER = "nightly"  # quarantined retired legacy daemon / console browser test
 
 SCREEN = 900
 

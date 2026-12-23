@@ -18,7 +18,7 @@ import sys
 import tempfile
 import time
 import unittest
-from contextlib import ExitStack, redirect_stdout
+from contextlib import ExitStack, redirect_stderr, redirect_stdout
 from io import StringIO
 from unittest import mock
 
@@ -42,32 +42,52 @@ ABSENT = object()
 RECORD = ".agents/artifacts/plans/p.acceptance.md"
 
 
+def _invoke_in_process(args, cwd, env):
+    """Run `verified_tree.main` in-process with isolated cwd/env and captured stdout/stderr."""
+    out, err = StringIO(), StringIO()
+    old_cwd = os.getcwd()
+    try:
+        os.chdir(cwd)
+        with mock.patch.dict(os.environ, env, clear=True), redirect_stdout(out), redirect_stderr(err):
+            try:
+                code = verified_tree.main(list(args))
+            except SystemExit as exc:
+                code = exc.code if isinstance(exc.code, int) else (1 if exc.code else 0)
+    finally:
+        os.chdir(old_cwd)
+    return subprocess.CompletedProcess(
+        [sys.executable, "-m", "agent_tools.verification.verified_tree", *args],
+        code, out.getvalue(), err.getvalue(),
+    )
+
+
 class ProjectCase(unittest.TestCase):
     """A committed copy of the fixture project, its contract and git helpers."""
 
-    def setUp(self):
-        scratch = tempfile.TemporaryDirectory()
-        self.addCleanup(scratch.cleanup)
-        self.scratch = Path(scratch.name).resolve()
-        home = self.scratch / "home"
-        (home / ".agents" / "share").mkdir(parents=True)
-        shutil.copy(MANIFEST, home / ".agents" / "share" / "platform-manifest.json")
-        self.repo = self.scratch / "repo"
-        shutil.copytree(FIXTURE, self.repo)
-        # the caller's test selection never reaches a case: each case sets the variables it means to
-        self.env = {k: v for k, v in os.environ.items()
-                    if k not in SCRUBBED and k not in verified_tree.SELECTION_ENVIRONMENT}
-        self.env.update(HERMETIC_GIT, HOME=str(home))
-        self.set_conditions(CONDITIONS)
-        self.git("init", "-q", "-b", "main")
-        self.git("config", "commit.gpgsign", "false")  # throwaway fixture repo
-        self.git("add", "-A")
-        self.git("commit", "-q", "-m", "base")
-        self.git("update-ref", "refs/remotes/origin/main", "HEAD")
+    @classmethod
+    def setUpClass(cls):
+        super().setUpClass()
+        cls._template_dir = tempfile.TemporaryDirectory(prefix="vt-template-")
+        cls.addClassCleanup(cls._template_dir.cleanup)
+        cls._template_repo = Path(cls._template_dir.name).resolve() / "repo"
+        shutil.copytree(FIXTURE, cls._template_repo)
+        cls._write_conditions(cls._template_repo, CONDITIONS)
+        env = {k: v for k, v in os.environ.items()
+               if k not in SCRUBBED and k not in verified_tree.SELECTION_ENVIRONMENT}
+        env.update(HERMETIC_GIT)
+        for git_args in (
+            ("init", "-q", "-b", "main"),
+            ("config", "commit.gpgsign", "false"),
+            ("add", "-A"),
+            ("commit", "-q", "-m", "base"),
+            ("update-ref", "refs/remotes/origin/main", "HEAD"),
+        ):
+            subprocess.run(["git", *git_args], cwd=cls._template_repo, capture_output=True,
+                           text=True, check=True, env=env)
 
-    def set_conditions(self, conditions):
-        """Rewrite the working-tree contract: ids `test` and `suite`, with `conditions`."""
-        path = self.repo / ".agents" / "project.json"
+    @staticmethod
+    def _write_conditions(repo, conditions):
+        path = repo / ".agents" / "project.json"
         contract = json.loads(path.read_text(encoding="utf-8"))
         bindings = contract["bindings"]
         bindings["commands"]["suite"] = {"argv": ["python3", "-m", "unittest"],
@@ -77,6 +97,27 @@ class ProjectCase(unittest.TestCase):
         if conditions is not ABSENT:
             bindings["workflow"]["verification_conditions"] = conditions
         path.write_text(json.dumps(contract, indent=2) + "\n", encoding="utf-8")
+
+    def setUp(self):
+        scratch = tempfile.TemporaryDirectory()
+        self.addCleanup(scratch.cleanup)
+        self.scratch = Path(scratch.name).resolve()
+        home = self.scratch / "home"
+        (home / ".agents" / "share").mkdir(parents=True)
+        shutil.copy(MANIFEST, home / ".agents" / "share" / "platform-manifest.json")
+        self.repo = self.scratch / "repo"
+        shutil.copytree(self._template_repo, self.repo)
+        # the caller's test selection never reaches a case: each case sets the variables it means to
+        self.env = {k: v for k, v in os.environ.items()
+                    if k not in SCRUBBED and k not in verified_tree.SELECTION_ENVIRONMENT}
+        py_root = str(REPO_ROOT / "python")
+        existing_pp = self.env.get("PYTHONPATH", "")
+        self.env["PYTHONPATH"] = f"{py_root}{os.pathsep}{existing_pp}" if existing_pp else py_root
+        self.env.update(HERMETIC_GIT, HOME=str(home))
+
+    def set_conditions(self, conditions):
+        """Rewrite the working-tree contract: ids `test` and `suite`, with `conditions`."""
+        self._write_conditions(self.repo, conditions)
 
     def git(self, *args, cwd=None):
         return subprocess.run(["git", *args], cwd=cwd or self.repo, capture_output=True,
@@ -89,9 +130,14 @@ class ProjectCase(unittest.TestCase):
 
 class VerifiedTreeTest(ProjectCase):
     def run_tool(self, *args, cwd=None, env=None):
-        return subprocess.run([sys.executable, "-m", "agent_tools.verification.verified_tree", *args],
-                              cwd=cwd or self.repo, capture_output=True, text=True,
-                              check=False, env=env or self.env)
+        return _invoke_in_process(args, cwd or self.repo, env or self.env)
+
+    def test_cli_subprocess_entrypoint(self):
+        done = subprocess.run([sys.executable, "-m", "agent_tools.verification.verified_tree", "check"],
+                              cwd=self.repo, capture_output=True, text=True, check=False, env=self.env)
+        self.assertEqual(done.returncode, 0, done.stderr)
+        answer = json.loads(done.stdout)
+        self.assertEqual(answer["status"], "unverified")
 
     def check(self, cwd=None):
         done = self.run_tool("check", cwd=cwd)
@@ -748,10 +794,7 @@ class RunCase(ProjectCase):
         self.git("worktree", "add", "-q", "-b", "work", str(self.worktree))
 
     def run_verified(self, *extra):
-        return subprocess.run(
-            [sys.executable, "-m", "agent_tools.verification.verified_tree", "run",
-             "--worktree-path", str(self.worktree), *extra],
-            cwd=self.repo, capture_output=True, text=True, check=False, env=self.env)
+        return _invoke_in_process(("run", "--worktree-path", str(self.worktree), *extra), self.repo, self.env)
 
     def answer(self, done, exit_code=0):
         self.assertEqual(done.returncode, exit_code, done.stderr)
@@ -765,6 +808,24 @@ class RunCase(ProjectCase):
         """The record file's text in the worktree's own git directory, or None when absent."""
         path = Path(self.git("rev-parse", "--absolute-git-dir", cwd=self.worktree)) / "verified-tree.json"
         return path.read_text(encoding="utf-8") if path.exists() else None
+
+    def run_in_process(self, **patches):
+        """`main(["run", ...])` in this process under `patches` of module constants: (answer, seconds)."""
+        env = {**HERMETIC_GIT, "HOME": self.env["HOME"], "VERIFY_SLOT_DIR": str(self.slots)}
+        out = StringIO()
+        began = time.monotonic()
+        with ExitStack() as stack:
+            stack.enter_context(mock.patch.dict(os.environ, env))
+            for name in verified_tree.SELECTION_ENVIRONMENT:
+                os.environ.pop(name, None)
+            for name, value in patches.items():
+                stack.enter_context(mock.patch.object(verified_tree, name, value))
+            stack.enter_context(redirect_stdout(out))
+            self.stderr = StringIO()
+            stack.enter_context(mock.patch("sys.stderr", self.stderr))
+            status = verified_tree.main(["run", "--worktree-path", str(self.worktree)])
+        seconds = time.monotonic() - began
+        return self.answer(subprocess.CompletedProcess([], status, out.getvalue(), "")), seconds
 
 
 class RunTest(RunCase):
@@ -928,24 +989,6 @@ class RunTest(RunCase):
         self.assertEqual(lint["status"], "skipped")
         for member in ("waited_seconds", "held_seconds", "selection"):
             self.assertNotIn(member, lint)
-
-    def run_in_process(self, **patches):
-        """`main(["run", ...])` in this process under `patches` of module constants: (answer, seconds)."""
-        env = {**HERMETIC_GIT, "HOME": self.env["HOME"], "VERIFY_SLOT_DIR": str(self.slots)}
-        out = StringIO()
-        began = time.monotonic()
-        with ExitStack() as stack:
-            stack.enter_context(mock.patch.dict(os.environ, env))
-            for name in verified_tree.SELECTION_ENVIRONMENT:
-                os.environ.pop(name, None)
-            for name, value in patches.items():
-                stack.enter_context(mock.patch.object(verified_tree, name, value))
-            stack.enter_context(redirect_stdout(out))
-            self.stderr = StringIO()
-            stack.enter_context(mock.patch("sys.stderr", self.stderr))
-            status = verified_tree.main(["run", "--worktree-path", str(self.worktree)])
-        seconds = time.monotonic() - began
-        return self.answer(subprocess.CompletedProcess([], status, out.getvalue(), "")), seconds
 
     def test_a_timed_out_command_that_ignores_sigterm_is_still_failed_as_timed_out(self):
         lines = [f"marker {n}" if n != 12 else "" for n in range(1, 26)]
@@ -1298,7 +1341,7 @@ class RunTest(RunCase):
         self.assertEqual(answer["verdict"], "failed")
 
 
-class SyncSkipTest(RunTest):
+class SyncSkipTest(RunCase):
     """A passed run is recorded, and after a clean sync that changes none of the branch's files
     the next run runs nothing."""
 

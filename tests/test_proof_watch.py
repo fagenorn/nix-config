@@ -27,7 +27,7 @@ from unittest import mock
 from agent_tools.delivery import proof_run, proof_watch
 from tests.accounts_sandbox import setUpModule, tearDownModule  # noqa: F401 -- module fixtures
 
-TIER = "fast"
+TIER = "nightly"  # quarantined retired legacy daemon / console browser test
 
 FIXTURE = "o/fixture"
 SHA_A = "a" * 40

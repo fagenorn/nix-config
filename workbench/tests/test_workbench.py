@@ -22,6 +22,8 @@ from workbench.server.git_ops import redact_secrets
 from workbench.server.projects import bootstrap_new_project, detect_stack_and_commands, onboard_local_project
 from workbench.server.runner import TaskRunner, _build_execute_prompt
 
+TIER = "fast"
+
 
 class FakeBackend(AgentBackend):
     """Deterministic fake CLI backend exercising clarify, question, code edit, and verify-fix."""
@@ -562,7 +564,6 @@ class WorkbenchEndToEndTest(unittest.TestCase):
         self.assertIn("Always run migrations via devenv shell before tests.", seen_prompts[1])
         self.assertIn("Never mock the logger; use NullLogger.", seen_prompts[1])
 
-<<<<<<< Updated upstream
     def test_repo_standards_and_progressive_disclosure_prompt(self) -> None:
         """Modernized repo standards, AGENTS.md consolidation, and prompt injection stay consistent."""
         repo_root = Path(__file__).resolve().parents[2]
@@ -592,8 +593,6 @@ class WorkbenchEndToEndTest(unittest.TestCase):
         self.assertIn("docs/standards/", prompt)
         self.assertIn("docs/learnings.md", prompt)
 
-||||||| Stash base
-=======
     def test_layman_summary_and_smart_batched_release(self) -> None:
         """Dedicated layman translator persists jargon-free summary_json, and auto-release promotes dev -> main."""
         repo = _init_repo(self.tmp / "rel-repo")
@@ -664,7 +663,6 @@ class WorkbenchEndToEndTest(unittest.TestCase):
         self.assertEqual(p["release_status"], "released")
         self.assertEqual(p["release_pending_count"], 0)
 
->>>>>>> Stashed changes
 
 if __name__ == "__main__":
     unittest.main()

@@ -27,12 +27,17 @@ def local_members() -> list[str]:
 
 
 class LocalSuiteTest(unittest.TestCase):
+    @classmethod
+    def setUpClass(cls):
+        cls.members = suite_runner.suite_members(justfile_text(), REPO_ROOT)
+        cls.local = local_suite.local_run_members(cls.members, justfile_text(), REPO_ROOT)
+
     def assert_none_over_ceiling(self, timings, members):
         over = local_suite.over_ceiling(timings, members, local_suite.CEILING_SECONDS)
         self.assertEqual([], over, "local suite files over 60 s: speed each up")
 
     def test_no_local_suite_file_has_a_recorded_time_over_60_seconds(self):
-        members = local_members()
+        members = self.local
         timings = suite_runner.load_timings()
         self.assertTrue(members, "the local suite has no member")
         self.assertEqual(60.0, local_suite.CEILING_SECONDS)
@@ -43,21 +48,20 @@ class LocalSuiteTest(unittest.TestCase):
         self.assertIn(planted, str(raised.exception))
 
     def test_the_local_suite_files_recorded_times_add_up_to_at_most_3000_seconds(self):
-        members = local_members()
+        members = self.local
         timings = suite_runner.load_timings()
         total = local_suite.recorded_total(timings, members)
         self.assertLessEqual(total, local_suite.TOTAL_SECONDS,
                              f"local suite recorded {total:.0f} s: speed files up")
 
     def test_the_local_suite_holds_the_guards_pair_target_the_suite_recipe_excludes(self):
-        members = suite_runner.suite_members(justfile_text(), REPO_ROOT)
-        self.assertNotIn(GUARD_TABLE, members)
-        self.assertIn(GUARD_TABLE, local_members())
+        self.assertNotIn(GUARD_TABLE, self.members)
+        self.assertIn(GUARD_TABLE, self.local)
         timings = {GUARD_TABLE: local_suite.CEILING_SECONDS + 1}
         with self.assertRaises(AssertionError) as raised:
-            self.assert_none_over_ceiling(timings, local_members())
+            self.assert_none_over_ceiling(timings, self.local)
         self.assertIn(GUARD_TABLE, str(raised.exception))
-        self.assertEqual(timings[GUARD_TABLE], local_suite.recorded_total(timings, local_members()))
+        self.assertEqual(timings[GUARD_TABLE], local_suite.recorded_total(timings, self.local))
 
 
 class LocalRunMembersTest(unittest.TestCase):

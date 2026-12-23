@@ -23,7 +23,7 @@ from . import console_screenshot_desk_moments as moments
 from . import console_screenshot_not_up_to_date as not_up_to_date
 from .console_browser import chromium_or_skip
 
-TIER = "fast"
+TIER = "nightly"  # quarantined retired legacy daemon / console browser test
 
 JUSTFILE = Path(__file__).resolve().parents[1] / "justfile"
 STATES_RUN = '-m tests.console_screenshots --out "$dir" || code=$?'

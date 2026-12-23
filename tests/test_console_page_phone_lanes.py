@@ -21,7 +21,7 @@ from .test_console_controls import CONSOLE_URL, PAGE_STUBS, SETTLE, served
 from .test_console_page_desk_rows import TIME
 from .test_console_page_paused_fold import PAUSED_ROWS, frame
 
-TIER = "integration"  # it drives Chromium against the real page
+TIER = "nightly"  # quarantined retired legacy daemon / console browser test
 
 WIDE = 1440
 PHONE = 390

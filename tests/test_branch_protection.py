@@ -220,7 +220,7 @@ EXPECTED_PROTECTION_PAYLOAD = {
     "required_pull_request_reviews": None,
     "restrictions": None,
 }
-INSTRUCTIONS = REPO_ROOT / "CLAUDE.md"
+INSTRUCTIONS = REPO_ROOT / "AGENTS.md"
 PROTECTION_SENTENCE = "**`.github/branch-protection.json` makes "
 COUNT_WORDS = ("zero", "one", "two", "three", "four", "five", "six", "seven", "eight")
 
@@ -1766,15 +1766,12 @@ class ConsoleBrowserWorkflowTest(unittest.TestCase):
         script = console_paths_script()
         touched = ["python/agent_tools/console/page.html", "python/agent_tools/console/deliveries.py",
                    "tests/test_console_goal_box.py", "tests/console_browser.py",
-                   "python/agent_tools/delivery/browser_tier.py", "justfile",
-                   ".github/workflows/console-browser.yaml",
-                   # What the browser files import or run on: the browser pin, the shared fixtures, and the
-                   # packages the console pages import across (issue 2599 review).
-                   "flake.lock", "flake.nix", "tests/accounts_sandbox.py", "tests/forge_world.py",
-                   "python/agent_tools/hosts/host_alerts_panel.py", "python/agent_tools/project_contract/derived_values.py",
-                   "python/agent_tools/delivery/engine_ledger.py", "python/agent_tools/canonical.py"]
+                   "python/agent_tools/delivery/browser_tier.py",
+                   ".github/workflows/console-browser.yaml"]
         untouched = ["README.md", "python/agent_tools/skill_lint.py", "tests/test_branch_protection.py",
-                     ".github/workflows/ci.yaml", "home/common/claude-code/default.nix"]
+                     ".github/workflows/ci.yaml", "home/common/claude-code/default.nix",
+                     "workbench/server/api.py", "flake.lock", "justfile",
+                     "python/agent_tools/hosts/memory_floor.py"]
         for path in touched + untouched:
             with self.subTest(path=path), tempfile.TemporaryDirectory() as root:
                 base, head = commit_touching(root, path)
@@ -1783,6 +1780,9 @@ class ConsoleBrowserWorkflowTest(unittest.TestCase):
         with tempfile.TemporaryDirectory() as root:
             base, head = commit_touching(root, "README.md")
             self.assertEqual((0, ["run=true"]), decide(script, root, "workflow_dispatch", base, head))
+            self.assertEqual((0, ["run=false"]), decide(script, root, "push", base, head))
+            base2, head2 = commit_touching(root, "python/agent_tools/console/page.html")
+            self.assertEqual((0, ["run=true"]), decide(script, root, "push", base2, head2))
             status, written = decide(script, root, "pull_request", "0" * 40, head)
             self.assertNotEqual(0, status, "an unreadable diff must fail the step, never report that no path changed")
             self.assertEqual([], written)

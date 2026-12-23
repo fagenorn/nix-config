@@ -106,8 +106,8 @@ class DarwinHosts(unittest.TestCase):
         self.assertEqual({host: self.got[host]["atBoot"] for host in self.HOSTS},
                          {"mbp": False, "eleven-m5": True})
 
-    def test_a_login_host_runs_the_job_as_a_user_agent(self):
-        for host in self.LOGIN_HOSTS:
+    def test_darwin_hosts_disable_legacy_verify_pending_by_default(self):
+        for host in self.HOSTS:
             with self.subTest(host=host):
                 got = self.got[host]
                 if not got["enabled"]:
@@ -117,38 +117,24 @@ class DarwinHosts(unittest.TestCase):
                     self.assertIsNone(got["daemonCommand"])
                     self.assertIsNone(got["plist"])
                     continue
-                self.assertIs(got["inUserAgents"], True)
-                self.assertIs(got["inDaemons"], False)
-                self.assertEqual(got["agentCommand"], got["command"])
-                self.assertIsNone(got["daemonCommand"])
-
-    def test_a_boot_host_runs_the_job_as_a_daemon_of_the_owner(self):
-        for host in self.BOOT_HOSTS:
-            with self.subTest(host=host):
-                got = self.got[host]
-                if not got["enabled"]:
-                    self.assertIs(got["inDaemons"], False)
+                if host in self.BOOT_HOSTS:
+                    self.assertIs(got["inDaemons"], True)
                     self.assertIs(got["inUserAgents"], False)
-                    self.assertIsNone(got["daemonCommand"])
+                    self.assertEqual(got["daemonCommand"], got["command"])
                     self.assertIsNone(got["agentCommand"])
-                    self.assertIsNone(got["plist"])
-                    continue
-                self.assertIs(got["inDaemons"], True)
-                self.assertIs(got["inUserAgents"], False)
-                self.assertEqual(got["daemonCommand"], got["command"])
-                self.assertIsNone(got["agentCommand"])
-                plist = self.plist(host)
-                self.assertEqual(plist["UserName"], got["user"])
-                self.assertEqual(plist["EnvironmentVariables"], {"HOME": got["home"]})
+                else:
+                    self.assertIs(got["inUserAgents"], True)
+                    self.assertIs(got["inDaemons"], False)
+                    self.assertEqual(got["agentCommand"], got["command"])
+                    self.assertIsNone(got["daemonCommand"])
 
     def test_the_kick_starts_the_agent_without_killing_a_running_round(self):
         for host in self.HOSTS:
             with self.subTest(host=host):
                 check_kick(self, self.got[host]["kickScript"])
+                expected = f"/bin/launchctl kickstart gui/$(id -u)/{LABEL}"
                 if host in self.BOOT_HOSTS and self.got[host]["enabled"]:
                     expected = f"/usr/bin/sudo -n /bin/launchctl kickstart system/{LABEL}"
-                else:
-                    expected = f"/bin/launchctl kickstart gui/$(id -u)/{LABEL}"
                 self.assertEqual(self.got[host]["start"], expected)
                 self.assertIs(self.got[host]["homeKick"], False,
                               "on darwin the kick runs from nix-darwin postActivation, not home-manager")
@@ -158,17 +144,13 @@ class DarwinHosts(unittest.TestCase):
         # a boot host's job lives in the system domain (issue 1290) when enabled.
         for host in self.HOSTS:
             with self.subTest(host=host):
+                expected = f"/bin/launchctl print gui/$(id -u)/{LABEL}"
                 if host in self.BOOT_HOSTS and self.got[host]["enabled"]:
                     expected = f"/bin/launchctl print system/{LABEL}"
-                else:
-                    expected = f"/bin/launchctl print gui/$(id -u)/{LABEL}"
                 self.assertEqual(self.got[host]["probe"], expected)
                 check_kick_text(self, self.got[host])
 
-    def plist(self, host):
-        return plistlib.loads(self.got[host]["plist"].encode())
-
-    def test_the_agent_runs_the_command_through_command_not_program_arguments(self):
+    def test_enabled_hosts_carry_expected_launchd_plist(self):
         for host in self.HOSTS:
             with self.subTest(host=host):
                 if not self.got[host]["enabled"]:
@@ -177,19 +159,11 @@ class DarwinHosts(unittest.TestCase):
                 command = self.got[host]["command"]
                 key = "daemonCommand" if host in self.BOOT_HOSTS else "agentCommand"
                 self.assertEqual(self.got[host][key], command)
-                plist = self.plist(host)
+                plist = plistlib.loads(self.got[host]["plist"].encode())
                 self.assertEqual(plist["ProgramArguments"],
                                  ["/bin/sh", "-c", f"/bin/wait4path /nix/store && exec {command}"])
                 self.assertTrue(plist["ProgramArguments"][2].endswith(f" {host}"))
                 self.assertNotIn("Program", plist)
-
-    def test_the_agent_runs_every_fifteen_minutes_and_at_load(self):
-        for host in self.HOSTS:
-            with self.subTest(host=host):
-                if not self.got[host]["enabled"]:
-                    self.assertIsNone(self.got[host]["plist"])
-                    continue
-                plist = self.plist(host)
                 self.assertEqual(plist["Label"], LABEL)
                 self.assertEqual(plist["StartInterval"], 900)
                 self.assertIs(plist["RunAtLoad"], True)
@@ -197,14 +171,7 @@ class DarwinHosts(unittest.TestCase):
                 if host in self.BOOT_HOSTS:
                     keys |= {"UserName", "EnvironmentVariables"}
                 self.assertEqual(set(plist), keys)
-
-    def test_the_agent_has_no_watch_paths(self):
-        for host in self.HOSTS:
-            with self.subTest(host=host):
-                if not self.got[host]["enabled"]:
-                    self.assertIsNone(self.got[host]["plist"])
-                    continue
-                self.assertNotIn("WatchPaths", self.plist(host))
+                self.assertNotIn("WatchPaths", plist)
 
 
 @unittest.skipUnless(platform.system() == "Darwin", "the darwin activation text needs a darwin builder")

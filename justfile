@@ -10,6 +10,12 @@ build target_host=hostname flags="":
   @echo "Building nix-darwin config..." >&2
   {{build_slot}} nix --extra-experimental-features 'nix-command flakes'  build ".#darwinConfigurations.{{target_host}}.system" {{flags}}
 
+# Fast Tier-1 Nix evaluation for the current macOS host without a full build
+[macos]
+nix-eval-fast target_host=hostname:
+  @echo "Evaluating nix-darwin config for {{target_host}}..." >&2
+  nix --extra-experimental-features 'nix-command flakes' eval --raw ".#darwinConfigurations.{{target_host}}.system.drvPath" >/dev/null
+
 # Build the nix-darwin config with the --show-trace flag set
 [macos]
 trace target_host=hostname: (build target_host "--show-trace")
@@ -61,6 +67,12 @@ register-runners target_host=hostname:
 build target_host=hostname flags="":
   @echo "Building NixOS config for {{target_host}}..." >&2
   {{build_slot}} nixos-rebuild build --flake .#{{target_host}} {{flags}}
+
+# Fast Tier-1 Nix evaluation for the current Linux host without a full build
+[linux]
+nix-eval-fast target_host=hostname:
+  @echo "Evaluating NixOS config for {{target_host}}..." >&2
+  nix --extra-experimental-features 'nix-command flakes' eval --raw ".#nixosConfigurations.{{target_host}}.config.system.build.toplevel.drvPath" >/dev/null
 
 # Build the NixOS config with the --show-trace flag set
 [linux]
@@ -148,9 +160,9 @@ _test-files +files:
 test-proof base +files:
   base="$1"; shift; member_cmd={{quote(dotnet_build)}}; SUITE_RUNNER_MEMBER_ENV="{{dotnet_member_env}}$member_cmd" WORKFLOW_POLICY_SURFACE=source {{build_slot}} python3 -m agent_tools.delivery.suite_runner --proof-base "$base" --results .test-proof/results.json -- "$@"
 
-# Run the local guards a branch touches (the `test-touched` command): the host `just build` when a build input changed (CI builds no darwin configuration), the lifecycle guard's table with its built settings, and the cases of the touched suite members that the online Linux runners skip, which single-platform online CI cannot run (`--online-suite`). `Agent Workflow Tests`, `Agent Workflow Tests .NET` and `.NET Solution` run every other member and the .NET projects online, so they are left out with the reason `runs online`; there is no online-only list or budget. It runs its whole body in one of the host's build slots (ADR-delivery-042), and the `just build` it starts inherits it.
+# Fast Two-Tier TIA: workbench/** -> swarm-test, Nix modules -> nix-eval-fast, python/dotnet -> affected tests; escalate to full build + suite only on flake/shared core changes.
 test-touched:
-  {{build_slot}} sh -c 'dir="$1"; path="$2"; shift 2; tools="$(nix build --no-link --print-out-paths "$dir#agent-platform.tools")" && test -n "$tools" && AGENT_PLATFORM_TOOLS="$tools/bin" WORKFLOW_POLICY_SURFACE=source PYTHONPATH="$path" python3 -m agent_tools.delivery.touched_tests "$@"' sh {{quote(justfile_directory())}} {{quote(agent_tools_path)}} --base origin/main --recipes justfile --rows lib/agent-tools.nix --source-root python --pair home/common/claude-code/lifecycle_guard.py=tests/test_claude_permission_guard.py --cover-table python/agent_tools/delivery/step_covers.json --new-test-judges python/agent_tools/delivery/new_test_judges.json --cover 'python/agent_tools/delivery/step_covers.json=tests/test_touched_tests.py' --cover 'tests/test_engine_*.py=tests/test_step_coverage_judged.py' --cover 'tests/engine_*.py=tests/test_step_coverage_judged.py' --cover 'python/agent_tools/delivery/procedures/*=tests/test_step_coverage_judged.py' --cover 'tests/engine_stubbed_scenario.py=tests/test_stubbed_run_guard.py' --cover 'tests/dotnet_solution_copy.py=tests/test_dotnet_solution_copy.py' --results .test-proof/results.json --build-command 'just build' --env-from 'tests/test_claude_permission_guard.py=just claude-guard-test-env' --build-when '*.nix' --build-when flake.lock --build-when .sops.yaml --build-when 'data/*' --build-when 'homebrew/*' --build-when 'patches/*' --build-when 'secrets/*' --build-when 'vars/*' --online-suite
+  {{build_slot}} sh -c 'dir="$1"; path="$2"; shift 2; tools="$(nix build --no-link --print-out-paths "$dir#agent-platform.tools")" && test -n "$tools" && AGENT_PLATFORM_TOOLS="$tools/bin" WORKFLOW_POLICY_SURFACE=source PYTHONPATH="$path" python3 -m agent_tools.delivery.touched_tests "$@"' sh {{quote(justfile_directory())}} {{quote(agent_tools_path)}} --base origin/main --recipes justfile --rows lib/agent-tools.nix --source-root python --pair home/common/claude-code/lifecycle_guard.py=tests/test_claude_permission_guard.py --cover-table python/agent_tools/delivery/step_covers.json --new-test-judges python/agent_tools/delivery/new_test_judges.json --cover 'python/agent_tools/delivery/step_covers.json=tests/test_touched_tests.py' --cover 'tests/test_engine_*.py=tests/test_step_coverage_judged.py' --cover 'tests/engine_*.py=tests/test_step_coverage_judged.py' --cover 'python/agent_tools/delivery/procedures/*=tests/test_step_coverage_judged.py' --cover 'tests/engine_stubbed_scenario.py=tests/test_stubbed_run_guard.py' --cover 'tests/dotnet_solution_copy.py=tests/test_dotnet_solution_copy.py' --results .test-proof/results.json --command-when 'workbench/**=just swarm-test' --eval-command 'just nix-eval-fast' --eval-when '*.nix' --eval-when 'data/*' --eval-when 'homebrew/*' --eval-when 'patches/*' --eval-when 'secrets/*' --eval-when 'vars/*' --build-command 'just build' --build-when flake.nix --build-when flake.lock --build-when .sops.yaml --build-when lib/helpers.nix --env-from 'tests/test_claude_permission_guard.py=just claude-guard-test-env' --member-env 'tests/test_*_on_dotnet.py=AGENT_TOOLS_DOTNET=just agent-tools-dotnet-path' --dotnet-tests
 
 # Prepare for `conformance` (the `prepare` of `just conformance` that the host declaration is to carry): build the agent platform in a build slot when its out path is missing, and nothing when it exists. A failed evaluation or build exits with that program's own code.
 conformance-tools:
@@ -184,6 +196,7 @@ agent-workflow-tests *args:
   {{dotnet_env}}; {{build_slot}} sh -c 'dir="$1"; path="$2"; shift 2; tools="$(nix build --no-link --print-out-paths "$dir#agent-platform.tools")" && test -n "$tools" && AGENT_PLATFORM_TOOLS="$tools/bin" PYTHONPATH="$path" python3 -m agent_tools.delivery.suite_runner "$@"' sh {{quote(justfile_directory())}} {{quote(agent_tools_path)}} {{args}} \
     'tests/test_*.py' \
     'home/common/agent-skills/tests/test_*.py' \
+    'workbench/tests/test_*.py' \
     home/common/agent-skills/evals/tests/test-run-eval-tree.sh \
     '!tests/test_agent_tools_launchers.py' \
     '!tests/test_claude_code_installed.py' \
@@ -193,7 +206,63 @@ agent-workflow-tests *args:
     '!tests/test_promotion_installed.py' \
     '!tests/test_omlx_configure.py' \
     '!tests/test_engine_cut_sweep_daily.py' \
-    '!tests/test_dotnet_analyzer_policy.py'
+    '!tests/test_dotnet_analyzer_policy.py' \
+    '!tests/test_proof_run_on_dotnet.py' \
+    '!tests/test_proof_run_units.py' \
+    '!tests/test_proof_watch.py' \
+    '!tests/test_proof_watch_card_on_dotnet.py' \
+    '!tests/test_test_upkeep.py' \
+    '!tests/test_test_upkeep_schedule.py' \
+    '!tests/test_cache_proxy.py' \
+    '!tests/test_cache_keepalive.py' \
+    '!tests/test_console_action_command_lines.py' \
+    '!tests/test_console_control_shots.py' \
+    '!tests/test_console_controls.py' \
+    '!tests/test_console_goal_box.py' \
+    '!tests/test_console_home_guest_door.py' \
+    '!tests/test_console_home_page.py' \
+    '!tests/test_console_issue_link_touch.py' \
+    '!tests/test_console_look_screenshots.py' \
+    '!tests/test_console_page.py' \
+    '!tests/test_console_page_phone_lanes.py' \
+    '!tests/test_console_page_refused_refresh.py' \
+    '!tests/test_console_screenshot_clock.py' \
+    '!tests/test_console_screenshot_desk_moments.py' \
+    '!tests/test_console_screenshots.py' \
+    '!tests/test_console_screenshots_desk_lanes.py' \
+    '!tests/test_console_screenshots_desk_rows.py'
+
+# Quarantined tests for disabled legacy daemons (proof-run, suite-upkeep, claude-cache-proxy; nightly/manual only)
+legacy-daemon-tests *args:
+  PYTHONPATH="{{agent_tools_path}}" python3 -m agent_tools.delivery.suite_runner {{args}} \
+    tests/test_proof_run_on_dotnet.py \
+    tests/test_proof_run_units.py \
+    tests/test_proof_watch.py \
+    tests/test_proof_watch_card_on_dotnet.py \
+    tests/test_test_upkeep.py \
+    tests/test_test_upkeep_schedule.py \
+    tests/test_cache_proxy.py \
+    tests/test_cache_keepalive.py
+
+# Quarantined retired Python console browser tests (nightly/manual only; Swarm UI replaces legacy console)
+retired-console-browser-tests *args:
+  PYTHONPATH="{{agent_tools_path}}" python3 -m agent_tools.delivery.suite_runner {{args}} \
+    tests/test_console_action_command_lines.py \
+    tests/test_console_control_shots.py \
+    tests/test_console_controls.py \
+    tests/test_console_goal_box.py \
+    tests/test_console_home_guest_door.py \
+    tests/test_console_home_page.py \
+    tests/test_console_issue_link_touch.py \
+    tests/test_console_look_screenshots.py \
+    tests/test_console_page.py \
+    tests/test_console_page_phone_lanes.py \
+    tests/test_console_page_refused_refresh.py \
+    tests/test_console_screenshot_clock.py \
+    tests/test_console_screenshot_desk_moments.py \
+    tests/test_console_screenshots.py \
+    tests/test_console_screenshots_desk_lanes.py \
+    tests/test_console_screenshots_desk_rows.py
 
 # The suite's .NET-driven members, `tests/test_*_on_dotnet.py`: they are members of `agent-workflow-tests` by name, and CI's .NET check runs them here with the built executable in AGENT_TOOLS_DOTNET (a value already set is kept, else the saved build's). With no such file it prints one line and exits 0.
 agent-workflow-tests-on-dotnet *args:
@@ -201,7 +270,7 @@ agent-workflow-tests-on-dotnet *args:
     if [ ! -e "$1" ]; then echo "no tests/test_*_on_dotnet.py member yet; nothing to run"; exit 0; fi; \
     {{dotnet_env}}; \
     if [ -z "${AGENT_TOOLS_DOTNET:-}" ]; then echo "AGENT_TOOLS_DOTNET is not set and there is no saved ./result build to take it from (run just build)" >&2; exit 1; fi; \
-    tools="$(nix build --no-link --print-out-paths '{{justfile_directory()}}#agent-platform.tools')" && test -n "$tools" && AGENT_PLATFORM_TOOLS="$tools/bin" PYTHONPATH="{{agent_tools_path}}" python3 -m agent_tools.delivery.suite_runner {{args}} 'tests/test_*_on_dotnet.py'
+    tools="$(nix build --no-link --print-out-paths '{{justfile_directory()}}#agent-platform.tools')" && test -n "$tools" && AGENT_PLATFORM_TOOLS="$tools/bin" PYTHONPATH="{{agent_tools_path}}" python3 -m agent_tools.delivery.suite_runner {{args}} 'tests/test_*_on_dotnet.py' '!tests/test_proof_run_on_dotnet.py' '!tests/test_proof_watch_card_on_dotnet.py'
 
 # Print the `agent-tools` executable of the agent-tools-dotnet package in the saved ./result build (`just build` saves it; each build replaces it); nothing when there is no ./result. A failed query stops it.
 agent-tools-dotnet-path:

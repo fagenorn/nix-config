@@ -462,6 +462,8 @@ def selection(changed: Sequence[str], members: Sequence[str], read: Callable[[st
               cover_table: Mapping | None = None,
               exact: Sequence[str] = (),
               build_globs: Sequence[str] = (),
+              eval_globs: Sequence[str] = (),
+              command_when: Mapping[str, Sequence[str]] = {},
               judges: Sequence[str] = (),
               tables: Sequence[TableChange] = ()) -> dict:
     scoped = [t for t in tables if t.narrow]
@@ -470,6 +472,16 @@ def selection(changed: Sequence[str], members: Sequence[str], read: Callable[[st
     exact_rest = [p for p in exact if p not in scoped_paths] if exact else rest  # exact: git quotes a non-ASCII name
     full_because = [p for p in rest if any(fnmatch.fnmatchcase(p, g) for g in build_globs)]
     whole_because = [reason for t in tables for reason in t.whole]
+    eval_because = ([] if full_because else
+                    [p for p in rest if any(fnmatch.fnmatchcase(p, g) for g in eval_globs)])
+    matched_command_globs: list[str] = []
+    commands: list[str] = []
+    for glob, cmds in command_when.items():
+        if any(fnmatch.fnmatchcase(p, glob) for p in exact_rest):
+            matched_command_globs.append(glob)
+            for cmd in cmds:
+                if cmd not in commands:
+                    commands.append(cmd)
     if full_because or whole_because:
         selected = list(members)
         for source, tests in pairs.items():
@@ -482,8 +494,15 @@ def selection(changed: Sequence[str], members: Sequence[str], read: Callable[[st
         extra = set().union(*(table_members(t, members, read) for t in scoped))
         selected = [m for m in members if m in extra or m in found]
         selected += [m for m in found if m not in members]
+        if matched_command_globs:
+            selected = [m for m in selected
+                        if not any(fnmatch.fnmatchcase(m, g) for g in matched_command_globs)]
     result = {"changed": list(changed), "full": bool(full_because or whole_because),
               "full_because": full_because, "selected": selected}
+    if eval_because:
+        result["eval_because"] = eval_because
+    if commands:
+        result["commands"] = commands
     matched = [m for t in scoped for m in t.matches] if not whole_because else []
     if matched:
         result["matched"] = matched
@@ -677,6 +696,9 @@ def main(argv: Sequence[str] | None = None, *,
     parser.add_argument("--recipes", action="append", default=[])
     parser.add_argument("--rows", action="append", default=[])
     parser.add_argument("--build-when", action="append", default=[])
+    parser.add_argument("--eval-when", action="append", default=[])
+    parser.add_argument("--eval-command", default=None)
+    parser.add_argument("--command-when", action="append", default=[])
     parser.add_argument("--online-suite", action="store_true")
     parser.add_argument("--build-command", default=None)
     parser.add_argument("--env-from", action="append", default=[])
@@ -689,10 +711,13 @@ def main(argv: Sequence[str] | None = None, *,
     dotnet_inputs = _parse_mapping(parser, "--dotnet-input", "SOURCE_GLOB=TEST_PROJECT", args.dotnet_input)
     pairs = parse_pairs(parser, args.pair)
     covers = parse_covers(parser, args.cover)
+    command_when = _parse_mapping(parser, "--command-when", "GLOB=CMD", args.command_when)
     cover_table = parse_cover_table(parser, args.cover_table) if args.cover_table else None
     listed_judges = parse_judges(parser, args.new_test_judges) if args.new_test_judges else None
     if args.build_when and not args.build_command:
         parser.error("--build-when needs --build-command")
+    if args.eval_when and not args.eval_command:
+        parser.error("--eval-when needs --eval-command")
     env_commands = _parse_mapping(parser, "--env-from", "MEMBER=CMD", args.env_from)
     if env_commands and not args.build_command:
         parser.error("--env-from needs --build-command")
@@ -749,9 +774,13 @@ def main(argv: Sequence[str] | None = None, *,
                for path in args.rows if path in changed]
     chosen = selection(changed, members, read, source_roots=args.source_root, pairs=pairs,
                        covers=covers, cover_table=cover_table, exact=exact, build_globs=args.build_when,
+                       eval_globs=args.eval_when, command_when=command_when,
                        tables=tables,
                        judges=judges(new_files, members, listed_judges or [], nightly_files(read(args.suite_file))))
+    matched_cmd_globs = [g for g in command_when if any(fnmatch.fnmatchcase(p, g) for p in exact)]
     exact_members = (set(exact) & set(members)) - set(chosen["selected"])
+    if matched_cmd_globs:
+        exact_members = {m for m in exact_members if not any(fnmatch.fnmatchcase(m, g) for g in matched_cmd_globs)}
     if exact_members:  # git quotes a non-ASCII name in the lines above; a member compares by its exact name
         chosen["selected"] = [m for m in members if m in exact_members or m in chosen["selected"]] + [
             t for t in chosen["selected"] if t not in members]
@@ -791,6 +820,10 @@ def main(argv: Sequence[str] | None = None, *,
             rules["cover_table"] = cover_table
         if listed_judges is not None:
             rules["new_test_judges"] = listed_judges
+        if args.eval_when:
+            rules["eval_when"] = args.eval_when
+        if command_when:
+            rules["command_when"] = command_when
         held = {} if added is None else {"members": added}
         document = json.dumps({"base": base, **chosen, **held, "rules": rules}, sort_keys=True,
                               separators=(",", ":")) + "\n"
@@ -811,12 +844,25 @@ def main(argv: Sequence[str] | None = None, *,
         code = run(shlex.split(args.build_command), root)
         if code != 0:
             return code
+    eval_because = chosen.get("eval_because", [])
+    if eval_because and not built:
+        _say(sys.stderr, f"test-touched: evaluating with {args.eval_command}: "
+                         f"{eval_because[0]} changed")
+        code = run(shlex.split(args.eval_command), root)
+        if code != 0:
+            return code
+    extra_commands = chosen.get("commands", [])
+    extra_results: list[int] = []
+    for cmd in extra_commands:
+        _say(sys.stderr, f"test-touched: running command: {cmd}")
+        extra_results.append(run(shlex.split(cmd), root))
     selected = chosen["selected"]
     if not selected and not dotnet_targets:
         if args.results:
             _write_results(root / args.results, [], left_out)
-        _say(sys.stdout, f"test-touched: no suite member is touched by {base}...HEAD")
-        return 0
+        if not eval_because and not extra_commands:
+            _say(sys.stdout, f"test-touched: no suite member is touched by {base}...HEAD")
+        return next((code for code in extra_results if code != 0), 0)
     prepared: dict[str, dict[str, str]] = {}
     for member in selected:
         if member not in env_commands:
@@ -915,7 +961,7 @@ def main(argv: Sequence[str] | None = None, *,
                 _say(sys.stderr, f"test-touched: dotnet test {dotnet_target}")
                 results.append(run([f"{tools}/dotnet", "test", dotnet_target], root,
                                    ExactEnv(child_env(tools))))
-    return next((code for code in results if code != 0), 0)
+    return next((code for code in [*extra_results, *results] if code != 0), 0)
 
 if __name__ == "__main__":
     sys.exit(main())

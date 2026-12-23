@@ -11,7 +11,7 @@ import unittest
 from . import host_readings
 from .accounts_sandbox import setUpModule, tearDownModule  # noqa: F401 -- module fixtures
 
-TIER = "integration"  # evaluates the host configuration
+TIER = "nightly"  # quarantined retired legacy daemon / console browser test
 
 
 class ScheduleTest(unittest.TestCase):

@@ -153,8 +153,10 @@ class WatcherDeclarationTest(unittest.TestCase):
 
     def test_the_watcher_reaches_gh_through_the_owner_job_path(self):
         # The card of a restart deferred for a day is raised with gh, which a daemon finds only on its own PATH.
-        watch, upkeep = self.watch, self.got["upkeep"]
+        watch = self.watch
         self.assertIsNotNone(watch["path"], "the watcher has no PATH, so gh is not on it")
+        self.assertEqual(watch["home"], f"/Users/{self.got['owner']}")
+        upkeep = self.got.get("upkeep")
         if upkeep is not None:
             self.assertEqual((watch["path"], watch["home"]), (upkeep["path"], upkeep["home"]))
         entries = watch["path"].split(":")

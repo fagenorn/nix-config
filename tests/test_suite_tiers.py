@@ -365,6 +365,8 @@ class CandidatesTest(unittest.TestCase):
             "dotnet-analyzer-probe:\n  run it\n"
             "agent-installed-skill-tests: build\n  python3 n/test_n.py\n"
             "agent-activated-skill-tests:\n  run it\n"
+            "legacy-daemon-tests:\n  run it\n"
+            "retired-console-browser-tests:\n  run it\n"
         )
         paths = [
             "tests/test-example.sh",

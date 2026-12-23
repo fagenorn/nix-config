@@ -1873,25 +1873,25 @@ class RecipeTest(unittest.TestCase):
         end = self.justfile.find("\n\n", start + 1)
         self.recipe = self.justfile[start:end]
 
-    def test_the_recipe_leaves_the_suite_and_the_dotnet_projects_to_the_online_checks(self):
+    def test_the_recipe_uses_fast_two_tier_tia_mapping(self):
         words = shlex.split(self.recipe.splitlines()[-1])
-        self.assertIn("--online-suite", words)
-        for flag in ("--dotnet-tests", "--dotnet-input"):
-            self.assertNotIn(flag, words)
-        self.assertEqual([w for i, w in enumerate(words) if words[i - 1] == "--member-env" and "on_dotnet" in w], [])
+        self.assertIn("--dotnet-tests", words)
+        self.assertIn("workbench/**=just swarm-test", self.recipe_values("--command-when"))
+        self.assertEqual(self.recipe_values("--eval-command"), ["just nix-eval-fast"])
+        self.assertIn("*.nix", self.recipe_values("--eval-when"))
+        self.assertEqual(self.recipe_values("--build-command"), ["just build"])
+        self.assertEqual(
+            self.recipe_values("--build-when"),
+            ["flake.nix", "flake.lock", ".sops.yaml", "lib/helpers.nix"],
+        )
+        self.assertIn("nix-eval-fast target_host=hostname", self.justfile)
 
-    def test_the_testing_standard_names_the_online_suite_flag_the_recipe_passes(self):
-        words = shlex.split(self.recipe.splitlines()[-1])
-        for flag in ("--online-only", "--online-only-file", "--timings"):
-            self.assertNotIn(flag, words)
-        self.assertIn("--online-suite", words)
+    def test_the_testing_standard_documents_two_tier_tia_and_fast_testing_rules(self):
         standard = (REPO_ROOT / "docs" / "standards" / "testing.md").read_text(encoding="utf-8")
-        sections = [part for part in standard.split("\n### ") if part.lstrip("# ").startswith("P15.")]
-        self.assertEqual(len(sections), 1, "the testing standard has no single P15 section")
-        section = sections[0]
-        self.assertIn("--online-suite", section)
-        self.assertIn("Agent Workflow Tests", section)
-        self.assertNotIn("online_only.json", section)
+        self.assertIn("Two-Tier TIA", standard)
+        self.assertIn("just swarm-test", standard)
+        self.assertIn("just nix-eval-fast", standard)
+        self.assertIn("### P20.", standard)
 
     def test_the_recipe_pairs_the_lifecycle_guard_with_its_adversarial_table(self):
         guard = "home/common/claude-code/lifecycle_guard.py"
@@ -1908,10 +1908,12 @@ class RecipeTest(unittest.TestCase):
         self.assertIn("lib/agent-tools.nix",
                       [words[i + 1] for i, w in enumerate(words) if w == "--rows"])
 
-    def test_the_recipe_builds_the_host_when_a_build_input_changes(self):
+    def test_the_recipe_escalates_full_build_only_on_flake_and_shared_core_inputs(self):
         self.assertIn("--build-command 'just build'", self.recipe)
-        self.assertIn("--build-when '*.nix'", self.recipe)
+        self.assertIn("--build-when flake.nix", self.recipe)
         self.assertIn("--build-when flake.lock", self.recipe)
+        self.assertIn("--eval-command 'just nix-eval-fast'", self.recipe)
+        self.assertIn("--eval-when '*.nix'", self.recipe)
         self.assertIn("build target_host=hostname", self.justfile)
 
     def test_the_recipe_runs_the_guard_test_with_the_variables_a_fresh_build_gives(self):
@@ -2108,6 +2110,97 @@ class RecipeTest(unittest.TestCase):
 
     def test_this_test_is_a_suite_member(self):
         self.assertIn("tests/test_touched_tests.py", suite_members(self.justfile, REPO_ROOT))
+
+
+class TwoTierTiaTest(unittest.TestCase):
+    """End-to-end behavioral tests for Two-Tier TIA routing in `touched_tests.main`."""
+
+    def setUp(self):
+        scratch = tempfile.TemporaryDirectory()
+        self.addCleanup(scratch.cleanup)
+        self.root = Path(scratch.name)
+        self.calls: list[list[str]] = []
+        self.write("justfile", (
+            "agent-workflow-tests *args:\n"
+            "  runner {{args}} \\\n"
+            "    'tests/test_*.py' \\\n"
+            "    'workbench/tests/test_*.py'\n"
+        ))
+        self.write("python/pkg/alpha.py", "X = 1\n")
+        self.write("tests/test_alpha.py", "from pkg.alpha import X\n")
+        self.write("tests/test_beta.py", "Y = 1\n")
+        self.write("workbench/server/api.py", "Z = 1\n")
+        self.write("workbench/tests/test_workbench.py", "import unittest\n")
+        self.write("hosts/darwin/mbp/default.nix", "{}\n")
+        self.write("flake.nix", "{}\n")
+        self.write("flake.lock", "{}\n")
+        self.git("init", "-q", "-b", "main")
+        self.git("add", "-A")
+        self.git("commit", "-q", "-m", "base")
+
+    def write(self, rel: str, text: str) -> None:
+        path = self.root / rel
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_text(text, encoding="utf-8")
+
+    def git(self, *args: str) -> None:
+        subprocess.run(["git", "-C", str(self.root), *args], check=True,
+                       capture_output=True, text=True, env=hermetic_env(os.environ))
+
+    def commit_edit(self, *paths: str) -> None:
+        for rel in paths:
+            p = self.root / rel
+            p.write_text(p.read_text(encoding="utf-8") + "\n# edit\n", encoding="utf-8")
+        self.git("add", "-A")
+        self.git("commit", "-q", "-m", "edit")
+
+    def run_tia(self) -> tuple[int, str, str]:
+        out, err = io.StringIO(), io.StringIO()
+        argv = [
+            "--base", "HEAD~1", "--root", str(self.root),
+            "--source-root", "python",
+            "--command-when", "workbench/**=just swarm-test",
+            "--eval-command", "just nix-eval-fast",
+            "--eval-when", "*.nix",
+            "--build-command", "just build",
+            "--build-when", "flake.nix",
+            "--build-when", "flake.lock",
+        ]
+        with contextlib.redirect_stdout(out), contextlib.redirect_stderr(err):
+            code = main(argv, execute=lambda cmd, cwd, extra=None: self.calls.append(cmd) or 0)
+        return code, out.getvalue(), err.getvalue()
+
+    def test_workbench_change_runs_swarm_test_once_without_full_suite(self):
+        self.commit_edit("workbench/server/api.py", "workbench/tests/test_workbench.py")
+        code, _, err = self.run_tia()
+        self.assertEqual(code, 0, err)
+        self.assertEqual(self.calls, [["just", "swarm-test"]])
+
+    def test_nix_module_change_runs_fast_eval_without_full_build_or_suite(self):
+        self.commit_edit("hosts/darwin/mbp/default.nix")
+        code, _, err = self.run_tia()
+        self.assertEqual(code, 0, err)
+        self.assertEqual(self.calls, [["just", "nix-eval-fast"]])
+        self.assertIn("evaluating with just nix-eval-fast", err)
+
+    def test_flake_change_escalates_to_full_build_and_suite_without_redundant_eval(self):
+        self.commit_edit("flake.lock", "hosts/darwin/mbp/default.nix")
+        code, _, err = self.run_tia()
+        self.assertEqual(code, 0, err)
+        self.assertEqual(self.calls[0], ["just", "build"])
+        self.assertEqual(self.calls[1][:3], RUNNER)
+        self.assertNotIn(["just", "nix-eval-fast"], self.calls)
+
+    def test_python_change_runs_only_affected_tests(self):
+        self.commit_edit("python/pkg/alpha.py")
+        code, _, err = self.run_tia()
+        self.assertEqual(code, 0, err)
+        self.assertEqual(self.calls, [[*RUNNER, "tests/test_alpha.py"]])
+
+    def test_eval_when_without_eval_command_is_usage_error(self):
+        with contextlib.redirect_stderr(io.StringIO()), self.assertRaises(SystemExit) as raised:
+            main(["--base", "HEAD", "--root", str(self.root), "--eval-when", "*.nix"])
+        self.assertEqual(raised.exception.code, 2)
 
 
 if __name__ == "__main__":
