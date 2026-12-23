@@ -2701,6 +2701,218 @@ class WorkbenchEndToEndTest(unittest.TestCase):
         assert other_after is not None
         self.assertEqual(other_after["status"], "running")
 
+    def test_spawn_and_stream_tool_aware_stall_watchdog(self) -> None:
+        """_spawn_and_stream kills silent hung processes after idle_timeout_seconds and honors tool_idle_timeout_seconds while tools run."""
+        import sys
+        from workbench.server.backends import AgyBackend, _clean_env, _spawn_and_stream
+
+        # 1. Silent hung subprocess terminates after idle_timeout_seconds=1 and reports "Stalled"
+        lines: list[str] = []
+        rc, err, dur = _spawn_and_stream(
+            [sys.executable, "-c", "import time; time.sleep(30)"],
+            cwd=self.tmp,
+            env=_clean_env(),
+            timeout_seconds=30,
+            on_line=lines.append,
+            idle_timeout_seconds=1,
+            tool_idle_timeout_seconds=5,
+        )
+        self.assertEqual(rc, -9)
+        self.assertIn("Stalled", err)
+        self.assertIn("no activity for", err)
+        self.assertLess(dur, 5.0)
+
+        # 2. Active tool in AgyBackend stream-json extends idle limit to tool_idle_timeout_seconds
+        tool_bin = self.tmp / "fake_agy_tool_run.py"
+        tool_bin.write_text(
+            "#!/usr/bin/env python3\n"
+            "import json, sys, time\n"
+            "print(json.dumps({'event':'init','conversation_id':'agy-tool-1'}), flush=True)\n"
+            "print(json.dumps({'event':'step_update','step_update':{'conversation_id':'agy-tool-1','step_index':1,'state':'ACTIVE','step_type':'tool','tool_name':'run_command','tool_info':{'name':'run_command','parameters':{'CommandLine':'nix build'}}}}), flush=True)\n"
+            "time.sleep(1.5)\n"
+            "print(json.dumps({'event':'step_update','step_update':{'conversation_id':'agy-tool-1','step_index':1,'state':'DONE','step_type':'tool','tool_name':'run_command','tool_info':{'name':'run_command','output':'built ok'}}}), flush=True)\n"
+            "print(json.dumps({'event':'result','result':{'conversation_id':'agy-tool-1','status':'SUCCESS','response':'Tool finished cleanly'}}), flush=True)\n"
+        )
+        tool_bin.chmod(0o755)
+        b = AgyBackend()
+        b.binary = lambda: str(tool_bin)  # type: ignore[method-assign]
+        res_ok = b.run_turn(
+            cwd=self.tmp,
+            prompt="run build",
+            timeout_seconds=20,
+            idle_timeout_seconds=1,
+            tool_idle_timeout_seconds=5,
+        )
+        self.assertTrue(res_ok.ok, f"Expected active tool to survive past 1s model idle limit: {res_ok.error}")
+        self.assertEqual(res_ok.text, "Tool finished cleanly")
+
+        # 3. Once the tool finishes (DONE), the tighter idle_timeout_seconds applies again if the model hangs
+        hang_after_tool = self.tmp / "fake_agy_hang_after_tool.py"
+        hang_after_tool.write_text(
+            "#!/usr/bin/env python3\n"
+            "import json, sys, time\n"
+            "print(json.dumps({'event':'init','conversation_id':'agy-tool-2'}), flush=True)\n"
+            "print(json.dumps({'event':'step_update','step_update':{'conversation_id':'agy-tool-2','step_index':1,'state':'ACTIVE','step_type':'tool','tool_name':'run_command'}}), flush=True)\n"
+            "print(json.dumps({'event':'step_update','step_update':{'conversation_id':'agy-tool-2','step_index':1,'state':'DONE','step_type':'tool','tool_name':'run_command'}}), flush=True)\n"
+            "time.sleep(30)\n"
+        )
+        hang_after_tool.chmod(0o755)
+        b.binary = lambda: str(hang_after_tool)  # type: ignore[method-assign]
+        res_stalled = b.run_turn(
+            cwd=self.tmp,
+            prompt="hang after tool",
+            timeout_seconds=20,
+            idle_timeout_seconds=1,
+            tool_idle_timeout_seconds=10,
+        )
+        self.assertFalse(res_stalled.ok)
+        self.assertIn("Stalled", res_stalled.error)
+        self.assertLess(res_stalled.duration_seconds, 5.0)
+
+    def test_stall_and_interrupt_two_stage_auto_recovery_and_plain_english_failure(self) -> None:
+        """Stalled/interrupted turns auto-recover (attempt 1 resumes session_id, attempt 2 fresh session in same worktree) and ship without failing; exhausted retries fail in plain English."""
+        repo = _init_repo(self.tmp / "stall-recovery-repo")
+        proj = onboard_local_project(self.db, path=str(repo), name="stall-demo", verify_cmd="", ship_mode="auto_merge")
+        self.runner._recovery_backoff_seconds = 0.05
+
+        exec_calls: list[dict[str, Any]] = []
+
+        class FlakyStallBackend(AgentBackend):
+            id = "agy"
+            label = "Flaky Stall Fake"
+
+            def __init__(self, *, always_fail: bool = False) -> None:
+                self.always_fail = always_fail
+                self.attempt = 0
+
+            def binary(self) -> str | None:
+                return "/usr/bin/true"
+
+            def status(self) -> dict[str, Any]:
+                return {"id": self.id, "label": self.label, "installed": True, "authenticated": True, "models": []}
+
+            def list_models(self) -> list[dict[str, str]]:
+                return []
+
+            def run_turn(
+                self,
+                *,
+                cwd: Path,
+                prompt: str,
+                session_id: str = "",
+                model: str = "",
+                effort: str = "",
+                json_schema=None,
+                read_only: bool = False,
+                timeout_seconds: int = 1800,
+                on_event=None,
+                cancel_event=None,
+                proc_holder=None,
+            ) -> TurnResult:
+                if json_schema is not None:
+                    return TurnResult(
+                        ok=True,
+                        session_id="sum-s",
+                        structured={
+                            "headline": "Completed feature after recovery",
+                            "what_changed": ["Delivered the requested file cleanly."],
+                            "why_it_matters": "Automatic recovery prevented manual intervention.",
+                            "status_note": "Published.",
+                        },
+                    )
+                self.attempt += 1
+                exec_calls.append({"attempt": self.attempt, "cwd": str(cwd), "session_id": session_id, "prompt": prompt})
+                if self.always_fail:
+                    if on_event:
+                        on_event({"type": "init", "session_id": session_id or "conv-always-fail"})
+                    return TurnResult(ok=False, session_id=session_id or "conv-always-fail", error="interrupted", exit_code=1)
+
+                if self.attempt == 1:
+                    if on_event:
+                        on_event({"type": "init", "session_id": "conv-wedged-1"})
+                    (cwd / "partial.txt").write_text("wip before stall\n")
+                    return TurnResult(
+                        ok=False,
+                        session_id="conv-wedged-1",
+                        error="Stalled (no activity for 300s)",
+                        exit_code=-9,
+                    )
+                if self.attempt == 2:
+                    return TurnResult(
+                        ok=False,
+                        session_id=session_id,
+                        error="interrupted",
+                        exit_code=1,
+                    )
+                # Attempt 3 (Recovery Attempt 2): fresh session in the SAME worktree with partial work preserved
+                assert (cwd / "partial.txt").is_file(), "Worktree state must be preserved for fresh-session recovery"
+                if on_event:
+                    on_event({"type": "init", "session_id": "conv-fresh-2"})
+                (cwd / "recovered.txt").write_text("Recovered cleanly!\n")
+                subprocess.run(["git", "-C", str(cwd), "add", "partial.txt", "recovered.txt"], check=True)
+                subprocess.run(
+                    ["git", "-C", str(cwd), "commit", "-m", "Finish after stall recovery", "--no-gpg-sign"],
+                    check=True,
+                    capture_output=True,
+                )
+                return TurnResult(ok=True, session_id="conv-fresh-2", text="Finished cleanly after recovery.")
+
+        # Track every status update recorded in DB to prove task NEVER enters "failed" during recovery
+        observed_statuses: list[str] = []
+        orig_update = self.db.update_task
+
+        def _spy_update(task_id: str, patch: dict[str, Any], *, emit_event: bool = True):
+            if "status" in patch:
+                observed_statuses.append(f"{task_id}:{patch['status']}")
+            return orig_update(task_id, patch, emit_event=emit_event)
+
+        self.backends._map["agy"] = FlakyStallBackend(always_fail=False)
+        with mock.patch.object(self.db, "update_task", side_effect=_spy_update):
+            tid = self._post(
+                "/api/tasks",
+                {"project_id": proj["id"], "prompt": "Create recovered.txt cleanly", "skip_clarify": True},
+            )["task"]["id"]
+            final = self._wait_status(tid, {"shipped"}, timeout=10.0)
+
+        self.assertEqual(final["status"], "shipped")
+        self.assertEqual(final["error"], "")
+        self.assertEqual(final["session_id"], "conv-fresh-2")
+        self.assertNotIn(f"{tid}:failed", observed_statuses, f"Task must never enter failed during recovery: {observed_statuses}")
+        self.assertEqual(len(exec_calls), 3)
+        # All 3 turns ran in the exact same worktree
+        self.assertEqual(exec_calls[0]["cwd"], exec_calls[1]["cwd"])
+        self.assertEqual(exec_calls[1]["cwd"], exec_calls[2]["cwd"])
+        # Recovery Attempt 1 resumed the same session_id with crisp continuation prompt
+        self.assertEqual(exec_calls[1]["session_id"], "conv-wedged-1")
+        self.assertIn("git status", exec_calls[1]["prompt"])
+        # Recovery Attempt 2 fell back to a fresh session (session_id="") in the same worktree with full task context
+        self.assertEqual(exec_calls[2]["session_id"], "")
+        self.assertIn("Create recovered.txt cleanly", exec_calls[2]["prompt"])
+        self.assertIn("git status", exec_calls[2]["prompt"])
+        # Shipped files exist on main
+        self.assertEqual((repo / "recovered.txt").read_text(), "Recovered cleanly!\n")
+        sys_msgs = [m["content"] for m in self.db.list_messages(tid) if m["role"] == "system"]
+        self.assertTrue(any("resuming automatically" in s for s in sys_msgs), f"Missing recovery note 1 in {sys_msgs}")
+        self.assertTrue(any("fresh session" in s for s in sys_msgs), f"Missing recovery note 2 in {sys_msgs}")
+        self.assertFalse(any("Execution failed" in s for s in sys_msgs), f"Unexpected raw failure in {sys_msgs}")
+
+        # Case 2: All attempts fail with raw "interrupted" -> fails only after 2 automatic recoveries, in clear plain English
+        exec_calls.clear()
+        self.backends._map["agy"] = FlakyStallBackend(always_fail=True)
+        tid_fail = self._post(
+            "/api/tasks",
+            {"project_id": proj["id"], "prompt": "Always interrupted task", "skip_clarify": True},
+        )["task"]["id"]
+        failed = self._wait_status(tid_fail, {"failed"}, timeout=10.0)
+        self.assertEqual(len(exec_calls), 3, "Should attempt initial turn + 2 automatic recovery attempts before failing")
+        self.assertEqual(exec_calls[1]["session_id"], "conv-always-fail")
+        self.assertEqual(exec_calls[2]["session_id"], "")
+        self.assertIn("interrupted", failed["error"].lower())
+        self.assertIn("2 automatic recovery attempts", failed["error"])
+        self.assertNotIn("Execution failed (agy)", failed["error"])
+        fail_sys_msgs = [m["content"] for m in self.db.list_messages(tid_fail) if m["role"] == "system"]
+        self.assertFalse(any("Execution failed (agy)" in s for s in fail_sys_msgs), f"Raw error leaked: {fail_sys_msgs}")
+
 
 if __name__ == "__main__":
     unittest.main()

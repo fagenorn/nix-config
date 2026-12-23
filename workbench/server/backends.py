@@ -105,6 +105,8 @@ class AgentBackend:
         json_schema: dict[str, Any] | None = None,
         read_only: bool = False,
         timeout_seconds: int = 1800,
+        idle_timeout_seconds: int = 300,
+        tool_idle_timeout_seconds: int = 720,
         on_event: StreamCallback | None = None,
         cancel_event: threading.Event | None = None,
         proc_holder: dict[str, Any] | None = None,
@@ -122,8 +124,12 @@ def _spawn_and_stream(
     cancel_event: threading.Event | None = None,
     proc_holder: dict[str, Any] | None = None,
     stdin_text: str | None = None,
+    idle_timeout_seconds: int | float = 300,
+    tool_idle_timeout_seconds: int | float = 720,
+    is_tool_active: Callable[[], bool] | None = None,
 ) -> tuple[int, str, float]:
     t0 = time.monotonic()
+    last_activity = t0
     proc = subprocess.Popen(
         cmd,
         cwd=str(cwd),
@@ -141,8 +147,10 @@ def _spawn_and_stream(
     stderr_chunks: list[str] = []
 
     def _read_stderr() -> None:
+        nonlocal last_activity
         assert proc.stderr is not None
         for line in proc.stderr:
+            last_activity = time.monotonic()
             stderr_chunks.append(line)
 
     err_thread = threading.Thread(target=_read_stderr, daemon=True)
@@ -175,19 +183,33 @@ def _spawn_and_stream(
                     pass
 
     timed_out = False
+    stalled_seconds = 0
     cancelled = False
 
     def _watchdog() -> None:
-        nonlocal timed_out, cancelled
+        nonlocal timed_out, stalled_seconds, cancelled
         deadline = t0 + timeout_seconds
         while proc.poll() is None:
             if cancel_event is not None and cancel_event.is_set():
                 cancelled = True
                 _kill_proc_group()
                 return
-            if time.monotonic() > deadline:
+            now = time.monotonic()
+            if now > deadline:
                 timed_out = True
                 _kill_proc_group()
+                return
+            tool_active = False
+            if is_tool_active is not None:
+                try:
+                    tool_active = bool(is_tool_active())
+                except Exception:
+                    tool_active = False
+            idle_limit = tool_idle_timeout_seconds if tool_active else idle_timeout_seconds
+            if idle_limit > 0 and (now - last_activity) >= idle_limit:
+                if proc.poll() is None:
+                    stalled_seconds = max(1, int(now - last_activity))
+                    _kill_proc_group()
                 return
             time.sleep(0.25)
 
@@ -197,6 +219,7 @@ def _spawn_and_stream(
     assert proc.stdout is not None
     try:
         for raw in proc.stdout:
+            last_activity = time.monotonic()
             line = raw.rstrip("\r\n")
             if line:
                 on_line(line)
@@ -216,6 +239,8 @@ def _spawn_and_stream(
     stderr_text = "".join(stderr_chunks).strip()
     if cancelled:
         return -15, "Stopped by user", dur
+    if stalled_seconds:
+        return -9, f"Stalled (no activity for {stalled_seconds}s)", dur
     if timed_out:
         return -9, f"Timed out after {timeout_seconds}s", dur
     return proc.returncode, stderr_text, dur
@@ -426,6 +451,8 @@ class AgyBackend(AgentBackend):
         json_schema: dict[str, Any] | None = None,
         read_only: bool = False,
         timeout_seconds: int = 1800,
+        idle_timeout_seconds: int = 300,
+        tool_idle_timeout_seconds: int = 720,
         on_event: StreamCallback | None = None,
         cancel_event: threading.Event | None = None,
         proc_holder: dict[str, Any] | None = None,
@@ -455,6 +482,8 @@ class AgyBackend(AgentBackend):
         res_session_id = session_id
         res_text_parts: list[str] = []
         final_result: dict[str, Any] | None = None
+        active_tools: set[str] = set()
+        terminal_tool_states = {"DONE", "COMPLETED", "ERROR", "FAILED", "CANCELLED", "CANCELED", "FINISHED", "SUCCESS"}
 
         def _handle_line(line: str) -> None:
             nonlocal res_session_id, final_result
@@ -482,6 +511,16 @@ class AgyBackend(AgentBackend):
                             on_event({"type": "text_delta", "delta": delta, "state": su.get("state", "")})
                 elif stype == "tool":
                     tinfo = su.get("tool_info") or {}
+                    tool_key = (
+                        str(su.get("step_index"))
+                        if su.get("step_index") is not None
+                        else str(su.get("tool_name") or tinfo.get("name", "tool"))
+                    )
+                    state_up = str(su.get("state") or "").upper()
+                    if state_up in terminal_tool_states:
+                        active_tools.discard(tool_key)
+                    else:
+                        active_tools.add(tool_key)
                     if on_event:
                         on_event(
                             {
@@ -495,9 +534,16 @@ class AgyBackend(AgentBackend):
                             }
                         )
                 elif su.get("subagent_info"):
+                    sub_key = f"sub:{su.get('step_index', 'subagent')}"
+                    state_up = str(su.get("state") or "").upper()
+                    if state_up in terminal_tool_states:
+                        active_tools.discard(sub_key)
+                    else:
+                        active_tools.add(sub_key)
                     if on_event:
                         on_event({"type": "subagent", "state": su.get("state", ""), "info": su["subagent_info"]})
             elif kind == "result":
+                active_tools.clear()
                 final_result = ev.get("result") or {}
                 if final_result.get("conversation_id"):
                     res_session_id = final_result["conversation_id"]
@@ -511,6 +557,9 @@ class AgyBackend(AgentBackend):
                 on_line=_handle_line,
                 cancel_event=cancel_event,
                 proc_holder=proc_holder,
+                idle_timeout_seconds=idle_timeout_seconds,
+                tool_idle_timeout_seconds=tool_idle_timeout_seconds,
+                is_tool_active=lambda: bool(active_tools),
             )
         finally:
             if schema_tmp:
@@ -635,6 +684,8 @@ class ClaudeBackend(AgentBackend):
         json_schema: dict[str, Any] | None = None,
         read_only: bool = False,
         timeout_seconds: int = 1800,
+        idle_timeout_seconds: int = 300,
+        tool_idle_timeout_seconds: int = 720,
         on_event: StreamCallback | None = None,
         cancel_event: threading.Event | None = None,
         proc_holder: dict[str, Any] | None = None,
@@ -669,6 +720,7 @@ class ClaudeBackend(AgentBackend):
         res_session_id = session_id
         text_parts: list[str] = []
         final_result: dict[str, Any] | None = None
+        active_tools: set[str] = set()
 
         def _handle_line(line: str) -> None:
             nonlocal res_session_id, final_result
@@ -695,6 +747,8 @@ class ClaudeBackend(AgentBackend):
                             if on_event:
                                 on_event({"type": "text_delta", "delta": t, "state": "DONE"})
                     elif btype == "tool_use":
+                        tool_key = str(block.get("id") or block.get("name") or "tool")
+                        active_tools.add(tool_key)
                         if on_event:
                             on_event(
                                 {
@@ -705,7 +759,19 @@ class ClaudeBackend(AgentBackend):
                                     "output": "",
                                 }
                             )
+            elif etype == "user":
+                msg = ev.get("message") or {}
+                content = msg.get("content")
+                if isinstance(content, list):
+                    for block in content:
+                        if isinstance(block, dict) and block.get("type") == "tool_result":
+                            tid = str(block.get("tool_use_id") or "")
+                            if tid:
+                                active_tools.discard(tid)
+                            else:
+                                active_tools.clear()
             elif etype == "result":
+                active_tools.clear()
                 final_result = ev
 
         rc, stderr_text, dur = _spawn_and_stream(
@@ -716,6 +782,9 @@ class ClaudeBackend(AgentBackend):
             on_line=_handle_line,
             cancel_event=cancel_event,
             proc_holder=proc_holder,
+            idle_timeout_seconds=idle_timeout_seconds,
+            tool_idle_timeout_seconds=tool_idle_timeout_seconds,
+            is_tool_active=lambda: bool(active_tools),
         )
 
         usage = TokenUsage()
@@ -821,6 +890,8 @@ class CodexBackend(AgentBackend):
         json_schema: dict[str, Any] | None = None,
         read_only: bool = False,
         timeout_seconds: int = 1800,
+        idle_timeout_seconds: int = 300,
+        tool_idle_timeout_seconds: int = 720,
         on_event: StreamCallback | None = None,
         cancel_event: threading.Event | None = None,
         proc_holder: dict[str, Any] | None = None,
@@ -851,6 +922,7 @@ class CodexBackend(AgentBackend):
         res_session_id = session_id
         text_parts: list[str] = []
         usage = TokenUsage()
+        active_tools: set[str] = set()
 
         def _handle_line(line: str) -> None:
             nonlocal res_session_id
@@ -863,14 +935,19 @@ class CodexBackend(AgentBackend):
                 res_session_id = ev["thread_id"]
                 if on_event:
                     on_event({"type": "init", "session_id": res_session_id})
-            elif etype in ("item.completed", "item.updated"):
+            elif etype in ("item.started", "item.completed", "item.updated"):
                 item = ev.get("item") or {}
                 itype = item.get("type", "")
-                if itype == "agent_message" and item.get("text"):
+                if itype == "agent_message" and item.get("text") and etype in ("item.completed", "item.updated"):
                     text_parts.append(item["text"])
                     if on_event:
                         on_event({"type": "text_delta", "delta": item["text"], "state": "DONE"})
                 elif itype in ("command_execution", "mcp_tool_call", "file_change"):
+                    item_id = str(item.get("id") or itype)
+                    if etype == "item.completed":
+                        active_tools.discard(item_id)
+                    else:
+                        active_tools.add(item_id)
                     if on_event:
                         on_event(
                             {
@@ -882,6 +959,7 @@ class CodexBackend(AgentBackend):
                             }
                         )
             elif etype == "turn.completed":
+                active_tools.clear()
                 u = ev.get("usage") or {}
                 usage.input_tokens += int(u.get("input_tokens") or 0)
                 usage.output_tokens += int(u.get("output_tokens") or 0)
@@ -896,6 +974,9 @@ class CodexBackend(AgentBackend):
                 on_line=_handle_line,
                 cancel_event=cancel_event,
                 proc_holder=proc_holder,
+                idle_timeout_seconds=idle_timeout_seconds,
+                tool_idle_timeout_seconds=tool_idle_timeout_seconds,
+                is_tool_active=lambda: bool(active_tools),
             )
         finally:
             if schema_tmp:

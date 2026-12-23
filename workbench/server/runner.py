@@ -622,17 +622,58 @@ def _is_transient_backend_error(err: str) -> bool:
     return any(
         k in low
         for k in (
+            "stalled",
+            "interrupted",
+            "timed out",
+            "stream",
+            "eof",
+            "reset by peer",
+            "rate limit",
             "429",
             "503",
             "502",
-            "rate limit",
             "temporarily unavailable",
             "econnreset",
             "connection reset",
             "verification required",
-            "timed out",
         )
     )
+
+
+def _is_session_error(err: str) -> bool:
+    low = (err or "").lower()
+    return any(k in low for k in ("session", "conversation", "thread", "resume", "not found", "corrupt"))
+
+
+def _format_friendly_execution_error(error: str, *, recovery_attempts: int = 0) -> str:
+    """Translate raw backend errors into clear plain English for the UI and activity log."""
+    raw = redact_secrets(str(error or "")).strip()
+    low = raw.lower()
+    retry_suffix = (
+        f" after {recovery_attempts} automatic recovery {'attempt' if recovery_attempts == 1 else 'attempts'}"
+        if recovery_attempts > 0
+        else ""
+    )
+
+    if "stalled" in low:
+        return f"The agent stopped responding (connection stalled){retry_suffix}. Please retry."
+    if "interrupted" in low:
+        return f"The agent connection was interrupted before the task could finish{retry_suffix}. Please retry."
+    if "timed out" in low:
+        return f"The agent ran past its time limit{retry_suffix}. Please retry or split the task into smaller steps."
+    if "rate limit" in low or "429" in low:
+        return f"The AI provider is temporarily rate-limiting requests{retry_suffix}. Please wait a moment and retry."
+    if any(k in low for k in ("502", "503", "temporarily unavailable")):
+        return f"The AI provider is temporarily unavailable{retry_suffix}. Please try again shortly."
+    if any(k in low for k in ("reset by peer", "connection reset", "econnreset", "eof", "stream")):
+        return f"The connection to the AI provider dropped unexpectedly{retry_suffix}. Please retry."
+    if any(k in low for k in ("verification required", "not authenticated", "unauthorized", "401")):
+        return "Your AI provider sign-in needs attention. Please reconnect in Settings and retry."
+    if "not installed" in low:
+        return raw
+    if raw:
+        return f"The agent couldn't finish this task{retry_suffix}: {raw}"
+    return f"The agent stopped unexpectedly{retry_suffix}. Please retry."
 
 
 def _shell_env() -> dict[str, str]:
@@ -793,6 +834,10 @@ _RESUME_CONTINUATION_PROMPT = (
     "Inspect your current worktree (`git status`) and continue right where you left off "
     "without redoing completed work."
 )
+_STALL_RESUME_PROMPT = (
+    "The previous turn stalled due to a transient connection hang. "
+    "Inspect git status and continue cleanly from where you left off without redoing completed work."
+)
 
 
 class TaskRunner:
@@ -832,6 +877,7 @@ class TaskRunner:
         self._release_debounce_seconds = 45.0
         self._release_stuck_timeout_seconds = 1200.0
         self._self_release_max_wait_seconds = 600.0
+        self._recovery_backoff_seconds = 3.0
         self._ci_stop = threading.Event()
         self._ci_wake = threading.Event()
         self._ci_fix_attempts: dict[str, int] = {}
@@ -1206,6 +1252,115 @@ class TaskRunner:
                 cost_usd=u.cost_usd,
             )
 
+    def _run_turn_with_recovery(
+        self,
+        *,
+        task_id: str,
+        project_id: str,
+        backend: Any,
+        cwd: Path,
+        prompt: str,
+        session_id: str,
+        model: str,
+        effort: str,
+        timeout_seconds: int,
+        cancel_ev: threading.Event,
+        proc_holder: dict[str, Any],
+    ) -> tuple[TurnResult, int]:
+        """Run an execution turn with up to 2 automatic recovery attempts on stall/interrupt/transient errors.
+
+        Attempt 1 resumes the same session_id in the existing worktree.
+        Attempt 2 falls back to a fresh session (session_id='') in the same worktree so a wedged session
+        never permanently fails a task.
+        """
+
+        def _invoke(turn_prompt: str, sid: str) -> TurnResult:
+            turn_res = backend.run_turn(
+                cwd=cwd,
+                prompt=turn_prompt,
+                session_id=sid,
+                model=model,
+                effort=effort,
+                timeout_seconds=timeout_seconds,
+                on_event=self._stream_handler(task_id, project_id),
+                cancel_event=cancel_ev,
+                proc_holder=proc_holder,
+            )
+            self._record_usage(task_id, turn_res)
+            if turn_res.session_id:
+                try:
+                    self.db.update_task(task_id, {"session_id": turn_res.session_id}, emit_event=False)
+                except Exception:
+                    pass
+            return turn_res
+
+        res = _invoke(prompt, session_id)
+        if self._shutting_down.is_set() or cancel_ev.is_set():
+            return res, 0
+        if res.ok or not _is_transient_backend_error(res.error):
+            return res, 0
+
+        # Recovery Attempt 1: keep task running, resume same session_id in existing worktree
+        low_err = (res.error or "").lower()
+        if "stalled" in low_err:
+            note1 = "Connection stalled — resuming automatically from where it left off…"
+        elif "interrupted" in low_err:
+            note1 = "Connection interrupted — resuming automatically from where it left off…"
+        else:
+            note1 = "Temporary connection hiccup — resuming automatically from where it left off…"
+        self.db.add_message(task_id, "system", note1, project_id=project_id)
+
+        if self._recovery_backoff_seconds > 0 and cancel_ev.wait(self._recovery_backoff_seconds):
+            return res, 1
+        if self._shutting_down.is_set() or cancel_ev.is_set():
+            return res, 1
+
+        cleanup_interrupted_git_state(cwd)
+        latest_task = self.db.get_task(task_id)
+        resume_sid = (
+            res.session_id
+            or (latest_task.get("session_id") if latest_task else "")
+            or session_id
+            or ""
+        ).strip()
+        attempt1_prompt = (
+            _STALL_RESUME_PROMPT
+            if resume_sid
+            else f"{prompt}\n\n{_STALL_RESUME_PROMPT}"
+        )
+        res = _invoke(attempt1_prompt, resume_sid)
+        if self._shutting_down.is_set() or cancel_ev.is_set() or res.ok:
+            return res, 1
+
+        # Recovery Attempt 2: fallback to a fresh session (session_id="") in the SAME worktree
+        if not (_is_transient_backend_error(res.error) or (bool(resume_sid) and _is_session_error(res.error))):
+            return res, 1
+
+        self.db.add_message(
+            task_id,
+            "system",
+            "Previous session stopped responding — starting a fresh session in the same workspace to finish…",
+            project_id=project_id,
+        )
+        if self._recovery_backoff_seconds > 0 and cancel_ev.wait(self._recovery_backoff_seconds):
+            return res, 2
+        if self._shutting_down.is_set() or cancel_ev.is_set():
+            return res, 2
+
+        cleanup_interrupted_git_state(cwd)
+        try:
+            self.db.update_task(task_id, {"session_id": ""}, emit_event=False)
+        except Exception:
+            pass
+        fresh_prompt = (
+            f"{prompt}\n\n"
+            "The previous session stalled due to a transient connection hang, so you are continuing "
+            "in a fresh session inside the same worktree. Inspect git status and continue cleanly "
+            "from where it left off without redoing completed work."
+        )
+        res = _invoke(fresh_prompt, "")
+        return res, 2
+
     def _revise_plan_readonly(
         self,
         task_id: str,
@@ -1348,6 +1503,41 @@ class TaskRunner:
             if cancel_ev.is_set():
                 return
 
+            triage_recovered = 0
+            if not triage_res.ok and _is_transient_backend_error(triage_res.error):
+                triage_recovered = 1
+                self.db.add_message(
+                    task_id,
+                    "system",
+                    "Connection hiccup while reviewing the request — retrying automatically…",
+                    project_id=project["id"],
+                )
+                if self._recovery_backoff_seconds > 0 and cancel_ev.wait(self._recovery_backoff_seconds):
+                    if self._shutting_down.is_set():
+                        self._record_shutdown_checkpoint(task_id)
+                    return
+                if self._shutting_down.is_set():
+                    self._record_shutdown_checkpoint(task_id)
+                    return
+                triage_res = backend.run_turn(
+                    cwd=repo,
+                    prompt=triage_prompt,
+                    model=model,
+                    effort="medium" if effort in ("high", "xhigh", "max") else effort,
+                    json_schema=CLARIFY_SCHEMA,
+                    read_only=True,
+                    timeout_seconds=180,
+                    on_event=self._stream_handler(task_id, project["id"]),
+                    cancel_event=cancel_ev,
+                    proc_holder=proc_holder,
+                )
+                self._record_usage(task_id, triage_res)
+                if self._shutting_down.is_set():
+                    self._record_shutdown_checkpoint(task_id)
+                    return
+                if cancel_ev.is_set():
+                    return
+
             if triage_res.ok and isinstance(triage_res.structured, dict):
                 s = triage_res.structured
                 plan = _normalize_plan(s.get("plan"), s.get("plan_summary", ""))
@@ -1418,12 +1608,13 @@ class TaskRunner:
                         self.enqueue(child["id"], skip_clarify=True)
                     return
             elif not triage_res.ok:
-                # If backend failed on triage (e.g. auth error), surface it clearly!
+                # If backend failed on triage (e.g. auth error), surface it clearly in plain English!
+                friendly_err = _format_friendly_execution_error(triage_res.error, recovery_attempts=triage_recovered)
                 self.db.update_task(
                     task_id,
-                    {"status": "failed", "error": triage_res.error, "finished_at": utcnow()},
+                    {"status": "failed", "error": friendly_err, "finished_at": utcnow()},
                 )
-                self.db.add_message(task_id, "system", f"Backend `{backend_id}` error: {triage_res.error}", project_id=project["id"])
+                self.db.add_message(task_id, "system", friendly_err, project_id=project["id"])
                 return
 
         if self._shutting_down.is_set():
@@ -1474,72 +1665,29 @@ class TaskRunner:
         else:
             exec_prompt = _build_execute_prompt(project, task, self.db, answered_qa=answered_qa)
 
-        res = backend.run_turn(
+        res, recovery_attempts = self._run_turn_with_recovery(
+            task_id=task_id,
+            project_id=project["id"],
+            backend=backend,
             cwd=wt_dir,
             prompt=exec_prompt,
             session_id=task.get("session_id", ""),
             model=model,
             effort=effort,
             timeout_seconds=1800,
-            on_event=self._stream_handler(task_id, project["id"]),
-            cancel_event=cancel_ev,
+            cancel_ev=cancel_ev,
             proc_holder=proc_holder,
         )
-        self._record_usage(task_id, res)
-        if res.session_id:
-            try:
-                self.db.update_task(task_id, {"session_id": res.session_id}, emit_event=False)
-            except Exception:
-                pass
-
         if self._shutting_down.is_set():
             self._record_shutdown_checkpoint(task_id)
             return
         if cancel_ev.is_set():
             return
 
-        # Auto-retry once on transient rate-limit / network / verification hiccup
-        if not res.ok and _is_transient_backend_error(res.error):
-            self.db.add_message(
-                task_id,
-                "system",
-                f"Transient `{backend_id}` error ({res.error[:140]}) — retrying automatically in 5s...",
-                project_id=project["id"],
-            )
-            if cancel_ev.wait(5.0):
-                if self._shutting_down.is_set():
-                    self._record_shutdown_checkpoint(task_id)
-                return
-            if self._shutting_down.is_set():
-                self._record_shutdown_checkpoint(task_id)
-                return
-            task = self.db.get_task(task_id) or task
-            res = backend.run_turn(
-                cwd=wt_dir,
-                prompt="Continue cleanly from where you left off and finish the task.",
-                session_id=task.get("session_id", ""),
-                model=model,
-                effort=effort,
-                timeout_seconds=1800,
-                on_event=self._stream_handler(task_id, project["id"]),
-                cancel_event=cancel_ev,
-                proc_holder=proc_holder,
-            )
-            self._record_usage(task_id, res)
-            if res.session_id:
-                try:
-                    self.db.update_task(task_id, {"session_id": res.session_id}, emit_event=False)
-                except Exception:
-                    pass
-            if self._shutting_down.is_set():
-                self._record_shutdown_checkpoint(task_id)
-                return
-            if cancel_ev.is_set():
-                return
-
         if not res.ok:
-            self.db.update_task(task_id, {"status": "failed", "error": res.error, "finished_at": utcnow()})
-            self.db.add_message(task_id, "system", f"Execution failed ({backend_id}): {res.error}", project_id=project["id"])
+            friendly_err = _format_friendly_execution_error(res.error, recovery_attempts=recovery_attempts)
+            self.db.update_task(task_id, {"status": "failed", "error": friendly_err, "finished_at": utcnow()})
+            self.db.add_message(task_id, "system", friendly_err, project_id=project["id"])
             return
 
         if res.text:
@@ -1644,23 +1792,19 @@ class TaskRunner:
                     "Please fix the failure cleanly, verify it passes, and commit your fix."
                 )
                 task = self.db.get_task(task_id) or task
-                fix_res = backend.run_turn(
+                fix_res, _ = self._run_turn_with_recovery(
+                    task_id=task_id,
+                    project_id=project["id"],
+                    backend=backend,
                     cwd=wt_dir,
                     prompt=fix_prompt,
                     session_id=task.get("session_id", ""),
                     model=model,
                     effort=effort,
                     timeout_seconds=900,
-                    on_event=self._stream_handler(task_id, project["id"]),
-                    cancel_event=cancel_ev,
+                    cancel_ev=cancel_ev,
                     proc_holder=proc_holder,
                 )
-                self._record_usage(task_id, fix_res)
-                if fix_res.session_id:
-                    try:
-                        self.db.update_task(task_id, {"session_id": fix_res.session_id}, emit_event=False)
-                    except Exception:
-                        pass
                 if self._shutting_down.is_set():
                     self._record_shutdown_checkpoint(task_id)
                     return
