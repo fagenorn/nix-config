@@ -70,6 +70,7 @@ CREATE TABLE IF NOT EXISTS tasks (
     base_commit TEXT NOT NULL DEFAULT '',
     head_commit TEXT NOT NULL DEFAULT '',
     plan_text TEXT NOT NULL DEFAULT '',
+    plan_json TEXT NOT NULL DEFAULT '',
     summary_json TEXT NOT NULL DEFAULT '',
     diff_summary TEXT NOT NULL DEFAULT '',
     pr_url TEXT NOT NULL DEFAULT '',
@@ -108,6 +109,7 @@ CREATE TABLE IF NOT EXISTS questions (
     prompt TEXT NOT NULL,
     options_json TEXT NOT NULL DEFAULT '[]',
     recommended TEXT NOT NULL DEFAULT '',
+    why TEXT NOT NULL DEFAULT '',
     answer TEXT NOT NULL DEFAULT '',
     answered_by TEXT NOT NULL DEFAULT '',
     answered_at TEXT NOT NULL DEFAULT '',
@@ -186,10 +188,15 @@ class Database:
             tcols = {r[1] for r in self._conn.execute("PRAGMA table_info(tasks)").fetchall()}
             if "parent_task_id" not in tcols:
                 self._conn.execute("ALTER TABLE tasks ADD COLUMN parent_task_id TEXT NOT NULL DEFAULT ''")
+            if "plan_json" not in tcols:
+                self._conn.execute("ALTER TABLE tasks ADD COLUMN plan_json TEXT NOT NULL DEFAULT ''")
             if "summary_json" not in tcols:
                 self._conn.execute("ALTER TABLE tasks ADD COLUMN summary_json TEXT NOT NULL DEFAULT ''")
             if "archived" not in tcols:
                 self._conn.execute("ALTER TABLE tasks ADD COLUMN archived INTEGER NOT NULL DEFAULT 0")
+            qcols = {r[1] for r in self._conn.execute("PRAGMA table_info(questions)").fetchall()}
+            if "why" not in qcols:
+                self._conn.execute("ALTER TABLE questions ADD COLUMN why TEXT NOT NULL DEFAULT ''")
             pcols = {r[1] for r in self._conn.execute("PRAGMA table_info(projects)").fetchall()}
             for col, ddl in [
                 ("release_branch", "TEXT NOT NULL DEFAULT ''"),
@@ -587,6 +594,7 @@ class Database:
             "base_commit",
             "head_commit",
             "plan_text",
+            "plan_json",
             "summary_json",
             "diff_summary",
             "pr_url",
@@ -795,9 +803,10 @@ class Database:
                 if not isinstance(opts, list):
                     opts = []
                 rec = str(q.get("recommended") or "")
+                why = str(q.get("why") or "").strip()
                 conn.execute(
-                    "INSERT INTO questions (id, task_id, prompt, options_json, recommended, created_at) VALUES (?, ?, ?, ?, ?, ?)",
-                    (qid, task_id, prompt, json.dumps(opts), rec, now),
+                    "INSERT INTO questions (id, task_id, prompt, options_json, recommended, why, created_at) VALUES (?, ?, ?, ?, ?, ?, ?)",
+                    (qid, task_id, prompt, json.dumps(opts), rec, why, now),
                 )
                 created.append(
                     {
@@ -806,6 +815,7 @@ class Database:
                         "prompt": prompt,
                         "options": opts,
                         "recommended": rec,
+                        "why": why,
                         "answer": "",
                         "answered_by": "",
                         "answered_at": "",

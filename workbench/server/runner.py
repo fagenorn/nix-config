@@ -43,6 +43,29 @@ CLARIFY_SCHEMA: dict[str, Any] = {
         "needs_plan_approval": {"type": "boolean"},
         "title": {"type": "string"},
         "plan_summary": {"type": "string"},
+        "plan": {
+            "type": "object",
+            "properties": {
+                "summary": {"type": "string"},
+                "steps": {
+                    "type": "array",
+                    "items": {
+                        "type": "object",
+                        "properties": {
+                            "title": {"type": "string"},
+                            "detail": {"type": "string"},
+                        },
+                        "required": ["title", "detail"],
+                    },
+                },
+                "impact": {"type": "string"},
+                "risks": {
+                    "type": "array",
+                    "items": {"type": "string"},
+                },
+            },
+            "required": ["summary", "steps", "impact", "risks"],
+        },
         "scope": {"type": "string", "enum": ["single", "swarm"]},
         "subtasks": {
             "type": "array",
@@ -63,12 +86,13 @@ CLARIFY_SCHEMA: dict[str, Any] = {
                     "question": {"type": "string"},
                     "options": {"type": "array", "items": {"type": "string"}},
                     "recommended": {"type": "string"},
+                    "why": {"type": "string"},
                 },
-                "required": ["question", "options", "recommended"],
+                "required": ["question", "options", "recommended", "why"],
             },
         },
     },
-    "required": ["clear", "needs_plan_approval", "title", "plan_summary", "scope", "subtasks", "questions"],
+    "required": ["clear", "needs_plan_approval", "title", "plan_summary", "plan", "scope", "subtasks", "questions"],
 }
 
 SUMMARY_SCHEMA: dict[str, Any] = {
@@ -111,6 +135,93 @@ def _is_clean_layman_summary(s: dict[str, Any] | None) -> bool:
         return False
     blob = " ".join([s.get("headline", ""), s.get("why_it_matters", ""), *s.get("what_changed", [])])
     return not bool(_TECH_JARGON_RE.search(blob))
+
+
+def _normalize_plan(raw_plan: Any, fallback_summary: str = "") -> dict[str, Any] | None:
+    """Validate and sanitize a structured layman plan object."""
+    if not isinstance(raw_plan, dict):
+        return None
+    summary = redact_secrets(str(raw_plan.get("summary") or "")).strip()
+    steps: list[dict[str, str]] = []
+    for item in (raw_plan.get("steps") or [])[:5]:
+        if isinstance(item, dict):
+            title = redact_secrets(str(item.get("title") or "")).strip()
+            detail = redact_secrets(str(item.get("detail") or "")).strip()
+            if title or detail:
+                steps.append({"title": title or detail[:60], "detail": detail})
+        elif isinstance(item, str) and item.strip():
+            text = redact_secrets(item).strip()
+            steps.append({"title": text[:60], "detail": text})
+    impact = redact_secrets(str(raw_plan.get("impact") or "")).strip()
+    risks = [
+        redact_secrets(str(r)).strip()
+        for r in (raw_plan.get("risks") or [])
+        if str(r).strip()
+    ][:2]
+    if not summary and fallback_summary:
+        first_line = redact_secrets(str(fallback_summary)).strip().splitlines()[0].lstrip("-*• ").strip()
+        summary = first_line
+    if not summary and not steps:
+        return None
+    return {
+        "summary": summary,
+        "steps": steps,
+        "impact": impact,
+        "risks": risks,
+    }
+
+
+def _format_plan_text(plan: dict[str, Any] | None, fallback_summary: str = "") -> str:
+    """Render a structured plan as readable markdown fallback for plan_text & prompts."""
+    if not plan:
+        return redact_secrets(str(fallback_summary or "")).strip()
+    lines: list[str] = []
+    if plan.get("summary"):
+        lines.append(plan["summary"])
+    if plan.get("steps"):
+        lines.append("")
+        for idx, step in enumerate(plan["steps"], start=1):
+            title = step.get("title", "").strip()
+            detail = step.get("detail", "").strip()
+            if title and detail and detail != title:
+                lines.append(f"{idx}. **{title}** — {detail}")
+            elif title:
+                lines.append(f"{idx}. **{title}**")
+            elif detail:
+                lines.append(f"{idx}. {detail}")
+    if plan.get("impact"):
+        lines.append("")
+        lines.append(f"**What you'll notice:** {plan['impact']}")
+    if plan.get("risks"):
+        lines.append("")
+        lines.append("**Good to know:**")
+        for r in plan["risks"]:
+            lines.append(f"- {r}")
+    return "\n".join(lines).strip()
+
+
+def _normalize_questions(raw_questions: Any) -> list[dict[str, Any]]:
+    out: list[dict[str, Any]] = []
+    for q in raw_questions or []:
+        if not isinstance(q, dict) or not str(q.get("question") or "").strip():
+            continue
+        opts = [
+            redact_secrets(str(o)).strip()
+            for o in (q.get("options") or [])
+            if str(o).strip()
+        ][:4]
+        rec = redact_secrets(str(q.get("recommended") or "")).strip()
+        if opts and rec not in opts:
+            rec = opts[0]
+        out.append(
+            {
+                "question": redact_secrets(str(q["question"])).strip(),
+                "options": opts,
+                "recommended": rec,
+                "why": redact_secrets(str(q.get("why") or "")).strip(),
+            }
+        )
+    return out[:3]
 
 
 def _repo_tree_summary(repo: Path, max_entries: int = 80) -> str:
@@ -180,10 +291,77 @@ User request:
 Decide FAST (do NOT edit any files) across all four autonomous paths:
 1. Clear normal request -> `clear: true`, `needs_plan_approval: false`, `scope: "single"`, `subtasks: []`, `questions: []` (executes immediately with 1 agent and ships). Use this for most routine requests whenever actionable or technical choices can be made sensibly from the codebase.
 2. Ambiguous request -> `clear: false` and add 1–3 crisp `questions` ONLY if there is a genuine product ambiguity, missing external secret/credential, or unspecified choice the user did NOT already state. Never re-ask information already given in the user request!
-3. Give a short, clear `title` (<= 70 chars) and a crisp 2–5 bullet `plan_summary` of what will be changed.
+3. Give a short, clear `title` (<= 70 chars), a structured layman-friendly `plan`, and a concise `plan_summary` mirroring it:
+   - Write `plan` for a NON-TECHNICAL reader: ZERO file paths (no `foo.tsx`, `runner.py`, etc.), ZERO git branches, worktrees, commits, schemas, API endpoints, or internal code jargon.
+   - `plan.summary`: ONE crisp plain-English sentence describing the goal.
+   - `plan.steps`: 2–5 short objects `{{title, detail}}` where `title` is 3–7 clear words and `detail` is 1 brief plain-English sentence explaining what will happen from a user/product perspective.
+   - `plan.impact`: ONE plain-English sentence explaining what users or the team will notice once complete.
+   - `plan.risks`: 0–2 brief plain-English notes on trade-offs or anything to watch out for (use `[]` if none).
 {swarm_rule}
 {plan_rule}
-6. For every question, include 2–4 concise clickable `options` and set `recommended` to the best default option.
+6. For every item in `questions`:
+   - Strictly plain English — NEVER mention git branches, worktrees, schemas, endpoints, file paths, or internal code jargon.
+   - `question`: max 1 short, direct sentence.
+   - `options`: 2–4 concise, clickable pill labels (short phrases, 2–6 words each).
+   - `recommended`: set to the exact best default option from `options`.
+   - `why`: optional 1-line helper explaining the trade-off in plain business terms (or `""` if self-evident).
+"""
+
+
+def _build_plan_revision_prompt(
+    project: dict[str, Any],
+    task: dict[str, Any],
+    db: Database,
+    feedback: str,
+) -> str:
+    tree = _repo_tree_summary(Path(project["path"]), max_entries=40)
+    extra_instructions = f"\nProject notes:\n{project['instructions']}\n" if project.get("instructions") else ""
+    current_plan = ""
+    if task.get("plan_json"):
+        try:
+            current_plan = _format_plan_text(json.loads(task["plan_json"]))
+        except Exception:
+            current_plan = task.get("plan_text") or ""
+    else:
+        current_plan = task.get("plan_text") or ""
+
+    msgs = db.list_messages(task["id"])
+    history_lines: list[str] = []
+    for m in msgs[-12:]:
+        role = m.get("role")
+        if role not in ("user", "assistant"):
+            continue
+        speaker = "User" if role == "user" else "Assistant"
+        body = _strip_control_blocks(str(m.get("content") or ""))[:600]
+        if body:
+            history_lines.append(f"{speaker}: {body}")
+    history_block = "\n".join(history_lines)
+
+    return f"""You are revising a proposed plan for project "{project['name']}" ({project.get('stack', 'General')}).
+
+Original request:
+{task['prompt']}
+
+Current proposed plan:
+{current_plan or '(No plan yet)'}
+
+Conversation history:
+{history_block}
+
+Latest requested tweak from the user:
+{feedback}
+
+{extra_instructions}Repository files (sample):
+{tree}
+
+Revise the plan FAST (read-only — do NOT edit any files or run slow scans):
+1. Apply the user's requested tweak cleanly and output the updated structured `plan`, updated `plan_summary`, and concise `title` (<= 70 chars).
+2. Write `plan` for a NON-TECHNICAL reader: ZERO file paths, ZERO git branches, worktrees, commits, schemas, endpoints, or internal code jargon.
+   - `plan.summary`: ONE crisp plain-English sentence describing the updated goal.
+   - `plan.steps`: 2–5 short objects `{{title, detail}}` written in plain English from a user/product perspective.
+   - `plan.impact`: ONE plain-English sentence on what users will notice once complete.
+   - `plan.risks`: 0–2 brief plain-English notes on trade-offs or edge cases (use `[]` if none).
+3. Keep `clear: true`, `needs_plan_approval: true`, `scope: "single"`, `subtasks: []`, and `questions: []` unless the tweak introduces a genuine, blocking product ambiguity (if so, ask 1 crisp plain-English question with 2–4 concise pill options, `recommended`, and a 1-line business `why`).
 """
 
 
@@ -393,7 +571,7 @@ class TaskRunner:
         self._cancels: dict[str, threading.Event] = {}
         self._procs: dict[str, dict[str, Any]] = {}
         self._active: set[str] = set()
-        self._pending: deque[tuple[str, bool, str]] = deque()
+        self._pending: deque[tuple[str, bool, str, bool]] = deque()
         self._pending_ids: set[str] = set()
         self._merge_locks: dict[str, threading.Lock] = {}
         # Autonomous CI watcher & ReleaseManager state
@@ -447,21 +625,21 @@ class TaskRunner:
         self._pool.shutdown(wait=False)
 
     def _clear_active_and_dispatch(self, task_id: str) -> None:
-        next_job: tuple[str, bool, str, threading.Event, dict[str, Any]] | None = None
+        next_job: tuple[str, bool, str, bool, threading.Event, dict[str, Any]] | None = None
         with self._lock:
             self._active.discard(task_id)
             self._cancels.pop(task_id, None)
             self._procs.pop(task_id, None)
             next_job = self._pop_next_locked()
         if next_job is not None:
-            nid, sc, fu, ev, holder = next_job
-            self._pool.submit(self._run_safe, nid, ev, holder, sc, fu)
+            nid, sc, fu, rp, ev, holder = next_job
+            self._pool.submit(self._run_safe, nid, ev, holder, sc, fu, rp)
 
-    def _pop_next_locked(self) -> tuple[str, bool, str, threading.Event, dict[str, Any]] | None:
+    def _pop_next_locked(self) -> tuple[str, bool, str, bool, threading.Event, dict[str, Any]] | None:
         if len(self._active) >= self._max_parallel():
             return None
         while self._pending:
-            tid, sc, fu = self._pending.popleft()
+            tid, sc, fu, rp = self._pending.popleft()
             self._pending_ids.discard(tid)
             if tid in self._active:
                 continue
@@ -470,7 +648,7 @@ class TaskRunner:
             holder: dict[str, Any] = {}
             self._cancels[tid] = ev
             self._procs[tid] = holder
-            return tid, sc, fu, ev, holder
+            return tid, sc, fu, rp, ev, holder
         return None
 
     def is_running(self, task_id: str) -> bool:
@@ -510,18 +688,25 @@ class TaskRunner:
             return True
         return False
 
-    def enqueue(self, task_id: str, *, skip_clarify: bool = False, follow_up_prompt: str = "") -> bool:
+    def enqueue(
+        self,
+        task_id: str,
+        *,
+        skip_clarify: bool = False,
+        follow_up_prompt: str = "",
+        revise_plan: bool = False,
+    ) -> bool:
         """Schedule a task on the bounded concurrent pool; excess tasks wait cleanly in FIFO order."""
-        job: tuple[str, bool, str, threading.Event, dict[str, Any]] | None = None
+        job: tuple[str, bool, str, bool, threading.Event, dict[str, Any]] | None = None
         with self._lock:
             if task_id in self._active or task_id in self._pending_ids:
                 return False
-            self._pending.append((task_id, skip_clarify, follow_up_prompt))
+            self._pending.append((task_id, skip_clarify, follow_up_prompt, revise_plan))
             self._pending_ids.add(task_id)
             job = self._pop_next_locked()
         if job is not None:
-            tid, sc, fu, ev, holder = job
-            self._pool.submit(self._run_safe, tid, ev, holder, sc, fu)
+            tid, sc, fu, rp, ev, holder = job
+            self._pool.submit(self._run_safe, tid, ev, holder, sc, fu, rp)
         return True
 
     def _run_safe(
@@ -531,9 +716,10 @@ class TaskRunner:
         proc_holder: dict[str, Any],
         skip_clarify: bool,
         follow_up_prompt: str,
+        revise_plan: bool = False,
     ) -> None:
         try:
-            self._execute_pipeline(task_id, cancel_ev, proc_holder, skip_clarify, follow_up_prompt)
+            self._execute_pipeline(task_id, cancel_ev, proc_holder, skip_clarify, follow_up_prompt, revise_plan)
         except Exception as exc:
             task = self.db.get_task(task_id)
             pid = task["project_id"] if task else ""
@@ -588,7 +774,7 @@ class TaskRunner:
         effort = task.get("effort") or project.get("default_effort") or self.db.get_setting("default_effort", "high")
         return backend_id, model, effort
 
-    def _stream_handler(self, task_id: str, project_id: str):
+    def _stream_handler(self, task_id: str, project_id: str, *, save_session: bool = True):
         def _on_event(ev: dict[str, Any]) -> None:
             etype = ev.get("type")
             if etype == "text_delta":
@@ -599,7 +785,7 @@ class TaskRunner:
                 self.db.emit("stream.tool", ev, task_id=task_id, project_id=project_id, persist=persist)
             elif etype == "subagent":
                 self.db.emit("stream.subagent", ev, task_id=task_id, project_id=project_id, persist=True)
-            elif etype == "init":
+            elif etype == "init" and save_session:
                 sid = ev.get("session_id")
                 if sid:
                     self.db.update_task(task_id, {"session_id": sid}, emit_event=False)
@@ -617,6 +803,81 @@ class TaskRunner:
                 cost_usd=u.cost_usd,
             )
 
+    def _revise_plan_readonly(
+        self,
+        task_id: str,
+        project: dict[str, Any],
+        task: dict[str, Any],
+        backend: Any,
+        model: str,
+        effort: str,
+        feedback: str,
+        cancel_ev: threading.Event,
+        proc_holder: dict[str, Any],
+    ) -> None:
+        """Fast read-only plan revision in place without creating a worktree."""
+        repo = Path(project["path"])
+        self.db.update_task(task_id, {"status": "planning", "error": ""})
+        rev_prompt = _build_plan_revision_prompt(project, task, self.db, feedback)
+        rev_res = backend.run_turn(
+            cwd=repo,
+            prompt=rev_prompt,
+            session_id="",
+            model=model,
+            effort="medium" if effort in ("high", "xhigh", "max", "") else effort,
+            json_schema=CLARIFY_SCHEMA,
+            read_only=True,
+            timeout_seconds=120,
+            on_event=self._stream_handler(task_id, project["id"], save_session=False),
+            cancel_event=cancel_ev,
+            proc_holder=proc_holder,
+        )
+        self._record_usage(task_id, rev_res)
+        if cancel_ev.is_set():
+            return
+
+        if rev_res.ok and isinstance(rev_res.structured, dict):
+            s = rev_res.structured
+            plan = _normalize_plan(s.get("plan"), s.get("plan_summary", ""))
+            plan_text = _format_plan_text(plan, s.get("plan_summary", ""))
+            patch: dict[str, Any] = {"error": ""}
+            if s.get("title"):
+                patch["title"] = str(s["title"])[:100]
+            if plan:
+                patch["plan_json"] = json.dumps(plan)
+            if plan_text:
+                patch["plan_text"] = plan_text
+
+            questions = _normalize_questions(s.get("questions"))
+            if not s.get("clear", True) and questions:
+                self.db.update_task(task_id, patch)
+                self.db.add_questions(task_id, questions, project_id=project["id"])
+                self.db.add_message(
+                    task_id,
+                    "assistant",
+                    "Quick question before finalizing the updated plan:",
+                    metadata={"plan_summary": plan_text},
+                    project_id=project["id"],
+                )
+                self.db.update_task(task_id, {"status": "needs_input"})
+                return
+
+            patch["status"] = "awaiting_approval"
+            self.db.update_task(task_id, patch)
+            self.db.add_message(
+                task_id,
+                "assistant",
+                f"### Updated Plan\n\n{plan_text or 'Plan updated and ready for your approval.'}",
+                metadata={"plan_updated": True},
+                project_id=project["id"],
+            )
+            return
+
+        # Keep task in awaiting_approval with prior plan intact if revision failed
+        err = rev_res.error or "Could not update the plan — please try again."
+        self.db.update_task(task_id, {"status": "awaiting_approval", "error": err})
+        self.db.add_message(task_id, "system", f"Plan update failed: {err}", project_id=project["id"])
+
     def _execute_pipeline(
         self,
         task_id: str,
@@ -624,6 +885,7 @@ class TaskRunner:
         proc_holder: dict[str, Any],
         skip_clarify: bool,
         follow_up_prompt: str,
+        revise_plan: bool = False,
     ) -> None:
         task = self.db.get_task(task_id)
         if not task:
@@ -637,6 +899,13 @@ class TaskRunner:
 
         if not task.get("started_at"):
             self.db.update_task(task_id, {"started_at": utcnow()})
+
+        # Fast read-only plan iteration: never spin up a worktree while awaiting approval
+        if revise_plan:
+            self._revise_plan_readonly(
+                task_id, project, task, backend, model, effort, follow_up_prompt, cancel_ev, proc_holder
+            )
+            return
 
         # --- Stage 1: Fast Read-Only Clarify / Plan / Adaptive Swarm Fan-Out ---
         auto_clarify = bool(self.db.get_setting("auto_clarify", True))
@@ -672,22 +941,26 @@ class TaskRunner:
 
             if triage_res.ok and isinstance(triage_res.structured, dict):
                 s = triage_res.structured
+                plan = _normalize_plan(s.get("plan"), s.get("plan_summary", ""))
+                plan_text = _format_plan_text(plan, s.get("plan_summary", ""))
                 patch: dict[str, Any] = {}
                 if s.get("title"):
                     patch["title"] = str(s["title"])[:100]
-                if s.get("plan_summary"):
-                    patch["plan_text"] = str(s["plan_summary"])
+                if plan:
+                    patch["plan_json"] = json.dumps(plan)
+                if plan_text:
+                    patch["plan_text"] = plan_text
                 if patch:
                     task = self.db.update_task(task_id, patch) or task
 
-                questions = [q for q in (s.get("questions") or []) if isinstance(q, dict) and q.get("question")]
+                questions = _normalize_questions(s.get("questions"))
                 if not s.get("clear", True) and questions:
                     self.db.add_questions(task_id, questions, project_id=project["id"])
                     self.db.add_message(
                         task_id,
                         "assistant",
-                        "Quick clarification needed before unleashing the swarm:",
-                        metadata={"plan_summary": s.get("plan_summary", "")},
+                        "Quick clarification needed before getting started:",
+                        metadata={"plan_summary": plan_text},
                         project_id=project["id"],
                     )
                     self.db.update_task(task_id, {"status": "needs_input"})
@@ -697,7 +970,7 @@ class TaskRunner:
                     self.db.add_message(
                         task_id,
                         "assistant",
-                        f"### Proposed Plan\n\n{s.get('plan_summary') or 'Ready to implement.'}",
+                        f"### Proposed Plan\n\n{plan_text or 'Ready to implement.'}",
                         project_id=project["id"],
                     )
                     self.db.update_task(task_id, {"status": "awaiting_approval"})

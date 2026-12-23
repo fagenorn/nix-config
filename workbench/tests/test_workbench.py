@@ -995,5 +995,239 @@ class WorkbenchEndToEndTest(unittest.TestCase):
             self.assertIn(t_old["id"], sprint_ids)
             self.assertIn(t_recent["id"], sprint_ids)
 
+    def test_structured_plan_json_and_fast_readonly_plan_iteration(self) -> None:
+        """Structured plan_json persists, tweaking in awaiting_approval runs read-only without a worktree, and approving executes."""
+        from workbench.server.runner import CLARIFY_SCHEMA
+
+        repo = _init_repo(self.tmp / "plan-iter-repo")
+
+        class PlanIterBackend(AgentBackend):
+            id = "agy"
+            label = "Plan Iter Fake"
+
+            def __init__(self) -> None:
+                self.calls: list[dict[str, Any]] = []
+
+            def binary(self) -> str | None:
+                return "/usr/bin/true"
+
+            def status(self) -> dict[str, Any]:
+                return {"id": "agy", "label": "Plan Iter Fake", "installed": True, "authenticated": True, "version": "1", "auth_detail": "ok", "binary": "/usr/bin/true", "models": []}
+
+            def list_models(self) -> list[dict[str, str]]:
+                return []
+
+            def run_turn(
+                self,
+                *,
+                cwd: Path,
+                prompt: str,
+                session_id: str = "",
+                model: str = "",
+                effort: str = "",
+                json_schema: dict[str, Any] | None = None,
+                read_only: bool = False,
+                timeout_seconds: int = 1800,
+                on_event=None,
+                cancel_event=None,
+                proc_holder=None,
+            ) -> TurnResult:
+                self.calls.append(
+                    {
+                        "cwd": str(cwd),
+                        "prompt": prompt,
+                        "session_id": session_id,
+                        "effort": effort,
+                        "read_only": read_only,
+                        "json_schema": json_schema,
+                    }
+                )
+                if json_schema is not None and "plan" in (json_schema.get("properties") or {}):
+                    if "also send email receipts" in prompt.lower():
+                        return TurnResult(
+                            ok=True,
+                            session_id="rev-s",
+                            structured={
+                                "clear": True,
+                                "title": "Add billing page with email receipts",
+                                "plan_summary": "Add billing page with PDF downloads and email receipts.",
+                                "plan": {
+                                    "summary": "Add a customer billing page with PDF downloads and automatic email receipts.",
+                                    "steps": [
+                                        {
+                                            "title": "Show payment history",
+                                            "detail": "Display past charges clearly in the billing section.",
+                                        },
+                                        {
+                                            "title": "Add receipt downloads and emails",
+                                            "detail": "Let customers download PDF receipts and email a copy after each payment.",
+                                        },
+                                    ],
+                                    "impact": "Customers can grab receipts anytime or find them right in their inbox.",
+                                    "risks": ["Email delivery depends on your configured mail sender."],
+                                },
+                                "scope": "single",
+                                "subtasks": [],
+                                "questions": [],
+                            },
+                        )
+                    return TurnResult(
+                        ok=True,
+                        session_id="plan-s",
+                        structured={
+                            "clear": True,
+                            "title": "Add customer billing page",
+                            "plan_summary": "Add billing page with receipt downloads.",
+                            "plan": {
+                                "summary": "Add a simple billing page where customers can view payments and download receipts.",
+                                "steps": [
+                                    {
+                                        "title": "Show payment history",
+                                        "detail": "List past charges with dates and amounts in one place.",
+                                    },
+                                    {
+                                        "title": "Add receipt downloads",
+                                        "detail": "Give every payment a one-click PDF receipt download button.",
+                                    },
+                                ],
+                                "impact": "Customers can self-serve receipts without contacting support.",
+                                "risks": [],
+                            },
+                            "scope": "single",
+                            "subtasks": [],
+                            "questions": [],
+                        },
+                    )
+                if json_schema is not None and "what_changed" in (json_schema.get("properties") or {}):
+                    return TurnResult(
+                        ok=True,
+                        session_id="sum-s",
+                        structured={
+                            "headline": "Added billing receipts and email confirmations.",
+                            "what_changed": ["Added payment history and PDF receipt downloads."],
+                            "why_it_matters": "Saves support time.",
+                            "status_note": "Ready to publish.",
+                        },
+                    )
+
+                # Execution turn in worktree after approval
+                (cwd / "billing.txt").write_text("billing + email receipts\n")
+                subprocess.run(["git", "-C", str(cwd), "add", "billing.txt"], check=True)
+                subprocess.run(["git", "-C", str(cwd), "commit", "-m", "Add billing", "--no-gpg-sign"], check=True, capture_output=True)
+                return TurnResult(ok=True, session_id="exec-s", text="Implemented billing page and email receipts.")
+
+        plan_backend = PlanIterBackend()
+        self.backends._map["agy"] = plan_backend
+        proj = onboard_local_project(self.db, path=str(repo), name="plan-demo", verify_cmd="", ship_mode="manual")
+
+        # 1. Initial plan creation lands in awaiting_approval with structured plan_json and NO worktree
+        created = self._post("/api/tasks", {"project_id": proj["id"], "prompt": "Add a billing page", "mode": "plan"})
+        tid = created["task"]["id"]
+        t1 = self._wait_status(tid, {"awaiting_approval"})
+        self.assertEqual(t1["worktree_path"], "")
+        self.assertFalse((self.runner.worktrees_root / proj["id"] / tid).exists())
+
+        detail1 = self._get(f"/api/tasks/{tid}")["task"]
+        self.assertTrue(detail1["plan_json"])
+        parsed1 = json.loads(detail1["plan_json"])
+        self.assertEqual(len(parsed1["steps"]), 2)
+        self.assertEqual(parsed1["steps"][0]["title"], "Show payment history")
+        self.assertIn("self-serve receipts", parsed1["impact"])
+        self.assertIn("Show payment history", detail1["plan_text"])
+
+        # 2. Send a follow-up tweak while awaiting_approval -> fast read-only plan revision, NO worktree!
+        msg_resp = self._post(f"/api/tasks/{tid}/message", {"content": "Please also send email receipts automatically"})
+        self.assertEqual(msg_resp.get("mode"), "plan_revision")
+
+        deadline = time.monotonic() + 10.0
+        detail2 = detail1
+        while time.monotonic() < deadline:
+            detail2 = self._get(f"/api/tasks/{tid}")["task"]
+            if detail2["status"] == "awaiting_approval" and "email receipts" in detail2.get("plan_json", "").lower():
+                break
+            time.sleep(0.05)
+
+        self.assertEqual(detail2["status"], "awaiting_approval")
+        self.assertEqual(detail2["worktree_path"], "")
+        self.assertFalse((self.runner.worktrees_root / proj["id"] / tid).exists())
+
+        parsed2 = json.loads(detail2["plan_json"])
+        self.assertIn("email receipts", parsed2["summary"].lower())
+        self.assertEqual(parsed2["risks"], ["Email delivery depends on your configured mail sender."])
+        self.assertIn("email receipts", detail2["plan_text"].lower())
+
+        # Verify the revision call was fast, read-only, used CLARIFY_SCHEMA, and ran in repo (not a worktree)
+        self.assertEqual(len(plan_backend.calls), 2)
+        rev_call = plan_backend.calls[1]
+        self.assertTrue(rev_call["read_only"])
+        self.assertEqual(rev_call["json_schema"], CLARIFY_SCHEMA)
+        self.assertEqual(rev_call["cwd"], str(repo.resolve()))
+        self.assertIn(rev_call["effort"], ("low", "medium"))
+        self.assertIn("also send email receipts", rev_call["prompt"].lower())
+
+        # 3. Approve plan -> now creates worktree and runs execution with the updated plan
+        self._post(f"/api/tasks/{tid}/approve", {})
+        t3 = self._wait_status(tid, {"ready"})
+        self.assertTrue(t3["worktree_path"])
+        self.assertTrue(Path(t3["worktree_path"]).is_dir())
+        exec_calls = [c for c in plan_backend.calls if not c["read_only"]]
+        self.assertEqual(len(exec_calls), 1)
+        self.assertIn("email receipts", exec_calls[0]["prompt"].lower())
+
+    def test_question_why_helper_and_schema_forward_migration(self) -> None:
+        """Clarifying questions persist optional `why` helper, and legacy DBs safely migrate plan_json & why."""
+        import sqlite3
+
+        # 1. Verify safe forward migration on a legacy DB missing plan_json and questions.why
+        legacy_path = self.tmp / "legacy.db"
+        conn = sqlite3.connect(str(legacy_path))
+        conn.executescript(
+            """
+            CREATE TABLE projects (id TEXT PRIMARY KEY, name TEXT NOT NULL, path TEXT NOT NULL UNIQUE,
+                created_at TEXT NOT NULL, updated_at TEXT NOT NULL);
+            CREATE TABLE tasks (id TEXT PRIMARY KEY, project_id TEXT NOT NULL, title TEXT NOT NULL,
+                prompt TEXT NOT NULL, status TEXT NOT NULL DEFAULT 'queued', plan_text TEXT NOT NULL DEFAULT '',
+                created_at TEXT NOT NULL, updated_at TEXT NOT NULL);
+            CREATE TABLE questions (id TEXT PRIMARY KEY, task_id TEXT NOT NULL, prompt TEXT NOT NULL,
+                options_json TEXT NOT NULL DEFAULT '[]', recommended TEXT NOT NULL DEFAULT '',
+                answer TEXT NOT NULL DEFAULT '', answered_by TEXT NOT NULL DEFAULT '',
+                answered_at TEXT NOT NULL DEFAULT '', created_at TEXT NOT NULL);
+            """
+        )
+        conn.commit()
+        conn.close()
+
+        migrated_db = Database(legacy_path)
+        try:
+            tcols = {r["name"] for r in migrated_db.query_all("PRAGMA table_info(tasks)")}
+            qcols = {r["name"] for r in migrated_db.query_all("PRAGMA table_info(questions)")}
+            self.assertIn("plan_json", tcols)
+            self.assertIn("why", qcols)
+        finally:
+            migrated_db.close()
+
+        # 2. Verify clarifying question with `why` is persisted and exposed via bootstrap & task detail APIs
+        repo = _init_repo(self.tmp / "q-why-repo")
+        proj = onboard_local_project(self.db, path=str(repo), name="q-why", verify_cmd="", ship_mode="manual")
+        task = self.db.create_task(project_id=proj["id"], prompt="Set up notifications", mode="ship")
+        self.db.add_questions(
+            task["id"],
+            [
+                {
+                    "question": "Who should receive alert emails?",
+                    "options": ["Only admins", "Whole team"],
+                    "recommended": "Only admins",
+                    "why": "Keeps routine alerts focused without filling everyone's inbox.",
+                }
+            ],
+            project_id=proj["id"],
+        )
+        boot = self._get("/api/bootstrap")
+        matching = [q for q in boot["open_questions"] if q["task_id"] == task["id"]]
+        self.assertEqual(len(matching), 1)
+        self.assertEqual(matching[0]["why"], "Keeps routine alerts focused without filling everyone's inbox.")
+        detail = self._get(f"/api/tasks/{task['id']}")
+        self.assertEqual(detail["questions"][0]["why"], "Keeps routine alerts focused without filling everyone's inbox.")
+
 if __name__ == "__main__":
     unittest.main()

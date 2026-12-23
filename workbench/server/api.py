@@ -471,7 +471,10 @@ def _make_handler(app: WorkbenchApp) -> type[BaseHTTPRequestHandler]:
                             )
                         still_open = app.db.list_questions(task_id=tid, only_open=True)
                         if not still_open:
-                            if task.get("session_id"):
+                            if task.get("mode") == "plan" and not task.get("worktree_path"):
+                                follow = "User answered your clarifying questions:\n" + "\n".join(summary_lines)
+                                app.runner.enqueue(tid, revise_plan=True, follow_up_prompt=follow)
+                            elif task.get("session_id"):
                                 follow = "Here are the user's answers to your questions:\n" + "\n".join(summary_lines) + "\n\nPlease proceed cleanly and finish implementing."
                                 app.runner.enqueue(tid, skip_clarify=True, follow_up_prompt=follow)
                             else:
@@ -481,6 +484,9 @@ def _make_handler(app: WorkbenchApp) -> type[BaseHTTPRequestHandler]:
 
                     if action == "approve":
                         app.db.add_message(tid, "user", "Plan approved — proceed!", author=self._actor(), project_id=task["project_id"])
+                        if app.runner.is_running(tid):
+                            app.runner.stop_task(tid)
+                            time.sleep(0.2)
                         app.runner.enqueue(tid, skip_clarify=True)
                         self._send_json({"ok": True})
                         return
@@ -491,10 +497,15 @@ def _make_handler(app: WorkbenchApp) -> type[BaseHTTPRequestHandler]:
                             self._send_json({"error": "Message content required"}, 400)
                             return
                         app.db.add_message(tid, "user", content, author=self._actor(), project_id=task["project_id"])
-                        # If running, stop current turn first then immediately resume with steering message
+                        is_plan_iteration = task["status"] in ("awaiting_approval", "planning") and not task.get("worktree_path")
+                        # If running, stop current turn first then immediately resume
                         if app.runner.is_running(tid):
                             app.runner.stop_task(tid)
                             time.sleep(0.3)
+                        if is_plan_iteration:
+                            app.runner.enqueue(tid, revise_plan=True, follow_up_prompt=content)
+                            self._send_json({"ok": True, "mode": "plan_revision"})
+                            return
                         app.runner.enqueue(tid, skip_clarify=True, follow_up_prompt=content)
                         self._send_json({"ok": True})
                         return

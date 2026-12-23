@@ -82,6 +82,18 @@ export type TaskStatus =
   | "failed"
   | "stopped";
 
+export interface StructuredPlanStep {
+  title: string;
+  detail: string;
+}
+
+export interface StructuredPlan {
+  summary: string;
+  steps: StructuredPlanStep[];
+  impact: string;
+  risks: string[];
+}
+
 export interface Task {
   id: string;
   project_id: string;
@@ -101,6 +113,7 @@ export interface Task {
   base_commit: string;
   head_commit: string;
   plan_text: string;
+  plan_json?: string;
   summary_json?: string;
   diff_summary: string;
   pr_url: string;
@@ -140,6 +153,7 @@ export interface Question {
   prompt: string;
   options: string[];
   recommended: string;
+  why?: string;
   answer: string;
   answered_by: string;
   answered_at: string;

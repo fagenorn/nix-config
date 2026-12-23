@@ -27,6 +27,7 @@ import type { DiffInfo, Task, TaskDetailData, ToolEvent } from "../types";
 import { ACTIVE_STATUSES, formatTokens, StatusBadge, StatusDot, timeAgo } from "./StatusBadge";
 import {
   extractExecutiveSummary,
+  extractStructuredPlan,
   getProgressSteps,
   humanizeDiffSummary,
   humanizePhase,
@@ -60,6 +61,7 @@ export function TaskDetail({
   const [diff, setDiff] = useState<DiffInfo | null>(null);
   const [tab, setTab] = useState<"overview" | "technical" | "diff" | "plan">("overview");
   const [reply, setReply] = useState("");
+  const [planTweak, setPlanTweak] = useState("");
   const [answers, setAnswers] = useState<Record<string, string>>({});
   const [busy, setBusy] = useState<string>("");
   const [actionError, setActionError] = useState("");
@@ -116,6 +118,14 @@ export function TaskDetail({
   const systemMessages = messages.filter((m) => m.role === "system");
   const humanizedDiff = humanizeDiffSummary(task.diff_summary);
   const summary = extractExecutiveSummary(messages, task);
+  const structuredPlan = extractStructuredPlan(task);
+  const hasPlan = Boolean(structuredPlan || task.plan_text);
+  const isRevisingPlan = task.status === "planning" && hasPlan;
+  const showPlanInOverview = (task.status === "awaiting_approval" || isRevisingPlan) && hasPlan;
+  const showSummaryInOverview =
+    Boolean(summary) &&
+    !showPlanInOverview &&
+    (summary?.structured || !["needs_input", "planning", "triaging", "queued", "awaiting_approval"].includes(task.status));
 
   async function runAction(name: string, fn: () => Promise<unknown>) {
     setBusy(name);
@@ -148,6 +158,162 @@ export function TaskDetail({
     const text = reply.trim();
     setReply("");
     await runAction("message", () => api.sendMessage(taskId, text));
+  }
+
+  async function sendPlanTweak() {
+    if (!planTweak.trim()) return;
+    const text = planTweak.trim();
+    setPlanTweak("");
+    await runAction("tweak", () => api.sendMessage(taskId, text));
+  }
+
+  async function answerSinglePill(questionId: string, option: string) {
+    await runAction("answer", () => api.answerQuestions(taskId, { [questionId]: option }));
+    setAnswers({});
+  }
+
+  function renderProposedPlanCard(showApprovalBar: boolean) {
+    return (
+      <div className="rounded-xl border border-zinc-800 bg-[#111114] p-4 sm:p-5 space-y-4">
+        <div className="flex items-start justify-between gap-3">
+          <div className="space-y-1 min-w-0">
+            <div className="inline-flex items-center gap-1.5 text-[11px] font-medium text-zinc-400">
+              <Sparkles className="w-3.5 h-3.5 text-amber-400/90" />
+              <span>Proposed Plan</span>
+            </div>
+            {structuredPlan?.summary ? (
+              <p className="text-[15px] font-medium text-zinc-100 leading-snug">
+                {structuredPlan.summary}
+              </p>
+            ) : (
+              <p className="text-[15px] font-medium text-zinc-100 leading-snug">
+                {task.title}
+              </p>
+            )}
+          </div>
+          {isRevisingPlan ? (
+            <span className="inline-flex items-center gap-1.5 rounded-full border border-zinc-700 bg-zinc-900 px-2.5 py-1 text-[11px] text-zinc-300 shrink-0">
+              <Loader2 className="w-3 h-3 animate-spin text-amber-400" />
+              Updating plan…
+            </span>
+          ) : task.status === "awaiting_approval" ? (
+            <span className="inline-flex items-center rounded-full border border-amber-500/30 bg-amber-500/10 px-2.5 py-0.5 text-[11px] font-medium text-amber-300 shrink-0">
+              Ready for review
+            </span>
+          ) : null}
+        </div>
+
+        {structuredPlan ? (
+          <>
+            {structuredPlan.steps.length > 0 && (
+              <div className="space-y-2">
+                {structuredPlan.steps.map((step, idx) => (
+                  <div
+                    key={`${idx}-${step.title}`}
+                    className="flex items-start gap-3 rounded-lg border border-zinc-800/80 bg-[#0b0b0e] px-3.5 py-3"
+                  >
+                    <span className="w-6 h-6 rounded-full border border-zinc-700/80 bg-zinc-900 text-[11px] font-semibold text-zinc-200 flex items-center justify-center shrink-0 mt-0.5 tabular-nums">
+                      {idx + 1}
+                    </span>
+                    <div className="min-w-0 space-y-0.5">
+                      <div className="text-[13px] font-semibold text-zinc-100 leading-snug">
+                        {step.title}
+                      </div>
+                      {step.detail && step.detail !== step.title && (
+                        <p className="text-xs text-zinc-400 leading-relaxed">
+                          {step.detail}
+                        </p>
+                      )}
+                    </div>
+                  </div>
+                ))}
+              </div>
+            )}
+
+            {structuredPlan.impact && (
+              <div className="rounded-lg border border-emerald-500/20 bg-emerald-500/[0.06] px-3.5 py-2.5 space-y-0.5">
+                <div className="text-[11px] font-medium text-emerald-300/90">
+                  What you&apos;ll notice
+                </div>
+                <p className="text-xs text-zinc-200 leading-relaxed">
+                  {structuredPlan.impact}
+                </p>
+              </div>
+            )}
+
+            {structuredPlan.risks.length > 0 && (
+              <div className="rounded-lg border border-amber-500/20 bg-amber-500/[0.05] px-3.5 py-2.5 space-y-1">
+                <div className="text-[11px] font-medium text-amber-300/90">
+                  Good to know
+                </div>
+                <ul className="space-y-1">
+                  {structuredPlan.risks.map((risk, idx) => (
+                    <li key={idx} className="text-xs text-zinc-300 leading-relaxed flex items-start gap-2">
+                      <span className="text-amber-400/80 mt-0.5">•</span>
+                      <span>{risk}</span>
+                    </li>
+                  ))}
+                </ul>
+              </div>
+            )}
+          </>
+        ) : (
+          <div className="rounded-lg border border-zinc-800/70 bg-[#0b0b0e] p-3.5">
+            <MarkdownView content={task.plan_text} />
+          </div>
+        )}
+
+        {showApprovalBar && (task.status === "awaiting_approval" || isRevisingPlan) && (
+          <div className="pt-3 border-t border-zinc-800/80 space-y-2.5">
+            <div className="flex flex-col sm:flex-row items-stretch sm:items-center gap-2">
+              <button
+                onClick={() => runAction("approve", () => api.approvePlan(taskId))}
+                disabled={busy === "approve" || isRevisingPlan}
+                className="inline-flex items-center justify-center gap-1.5 rounded-lg bg-zinc-100 px-4 py-2 text-xs font-semibold text-zinc-950 hover:bg-white disabled:opacity-50 transition shrink-0"
+              >
+                {busy === "approve" ? (
+                  <Loader2 className="w-3.5 h-3.5 animate-spin" />
+                ) : (
+                  <Check className="w-3.5 h-3.5" />
+                )}
+                Approve &amp; Start
+              </button>
+              <div className="flex-1 flex items-center gap-1.5">
+                <input
+                  type="text"
+                  value={planTweak}
+                  onChange={(e) => setPlanTweak(e.target.value)}
+                  onKeyDown={(e) => {
+                    if (e.key === "Enter" && !e.shiftKey) {
+                      e.preventDefault();
+                      sendPlanTweak();
+                    }
+                  }}
+                  disabled={isRevisingPlan || busy === "tweak"}
+                  placeholder="Tweak this plan..."
+                  className="flex-1 rounded-lg border border-zinc-800 bg-zinc-950 px-3 py-2 text-xs text-zinc-100 placeholder-zinc-500 focus:outline-none focus:border-zinc-600 disabled:opacity-60"
+                />
+                <button
+                  onClick={sendPlanTweak}
+                  disabled={!planTweak.trim() || busy === "tweak" || isRevisingPlan}
+                  className="inline-flex items-center gap-1.5 rounded-lg border border-zinc-700 bg-zinc-900 px-3 py-2 text-xs font-medium text-zinc-200 hover:bg-zinc-800 disabled:opacity-40 transition shrink-0"
+                >
+                  {busy === "tweak" || isRevisingPlan ? (
+                    <Loader2 className="w-3.5 h-3.5 animate-spin" />
+                  ) : (
+                    <Send className="w-3.5 h-3.5" />
+                  )}
+                  Update
+                </button>
+              </div>
+            </div>
+            <p className="text-[11px] text-zinc-500">
+              Tweaks update this plan in seconds — nothing is built until you approve.
+            </p>
+          </div>
+        )}
+      </div>
+    );
   }
 
   return (
@@ -363,7 +529,7 @@ export function TaskDetail({
               </span>
             )}
           </button>
-          {task.plan_text && (
+          {hasPlan && (
             <button
               onClick={() => setTab("plan")}
               className={`inline-flex items-center gap-1.5 px-3 py-2 text-xs font-medium border-b-2 transition whitespace-nowrap ${
@@ -478,65 +644,117 @@ export function TaskDetail({
 
             {/* Open Questions Banner */}
             {openQuestions.length > 0 && (
-              <div className="rounded-xl border border-amber-500/35 bg-amber-500/5 p-4 space-y-4">
-                <div className="flex items-center gap-2 text-amber-300 text-sm font-semibold">
-                  <HelpCircle className="w-4 h-4" />
-                  Quick input needed ({openQuestions.length})
+              <div className="rounded-xl border border-amber-500/35 bg-amber-500/[0.04] p-4 sm:p-5 space-y-4">
+                <div className="flex items-center justify-between gap-2">
+                  <div className="flex items-center gap-2 text-amber-300 text-sm font-semibold">
+                    <HelpCircle className="w-4 h-4" />
+                    Quick question{openQuestions.length > 1 ? `s (${openQuestions.length})` : ""} before continuing
+                  </div>
+                  {openQuestions.length === 1 && (
+                    <span className="text-[11px] text-zinc-500">Click an option to continue</span>
+                  )}
                 </div>
-                {openQuestions.map((q) => {
-                  const current = answers[q.id] ?? "";
-                  return (
-                    <div key={q.id} className="space-y-2">
-                      <p className="text-sm text-zinc-100 font-medium">{q.prompt}</p>
-                      {q.options.length > 0 && (
-                        <div className="flex flex-wrap gap-1.5">
-                          {q.options.map((opt) => {
-                            const selected = (current || q.recommended) === opt;
-                            return (
-                              <button
-                                key={opt}
-                                type="button"
-                                onClick={() => setAnswers((p) => ({ ...p, [q.id]: opt }))}
-                                className={`rounded-lg border px-2.5 py-1 text-xs transition ${
-                                  selected
-                                    ? "border-amber-400 bg-amber-400/20 text-amber-100 font-medium"
-                                    : "border-zinc-700 bg-zinc-900 text-zinc-300 hover:border-zinc-500"
-                                }`}
-                              >
-                                {opt}
-                                {opt === q.recommended ? " (Recommended)" : ""}
-                              </button>
-                            );
-                          })}
+                <div className="space-y-3">
+                  {openQuestions.map((q) => {
+                    const current = answers[q.id] ?? "";
+                    const singleQuestion = openQuestions.length === 1;
+                    return (
+                      <div key={q.id} className="rounded-lg border border-zinc-800/90 bg-[#111114] p-3.5 space-y-2.5">
+                        <div className="space-y-1">
+                          <p className="text-sm text-zinc-100 font-medium leading-snug">{q.prompt}</p>
+                          {q.why && (
+                            <p className="text-xs text-zinc-400 leading-relaxed">{q.why}</p>
+                          )}
                         </div>
-                      )}
-                      <input
-                        type="text"
-                        value={current}
-                        onChange={(e) => setAnswers((p) => ({ ...p, [q.id]: e.target.value }))}
-                        onKeyDown={(e) => {
-                          if (e.key === "Enter") submitAllAnswers();
-                        }}
-                        placeholder={
-                          q.recommended
-                            ? `Custom answer (or leave blank to use "${q.recommended}")`
-                            : "Type your answer..."
-                        }
-                        className="w-full rounded-lg border border-zinc-800 bg-zinc-950 px-3 py-1.5 text-xs text-zinc-100 placeholder-zinc-500 focus:outline-none focus:border-amber-400"
-                      />
-                    </div>
-                  );
-                })}
-                <button
-                  onClick={submitAllAnswers}
-                  disabled={busy === "answer"}
-                  className="inline-flex items-center gap-1.5 rounded-lg bg-amber-400 px-3.5 py-1.5 text-xs font-semibold text-zinc-950 hover:bg-amber-300"
-                >
-                  {busy === "answer" ? <Loader2 className="w-3.5 h-3.5 animate-spin" /> : <Send className="w-3.5 h-3.5" />}
-                  Submit & Continue
-                </button>
+                        {q.options.length > 0 && (
+                          <div className="flex flex-wrap gap-2">
+                            {q.options.map((opt) => {
+                              const isRec = opt === q.recommended;
+                              const selected = !singleQuestion && (current || q.recommended) === opt;
+                              return (
+                                <button
+                                  key={opt}
+                                  type="button"
+                                  disabled={busy === "answer"}
+                                  onClick={() => {
+                                    if (singleQuestion) {
+                                      answerSinglePill(q.id, opt);
+                                    } else {
+                                      setAnswers((p) => ({ ...p, [q.id]: opt }));
+                                    }
+                                  }}
+                                  className={`inline-flex items-center gap-1.5 rounded-full border px-3 py-1.5 text-xs transition disabled:opacity-50 ${
+                                    selected
+                                      ? "border-amber-400 bg-amber-400/20 text-amber-100 font-medium"
+                                      : isRec
+                                      ? "border-amber-400/45 bg-amber-400/10 text-amber-100 hover:bg-amber-400/20 hover:border-amber-400/70 font-medium"
+                                      : "border-zinc-700/90 bg-zinc-900/90 text-zinc-200 hover:border-zinc-500 hover:bg-zinc-800"
+                                  }`}
+                                >
+                                  {selected && <Check className="w-3 h-3 text-amber-300" />}
+                                  <span>{opt}</span>
+                                  {isRec && (
+                                    <span className="rounded-full bg-amber-400/15 px-1.5 py-0.2 text-[10px] font-medium text-amber-300">
+                                      Recommended
+                                    </span>
+                                  )}
+                                </button>
+                              );
+                            })}
+                          </div>
+                        )}
+                        <div className="flex items-center gap-2 pt-0.5">
+                          <input
+                            type="text"
+                            value={current}
+                            onChange={(e) => setAnswers((p) => ({ ...p, [q.id]: e.target.value }))}
+                            onKeyDown={(e) => {
+                              if (e.key === "Enter") {
+                                if (singleQuestion && current.trim()) {
+                                  answerSinglePill(q.id, current.trim());
+                                } else {
+                                  submitAllAnswers();
+                                }
+                              }
+                            }}
+                            placeholder={
+                              q.options.length > 0
+                                ? "Or type a custom answer..."
+                                : "Type your answer..."
+                            }
+                            className="flex-1 rounded-lg border border-zinc-800 bg-zinc-950 px-3 py-1.5 text-xs text-zinc-100 placeholder-zinc-500 focus:outline-none focus:border-amber-400"
+                          />
+                          {singleQuestion && (
+                            <button
+                              type="button"
+                              onClick={() => answerSinglePill(q.id, current.trim() || q.recommended || "")}
+                              disabled={busy === "answer" || (!current.trim() && !q.recommended)}
+                              className="inline-flex items-center gap-1.5 rounded-lg bg-amber-400 px-3 py-1.5 text-xs font-semibold text-zinc-950 hover:bg-amber-300 disabled:opacity-40"
+                            >
+                              {busy === "answer" ? <Loader2 className="w-3 h-3 animate-spin" /> : <Send className="w-3 h-3" />}
+                              Reply
+                            </button>
+                          )}
+                        </div>
+                      </div>
+                    );
+                  })}
+                </div>
+                {openQuestions.length > 1 && (
+                  <button
+                    onClick={submitAllAnswers}
+                    disabled={busy === "answer"}
+                    className="inline-flex items-center gap-1.5 rounded-lg bg-amber-400 px-3.5 py-1.5 text-xs font-semibold text-zinc-950 hover:bg-amber-300 disabled:opacity-50"
+                  >
+                    {busy === "answer" ? <Loader2 className="w-3.5 h-3.5 animate-spin" /> : <Send className="w-3.5 h-3.5" />}
+                    Submit &amp; Continue
+                  </button>
+                )}
               </div>
             )}
+
+            {/* Structured Proposed Plan Card in Overview while reviewing or refining */}
+            {showPlanInOverview && renderProposedPlanCard(true)}
 
             {/* Attachments */}
             {attachments.length > 0 && (
@@ -566,7 +784,7 @@ export function TaskDetail({
             )}
 
             {/* Clean Executive Summary Card (Scannable in 3 Seconds) */}
-            {summary && (
+            {showSummaryInOverview && summary && (
               <div className="rounded-xl border border-zinc-800 bg-[#111114] p-4 sm:p-5 space-y-3.5">
                 <div className="flex items-start justify-between gap-2">
                   <div className="space-y-1">
@@ -891,9 +1109,13 @@ export function TaskDetail({
         )}
 
         {tab === "plan" && (
-          <div className="rounded-xl border border-zinc-800 bg-[#111114] p-5">
-            <MarkdownView content={task.plan_text} />
-          </div>
+          hasPlan ? (
+            renderProposedPlanCard(true)
+          ) : (
+            <div className="rounded-xl border border-zinc-800 bg-zinc-950/50 p-8 text-center text-sm text-zinc-500">
+              No plan recorded yet.
+            </div>
+          )
         )}
       </div>
 
@@ -911,7 +1133,9 @@ export function TaskDetail({
               }
             }}
             placeholder={
-              isActive
+              task.status === "awaiting_approval"
+                ? "Tweak this plan (fast update, no build started yet)…"
+                : isActive
                 ? "Add a note or adjust direction while it works…"
                 : "Ask for a follow-up change or tweak…"
             }
@@ -923,7 +1147,7 @@ export function TaskDetail({
             className="inline-flex items-center gap-1.5 rounded-lg bg-zinc-100 px-3.5 py-2 text-xs font-semibold text-zinc-950 hover:bg-white disabled:opacity-40"
           >
             {busy === "message" ? <Loader2 className="w-3.5 h-3.5 animate-spin" /> : <Send className="w-3.5 h-3.5" />}
-            Send
+            {task.status === "awaiting_approval" ? "Update Plan" : "Send"}
           </button>
         </div>
       </div>

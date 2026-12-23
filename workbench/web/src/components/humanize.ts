@@ -1,4 +1,4 @@
-import type { Message, Task, TaskStatus, ToolEvent } from "../types";
+import type { Message, StructuredPlan, Task, TaskStatus, ToolEvent } from "../types";
 
 export interface ExecutiveSummary {
   headline: string;
@@ -16,6 +16,38 @@ function stripMarkdownNoise(text: string): string {
     .replace(/\*([^*]+)\*/g, "$1")
     .replace(/\s+/g, " ")
     .trim();
+}
+
+/**
+ * Extract a structured, layman-friendly Proposed Plan from `task.plan_json`.
+ */
+export function extractStructuredPlan(task: Task): StructuredPlan | null {
+  if (!task.plan_json) return null;
+  try {
+    const parsed = JSON.parse(task.plan_json) as {
+      summary?: string;
+      steps?: { title?: string; detail?: string }[];
+      impact?: string;
+      risks?: string[];
+    };
+    const summary = parsed.summary ? stripMarkdownNoise(parsed.summary) : "";
+    const steps = (parsed.steps || [])
+      .filter((s) => s && (s.title || s.detail))
+      .slice(0, 5)
+      .map((s) => ({
+        title: stripMarkdownNoise(s.title || ""),
+        detail: stripMarkdownNoise(s.detail || ""),
+      }));
+    const impact = parsed.impact ? stripMarkdownNoise(parsed.impact) : "";
+    const risks = (parsed.risks || [])
+      .filter((r): r is string => typeof r === "string" && r.trim().length > 0)
+      .slice(0, 2)
+      .map((r) => stripMarkdownNoise(r));
+    if (!summary && steps.length === 0) return null;
+    return { summary, steps, impact, risks };
+  } catch {
+    return null;
+  }
 }
 
 /**
@@ -182,7 +214,7 @@ export function humanizePhase(status: TaskStatus): string {
     case "needs_input":
       return "Waiting on a quick answer from you";
     case "planning":
-      return "Drafting an approach…";
+      return "Drafting and refining your plan…";
     case "awaiting_approval":
       return "Plan is ready for your approval";
     case "swarming":
