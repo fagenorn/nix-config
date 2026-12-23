@@ -26,7 +26,7 @@ Personal Nix flake managing **nix-darwin** (`mbp`, `eleven-m5`), **NixOS-on-WSL*
 - Validate `.nix` edits with `just build` (and `nix eval --raw .#packages.aarch64-darwin.workbench.drvPath` when touching `workbench/` or `lib/workbench.nix`) before claiming done.
 - Run `just swarm-test` after modifying `workbench/` and write focused behavioral tests for real outcomes.
 - Edit shell behavior in `data/zshrc/` fragments (not inline in `.nix` files), and Claude Code settings in `home/common/claude-code/default.nix`.
-- Keep this file concise (<100 lines); place deeper conventions in `docs/standards/` and recurring gotchas in `docs/learnings.md`.
+- Keep this file concise (<100 lines); place deeper conventions in `docs/standards/` and recurring gotchas in `docs/guides/learnings.md`.
 
 ### Ask First
 - Before running `just switch`, `just update`, `just protect-main` / `just unprotect-main`, or modifying encrypted `secrets/secrets.yaml`.
@@ -43,6 +43,6 @@ Personal Nix flake managing **nix-darwin** (`mbp`, `eleven-m5`), **NixOS-on-WSL*
 
 - **Engineering bar & stack traps (machine-global):** `~/.agents/standards/the-bar.md` and `~/.agents/standards/stacks/*.md` (source: `home/common/agent-skills/standards/`)
 - **Project standards (Layer 2 deltas):** [docs/standards/](docs/standards/README.md)
-- **Active architectural decisions:** [docs/ACTIVE-DECISIONS.md](docs/ACTIVE-DECISIONS.md) (and area ADRs in [docs/CONTEXT-MAP.md](docs/CONTEXT-MAP.md))
-- **Recurring gotchas & platform learnings:** [docs/learnings.md](docs/learnings.md)
+- **Active architectural decisions:** [docs/guides/active-decisions.md](docs/guides/active-decisions.md) (and area ADRs in [docs/CONTEXT-MAP.md](docs/CONTEXT-MAP.md))
+- **Recurring gotchas & platform learnings:** [docs/guides/learnings.md](docs/guides/learnings.md)
 - **Flake & module architecture:** [docs/guides/architecture.md](docs/guides/architecture.md)

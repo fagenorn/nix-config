@@ -127,5 +127,5 @@
     flavor = "macchiato";
   };
 
-  imports = (libx.scanPaths ./common) ++ [ ];
+  imports = libx.scanPaths ./common;
 }

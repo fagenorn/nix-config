@@ -191,6 +191,7 @@
         "paths": [
           "tests/test_*.py",
           "home/common/agent-skills/tests/test_*.py",
+          "workbench/tests/test_*.py",
           "home/common/agent-skills/evals/tests/test-*.sh"
         ],
         "run": "test-proof",
@@ -233,22 +234,7 @@
       "support": "supported"
     }
   },
-  "projections": [
-    {
-      "id": "codex.entry",
-      "agent": "codex",
-      "kind": "generated_file",
-      "target": "AGENTS.md",
-      "source": ".agents/instructions/bootstrap.md"
-    },
-    {
-      "id": "claude.entry",
-      "agent": "claude",
-      "kind": "managed_import",
-      "target": "CLAUDE.md",
-      "source": ".agents/instructions/bootstrap.md"
-    }
-  ],
+  "projections": [],
   "platform": {
     "min_inclusive": "1.2.0",
     "max_exclusive": "3.0.0"

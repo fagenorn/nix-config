@@ -1573,7 +1573,7 @@ def answer_parts(text: str) -> AnswerParts:
     if back is not None:
         lines = back.splitlines()
         listed = [m.group(1).strip() for m in map(_LIST_LINE.match, lines) if m]
-        asked = "\n".join(l for l in lines if not _LIST_LINE.match(l)).strip()
+        asked = "\n".join(line for line in lines if not _LIST_LINE.match(line)).strip()
         if asked and 2 <= len(listed) <= MAX_CHOICES:
             back, choices = asked, tuple(listed)
     return AnswerParts(answer, read, ran, unknown, back, production, choices)

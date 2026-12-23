@@ -6,10 +6,6 @@ import base64
 import hashlib
 import json
 import mimetypes
-
-mimetypes.add_type("image/svg+xml", ".svg")
-mimetypes.add_type("application/javascript", ".js")
-mimetypes.add_type("text/css", ".css")
 import os
 import platform
 import queue
@@ -47,6 +43,10 @@ from .transcribe import (
     parse_multipart_upload,
     transcribe_audio,
 )
+
+mimetypes.add_type("image/svg+xml", ".svg")
+mimetypes.add_type("application/javascript", ".js")
+mimetypes.add_type("text/css", ".css")
 
 
 class _ThreadingTCPServer(socketserver.ThreadingMixIn, socketserver.TCPServer):

@@ -18,5 +18,5 @@
     ]}
   '';
 
-  imports = (libx.scanPaths ./linux) ++ [ ];
+  imports = libx.scanPaths ./linux;
 }

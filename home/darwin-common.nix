@@ -18,5 +18,5 @@
     ]}
   '';
 
-  imports = (libx.scanPaths ./darwin) ++ [ ];
+  imports = libx.scanPaths ./darwin;
 }

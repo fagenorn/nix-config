@@ -14,7 +14,7 @@ import re
 import sys
 from typing import Optional
 
-from agent_tools.skill_lint import TREE_ROOTS, Snapshot, working_tree
+from agent_tools.skill_lint import TREE_ROOTS, working_tree
 
 GLOBAL_CORPUS = (
     *TREE_ROOTS,

@@ -1,34 +1,25 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import {
   Archive,
-  ArchiveRestore,
-  BarChart3,
-  Bell,
   ChevronDown,
   ChevronRight,
-  Command,
-  ExternalLink,
-  FolderGit2,
   GitBranch,
-  HelpCircle,
-  Layers,
   Loader2,
   Menu,
-  Plus,
   RefreshCw,
   Search,
-  Settings as SettingsIcon,
   SlidersHorizontal,
   Sparkles,
-  Wifi,
-  WifiOff,
   X,
 } from "lucide-react";
 import { api } from "./api";
+import { AppSidebar } from "./components/AppSidebar";
 import { CommandPalette } from "./components/CommandPalette";
-import { formatResetCountdown, InsightsView } from "./components/InsightsView";
+import { InsightsView } from "./components/InsightsView";
 import { LiveSwarmDeck } from "./components/LiveSwarmDeck";
+import { OpenQuestionsStrip } from "./components/OpenQuestionsStrip";
 import { ProjectModal } from "./components/ProjectModal";
+import { ProjectReleaseControl } from "./components/ProjectReleaseControl";
 import { ProjectSettingsModal } from "./components/ProjectSettingsModal";
 import { QuickAskDrawer } from "./components/QuickAskDrawer";
 import { SettingsView } from "./components/SettingsView";
@@ -37,13 +28,10 @@ import {
   ACTIVE_STATUSES,
   LIVE_AGENT_STATUSES,
   NEEDS_YOU_STATUSES,
-  StatusBadge,
-  StatusDot,
-  timeAgo,
 } from "./components/StatusBadge";
 import { TaskComposer } from "./components/TaskComposer";
 import { TaskDetail } from "./components/TaskDetail";
-import { humanizeDiffSummary } from "./components/humanize";
+import { TaskRowItem, type TaskRowGroup } from "./components/TaskRowItem";
 import {
   canGoBackInApp,
   commitHistory,
@@ -74,18 +62,6 @@ function taskTimestampMs(t: Task): number {
   const raw = t.finished_at || t.updated_at || t.created_at || "";
   const ts = Date.parse(raw);
   return Number.isNaN(ts) ? 0 : ts;
-}
-
-function formatReleaseElapsed(startedAt?: string, nowMs: number = Date.now()): string {
-  if (!startedAt) return "";
-  const ts = Date.parse(startedAt);
-  if (Number.isNaN(ts)) return "";
-  const mins = Math.floor(Math.max(0, nowMs - ts) / 60_000);
-  if (mins < 1) return "";
-  if (mins < 60) return `${mins}m`;
-  const hrs = Math.floor(mins / 60);
-  const rem = mins % 60;
-  return rem > 0 ? `${hrs}h ${rem}m` : `${hrs}h`;
 }
 
 export default function App() {
@@ -572,12 +548,6 @@ export default function App() {
   };
 
   // Build grouped list: top-level tasks/missions (with nested child workers) + any orphan child tasks
-  interface TaskRowGroup {
-    task: Task;
-    children: Task[];
-    allChildren: Task[];
-  }
-
   const groupedRows: TaskRowGroup[] = [];
   const priorityRows: TaskRowGroup[] = [];
   const recentPublishedRows: TaskRowGroup[] = [];
@@ -682,175 +652,19 @@ export default function App() {
     }
   }
 
-  function renderTaskRowGroup({ task: t, children, allChildren }: TaskRowGroup, opts?: { muted?: boolean }) {
-    const isMission = allChildren.length > 0;
-    const isCollapsed = Boolean(collapsedMissions[t.id]);
-    const readyKids = allChildren.filter((w) => w.status === "ready" || w.status === "shipped").length;
-    const activeKids = allChildren.filter((w) => ACTIVE_STATUSES.includes(w.status)).length;
-    const donePct = isMission ? Math.round((readyKids / allChildren.length) * 100) : 0;
-    const activePct = isMission ? Math.round((activeKids / allChildren.length) * 100) : 0;
-    const isArchived = Boolean(t.archived);
-    const canArchiveToggle = t.status === "shipped" || isArchived;
-    const isBusyArchive = archivingId === t.id;
-
+  function renderTaskRowGroup(group: TaskRowGroup, opts?: { muted?: boolean }) {
     return (
-      <div key={t.id} className={isMission ? "bg-[#111116]/60" : ""}>
-        <div
-          className={`flex items-center justify-between gap-3 px-4 py-3 hover:bg-zinc-900/70 transition group ${
-            opts?.muted ? "opacity-80 hover:opacity-100" : ""
-          }`}
-        >
-          <div className="flex items-center gap-2.5 min-w-0 flex-1">
-            {isMission ? (
-              <button
-                onClick={(e) => {
-                  e.stopPropagation();
-                  toggleMissionCollapse(t.id);
-                }}
-                className="rounded p-0.5 text-zinc-500 hover:text-zinc-200 hover:bg-zinc-800 shrink-0"
-                title={isCollapsed ? "Expand parallel tracks" : "Collapse parallel tracks"}
-              >
-                {isCollapsed ? (
-                  <ChevronRight className="w-3.5 h-3.5" />
-                ) : (
-                  <ChevronDown className="w-3.5 h-3.5" />
-                )}
-              </button>
-            ) : (
-              <StatusDot status={t.status} />
-            )}
-
-            <button
-              onClick={() => openTask(t.id)}
-              className="min-w-0 flex-1 text-left"
-            >
-              <div className="flex items-center gap-2 flex-wrap">
-                {isMission && (
-                  <span className="inline-flex items-center rounded border border-zinc-700/80 bg-zinc-900 px-1.5 py-0.5 text-[10px] font-medium text-zinc-300 shrink-0">
-                    Parallel
-                  </span>
-                )}
-                <span className="text-sm font-medium text-zinc-100 truncate group-hover:text-white">
-                  {t.title}
-                </span>
-                {!activeProject && (
-                  <span className="rounded bg-zinc-800/90 px-1.5 py-0.5 text-[10px] text-zinc-400 shrink-0">
-                    {t.project_name}
-                  </span>
-                )}
-                {isArchived && (
-                  <span className="rounded border border-zinc-800 bg-zinc-950 px-1.5 py-0.5 text-[10px] text-zinc-500 shrink-0">
-                    Archived
-                  </span>
-                )}
-              </div>
-
-              <div className="flex items-center gap-2.5 mt-0.5 text-[11px] text-zinc-500 flex-wrap">
-                {isMission ? (
-                  <>
-                    <span className="font-mono text-zinc-400 tabular-nums">
-                      <span className="text-zinc-200">{readyKids}</span>/{allChildren.length} complete
-                    </span>
-                    <div className="w-20 h-1 rounded-full bg-zinc-800 overflow-hidden flex">
-                      {donePct > 0 && (
-                        <div
-                          className="h-full bg-emerald-400/90 transition-all duration-500"
-                          style={{ width: `${donePct}%` }}
-                        />
-                      )}
-                      {activePct > 0 && (
-                        <div
-                          className="h-full bg-zinc-400/50 transition-all duration-500"
-                          style={{ width: `${Math.min(100 - donePct, activePct)}%` }}
-                        />
-                      )}
-                    </div>
-                  </>
-                ) : null}
-                {t.diff_summary && !isMission && (
-                  <span className="text-zinc-400">{humanizeDiffSummary(t.diff_summary)}</span>
-                )}
-                {t.error && (
-                  <span className="text-rose-400 truncate max-w-[260px]">{t.error}</span>
-                )}
-                <span>{timeAgo(t.finished_at || t.updated_at)}</span>
-              </div>
-            </button>
-          </div>
-
-          <div className="flex items-center gap-2 shrink-0">
-            {canArchiveToggle && (
-              <button
-                type="button"
-                onClick={(e) => {
-                  e.stopPropagation();
-                  toggleArchive(t);
-                }}
-                disabled={isBusyArchive}
-                className={`inline-flex items-center justify-center rounded-md border border-zinc-800 bg-zinc-950/80 p-1.5 text-zinc-400 hover:text-zinc-100 hover:border-zinc-700 disabled:opacity-50 transition ${
-                  isBusyArchive
-                    ? "opacity-100"
-                    : "opacity-0 group-hover:opacity-100 focus:opacity-100"
-                }`}
-                title={isArchived ? "Restore to activity" : "Archive"}
-                aria-label={isArchived ? `Restore ${t.title}` : `Archive ${t.title}`}
-              >
-                {isBusyArchive ? (
-                  <Loader2 className="w-3.5 h-3.5 animate-spin" />
-                ) : isArchived ? (
-                  <ArchiveRestore className="w-3.5 h-3.5" />
-                ) : (
-                  <Archive className="w-3.5 h-3.5" />
-                )}
-              </button>
-            )}
-            <button
-              onClick={() => openTask(t.id)}
-              className="flex items-center gap-2 shrink-0"
-            >
-              <StatusBadge status={t.status} compact />
-              <ChevronRight className="w-4 h-4 text-zinc-600 group-hover:text-zinc-400" />
-            </button>
-          </div>
-        </div>
-
-        {/* Nested Parallel Tracks */}
-        {isMission && !isCollapsed && children.length > 0 && (
-          <div className="pl-6 pr-3 pb-2.5 space-y-1">
-            <div className="border-l border-zinc-800 pl-3 space-y-1">
-              {children.map((w) => (
-                <button
-                  key={w.id}
-                  onClick={() => openTask(w.id)}
-                  className="w-full flex items-center justify-between gap-3 rounded-lg px-3 py-2 text-left bg-zinc-950/60 hover:bg-zinc-900/90 border border-zinc-800/60 hover:border-zinc-700 transition group"
-                >
-                  <div className="flex items-center gap-2.5 min-w-0">
-                    <StatusDot status={w.status} />
-                    <div className="min-w-0">
-                      <div className="text-xs font-medium text-zinc-200 truncate group-hover:text-white">
-                        {w.title}
-                      </div>
-                      <div className="flex items-center gap-2 mt-0.5 text-[10px] text-zinc-500">
-                        {w.diff_summary && (
-                          <span className="text-zinc-400">{humanizeDiffSummary(w.diff_summary)}</span>
-                        )}
-                        {w.error && (
-                          <span className="text-rose-400 truncate max-w-[220px]">{w.error}</span>
-                        )}
-                        <span>{timeAgo(w.updated_at)}</span>
-                      </div>
-                    </div>
-                  </div>
-                  <div className="flex items-center gap-1.5 shrink-0">
-                    <StatusBadge status={w.status} compact />
-                    <ChevronRight className="w-3.5 h-3.5 text-zinc-600 group-hover:text-zinc-400" />
-                  </div>
-                </button>
-              ))}
-            </div>
-          </div>
-        )}
-      </div>
+      <TaskRowItem
+        key={group.task.id}
+        group={group}
+        muted={opts?.muted}
+        showProjectBadge={!activeProject}
+        isCollapsed={Boolean(collapsedMissions[group.task.id])}
+        isBusyArchive={archivingId === group.task.id}
+        onToggleCollapse={toggleMissionCollapse}
+        onToggleArchive={toggleArchive}
+        onOpenTask={openTask}
+      />
     );
   }
 
@@ -976,230 +790,39 @@ export default function App() {
   }
 
   const sidebarContent = (
-    <div className="flex flex-col h-full bg-[#0c0c0f] border-r border-zinc-800/90 w-64 shrink-0">
-      {/* Brand */}
-      <div className="px-4 py-3.5 border-b border-zinc-800/80">
-        <div className="flex items-center justify-between">
-          <div className="flex items-center gap-2.5">
-            <SwarmLogo size={26} />
-            <div>
-              <div className="text-[14px] font-semibold tracking-[-0.02em] text-zinc-100 leading-none">
-                Swarm
-              </div>
-              <div className="text-[10px] text-zinc-500 mt-1 font-mono">{data.host.hostname}</div>
-            </div>
-          </div>
-          <button
-            onClick={() => setShowPalette(true)}
-            className="inline-flex items-center gap-0.5 rounded-md border border-zinc-800 bg-zinc-900/80 px-1.5 py-0.5 text-[10px] text-zinc-500 hover:text-zinc-200 font-mono transition"
-            title="Command Palette (⌘K)"
-          >
-            <Command className="w-2.5 h-2.5" />K
-          </button>
-        </div>
-      </div>
-
-      {/* Primary nav */}
-      <div className="p-2 space-y-0.5">
-        <button
-          onClick={() => {
-            navigate({ nav: "needs_you", selectedProjectId: null, selectedTaskId: null });
-            setSidebarOpen(false);
-          }}
-          className={`w-full flex items-center justify-between rounded-lg px-2.5 py-2 text-xs font-medium transition ${
-            nav === "needs_you" && !selectedTaskId
-              ? "bg-zinc-800/90 text-zinc-100"
-              : "text-zinc-400 hover:text-zinc-200 hover:bg-zinc-900"
-          }`}
-        >
-          <span className="inline-flex items-center gap-2">
-            <Bell className={`w-3.5 h-3.5 ${needsYouTasks.length > 0 ? "text-amber-400" : ""}`} />
-            Needs You
-          </span>
-          {needsYouTasks.length > 0 && (
-            <span className="rounded-full bg-amber-500/20 border border-amber-500/40 px-1.5 py-0.2 text-[10px] font-semibold text-amber-300">
-              {needsYouTasks.length}
-            </span>
-          )}
-        </button>
-
-        <button
-          onClick={() => {
-            navigate(HOME_ROUTE);
-            setSidebarOpen(false);
-          }}
-          className={`w-full flex items-center justify-between rounded-lg px-2.5 py-2 text-xs font-medium transition ${
-            nav === "all" && !selectedTaskId
-              ? "bg-zinc-800/90 text-zinc-100"
-              : "text-zinc-400 hover:text-zinc-200 hover:bg-zinc-900"
-          }`}
-        >
-          <span className="inline-flex items-center gap-2">
-            <Layers className="w-3.5 h-3.5" />
-            Activity
-          </span>
-          <span className="text-[11px] text-zinc-500 font-mono tabular-nums">
-            {globalSwarmingCount > 0 ? `${globalSwarmingCount} live` : tasks.length}
-          </span>
-        </button>
-
-        <button
-          onClick={() => {
-            navigate({ nav: "insights", selectedProjectId: null, selectedTaskId: null });
-            setSidebarOpen(false);
-          }}
-          className={`w-full flex items-center justify-between rounded-lg px-2.5 py-2 text-xs font-medium transition ${
-            nav === "insights" && !selectedTaskId
-              ? "bg-zinc-800/90 text-zinc-100"
-              : "text-zinc-400 hover:text-zinc-200 hover:bg-zinc-900"
-          }`}
-        >
-          <span className="inline-flex items-center gap-2">
-            <BarChart3 className="w-3.5 h-3.5" />
-            Usage & Insights
-          </span>
-        </button>
-      </div>
-
-      {/* Projects */}
-      <div className="flex-1 overflow-y-auto px-2 pt-2">
-        <div className="flex items-center justify-between px-2.5 mb-1.5">
-          <span className="text-[10px] font-semibold uppercase tracking-wider text-zinc-500">
-            Projects ({projects.length})
-          </span>
-          <button
-            onClick={() => setShowNewProject(true)}
-            className="rounded p-0.5 text-zinc-500 hover:text-emerald-400 hover:bg-zinc-800"
-            title="Onboard or bootstrap project"
-          >
-            <Plus className="w-3.5 h-3.5" />
-          </button>
-        </div>
-
-        <div className="space-y-0.5">
-          {projects.map((p) => {
-            const active = nav === "project" && selectedProjectId === p.id && !selectedTaskId;
-            return (
-              <button
-                key={p.id}
-                onClick={() => openProject(p.id)}
-                className={`w-full flex items-center justify-between rounded-lg px-2.5 py-2 text-xs transition group ${
-                  active
-                    ? "bg-zinc-800/90 text-zinc-100 font-medium"
-                    : "text-zinc-400 hover:text-zinc-200 hover:bg-zinc-900"
-                }`}
-              >
-                <span className="inline-flex items-center gap-2 min-w-0">
-                  <FolderGit2 className="w-3.5 h-3.5 text-zinc-500 shrink-0" />
-                  <span className="truncate">{p.name}</span>
-                </span>
-                <span className="inline-flex items-center gap-1.5 shrink-0">
-                  {(p.needs_you_count || 0) > 0 && (
-                    <span className="w-2 h-2 rounded-full bg-amber-400" title="Needs your input" />
-                  )}
-                  {(p.active_count || 0) > 0 && (
-                    <span
-                      className="inline-flex items-center gap-1 text-[10px] font-mono text-zinc-300 tabular-nums"
-                      title="Running"
-                    >
-                      <span className="w-1.5 h-1.5 rounded-full bg-emerald-400 animate-pulse" />
-                      {p.active_count}
-                    </span>
-                  )}
-                  {(p.ready_count || 0) > 0 && (
-                    <span className="text-[10px] font-mono text-emerald-400">{p.ready_count}</span>
-                  )}
-                </span>
-              </button>
-            );
-          })}
-        </div>
-
-        <button
-          onClick={() => setShowNewProject(true)}
-          className="mt-2 w-full flex items-center gap-2 rounded-lg border border-dashed border-zinc-800 px-2.5 py-2 text-xs text-zinc-500 hover:text-zinc-200 hover:border-zinc-700 transition"
-        >
-          <Plus className="w-3.5 h-3.5" /> Onboard / New Project
-        </button>
-      </div>
-
-      {/* Footer */}
-      <div className="border-t border-zinc-800/80 p-2 space-y-1.5">
-        {/* Quiet Sidebar Quota Strip (click to open Usage & Insights) */}
-        {(() => {
-          const gemBuckets = quotas?.agy?.groups?.[0]?.buckets || [];
-          const b5h = gemBuckets.find((b) => b.window === "5h");
-          const bWk = gemBuckets.find((b) => b.window === "weekly");
-          if (!b5h && !bWk) return null;
-          const nextReset = formatResetCountdown(b5h?.reset_time || bWk?.reset_time || "");
-          return (
-            <button
-              onClick={() => {
-                navigate({ nav: "insights", selectedProjectId: null, selectedTaskId: null });
-                setSidebarOpen(false);
-              }}
-              className="w-full rounded-lg border border-zinc-800/80 bg-[#111114] px-2.5 py-2 text-left hover:border-zinc-700 transition space-y-1.5"
-              title="View detailed account quotas & sprint costs"
-            >
-              <div className="flex items-center justify-between text-[10px]">
-                <span className="text-zinc-400 font-medium">Quota remaining</span>
-                {nextReset && <span className="text-zinc-500">{nextReset}</span>}
-              </div>
-              <div className="grid grid-cols-2 gap-2">
-                {[b5h, bWk].filter(Boolean).map((b) => {
-                  const pct = b!.remaining_pct ?? 0;
-                  const bar = pct <= 10 ? "bg-rose-400" : pct <= 25 ? "bg-amber-400" : "bg-emerald-400/85";
-                  return (
-                    <div key={b!.id} className="space-y-0.5">
-                      <div className="flex items-center justify-between text-[10px] tabular-nums">
-                        <span className="text-zinc-500">{b!.window === "5h" ? "5h" : "7d"}</span>
-                        <span className="font-mono text-zinc-200">{Math.round(pct)}%</span>
-                      </div>
-                      <div className="h-1 rounded-full bg-zinc-900 overflow-hidden">
-                        <div className={`h-full rounded-full ${bar}`} style={{ width: `${Math.max(0, Math.min(100, pct))}%` }} />
-                      </div>
-                    </div>
-                  );
-                })}
-              </div>
-            </button>
-          );
-        })()}
-
-        <button
-          onClick={() => {
-            navigate({ nav: "settings", selectedProjectId: null, selectedTaskId: null });
-            setSidebarOpen(false);
-          }}
-          className={`w-full flex items-center justify-between rounded-lg px-2.5 py-2 text-xs font-medium transition ${
-            nav === "settings" && !selectedTaskId
-              ? "bg-zinc-800/90 text-zinc-100"
-              : "text-zinc-400 hover:text-zinc-200 hover:bg-zinc-900"
-          }`}
-        >
-          <span className="inline-flex items-center gap-2">
-            <SettingsIcon className="w-3.5 h-3.5" />
-            Settings & Backends
-          </span>
-          <span className="font-mono text-[10px] text-emerald-400">{data.settings.default_backend}</span>
-        </button>
-
-        <div className="flex items-center justify-between px-2.5 py-1 text-[10px] text-zinc-500">
-          <span className="inline-flex items-center gap-1.5">
-            {connected ? (
-              <>
-                <Wifi className="w-3 h-3 text-emerald-500" /> Live
-              </>
-            ) : (
-              <>
-                <WifiOff className="w-3 h-3 text-amber-500" /> Reconnecting
-              </>
-            )}
-          </span>
-          <span className="truncate max-w-[120px] font-mono">{data.actor}</span>
-        </div>
-      </div>
-    </div>
+    <AppSidebar
+      hostname={data.host.hostname}
+      actor={data.actor}
+      defaultBackend={data.settings.default_backend}
+      connected={connected}
+      nav={nav}
+      selectedProjectId={selectedProjectId}
+      selectedTaskId={selectedTaskId}
+      needsYouCount={needsYouTasks.length}
+      globalSwarmingCount={globalSwarmingCount}
+      totalTaskCount={tasks.length}
+      projects={projects}
+      quotas={quotas}
+      onNavigateNeedsYou={() => {
+        navigate({ nav: "needs_you", selectedProjectId: null, selectedTaskId: null });
+        setSidebarOpen(false);
+      }}
+      onNavigateAll={() => {
+        navigate(HOME_ROUTE);
+        setSidebarOpen(false);
+      }}
+      onNavigateInsights={() => {
+        navigate({ nav: "insights", selectedProjectId: null, selectedTaskId: null });
+        setSidebarOpen(false);
+      }}
+      onNavigateSettings={() => {
+        navigate({ nav: "settings", selectedProjectId: null, selectedTaskId: null });
+        setSidebarOpen(false);
+      }}
+      onOpenProject={openProject}
+      onOpenNewProject={() => setShowNewProject(true)}
+      onOpenPalette={() => setShowPalette(true)}
+    />
   );
 
   return (
@@ -1340,154 +963,20 @@ export default function App() {
 
                 {activeProject && (
                   <div className="flex items-center gap-2 flex-wrap">
-                    {(() => {
-                      const relBranch = (activeProject.release_branch || "").trim();
-                      const deployCmd = (activeProject.deploy_cmd || "").trim();
-                      const relMode = activeProject.release_mode || "none";
-                      const isBranchRelease = Boolean(relBranch) && relBranch !== activeProject.default_branch;
-                      const isCommandRelease = !isBranchRelease && Boolean(deployCmd);
-                      if ((!isBranchRelease && !isCommandRelease) || relMode === "none") return null;
-
-                      const pending = activeProject.release_pending_count || 0;
-                      const rStatus = activeProject.release_status || "";
-                      const isRel = releasingId === activeProject.id || rStatus === "releasing";
-                      const detail = (activeProject.release_detail || "").trim();
-                      const elapsed = formatReleaseElapsed(activeProject.release_started_at, releaseClockMs);
-
-                      if (rStatus === "healing") {
-                        const healBase = detail || "Auto-fixing failing checks…";
-                        const healLabel = elapsed ? `${healBase} · ${elapsed}` : healBase;
-                        const healTitle = activeProject.release_pr_url
-                          ? `${activeProject.release_error || healLabel} — Click to open release PR on GitHub`
-                          : activeProject.release_error || "Automatically fixing a failing release";
-                        const healBody = (
-                          <>
-                            <Loader2 className="w-3.5 h-3.5 animate-spin text-amber-400 shrink-0" />
-                            <span>{healLabel}</span>
-                            {activeProject.release_pr_url && (
-                              <ExternalLink className="w-3 h-3 text-amber-300/70 shrink-0" />
-                            )}
-                          </>
-                        );
-                        return activeProject.release_pr_url ? (
-                          <a
-                            href={activeProject.release_pr_url}
-                            target="_blank"
-                            rel="noreferrer"
-                            className="inline-flex items-center gap-1.5 rounded-lg border border-amber-500/30 bg-amber-500/10 px-3 py-1.5 text-xs text-amber-200 hover:bg-amber-500/15 transition"
-                            title={healTitle}
-                          >
-                            {healBody}
-                          </a>
-                        ) : (
-                          <span
-                            className="inline-flex items-center gap-1.5 rounded-lg border border-amber-500/30 bg-amber-500/10 px-3 py-1.5 text-xs text-amber-200"
-                            title={healTitle}
-                          >
-                            {healBody}
-                          </span>
-                        );
-                      }
-
-                      if (rStatus === "watching_ci" || isRel) {
-                        const activeBase =
-                          detail || (isCommandRelease ? "Activating update…" : "Releasing to production…");
-                        const activeLabel = elapsed ? `${activeBase} · ${elapsed}` : activeBase;
-                        const activeTitle = activeProject.release_pr_url
-                          ? `${activeLabel} — Click to open release PR on GitHub`
-                          : activeLabel;
-                        const relBody = (
-                          <>
-                            <Loader2 className="w-3.5 h-3.5 animate-spin text-emerald-400 shrink-0" />
-                            <span>{activeLabel}</span>
-                            {activeProject.release_pr_url && (
-                              <ExternalLink className="w-3 h-3 text-zinc-400 shrink-0" />
-                            )}
-                          </>
-                        );
-                        return activeProject.release_pr_url ? (
-                          <a
-                            href={activeProject.release_pr_url}
-                            target="_blank"
-                            rel="noreferrer"
-                            className="inline-flex items-center gap-1.5 rounded-lg border border-zinc-700 bg-zinc-900 px-3 py-1.5 text-xs text-zinc-200 hover:bg-zinc-800 hover:border-zinc-600 transition"
-                            title={activeTitle}
-                          >
-                            {relBody}
-                          </a>
-                        ) : (
-                          <span
-                            className="inline-flex items-center gap-1.5 rounded-lg border border-zinc-700 bg-zinc-900 px-3 py-1.5 text-xs text-zinc-200"
-                            title={activeTitle}
-                          >
-                            {relBody}
-                          </span>
-                        );
-                      }
-
-                      if (rStatus === "batching" && pending > 0) {
-                        return (
-                          <span
-                            className="inline-flex items-center gap-1.5 rounded-lg border border-zinc-800 bg-zinc-900/70 px-3 py-1.5 text-xs text-zinc-300"
-                            title={
-                              activeProject.release_error ||
-                              (isCommandRelease
-                                ? `Waiting for active sprints to finish before running ${deployCmd}`
-                                : `Waiting for active sprints to finish before promoting ${activeProject.default_branch} → ${relBranch}`)
-                            }
-                          >
-                            <Loader2 className="w-3 h-3 animate-spin text-zinc-400" />
-                            Batching {pending} {pending === 1 ? "update" : "updates"} for release…
-                          </span>
-                        );
-                      }
-
-                      if (pending > 0 || rStatus === "needs_attention") {
-                        return (
-                          <button
-                            onClick={async () => {
-                              setReleasingId(activeProject.id);
-                              try {
-                                await api.releaseProject(activeProject.id);
-                                await refresh();
-                              } finally {
-                                setReleasingId("");
-                              }
-                            }}
-                            className={`inline-flex items-center gap-1.5 rounded-lg px-3 py-1.5 text-xs font-semibold transition ${
-                              rStatus === "needs_attention"
-                                ? "border border-rose-500/40 bg-rose-500/10 text-rose-200 hover:bg-rose-500/20"
-                                : "bg-zinc-100 text-zinc-950 hover:bg-white"
-                            }`}
-                            title={
-                              activeProject.release_error ||
-                              (isBranchRelease
-                                ? `Promote ${activeProject.default_branch} to ${relBranch}`
-                                : `Run ${deployCmd}`)
-                            }
-                          >
-                            {rStatus === "needs_attention"
-                              ? "Retry Release"
-                              : pending > 0
-                              ? `Release (${pending})`
-                              : "Release"}
-                          </button>
-                        );
-                      }
-
-                      return (
-                        <span
-                          className="rounded-lg border border-zinc-800/80 bg-zinc-950/60 px-2.5 py-1.5 text-xs text-zinc-500"
-                          title={
-                            isBranchRelease
-                              ? `${activeProject.default_branch} → ${relBranch} up to date`
-                              : `${deployCmd} up to date`
-                          }
-                        >
-                          Production up to date
-                        </span>
-                      );
-                    })()}
+                    <ProjectReleaseControl
+                      project={activeProject}
+                      isTriggering={releasingId === activeProject.id}
+                      clockMs={releaseClockMs}
+                      onTriggerRelease={async (pid) => {
+                        setReleasingId(pid);
+                        try {
+                          await api.releaseProject(pid);
+                          await refresh();
+                        } finally {
+                          setReleasingId("");
+                        }
+                      }}
+                    />
                     <button
                       onClick={() => setEditingProject(activeProject)}
                       className="inline-flex items-center gap-1.5 rounded-lg border border-zinc-800 bg-zinc-900 px-3 py-1.5 text-xs text-zinc-300 hover:bg-zinc-800"
@@ -1499,81 +988,13 @@ export default function App() {
               </div>
 
               {/* Inline Open Questions Strip */}
-              {openQuestions.length > 0 && (
-                <div className="rounded-xl border border-amber-500/35 bg-amber-500/[0.04] p-4 space-y-3">
-                  <div className="flex items-center justify-between gap-2">
-                    <div className="flex items-center gap-2 text-xs font-semibold text-amber-300 uppercase tracking-wider">
-                      <HelpCircle className="w-3.5 h-3.5" />
-                      Waiting on your answer ({openQuestions.length})
-                    </div>
-                    <span className="text-[11px] text-zinc-500">Click an option to reply immediately</span>
-                  </div>
-                  <div className="space-y-2.5">
-                    {openQuestions.map((q) => (
-                      <div key={q.id} className="rounded-lg border border-zinc-800/90 bg-[#111114] p-3.5 space-y-2.5">
-                        <div className="flex items-center justify-between gap-2 text-xs">
-                          <button
-                            onClick={() => openTask(q.task_id)}
-                            className="font-medium text-zinc-400 hover:text-zinc-200 truncate"
-                          >
-                            {q.project_name} · {q.task_title}
-                          </button>
-                          <span className="text-zinc-500 shrink-0">{timeAgo(q.created_at)}</span>
-                        </div>
-                        <div className="space-y-1">
-                          <p className="text-sm font-medium text-zinc-100 leading-snug">{q.prompt}</p>
-                          {q.why && (
-                            <p className="text-xs text-zinc-400 leading-relaxed">{q.why}</p>
-                          )}
-                        </div>
-                        {q.options.length > 0 && (
-                          <div className="flex flex-wrap gap-2">
-                            {q.options.map((opt) => {
-                              const isRec = opt === q.recommended;
-                              return (
-                                <button
-                                  key={opt}
-                                  onClick={() => quickAnswer(q, opt)}
-                                  className={`inline-flex items-center gap-1.5 rounded-full border px-3 py-1.5 text-xs transition ${
-                                    isRec
-                                      ? "border-amber-400/45 bg-amber-400/10 text-amber-100 hover:bg-amber-400/20 hover:border-amber-400/70 font-medium"
-                                      : "border-zinc-700/90 bg-zinc-900/90 text-zinc-200 hover:border-zinc-500 hover:bg-zinc-800"
-                                  }`}
-                                >
-                                  <span>{opt}</span>
-                                  {isRec && (
-                                    <span className="rounded-full bg-amber-400/15 px-1.5 py-0.2 text-[10px] font-medium text-amber-300">
-                                      Recommended
-                                    </span>
-                                  )}
-                                </button>
-                              );
-                            })}
-                          </div>
-                        )}
-                        <div className="flex gap-2 pt-0.5">
-                          <input
-                            value={inlineAnswers[q.id] || ""}
-                            onChange={(e) => setInlineAnswers((p) => ({ ...p, [q.id]: e.target.value }))}
-                            onKeyDown={(e) => {
-                              if (e.key === "Enter") quickAnswer(q, inlineAnswers[q.id] || "");
-                            }}
-                            placeholder="Or type a custom answer..."
-                            className="flex-1 rounded-lg border border-zinc-800 bg-zinc-950 px-3 py-1.5 text-xs text-zinc-100 placeholder-zinc-600 focus:outline-none focus:border-amber-400"
-                          />
-                          <button
-                            onClick={() => quickAnswer(q, inlineAnswers[q.id] || q.recommended || "")}
-                            disabled={!(inlineAnswers[q.id] || "").trim() && !q.recommended}
-                            className="rounded-lg bg-amber-400 px-3 py-1.5 text-xs font-semibold text-zinc-950 hover:bg-amber-300 disabled:opacity-40"
-                          >
-                            Reply
-                          </button>
-                        </div>
-                      </div>
-                    ))}
-                  </div>
-                </div>
-              )}
+              <OpenQuestionsStrip
+                questions={openQuestions}
+                inlineAnswers={inlineAnswers}
+                onChangeAnswer={(qid, val) => setInlineAnswers((p) => ({ ...p, [qid]: val }))}
+                onAnswer={quickAnswer}
+                onOpenTask={openTask}
+              />
 
               {/* Quick Composer */}
               {nav !== "needs_you" && (

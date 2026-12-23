@@ -48,7 +48,6 @@ from __future__ import annotations
 
 import argparse
 import re
-import sys
 from collections.abc import Sequence
 from datetime import datetime
 from pathlib import Path

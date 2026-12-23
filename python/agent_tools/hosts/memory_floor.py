@@ -189,7 +189,7 @@ from agent_tools.hosts.memory_floor_readings import (
     read_git_worktrees, read_omlx_pid, read_table,
 )
 from agent_tools.hosts.memory_floor_trees import (
-    RUNAWAY_PROCESSES, Owners, Proc, depth_of, depths as compute_depths, launchd_started, runaways, size_of, trees,
+    RUNAWAY_PROCESSES, Owners, Proc, depths as compute_depths, launchd_started, runaways, size_of, trees,
 )
 from agent_tools.hosts.omlx_memory_watch import (
     GIB,

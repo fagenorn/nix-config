@@ -505,10 +505,10 @@ class WorkbenchEndToEndTest(unittest.TestCase):
             return {"ok": True, "strategy": "merge"}
 
         with (
-            mock.patch("workbench.server.runner.create_pull_request", side_effect=fake_create_pr),
-            mock.patch("workbench.server.runner.inspect_pull_request", side_effect=fake_inspect_pr),
-            mock.patch("workbench.server.runner.fetch_failed_run_logs", return_value="ERROR: whitespace lint failed"),
-            mock.patch("workbench.server.runner.merge_pull_request", side_effect=fake_merge_pr),
+            mock.patch("workbench.server.git_ops.create_pull_request", side_effect=fake_create_pr),
+            mock.patch("workbench.server.git_ops.inspect_pull_request", side_effect=fake_inspect_pr),
+            mock.patch("workbench.server.git_ops.fetch_failed_run_logs", return_value="ERROR: whitespace lint failed"),
+            mock.patch("workbench.server.git_ops.merge_pull_request", side_effect=fake_merge_pr),
         ):
             tid = self._post("/api/tasks", {"project_id": proj["id"], "prompt": "Add feature", "skip_clarify": True})["task"]["id"]
             # Background CIWatcher wakes on PR open, sees CI fail, self-heals via agent turn 2, sees CI pass, auto-merges!
@@ -563,7 +563,7 @@ class WorkbenchEndToEndTest(unittest.TestCase):
         self._wait_status(t1, {"shipped"}, timeout=10.0)
 
         learnings = self._get("/api/learnings")["learnings"]
-        rules = {l["rule"] for l in learnings}
+        rules = {item["rule"] for item in learnings}
         self.assertIn("Always run migrations via devenv shell before tests.", rules)
         self.assertIn("Never mock the logger; use NullLogger.", rules)
 
@@ -587,10 +587,8 @@ class WorkbenchEndToEndTest(unittest.TestCase):
             self.assertFalse((repo_root / removed).exists(), f"{removed} should not exist")
 
         the_bar = (repo_root / "home/common/agent-skills/standards/the-bar.md").read_text(encoding="utf-8")
-        for kept in ("### B1.", "### B14.", "### B20.", "### B23.", "### B24."):
+        for kept in ("### B1.", "### B14.", "### B17.", "### B20.", "### B21.", "### B22.", "### B23.", "### B24.", "### B25.", "### B26."):
             self.assertIn(kept, the_bar)
-        for pruned in ("### B21.", "### B22.", "### B25.", "### B26."):
-            self.assertNotIn(pruned, the_bar)
 
         stacks_dir = repo_root / "home/common/agent-skills/standards/stacks"
         for shard in ("dotnet.md", "node.md", "python.md", "typescript-react.md"):
@@ -600,7 +598,7 @@ class WorkbenchEndToEndTest(unittest.TestCase):
         task = {"id": "t1", "title": "Check standards", "prompt": "Audit", "plan_text": ""}
         prompt = _build_execute_prompt(proj, task, self.db, answered_qa=[])
         self.assertIn("docs/standards/", prompt)
-        self.assertIn("docs/learnings.md", prompt)
+        self.assertIn("docs/guides/learnings.md", prompt)
 
     def test_layman_summary_and_smart_batched_release(self) -> None:
         """Dedicated layman translator persists jargon-free summary_json, and auto-release promotes dev -> main."""
@@ -749,7 +747,7 @@ class WorkbenchEndToEndTest(unittest.TestCase):
     def test_auto_release_self_heals_and_resumes_without_manual_retry(self) -> None:
         """Auto-release PR CI failure enters 'healing' (not 'needs_attention'), spawns fix, then auto-merges when green."""
         from unittest import mock
-        from workbench.server import runner as runner_mod
+        from workbench.server import git_ops as git_ops_mod
 
         repo = _init_repo(self.tmp / "heal-repo")
         subprocess.run(["git", "-C", str(repo), "checkout", "-b", "dev"], check=True, capture_output=True)
@@ -781,8 +779,8 @@ class WorkbenchEndToEndTest(unittest.TestCase):
             "checks_failed": [{"name": "Lint", "run_id": ""}],
         }
         with (
-            mock.patch.object(runner_mod, "count_unreleased_commits", return_value=(1, ["Add v2"])),
-            mock.patch.object(runner_mod, "inspect_pull_request", return_value=failing_pr),
+            mock.patch.object(git_ops_mod, "count_unreleased_commits", return_value=(1, ["Add v2"])),
+            mock.patch.object(git_ops_mod, "inspect_pull_request", return_value=failing_pr),
             mock.patch.object(self.runner, "enqueue") as mock_enq,
         ):
             self.runner.poll_releases_once()
@@ -801,9 +799,9 @@ class WorkbenchEndToEndTest(unittest.TestCase):
             "checks_failed": [],
         }
         with (
-            mock.patch.object(runner_mod, "count_unreleased_commits", return_value=(1, ["Add v2"])),
-            mock.patch.object(runner_mod, "inspect_pull_request", return_value=green_pr),
-            mock.patch.object(runner_mod, "merge_pull_request", return_value={"ok": True}) as mock_merge,
+            mock.patch.object(git_ops_mod, "count_unreleased_commits", return_value=(1, ["Add v2"])),
+            mock.patch.object(git_ops_mod, "inspect_pull_request", return_value=green_pr),
+            mock.patch.object(git_ops_mod, "merge_pull_request", return_value={"ok": True}) as mock_merge,
         ):
             self.runner.poll_releases_once()
             p = self.db.get_project(proj["id"])
@@ -3654,7 +3652,6 @@ class WorkbenchEndToEndTest(unittest.TestCase):
         """Auto-release waits while default_branch CI is pending, heals red default_branch before opening PR, ignores CANCELLED runs, and prioritizes root-cause check logs."""
         from unittest import mock
         from workbench.server import git_ops as git_ops_mod
-        from workbench.server import runner as runner_mod
         from workbench.server.git_ops import inspect_pull_request, prioritize_failed_checks
 
         # 1. prioritize_failed_checks deduplicates and puts concrete jobs before Dev tip green / Lint and tests
@@ -3707,8 +3704,8 @@ class WorkbenchEndToEndTest(unittest.TestCase):
         # 3a. dev push CI pending -> holds in batching and does NOT open a release PR prematurely
         pending_dev = {"ok": True, "sha": head_sha, "state": "pending", "checks_pending": ["Tests"], "checks_failed": [], "checks_passed": []}
         with (
-            mock.patch.object(runner_mod, "count_unreleased_commits", return_value=(1, ["Add feature"])),
-            mock.patch.object(runner_mod, "inspect_branch_checks", return_value=pending_dev),
+            mock.patch.object(git_ops_mod, "count_unreleased_commits", return_value=(1, ["Add feature"])),
+            mock.patch.object(git_ops_mod, "inspect_branch_checks", return_value=pending_dev),
             mock.patch.object(self.runner, "trigger_release_sync") as mock_trig,
         ):
             self.runner.poll_releases_once()
@@ -3737,9 +3734,9 @@ class WorkbenchEndToEndTest(unittest.TestCase):
             return f"real-error-from-{run_id}"
 
         with (
-            mock.patch.object(runner_mod, "count_unreleased_commits", return_value=(1, ["Add feature"])),
-            mock.patch.object(runner_mod, "inspect_branch_checks", return_value=failed_dev),
-            mock.patch.object(runner_mod, "fetch_failed_run_logs", side_effect=fake_fetch_logs),
+            mock.patch.object(git_ops_mod, "count_unreleased_commits", return_value=(1, ["Add feature"])),
+            mock.patch.object(git_ops_mod, "inspect_branch_checks", return_value=failed_dev),
+            mock.patch.object(git_ops_mod, "fetch_failed_run_logs", side_effect=fake_fetch_logs),
             mock.patch.object(self.runner, "trigger_release_sync") as mock_trig,
             mock.patch.object(self.runner, "enqueue") as mock_enq,
         ):
@@ -3760,8 +3757,8 @@ class WorkbenchEndToEndTest(unittest.TestCase):
         green_dev = {"ok": True, "sha": head_sha, "state": "success", "checks_pending": [], "checks_failed": [], "checks_passed": ["Lint", "Tests"]}
         triggered = threading.Event()
         with (
-            mock.patch.object(runner_mod, "count_unreleased_commits", return_value=(1, ["Add feature"])),
-            mock.patch.object(runner_mod, "inspect_branch_checks", return_value=green_dev),
+            mock.patch.object(git_ops_mod, "count_unreleased_commits", return_value=(1, ["Add feature"])),
+            mock.patch.object(git_ops_mod, "inspect_branch_checks", return_value=green_dev),
             mock.patch.object(self.runner, "trigger_release_sync", side_effect=lambda _pid: triggered.set()),
         ):
             self.runner.poll_releases_once()
@@ -3770,7 +3767,7 @@ class WorkbenchEndToEndTest(unittest.TestCase):
     def test_behind_release_pr_auto_syncs_once_per_head_and_merges_when_clean(self) -> None:
         """BEHIND release PR auto-updates branch once per head SHA, shows live progress detail, and auto-merges when CLEAN."""
         from unittest import mock
-        from workbench.server import runner as runner_mod
+        from workbench.server import git_ops as git_ops_mod
 
         repo = _init_repo(self.tmp / "behind-repo")
         subprocess.run(["git", "-C", str(repo), "checkout", "-b", "dev"], check=True, capture_output=True)
@@ -3805,10 +3802,10 @@ class WorkbenchEndToEndTest(unittest.TestCase):
             "checks_passed": ["Nix Eval", "Conformance"],
         }
         with (
-            mock.patch.object(runner_mod, "count_unreleased_commits", return_value=(1, ["Add feature"])),
-            mock.patch.object(runner_mod, "inspect_pull_request", return_value=behind_pr),
-            mock.patch.object(runner_mod, "update_pull_request_branch", return_value={"ok": True}) as mock_update,
-            mock.patch.object(runner_mod, "merge_pull_request") as mock_merge,
+            mock.patch.object(git_ops_mod, "count_unreleased_commits", return_value=(1, ["Add feature"])),
+            mock.patch.object(git_ops_mod, "inspect_pull_request", return_value=behind_pr),
+            mock.patch.object(git_ops_mod, "update_pull_request_branch", return_value={"ok": True}) as mock_update,
+            mock.patch.object(git_ops_mod, "merge_pull_request") as mock_merge,
         ):
             self.runner.poll_releases_once()
             self.assertEqual(mock_update.call_count, 1)
@@ -3838,9 +3835,9 @@ class WorkbenchEndToEndTest(unittest.TestCase):
             "checks_passed": ["Lint"],
         }
         with (
-            mock.patch.object(runner_mod, "count_unreleased_commits", return_value=(1, ["Add feature"])),
-            mock.patch.object(runner_mod, "inspect_pull_request", return_value=running_pr),
-            mock.patch.object(runner_mod, "update_pull_request_branch") as mock_update,
+            mock.patch.object(git_ops_mod, "count_unreleased_commits", return_value=(1, ["Add feature"])),
+            mock.patch.object(git_ops_mod, "inspect_pull_request", return_value=running_pr),
+            mock.patch.object(git_ops_mod, "update_pull_request_branch") as mock_update,
         ):
             self.runner.poll_releases_once()
             self.assertEqual(mock_update.call_count, 0)
@@ -3862,10 +3859,10 @@ class WorkbenchEndToEndTest(unittest.TestCase):
             "checks_passed": ["Lint", "Nix Eval", "Conformance"],
         }
         with (
-            mock.patch.object(runner_mod, "count_unreleased_commits", return_value=(1, ["Add feature"])),
-            mock.patch.object(runner_mod, "inspect_pull_request", return_value=clean_pr),
-            mock.patch.object(runner_mod, "merge_pull_request", return_value={"ok": True}) as mock_merge,
-            mock.patch.object(runner_mod, "sync_release_back_to_default", return_value={"ok": True, "synced": True}) as mock_sync_back,
+            mock.patch.object(git_ops_mod, "count_unreleased_commits", return_value=(1, ["Add feature"])),
+            mock.patch.object(git_ops_mod, "inspect_pull_request", return_value=clean_pr),
+            mock.patch.object(git_ops_mod, "merge_pull_request", return_value={"ok": True}) as mock_merge,
+            mock.patch.object(git_ops_mod, "sync_release_back_to_default", return_value={"ok": True, "synced": True}) as mock_sync_back,
         ):
             self.runner.poll_releases_once()
             self.assertEqual(mock_merge.call_count, 1)
@@ -4329,6 +4326,19 @@ class WorkbenchEndToEndTest(unittest.TestCase):
         self.assertEqual(ctx.exception.code, 404)
         self.assertEqual(len(self.db.list_tasks(project_id=proj["id"])), task_count_before)
 
+    def test_workbench_source_files_stay_under_b17_line_budget(self) -> None:
+        """All non-test Workbench server and web source files stay under B17's 1,500-line ceiling."""
+        wb_root = Path(__file__).resolve().parents[1]
+        sources = list((wb_root / "server").glob("*.py")) + list((wb_root / "web" / "src").rglob("*.ts")) + list(
+            (wb_root / "web" / "src").rglob("*.tsx")
+        )
+        self.assertGreater(len(sources), 15)
+        oversized = [
+            f"{p.relative_to(wb_root)} ({len(p.read_text(encoding='utf-8').splitlines())} lines)"
+            for p in sorted(sources)
+            if len(p.read_text(encoding="utf-8").splitlines()) > 1500
+        ]
+        self.assertEqual(oversized, [], f"Workbench source files exceeding B17 (1,500 lines): {oversized}")
 
 if __name__ == "__main__":
     unittest.main()

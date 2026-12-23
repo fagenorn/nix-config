@@ -7,7 +7,6 @@
 }:
 let
   lib = inputs.nixpkgs.lib;
-  attrs = import ./attrs.nix { inherit lib; };
   # The nix-config commit this generation was built from, shown by
   # darwin-version --json and nixos-version --json so a check can tell whether
   # a merge is deployed on a host. A dirty tree yields <rev>-dirty; null only
@@ -193,9 +192,6 @@ in
         )
 
       ];
-      # ] ++ lib.optionals (builtins.pathExists ./../hosts/darwin/${hostname}/default.nix) [
-      #     (import ./../hosts/darwin/${hostname}/default.nix)
-      #   ];
     };
 
   mkNixos =
@@ -207,7 +203,6 @@ in
       myvars,
     }:
     let
-      # pkgs = inputs.nixpkgs.legacyPackages.${system};
       pkgs = import inputs.nixpkgs {
         inherit system;
         config.allowUnfree = true;
@@ -219,41 +214,26 @@ in
         config.cudaSupport = true;
       };
     in
-    # Optional: Path to host-specific NixOS config
-    # customConfPath = ./../hosts/nixos/${hostname};
-    # customConf = if builtins.pathExists customConfPath then (customConfPath + "/default.nix") else {};
     inputs.nixpkgs.lib.nixosSystem {
       specialArgs = {
         inherit
           system
           inputs
-          outputs # Pass outputs if needed by modules
+          outputs
           username
           hostname
           unstablePkgs
-          myvars # Pass myvars
-          libx # Pass libx if needed by modules
+          myvars
+          libx
           ;
       };
       modules = [
-        # === Core NixOS/WSL Setup ===
-        inputs.nixos-wsl.nixosModules.wsl # Use the nixos-wsl module
+        inputs.nixos-wsl.nixosModules.wsl
         { system.configurationRevision = configurationRevision; }
-        ./../hosts/common/linux-common.nix # Your common Linux settings
-        # customConf # Include host-specific config if it exists
-
-        # === Common Packages ===
+        ./../hosts/common/linux-common.nix
         ./../hosts/common/common-packages.nix
-
-        # === Home Manager Setup ===
         inputs.home-manager.nixosModules.home-manager
         {
-          # Basic NixOS config for the user
-          #   users.users.${username}.isNormalUser = true;
-          #   users.users.${username}.home = "/home/${username}"; # Standard Linux home
-          #   users.users.${username}.extraGroups = [ "wheel" "networkmanager" "docker" ]; # Adjust as needed, 'wheel' for sudo
-
-          # Configure Home Manager
           home-manager.useGlobalPkgs = true;
           home-manager.useUserPackages = true;
           home-manager.extraSpecialArgs = {
@@ -264,15 +244,13 @@ in
               pkgs
               hostname
               ;
-          }; # Pass pkgs for conditional logic
+          };
 
-          # Shared modules for all users managed by HM on this system
           home-manager.sharedModules = [
             inputs.catppuccin.homeModules.catppuccin
             inputs.sops-nix.homeManagerModules.sops
           ];
 
-          # Specific user's HM configuration
           home-manager.users.${username} = {
             imports = [
               ./../home/default.nix
@@ -280,12 +258,7 @@ in
             ];
           };
         }
-
-        # === SOPS Setup (System-wide if needed, often handled by HM) ===
-        # inputs.sops-nix.nixosModules.sops # If you need system-level secrets
-
-        # === System State Version ===
-        { system.stateVersion = stateVersion; } # Use the global stateVersion
+        { system.stateVersion = stateVersion; }
       ];
     };
 }

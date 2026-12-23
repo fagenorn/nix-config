@@ -9,7 +9,6 @@ only `core.hooksPath`, ignores the system configuration and allows only the `ssh
 transports, so no URL rewrite in the caller's own configuration can apply. Standard library
 only.
 """
-import os
 import shlex
 import subprocess
 import sys

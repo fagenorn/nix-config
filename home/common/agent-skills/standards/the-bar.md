@@ -78,6 +78,14 @@ A comment block is at most five lines of at most 120 characters; a module docstr
 
 Committed code carries no `TODO` and no `FIXME` comment: finish the work or track it outside source.
 
+### B21. Decision records stay under 1,500 bytes
+
+A decision record is at most 1,500 bytes; one that is added or grows over it reports a finding against the merge base.
+
+### B22. A decision record is a title and one paragraph
+
+After its title a decision record is one paragraph: no heading, status line, list or second paragraph.
+
 ### B23. No skipped or disabled tests
 
 Do not commit skipped, disabled, focused, or excluded tests. Fix the test, fix the code, or delete it.
@@ -85,3 +93,11 @@ Do not commit skipped, disabled, focused, or excluded tests. Fix the test, fix t
 ### B24. No duplicate test bodies
 
 Do not copy-paste test bodies that differ only by inputs; parameterize the test with data cases instead.
+
+### B25. Instruction surfaces stay in budget
+
+No instruction surface grows past its platform budget, and one already over it may not grow. A SKILL.md body over 500 lines or a reference over 100 reports.
+
+### B26. A path's routed set stays within 24 KB
+
+The bar, shards and area decision index routed for one path total at most 24 KB; a path over it reports a finding against the merge base.
