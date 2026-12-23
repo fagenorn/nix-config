@@ -11,6 +11,7 @@ import sys
 import threading
 import time
 from collections import deque
+from collections.abc import Callable
 from concurrent.futures import ThreadPoolExecutor
 from datetime import datetime, timezone
 from pathlib import Path
@@ -35,6 +36,7 @@ from .git_ops import (
     inspect_pull_request,
     is_branch_protected,
     is_commit_ancestor_or_equal,
+    is_rebase_cleanly_completed,
     is_rebase_in_progress,
     merge_pull_request,
     prioritize_failed_checks,
@@ -723,6 +725,43 @@ def _format_friendly_ask_error(error: str, *, recovery_attempts: int = 0) -> str
     return f"Quick Ask stopped unexpectedly{retry_suffix}. Please try asking again."
 
 
+def _format_friendly_conflict_error(
+    error: str,
+    *,
+    conflicts: list[str] | None = None,
+    recovery_attempts: int = 0,
+) -> str:
+    """Translate raw conflict-resolution backend errors into clear plain English."""
+    raw = redact_secrets(str(error or "")).strip()
+    low = raw.lower()
+    retry_suffix = (
+        f" after {recovery_attempts} automatic recovery {'attempt' if recovery_attempts == 1 else 'attempts'}"
+        if recovery_attempts > 0
+        else ""
+    )
+    files_note = f" ({', '.join(conflicts[:4])})" if conflicts else ""
+
+    if "stalled" in low:
+        return f"Conflict resolution stopped responding (connection stalled){files_note}{retry_suffix}. Please retry shipping."
+    if "interrupted" in low:
+        return f"The agent connection was interrupted while resolving merge conflicts{files_note}{retry_suffix}. Please retry shipping."
+    if "timed out" in low:
+        return f"Conflict resolution ran past its time limit{files_note}{retry_suffix}. Please retry shipping."
+    if "rate limit" in low or "429" in low:
+        return f"The AI provider is temporarily rate-limiting requests while resolving merge conflicts{retry_suffix}. Please wait a moment and retry shipping."
+    if any(k in low for k in ("502", "503", "temporarily unavailable")):
+        return f"The AI provider is temporarily unavailable while resolving merge conflicts{retry_suffix}. Please try shipping again shortly."
+    if any(k in low for k in ("reset by peer", "connection reset", "econnreset", "eof", "stream")):
+        return f"The connection to the AI provider dropped while resolving merge conflicts{retry_suffix}. Please retry shipping."
+    if any(k in low for k in ("verification required", "not authenticated", "unauthorized", "401")):
+        return "Your AI provider sign-in needs attention before merge conflicts can be resolved. Please reconnect in Settings and retry."
+    if "not installed" in low:
+        return raw
+    if raw:
+        return f"Automatic conflict resolution couldn't finish{files_note}{retry_suffix}: {raw}"
+    return f"Automatic conflict resolution did not finish rebasing{files_note}{retry_suffix}. Please retry shipping."
+
+
 def _shell_env() -> dict[str, str]:
     env = dict(os.environ)
     env.pop("GITHUB_TOKEN", None)
@@ -884,6 +923,12 @@ _RESUME_CONTINUATION_PROMPT = (
 _STALL_RESUME_PROMPT = (
     "The previous turn stalled due to a transient connection hang. "
     "Inspect git status and continue cleanly from where you left off without redoing completed work."
+)
+_CONFLICT_STALL_RESUME_PROMPT = (
+    "The previous git rebase conflict resolution turn was interrupted by a transient connection issue. "
+    "Inspect `git status`, finish resolving any remaining conflict markers, stage the resolved files (`git add`), "
+    "and complete `GIT_EDITOR=true git rebase --continue`. "
+    "Do NOT run full test suites during this conflict-resolution turn — Swarm automatically runs post-rebase verification right after."
 )
 
 
@@ -1318,12 +1363,16 @@ class TaskRunner:
         timeout_seconds: int,
         cancel_ev: threading.Event,
         proc_holder: dict[str, Any],
+        preserve_rebase: bool = False,
+        early_done_check: Callable[[], bool] | None = None,
     ) -> tuple[TurnResult, int]:
         """Run an execution turn with up to 2 automatic recovery attempts on stall/interrupt/transient errors.
 
         Attempt 1 resumes the same session_id in the existing worktree.
         Attempt 2 falls back to a fresh session (session_id='') in the same worktree so a wedged session
         never permanently fails a task.
+        When `preserve_rebase=True`, stale git lock files are cleared without aborting the active rebase.
+        When `early_done_check` returns True after a failed turn, recovery short-circuits immediately.
         """
 
         def _invoke(turn_prompt: str, sid: str) -> TurnResult:
@@ -1351,6 +1400,8 @@ class TaskRunner:
             return res, 0
         if res.ok or not _is_transient_backend_error(res.error):
             return res, 0
+        if early_done_check is not None and early_done_check():
+            return res, 0
 
         # Recovery Attempt 1: keep task running, resume same session_id in existing worktree
         low_err = (res.error or "").lower()
@@ -1367,7 +1418,7 @@ class TaskRunner:
         if self._shutting_down.is_set() or cancel_ev.is_set():
             return res, 1
 
-        cleanup_interrupted_git_state(cwd)
+        cleanup_interrupted_git_state(cwd, abort_in_progress=not preserve_rebase)
         latest_task = self.db.get_task(task_id)
         resume_sid = (
             res.session_id
@@ -1375,13 +1426,16 @@ class TaskRunner:
             or session_id
             or ""
         ).strip()
+        resume_hint = _CONFLICT_STALL_RESUME_PROMPT if preserve_rebase else _STALL_RESUME_PROMPT
         attempt1_prompt = (
-            _STALL_RESUME_PROMPT
+            resume_hint
             if resume_sid
-            else f"{prompt}\n\n{_STALL_RESUME_PROMPT}"
+            else f"{prompt}\n\n{resume_hint}"
         )
         res = _invoke(attempt1_prompt, resume_sid)
         if self._shutting_down.is_set() or cancel_ev.is_set() or res.ok:
+            return res, 1
+        if early_done_check is not None and early_done_check():
             return res, 1
 
         # Recovery Attempt 2: fallback to a fresh session (session_id="") in the SAME worktree
@@ -1399,17 +1453,25 @@ class TaskRunner:
         if self._shutting_down.is_set() or cancel_ev.is_set():
             return res, 2
 
-        cleanup_interrupted_git_state(cwd)
+        cleanup_interrupted_git_state(cwd, abort_in_progress=not preserve_rebase)
         try:
             self.db.update_task(task_id, {"session_id": ""}, emit_event=False)
         except Exception:
             pass
-        fresh_prompt = (
-            f"{prompt}\n\n"
-            "The previous session stalled due to a transient connection hang, so you are continuing "
-            "in a fresh session inside the same worktree. Inspect git status and continue cleanly "
-            "from where it left off without redoing completed work."
-        )
+        if preserve_rebase:
+            fresh_prompt = (
+                f"{prompt}\n\n"
+                "The previous session was interrupted mid-rebase, so you are continuing in a fresh session "
+                "inside the same worktree. Inspect `git status`, finish resolving any remaining conflict markers, "
+                "and complete `GIT_EDITOR=true git rebase --continue` without running full test suites."
+            )
+        else:
+            fresh_prompt = (
+                f"{prompt}\n\n"
+                "The previous session stalled due to a transient connection hang, so you are continuing "
+                "in a fresh session inside the same worktree. Inspect git status and continue cleanly "
+                "from where it left off without redoing completed work."
+            )
         res = _invoke(fresh_prompt, "")
         return res, 2
 
@@ -3477,28 +3539,64 @@ STRICT RULES (never violate):
                 if conflicts:
                     backend_id, model, effort = self._resolve_backend_model(project, task)
                     backend = self.backends.get(backend_id)
-                    res_fix = backend.run_turn(
+                    pr_proc: dict[str, Any] = {}
+                    pr_resolve_prompt = (
+                        f"Rebasing your PR onto `{rb['target_ref']}` hit a git rebase conflict in: {', '.join(conflicts)}.\n\n"
+                        "Keep this turn strictly focused and fast:\n"
+                        "1. Resolve the conflict markers cleanly, preserving both sets of changes.\n"
+                        "2. Ensure no conflict markers remain (`git diff --check`) and the working tree is clean.\n"
+                        "3. Stage the resolved files (`git add`) and finish `GIT_EDITOR=true git rebase --continue`.\n"
+                        "4. Do NOT run full test suites during this conflict-resolution turn."
+                    )
+                    res_fix, conflict_recovery_attempts = self._run_turn_with_recovery(
+                        task_id=task_id,
+                        project_id=project["id"],
+                        backend=backend,
                         cwd=wt,
-                        prompt=(
-                            f"Rebasing your PR onto `{rb['target_ref']}` hit conflicts in: {', '.join(conflicts)}.\n"
-                            "Resolve them preserving both sets of changes, `git add`, and finish `GIT_EDITOR=true git rebase --continue`."
-                        ),
+                        prompt=pr_resolve_prompt,
                         session_id=task.get("session_id", ""),
                         model=model,
                         effort=effort,
-                        timeout_seconds=600,
-                        on_event=self._stream_handler(task_id, project["id"]),
-                        cancel_event=self._shutting_down,
+                        timeout_seconds=1200,
+                        cancel_ev=self._shutting_down,
+                        proc_holder=pr_proc,
+                        preserve_rebase=True,
+                        early_done_check=lambda: is_rebase_cleanly_completed(
+                            wt,
+                            rb["target_ref"],
+                            conflict_files=conflicts,
+                        ),
                     )
-                    self._record_usage(task_id, res_fix)
                     if self._shutting_down.is_set():
                         self._record_shutdown_checkpoint(task_id)
                         return
                     if res_fix.text:
                         self.db.add_message(task_id, "assistant", res_fix.text, project_id=project["id"])
-                    if not res_fix.ok or is_rebase_in_progress(wt):
+                    if not res_fix.ok:
+                        if is_rebase_cleanly_completed(wt, rb["target_ref"], conflict_files=conflicts):
+                            self.db.add_message(
+                                task_id,
+                                "system",
+                                f"Conflict-resolution turn ended after `git rebase --continue` already completed cleanly onto `{rb['target_ref']}` — pushing updated PR branch.",
+                                project_id=project["id"],
+                            )
+                        else:
+                            abort_rebase(wt)
+                            err = _format_friendly_conflict_error(
+                                res_fix.error,
+                                conflicts=conflicts,
+                                recovery_attempts=conflict_recovery_attempts,
+                            )
+                            self.db.update_task(task_id, {"status": "ready", "error": err, "finished_at": utcnow()})
+                            self.db.add_message(task_id, "system", err, project_id=project["id"])
+                            return
+                    elif is_rebase_in_progress(wt):
                         abort_rebase(wt)
-                        err = res_fix.error or f"Auto-rebase conflict resolution failed on {', '.join(conflicts)}"
+                        err = _format_friendly_conflict_error(
+                            "",
+                            conflicts=conflicts,
+                            recovery_attempts=conflict_recovery_attempts,
+                        )
                         self.db.update_task(task_id, {"status": "ready", "error": err, "finished_at": utcnow()})
                         self.db.add_message(task_id, "system", err, project_id=project["id"])
                         return
@@ -3647,33 +3745,36 @@ STRICT RULES (never violate):
                         )
                         backend_id, model, effort = self._resolve_backend_model(project, task)
                         backend = self.backends.get(backend_id)
-                        verify_line = f"Then run `{verify_cmd}` to verify everything passes." if verify_cmd else ""
                         resolve_prompt = (
                             f"Another concurrent task merged onto `{rb['target_ref']}` while you worked, "
                             f"causing a git rebase conflict in: {', '.join(conflicts)}.\n\n"
-                            "Please:\n"
+                            "Keep this turn strictly focused and fast:\n"
                             "1. Inspect the conflict markers in those files and resolve them cleanly, preserving BOTH the newly merged changes AND your task's changes.\n"
-                            "2. Stage the resolved files (`git add <files>`) and finish the rebase (`GIT_EDITOR=true git rebase --continue`).\n"
-                            f"3. {verify_line}\n"
+                            "2. Ensure no conflict markers remain (`git diff --check`) and the working tree is clean.\n"
+                            "3. Stage the resolved files (`git add <files>`) and complete the rebase (`GIT_EDITOR=true git rebase --continue`).\n"
+                            "4. Do NOT run full test suites or slow builds during this conflict-resolution turn — "
+                            "Swarm automatically runs post-rebase verification (`_verify_worktree_with_autofix`) right after the rebase finishes.\n"
                             "Keep your response concise."
                         )
-                        res_fix = backend.run_turn(
+                        res_fix, conflict_recovery_attempts = self._run_turn_with_recovery(
+                            task_id=task_id,
+                            project_id=project["id"],
+                            backend=backend,
                             cwd=wt,
                             prompt=resolve_prompt,
                             session_id=task.get("session_id", ""),
                             model=model,
                             effort=effort,
-                            timeout_seconds=600,
-                            on_event=self._stream_handler(task_id, project["id"]),
-                            cancel_event=ship_cancel,
+                            timeout_seconds=1200,
+                            cancel_ev=ship_cancel,
                             proc_holder=ship_proc,
+                            preserve_rebase=True,
+                            early_done_check=lambda: is_rebase_cleanly_completed(
+                                wt,
+                                rb["target_ref"],
+                                conflict_files=conflicts,
+                            ),
                         )
-                        self._record_usage(task_id, res_fix)
-                        if res_fix.session_id:
-                            try:
-                                self.db.update_task(task_id, {"session_id": res_fix.session_id}, emit_event=False)
-                            except Exception:
-                                pass
                         if self._shutting_down.is_set():
                             self._record_shutdown_checkpoint(task_id)
                             return {"ok": False, "interrupted": True, "error": "Paused for system update"}
@@ -3682,9 +3783,31 @@ STRICT RULES (never violate):
                             return {"ok": False, "error": "Stopped by user"}
                         if res_fix.text:
                             self.db.add_message(task_id, "assistant", res_fix.text, project_id=project["id"])
-                        if not res_fix.ok or is_rebase_in_progress(wt):
+                        if not res_fix.ok:
+                            if is_rebase_cleanly_completed(wt, rb["target_ref"], conflict_files=conflicts):
+                                self.db.add_message(
+                                    task_id,
+                                    "system",
+                                    f"Conflict-resolution turn ended after `git rebase --continue` already completed cleanly onto `{rb['target_ref']}` — proceeding with post-rebase verification.",
+                                    project_id=project["id"],
+                                )
+                            else:
+                                abort_rebase(wt)
+                                err = _format_friendly_conflict_error(
+                                    res_fix.error,
+                                    conflicts=conflicts,
+                                    recovery_attempts=conflict_recovery_attempts,
+                                )
+                                self.db.update_task(task_id, {"status": "ready", "error": err})
+                                self.db.add_message(task_id, "system", f"Ship paused: {err}", project_id=project["id"])
+                                return {"ok": False, "error": err}
+                        elif is_rebase_in_progress(wt):
                             abort_rebase(wt)
-                            err = res_fix.error or f"Auto-resolve did not finish rebase on {', '.join(conflicts)}"
+                            err = _format_friendly_conflict_error(
+                                "",
+                                conflicts=conflicts,
+                                recovery_attempts=conflict_recovery_attempts,
+                            )
                             self.db.update_task(task_id, {"status": "ready", "error": err})
                             self.db.add_message(task_id, "system", f"Ship paused: {err}", project_id=project["id"])
                             return {"ok": False, "error": err}

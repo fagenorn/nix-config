@@ -287,8 +287,43 @@ def abort_rebase(wt_dir: Path) -> None:
         _git(wt_dir, "rebase", "--abort", check=False)
 
 
-def cleanup_interrupted_git_state(wt_dir: Path) -> dict[str, Any]:
-    """Remove stale per-worktree lock files and abort any half-finished rebase/merge after a restart."""
+def is_rebase_cleanly_completed(
+    wt_dir: Path,
+    target_ref: str,
+    *,
+    conflict_files: list[str] | None = None,
+) -> bool:
+    """Return True iff no rebase is in progress, HEAD includes target_ref, working tree is clean, and no conflict markers remain."""
+    if not wt_dir.is_dir() or is_rebase_in_progress(wt_dir):
+        return False
+    if target_ref:
+        anc = _git(wt_dir, "merge-base", "--is-ancestor", target_ref, "HEAD", check=False)
+        if anc.returncode != 0:
+            return False
+    status = _git(wt_dir, "status", "--porcelain", check=False)
+    if status.returncode != 0 or status.stdout.strip():
+        return False
+    diff_chk = _git(wt_dir, "diff", "--check", check=False)
+    if diff_chk.returncode != 0:
+        return False
+    for rel in conflict_files or []:
+        fp = wt_dir / rel
+        if not fp.is_file():
+            continue
+        try:
+            lines = fp.read_text(encoding="utf-8", errors="replace").splitlines()
+        except OSError:
+            continue
+        has_start = any(ln.startswith("<<<<<<< ") or ln == "<<<<<<<" for ln in lines)
+        has_mid = any(ln == "=======" for ln in lines)
+        has_end = any(ln.startswith(">>>>>>> ") or ln == ">>>>>>>" for ln in lines)
+        if has_start and has_mid and has_end:
+            return False
+    return True
+
+
+def cleanup_interrupted_git_state(wt_dir: Path, *, abort_in_progress: bool = True) -> dict[str, Any]:
+    """Remove stale per-worktree lock files and optionally abort any half-finished rebase/merge after a restart."""
     cleaned: dict[str, Any] = {"aborted_rebase": False, "aborted_merge": False, "removed_locks": []}
     gdir = _git_dir(wt_dir)
     if gdir is None:
@@ -303,7 +338,7 @@ def cleanup_interrupted_git_state(wt_dir: Path) -> dict[str, Any]:
             except OSError:
                 pass
 
-    if is_rebase_in_progress(wt_dir):
+    if abort_in_progress and is_rebase_in_progress(wt_dir):
         _git(wt_dir, "rebase", "--abort", check=False)
         cleaned["aborted_rebase"] = True
         if is_rebase_in_progress(wt_dir):
@@ -312,7 +347,7 @@ def cleanup_interrupted_git_state(wt_dir: Path) -> dict[str, Any]:
                 if dpath.exists():
                     shutil.rmtree(dpath, ignore_errors=True)
 
-    if (gdir / "MERGE_HEAD").exists():
+    if abort_in_progress and (gdir / "MERGE_HEAD").exists():
         _git(wt_dir, "merge", "--abort", check=False)
         cleaned["aborted_merge"] = True
 

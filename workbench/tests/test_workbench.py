@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import base64
 import json
+import os
 import socket
 import subprocess
 import tempfile
@@ -3223,6 +3224,357 @@ class WorkbenchEndToEndTest(unittest.TestCase):
         self.assertEqual((repo / "button.txt").read_text().strip(), "+ Add relay")
         self.assertEqual((repo / "ui_test.txt").read_text().strip(), "+ Add relay")
         self.assertEqual(subprocess.run(["python3", "check.py"], cwd=str(repo), capture_output=True).returncode, 0)
+
+    def test_rebase_conflict_transient_interrupt_retries_and_ships_cleanly(self) -> None:
+        """Conflict-resolution turn uses 1200s timeout, forbids redundant full test runs, preserves rebase across transient retries, and ships cleanly."""
+        from workbench.server.git_ops import _git_dir, ensure_worktree, is_rebase_in_progress
+
+        repo = _init_repo(self.tmp / "conflict-retry-repo")
+        (repo / "shared.txt").write_text("line1\n")
+        (repo / "verify.py").write_text(
+            "from pathlib import Path\n"
+            "import sys\n"
+            "txt = Path('shared.txt').read_text()\n"
+            "if 'from-A' in txt and 'from-B' in txt:\n"
+            "    print('BOTH_OK')\n"
+            "    sys.exit(0)\n"
+            "if 'from-A' in txt or 'from-B' in txt:\n"
+            "    print('SINGLE_OK')\n"
+            "    sys.exit(0)\n"
+            "sys.exit(1)\n"
+        )
+        subprocess.run(["git", "-C", str(repo), "add", "shared.txt", "verify.py"], check=True)
+        subprocess.run(["git", "-C", str(repo), "commit", "-m", "Add shared and verify", "--no-gpg-sign"], check=True, capture_output=True)
+
+        self.runner._recovery_backoff_seconds = 0.05
+        calls: list[dict[str, Any]] = []
+
+        class TransientConflictBackend(AgentBackend):
+            id = "agy"
+            label = "Transient Conflict Fake"
+
+            def binary(self) -> str | None:
+                return "/usr/bin/true"
+
+            def status(self) -> dict[str, Any]:
+                return {"id": self.id, "label": self.label, "installed": True, "authenticated": True, "models": []}
+
+            def list_models(self) -> list[dict[str, str]]:
+                return []
+
+            def run_turn(
+                self,
+                *,
+                cwd: Path,
+                prompt: str,
+                session_id: str = "",
+                json_schema=None,
+                timeout_seconds: int = 1800,
+                **kwargs: Any,
+            ) -> TurnResult:
+                if json_schema is not None:
+                    return TurnResult(
+                        ok=True,
+                        session_id="sum",
+                        structured={
+                            "headline": "Merged both updates cleanly",
+                            "what_changed": ["Combined concurrent updates without losing work."],
+                            "why_it_matters": "Automatic retry prevented a stalled publish.",
+                            "status_note": "Published.",
+                        },
+                    )
+                attempt = len(calls) + 1
+                calls.append(
+                    {
+                        "attempt": attempt,
+                        "prompt": prompt,
+                        "session_id": session_id,
+                        "timeout_seconds": timeout_seconds,
+                        "rebase_active": is_rebase_in_progress(cwd),
+                    }
+                )
+                if attempt == 1:
+                    # Drop a stale index.lock while mid-rebase to verify recovery cleans locks WITHOUT aborting rebase
+                    gdir = _git_dir(cwd)
+                    assert gdir is not None
+                    (gdir / "index.lock").write_text("stale\n")
+                    return TurnResult(ok=False, session_id="s-conflict-1", error="interrupted", exit_code=1)
+                if attempt == 2:
+                    # Rebase must still be active and stale lock cleared
+                    gdir = _git_dir(cwd)
+                    assert gdir is not None and not (gdir / "index.lock").exists()
+                    return TurnResult(ok=False, session_id=session_id, error="429 rate limit", exit_code=1)
+                # Attempt 3 (fresh session in same worktree): rebase still active -> resolve & continue
+                assert is_rebase_in_progress(cwd), "Rebase must remain intact across conflict-resolution retries"
+                (cwd / "shared.txt").write_text("line1\nfrom-A\nfrom-B\n")
+                subprocess.run(["git", "-C", str(cwd), "add", "shared.txt"], check=True)
+                subprocess.run(
+                    ["git", "-C", str(cwd), "rebase", "--continue"],
+                    check=True,
+                    env={**os.environ, "GIT_EDITOR": "true"},
+                    capture_output=True,
+                )
+                return TurnResult(ok=True, session_id="s-conflict-fresh", text="Resolved conflict cleanly.")
+
+        self.backends._map["agy"] = TransientConflictBackend()
+        proj = onboard_local_project(
+            self.db,
+            path=str(repo),
+            name="conflict-retry",
+            verify_cmd="python3 verify.py",
+            ship_mode="auto_merge",
+        )
+
+        t1 = self.db.create_task(project_id=proj["id"], title="Task A", prompt="Edit shared A")
+        t2 = self.db.create_task(project_id=proj["id"], title="Task B", prompt="Edit shared B")
+        wt1, br1, base1 = ensure_worktree(
+            repo=repo,
+            worktrees_root=self.runner.worktrees_root,
+            project_id=proj["id"],
+            task_id=t1["id"],
+            title=t1["title"],
+            default_branch=proj["default_branch"],
+        )
+        wt2, br2, base2 = ensure_worktree(
+            repo=repo,
+            worktrees_root=self.runner.worktrees_root,
+            project_id=proj["id"],
+            task_id=t2["id"],
+            title=t2["title"],
+            default_branch=proj["default_branch"],
+        )
+        self.db.update_task(t1["id"], {"worktree_path": str(wt1), "branch": br1, "base_commit": base1})
+        self.db.update_task(t2["id"], {"worktree_path": str(wt2), "branch": br2, "base_commit": base2, "session_id": "s-orig"})
+
+        (wt1 / "shared.txt").write_text("line1\nfrom-A\n")
+        subprocess.run(["git", "-C", str(wt1), "add", "shared.txt"], check=True)
+        subprocess.run(["git", "-C", str(wt1), "commit", "-m", "Add from-A", "--no-gpg-sign"], check=True, capture_output=True)
+        res1 = self.runner.ship_task_sync(t1["id"], push=False, run_deploy=False)
+        self.assertTrue(res1["ok"], res1)
+
+        (wt2 / "shared.txt").write_text("line1\nfrom-B\n")
+        subprocess.run(["git", "-C", str(wt2), "add", "shared.txt"], check=True)
+        subprocess.run(["git", "-C", str(wt2), "commit", "-m", "Add from-B", "--no-gpg-sign"], check=True, capture_output=True)
+
+        res2 = self.runner.ship_task_sync(t2["id"], push=False, run_deploy=False)
+        self.assertTrue(res2["ok"], res2)
+        final_t2 = self.db.get_task(t2["id"])
+        assert final_t2 is not None
+        self.assertEqual(final_t2["status"], "shipped")
+        self.assertEqual(final_t2["error"], "")
+
+        self.assertEqual(len(calls), 3)
+        self.assertTrue(all(c["timeout_seconds"] == 1200 for c in calls), calls)
+        self.assertTrue(all(c["rebase_active"] for c in calls), calls)
+        self.assertEqual(calls[0]["session_id"], "s-orig")
+        self.assertEqual(calls[1]["session_id"], "s-conflict-1")
+        self.assertEqual(calls[2]["session_id"], "")
+        # Prompt must instruct NOT to run full test suites during conflict resolution
+        self.assertIn("Do NOT run full test suites", calls[0]["prompt"])
+        self.assertIn("git rebase --continue", calls[0]["prompt"])
+        self.assertIn("git diff --check", calls[0]["prompt"])
+        # Both edits landed on main and post-rebase verification passed
+        main_txt = (repo / "shared.txt").read_text()
+        self.assertIn("from-A", main_txt)
+        self.assertIn("from-B", main_txt)
+        sys_msgs = [m["content"] for m in self.db.list_messages(t2["id"]) if m["role"] == "system"]
+        self.assertTrue(any("Post-rebase verification passed" in m for m in sys_msgs), sys_msgs)
+
+    def test_rebase_conflict_interrupted_after_continue_proceeds_to_verify_and_ships(self) -> None:
+        """If conflict resolution returns ok=False/'interrupted' AFTER `git rebase --continue` already completed cleanly, proceed to post-rebase verification and ship."""
+        from workbench.server.git_ops import ensure_worktree, is_rebase_in_progress
+
+        repo = _init_repo(self.tmp / "conflict-done-interrupted-repo")
+        verify_marker = self.tmp / "post-rebase-verify.marker"
+        (repo / "shared.txt").write_text("line1\n")
+        (repo / "verify.py").write_text(
+            "from pathlib import Path\n"
+            "import sys\n"
+            "txt = Path('shared.txt').read_text()\n"
+            f"Path({str(verify_marker)!r}).write_text(txt)\n"
+            "sys.exit(0 if ('from-A' in txt and 'from-B' in txt) else 1)\n"
+        )
+        subprocess.run(["git", "-C", str(repo), "add", "shared.txt", "verify.py"], check=True)
+        subprocess.run(["git", "-C", str(repo), "commit", "-m", "Add shared and verify", "--no-gpg-sign"], check=True, capture_output=True)
+
+        self.runner._recovery_backoff_seconds = 0.05
+        conflict_turns = 0
+
+        class InterruptedAfterContinueBackend(AgentBackend):
+            id = "agy"
+            label = "Interrupted After Continue Fake"
+
+            def binary(self) -> str | None:
+                return "/usr/bin/true"
+
+            def status(self) -> dict[str, Any]:
+                return {"id": self.id, "label": self.label, "installed": True, "authenticated": True, "models": []}
+
+            def list_models(self) -> list[dict[str, str]]:
+                return []
+
+            def run_turn(self, *, cwd: Path, prompt: str, session_id: str = "", json_schema=None, **kwargs: Any) -> TurnResult:
+                nonlocal conflict_turns
+                if json_schema is not None:
+                    return TurnResult(
+                        ok=True,
+                        session_id="sum",
+                        structured={
+                            "headline": "Shipped cleanly after completed rebase",
+                            "what_changed": ["Resolved conflict and verified integrated changes."],
+                            "why_it_matters": "Avoids false pauses when rebase already finished.",
+                            "status_note": "Published.",
+                        },
+                    )
+                conflict_turns += 1
+                # Finish `git rebase --continue` cleanly, THEN simulate transient CLI interrupt on exit!
+                (cwd / "shared.txt").write_text("line1\nfrom-A\nfrom-B\n")
+                subprocess.run(["git", "-C", str(cwd), "add", "shared.txt"], check=True)
+                subprocess.run(
+                    ["git", "-C", str(cwd), "rebase", "--continue"],
+                    check=True,
+                    env={**os.environ, "GIT_EDITOR": "true"},
+                    capture_output=True,
+                )
+                return TurnResult(ok=False, session_id=session_id or "s-done", error="interrupted", exit_code=1)
+
+        self.backends._map["agy"] = InterruptedAfterContinueBackend()
+        proj = onboard_local_project(
+            self.db,
+            path=str(repo),
+            name="conflict-done-interrupted",
+            verify_cmd="python3 verify.py",
+            ship_mode="auto_merge",
+        )
+
+        t1 = self.db.create_task(project_id=proj["id"], title="Task A", prompt="Edit shared A")
+        t2 = self.db.create_task(project_id=proj["id"], title="Task B", prompt="Edit shared B")
+        wt1, br1, base1 = ensure_worktree(
+            repo=repo,
+            worktrees_root=self.runner.worktrees_root,
+            project_id=proj["id"],
+            task_id=t1["id"],
+            title=t1["title"],
+            default_branch=proj["default_branch"],
+        )
+        wt2, br2, base2 = ensure_worktree(
+            repo=repo,
+            worktrees_root=self.runner.worktrees_root,
+            project_id=proj["id"],
+            task_id=t2["id"],
+            title=t2["title"],
+            default_branch=proj["default_branch"],
+        )
+        self.db.update_task(t1["id"], {"worktree_path": str(wt1), "branch": br1, "base_commit": base1})
+        self.db.update_task(t2["id"], {"worktree_path": str(wt2), "branch": br2, "base_commit": base2})
+
+        (wt1 / "shared.txt").write_text("line1\nfrom-A\n")
+        subprocess.run(["git", "-C", str(wt1), "add", "shared.txt"], check=True)
+        subprocess.run(["git", "-C", str(wt1), "commit", "-m", "Add from-A", "--no-gpg-sign"], check=True, capture_output=True)
+        res1 = self.runner.ship_task_sync(t1["id"], push=False, run_deploy=False)
+        self.assertTrue(res1["ok"], res1)
+
+        (wt2 / "shared.txt").write_text("line1\nfrom-B\n")
+        subprocess.run(["git", "-C", str(wt2), "add", "shared.txt"], check=True)
+        subprocess.run(["git", "-C", str(wt2), "commit", "-m", "Add from-B", "--no-gpg-sign"], check=True, capture_output=True)
+
+        res2 = self.runner.ship_task_sync(t2["id"], push=False, run_deploy=False)
+        self.assertTrue(res2["ok"], res2)
+        self.assertEqual(conflict_turns, 1, "Should short-circuit retries once rebase already completed cleanly")
+        final_t2 = self.db.get_task(t2["id"])
+        assert final_t2 is not None
+        self.assertEqual(final_t2["status"], "shipped")
+        self.assertEqual(final_t2["error"], "")
+        self.assertTrue(verify_marker.is_file(), "Post-rebase verification must run before landing")
+        self.assertIn("from-A", verify_marker.read_text())
+        self.assertIn("from-B", verify_marker.read_text())
+        main_txt = (repo / "shared.txt").read_text()
+        self.assertIn("from-A", main_txt)
+        self.assertIn("from-B", main_txt)
+        sys_msgs = [m["content"] for m in self.db.list_messages(t2["id"]) if m["role"] == "system"]
+        self.assertTrue(any("already completed cleanly" in m for m in sys_msgs), sys_msgs)
+        self.assertTrue(any("Post-rebase verification passed" in m for m in sys_msgs), sys_msgs)
+        self.assertFalse(any("Ship paused" in m for m in sys_msgs), sys_msgs)
+
+        # Persistent failure after retries (rebase NOT finished) -> aborts rebase and emits clear plain-English error (never "Ship paused: interrupted")
+        fail_turns = 0
+
+        class AlwaysInterruptedConflictBackend(AgentBackend):
+            id = "agy"
+            label = "Always Interrupted Conflict Fake"
+
+            def binary(self) -> str | None:
+                return "/usr/bin/true"
+
+            def status(self) -> dict[str, Any]:
+                return {"id": self.id, "label": self.label, "installed": True, "authenticated": True, "models": []}
+
+            def list_models(self) -> list[dict[str, str]]:
+                return []
+
+            def run_turn(self, *, cwd: Path, prompt: str, session_id: str = "", **kwargs: Any) -> TurnResult:
+                nonlocal fail_turns
+                fail_turns += 1
+                return TurnResult(ok=False, session_id=session_id or "s-fail", error="interrupted", exit_code=1)
+
+        self.backends._map["agy"] = AlwaysInterruptedConflictBackend()
+        t3 = self.db.create_task(project_id=proj["id"], title="Task C", prompt="Edit shared C")
+        wt3, br3, base3 = ensure_worktree(
+            repo=repo,
+            worktrees_root=self.runner.worktrees_root,
+            project_id=proj["id"],
+            task_id=t3["id"],
+            title=t3["title"],
+            default_branch=proj["default_branch"],
+        )
+        self.db.update_task(t3["id"], {"worktree_path": str(wt3), "branch": br3, "base_commit": base3})
+        # Advance main so wt3 conflicts on shared.txt
+        (repo / "shared.txt").write_text("line1\nfrom-A\nfrom-B\nfrom-main-new\n")
+        subprocess.run(["git", "-C", str(repo), "add", "shared.txt"], check=True)
+        subprocess.run(["git", "-C", str(repo), "commit", "-m", "Advance main", "--no-gpg-sign"], check=True, capture_output=True)
+        (wt3 / "shared.txt").write_text("line1\nfrom-A\nfrom-B\nfrom-C\n")
+        subprocess.run(["git", "-C", str(wt3), "add", "shared.txt"], check=True)
+        subprocess.run(["git", "-C", str(wt3), "commit", "-m", "Add from-C", "--no-gpg-sign"], check=True, capture_output=True)
+
+        res3 = self.runner.ship_task_sync(t3["id"], push=False, run_deploy=False)
+        self.assertFalse(res3["ok"])
+        self.assertEqual(fail_turns, 3, "Should attempt initial turn + 2 automatic recovery retries")
+        self.assertFalse(is_rebase_in_progress(wt3), "Failed conflict resolution must abort rebase cleanly")
+        t3_after = self.db.get_task(t3["id"])
+        assert t3_after is not None
+        self.assertEqual(t3_after["status"], "ready")
+        self.assertNotEqual(t3_after["error"].strip().lower(), "interrupted")
+        self.assertIn("resolving merge conflicts", t3_after["error"].lower())
+        self.assertIn("2 automatic recovery attempts", t3_after["error"])
+        t3_msgs = [m["content"] for m in self.db.list_messages(t3["id"]) if m["role"] == "system"]
+        self.assertFalse(any(m.strip() == "Ship paused: interrupted" for m in t3_msgs), t3_msgs)
+        self.assertTrue(any("Ship paused:" in m and "resolving merge conflicts" in m.lower() for m in t3_msgs), t3_msgs)
+
+        # Aborted rebase + interrupted must NOT be misclassified as a completed rebase!
+        class AbortAndInterruptBackend(AgentBackend):
+            id = "agy"
+            label = "Abort And Interrupt Fake"
+
+            def binary(self) -> str | None:
+                return "/usr/bin/true"
+
+            def status(self) -> dict[str, Any]:
+                return {"id": self.id, "label": self.label, "installed": True, "authenticated": True, "models": []}
+
+            def list_models(self) -> list[dict[str, str]]:
+                return []
+
+            def run_turn(self, *, cwd: Path, prompt: str, session_id: str = "", **kwargs: Any) -> TurnResult:
+                if is_rebase_in_progress(cwd):
+                    subprocess.run(["git", "-C", str(cwd), "rebase", "--abort"], check=False, capture_output=True)
+                return TurnResult(ok=False, session_id=session_id or "s-abort", error="interrupted", exit_code=1)
+
+        self.backends._map["agy"] = AbortAndInterruptBackend()
+        res4 = self.runner.ship_task_sync(t3["id"], push=False, run_deploy=False)
+        self.assertFalse(res4["ok"], "Aborted rebase must never be treated as cleanly completed")
+        t3_final = self.db.get_task(t3["id"])
+        assert t3_final is not None
+        self.assertEqual(t3_final["status"], "ready")
 
     def test_devenv_fast_tia_verify_detection_and_legacy_build_only_upgrade(self) -> None:
         """devenv.nix repos detect fast Tier-1 affected/impacted TIA tasks (not slow full lint) and auto-upgrade legacy build-only .NET verify_cmd."""
