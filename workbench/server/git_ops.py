@@ -620,7 +620,7 @@ def inspect_pull_request(repo_or_wt: Path, pr_ref: str) -> dict[str, Any]:
             "view",
             pr_ref,
             "--json",
-            "number,url,state,isDraft,mergeStateStatus,statusCheckRollup",
+            "number,url,state,isDraft,mergeStateStatus,headRefOid,createdAt,statusCheckRollup",
         ],
         cwd=str(repo_or_wt),
         capture_output=True,
@@ -681,6 +681,8 @@ def inspect_pull_request(repo_or_wt: Path, pr_ref: str) -> dict[str, Any]:
         "state": (data.get("state") or "").upper(),
         "is_draft": bool(data.get("isDraft")),
         "merge_state": (data.get("mergeStateStatus") or "UNKNOWN").upper(),
+        "head_sha": (data.get("headRefOid") or "").strip(),
+        "created_at": (data.get("createdAt") or "").strip(),
         "checks_pending": pending,
         "checks_failed": failed,
         "checks_passed": passed,
@@ -733,6 +735,59 @@ def merge_pull_request(repo_or_wt: Path, pr_ref: str, *, delete_branch: bool = T
         if "not allowed" not in last_err.lower() and "method" not in last_err.lower():
             break
     return {"ok": False, "error": last_err or "gh pr merge failed"}
+
+
+def update_pull_request_branch(repo: Path, pr_url: str) -> dict[str, Any]:
+    """Update a PR branch with its base branch via `gh pr update-branch` (clean GitHub API merge)."""
+    gh = shutil.which("gh")
+    if not gh:
+        return {"ok": False, "error": "gh CLI not installed"}
+    try:
+        r = subprocess.run(
+            [gh, "pr", "update-branch", pr_url],
+            cwd=str(repo),
+            capture_output=True,
+            text=True,
+            env=_gh_env(),
+            timeout=60,
+        )
+    except Exception as exc:
+        return {"ok": False, "error": str(exc)}
+    if r.returncode == 0:
+        return {"ok": True, "output": (r.stdout or "").strip()}
+    return {"ok": False, "error": (r.stderr or r.stdout).strip() or "gh pr update-branch failed"}
+
+
+def sync_release_back_to_default(repo: Path, default_branch: str, release_branch: str) -> dict[str, Any]:
+    """Best-effort fast-forward sync of origin/<release_branch> back into origin/<default_branch>.
+
+    Only pushes when origin/<default_branch> is an ancestor of origin/<release_branch> (no divergence)
+    and never force-pushes, so concurrent commits on default_branch are never overwritten.
+    """
+    if not repo.is_dir() or not default_branch or not release_branch or default_branch == release_branch:
+        return {"ok": True, "synced": False}
+    if _git(repo, "remote", "get-url", "origin", check=False).returncode != 0:
+        return {"ok": True, "synced": False}
+    _git(repo, "fetch", "origin", default_branch, release_branch, check=False, timeout=45)
+    def_r = _git(repo, "rev-parse", "--verify", f"origin/{default_branch}", check=False)
+    rel_r = _git(repo, "rev-parse", "--verify", f"origin/{release_branch}", check=False)
+    if def_r.returncode != 0 or rel_r.returncode != 0:
+        return {"ok": False, "synced": False, "error": "Remote branch ref not found"}
+    def_sha = def_r.stdout.strip()
+    rel_sha = rel_r.stdout.strip()
+    if not def_sha or not rel_sha:
+        return {"ok": False, "synced": False, "error": "Empty branch SHA"}
+    if def_sha == rel_sha:
+        sync_local_default_branch(repo, default_branch)
+        return {"ok": True, "synced": False, "already_synced": True}
+    anc = _git(repo, "merge-base", "--is-ancestor", def_sha, rel_sha, check=False)
+    if anc.returncode != 0:
+        return {"ok": True, "synced": False, "diverged": True}
+    ps = _git(repo, "push", "origin", f"{rel_sha}:refs/heads/{default_branch}", check=False, timeout=60)
+    if ps.returncode != 0:
+        return {"ok": False, "synced": False, "error": (ps.stderr or ps.stdout).strip()}
+    sync_local_default_branch(repo, default_branch)
+    return {"ok": True, "synced": True, "commit": rel_sha}
 
 
 def count_unreleased_commits(repo: Path, default_branch: str, release_branch: str) -> tuple[int, list[str]]:

@@ -7,6 +7,7 @@ import {
   ChevronDown,
   ChevronRight,
   Command,
+  ExternalLink,
   FolderGit2,
   GitBranch,
   HelpCircle,
@@ -74,6 +75,18 @@ function taskTimestampMs(t: Task): number {
   return Number.isNaN(ts) ? 0 : ts;
 }
 
+function formatReleaseElapsed(startedAt?: string, nowMs: number = Date.now()): string {
+  if (!startedAt) return "";
+  const ts = Date.parse(startedAt);
+  if (Number.isNaN(ts)) return "";
+  const mins = Math.floor(Math.max(0, nowMs - ts) / 60_000);
+  if (mins < 1) return "";
+  if (mins < 60) return `${mins}m`;
+  const hrs = Math.floor(mins / 60);
+  const rem = mins % 60;
+  return rem > 0 ? `${hrs}h ${rem}m` : `${hrs}h`;
+}
+
 export default function App() {
   const [data, setData] = useState<BootstrapData | null>(null);
   const [connected, setConnected] = useState(false);
@@ -92,6 +105,7 @@ export default function App() {
   const [editingProject, setEditingProject] = useState<Project | null>(null);
   const [showPalette, setShowPalette] = useState(false);
   const [releasingId, setReleasingId] = useState<string>("");
+  const [releaseClockMs, setReleaseClockMs] = useState<number>(() => Date.now());
   const [quotas, setQuotas] = useState<ProviderQuotas | null>(null);
 
   // Live streaming buffers keyed by taskId
@@ -176,6 +190,20 @@ export default function App() {
     }, 90_000);
     return () => clearInterval(qTimer);
   }, [refresh]);
+
+  useEffect(() => {
+    const hasActiveRelease = Boolean(
+      data?.projects.some((p) =>
+        p.release_status === "watching_ci" ||
+        p.release_status === "releasing" ||
+        p.release_status === "healing"
+      )
+    );
+    if (!hasActiveRelease) return;
+    setReleaseClockMs(Date.now());
+    const timer = setInterval(() => setReleaseClockMs(Date.now()), 30_000);
+    return () => clearInterval(timer);
+  }, [data?.projects]);
 
   // Global ⌘K shortcut
   useEffect(() => {
@@ -1292,12 +1320,22 @@ export default function App() {
                       const pending = activeProject.release_pending_count || 0;
                       const rStatus = activeProject.release_status || "";
                       const isRel = releasingId === activeProject.id || rStatus === "releasing";
+                      const detail = (activeProject.release_detail || "").trim();
+                      const elapsed = formatReleaseElapsed(activeProject.release_started_at, releaseClockMs);
 
                       if (rStatus === "healing") {
+                        const healBase = detail || "Auto-fixing failing checks…";
+                        const healLabel = elapsed ? `${healBase} · ${elapsed}` : healBase;
+                        const healTitle = activeProject.release_pr_url
+                          ? `${activeProject.release_error || healLabel} — Click to open release PR on GitHub`
+                          : activeProject.release_error || "Automatically fixing a failing release";
                         const healBody = (
                           <>
-                            <Loader2 className="w-3.5 h-3.5 animate-spin text-amber-400" />
-                            Auto-fixing release…
+                            <Loader2 className="w-3.5 h-3.5 animate-spin text-amber-400 shrink-0" />
+                            <span>{healLabel}</span>
+                            {activeProject.release_pr_url && (
+                              <ExternalLink className="w-3 h-3 text-amber-300/70 shrink-0" />
+                            )}
                           </>
                         );
                         return activeProject.release_pr_url ? (
@@ -1305,15 +1343,15 @@ export default function App() {
                             href={activeProject.release_pr_url}
                             target="_blank"
                             rel="noreferrer"
-                            className="inline-flex items-center gap-1.5 rounded-lg border border-amber-500/30 bg-amber-500/10 px-3 py-1.5 text-xs text-amber-200 hover:bg-amber-500/15"
-                            title={activeProject.release_error || "Automatically fixing a failing release"}
+                            className="inline-flex items-center gap-1.5 rounded-lg border border-amber-500/30 bg-amber-500/10 px-3 py-1.5 text-xs text-amber-200 hover:bg-amber-500/15 transition"
+                            title={healTitle}
                           >
                             {healBody}
                           </a>
                         ) : (
                           <span
                             className="inline-flex items-center gap-1.5 rounded-lg border border-amber-500/30 bg-amber-500/10 px-3 py-1.5 text-xs text-amber-200"
-                            title={activeProject.release_error || "Automatically fixing a failing release"}
+                            title={healTitle}
                           >
                             {healBody}
                           </span>
@@ -1321,11 +1359,19 @@ export default function App() {
                       }
 
                       if (rStatus === "watching_ci" || isRel) {
-                        const activeLabel = isCommandRelease ? "Activating update…" : "Releasing to production…";
+                        const activeBase =
+                          detail || (isCommandRelease ? "Activating update…" : "Releasing to production…");
+                        const activeLabel = elapsed ? `${activeBase} · ${elapsed}` : activeBase;
+                        const activeTitle = activeProject.release_pr_url
+                          ? `${activeLabel} — Click to open release PR on GitHub`
+                          : activeLabel;
                         const relBody = (
                           <>
-                            <Loader2 className="w-3.5 h-3.5 animate-spin text-emerald-400" />
-                            {activeLabel}
+                            <Loader2 className="w-3.5 h-3.5 animate-spin text-emerald-400 shrink-0" />
+                            <span>{activeLabel}</span>
+                            {activeProject.release_pr_url && (
+                              <ExternalLink className="w-3 h-3 text-zinc-400 shrink-0" />
+                            )}
                           </>
                         );
                         return activeProject.release_pr_url ? (
@@ -1333,12 +1379,16 @@ export default function App() {
                             href={activeProject.release_pr_url}
                             target="_blank"
                             rel="noreferrer"
-                            className="inline-flex items-center gap-1.5 rounded-lg border border-zinc-700 bg-zinc-900 px-3 py-1.5 text-xs text-zinc-200 hover:bg-zinc-800"
+                            className="inline-flex items-center gap-1.5 rounded-lg border border-zinc-700 bg-zinc-900 px-3 py-1.5 text-xs text-zinc-200 hover:bg-zinc-800 hover:border-zinc-600 transition"
+                            title={activeTitle}
                           >
                             {relBody}
                           </a>
                         ) : (
-                          <span className="inline-flex items-center gap-1.5 rounded-lg border border-zinc-700 bg-zinc-900 px-3 py-1.5 text-xs text-zinc-200">
+                          <span
+                            className="inline-flex items-center gap-1.5 rounded-lg border border-zinc-700 bg-zinc-900 px-3 py-1.5 text-xs text-zinc-200"
+                            title={activeTitle}
+                          >
                             {relBody}
                           </span>
                         );

@@ -43,6 +43,8 @@ from .git_ops import (
     remove_worktree,
     start_rebase_onto_target,
     sync_local_default_branch,
+    sync_release_back_to_default,
+    update_pull_request_branch,
 )
 from .projects import upgrade_weak_verify_commands
 
@@ -901,6 +903,7 @@ class TaskRunner:
         self._release_procs: dict[str, subprocess.Popen[Any]] = {}
         self._release_fixed_heads: dict[str, str] = {}
         self._release_fix_attempts: dict[str, int] = {}
+        self._release_updated_heads: dict[str, str] = {}
         self._release_last_poll_ts: float = 0.0
         self._ci_thread = threading.Thread(target=self._ci_watch_loop, name="wb-ci-watch", daemon=True)
         self._ci_thread.start()
@@ -2208,6 +2211,7 @@ class TaskRunner:
                 next_st = "watching_ci" if (mech == "branch" and fresh_proj.get("release_pr_url")) else "batching"
                 rel_patch["release_status"] = next_st
                 rel_patch["release_error"] = ""
+                rel_patch["release_detail"] = "Waiting for checks to start…" if next_st == "watching_ci" else ""
             if rel_patch:
                 self.db.update_project(project["id"], rel_patch)
             self._ci_wake.set()
@@ -2362,7 +2366,13 @@ STRICT RULES (never violate):
         if not force and last_commit and cnt == 0:
             self.db.update_project(
                 project_id,
-                {"release_pending_count": 0, "release_status": "", "release_error": ""},
+                {
+                    "release_pending_count": 0,
+                    "release_status": "",
+                    "release_error": "",
+                    "release_detail": "",
+                    "release_started_at": "",
+                },
             )
             return {"ok": True, "already_up_to_date": True, "pending_count": 0}
 
@@ -2380,6 +2390,8 @@ STRICT RULES (never violate):
                 "release_pending_count": cnt if cnt > 0 else int(project.get("release_pending_count") or 0),
                 "release_status": "releasing",
                 "release_error": "",
+                "release_detail": "Activating update…",
+                "release_started_at": utcnow(),
             },
         )
 
@@ -2408,7 +2420,10 @@ STRICT RULES (never violate):
                 self._release_procs[project_id] = proc
         except Exception as exc:
             err = f"Failed to launch release command: {exc}"
-            self.db.update_project(project_id, {"release_status": "needs_attention", "release_error": err})
+            self.db.update_project(
+                project_id,
+                {"release_status": "needs_attention", "release_error": err, "release_detail": "", "release_started_at": ""},
+            )
             return {"ok": False, "error": err}
 
         self._ci_wake.set()
@@ -2432,13 +2447,26 @@ STRICT RULES (never violate):
         if cnt == 0:
             self.db.update_project(
                 project_id,
-                {"release_pending_count": 0, "release_status": "", "release_error": ""},
+                {
+                    "release_pending_count": 0,
+                    "release_status": "",
+                    "release_error": "",
+                    "release_detail": "",
+                    "release_started_at": "",
+                },
             )
             return {"ok": True, "already_up_to_date": True, "pending_count": 0}
 
+        started_at = (project.get("release_started_at") or "").strip() or utcnow()
         self.db.update_project(
             project_id,
-            {"release_pending_count": cnt, "release_status": "releasing", "release_error": ""},
+            {
+                "release_pending_count": cnt,
+                "release_status": "releasing",
+                "release_error": "",
+                "release_detail": f"Preparing release to {rel_branch}…",
+                "release_started_at": started_at,
+            },
         )
 
         protected = is_branch_protected(project.get("repo_slug", ""), rel_branch)
@@ -2453,12 +2481,17 @@ STRICT RULES (never violate):
                         "release_pr_url": "",
                         "release_last_at": utcnow(),
                         "release_error": "",
+                        "release_detail": "",
+                        "release_started_at": "",
                     },
                 )
                 return {"ok": True, "released": True, "count": cnt}
             if not dr.get("protected"):
                 err = dr.get("error", "Release push failed")
-                self.db.update_project(project_id, {"release_status": "needs_attention", "release_error": err})
+                self.db.update_project(
+                    project_id,
+                    {"release_status": "needs_attention", "release_error": err, "release_detail": "", "release_started_at": ""},
+                )
                 return {"ok": False, "error": err}
 
         # Protected production branch (e.g. jarbird/main, nodocom/main): open/reuse release PR and watch CI!
@@ -2474,7 +2507,10 @@ STRICT RULES (never violate):
         )
         if not pr.get("ok"):
             err = pr.get("error", "Could not create release PR")
-            self.db.update_project(project_id, {"release_status": "needs_attention", "release_error": err})
+            self.db.update_project(
+                project_id,
+                {"release_status": "needs_attention", "release_error": err, "release_detail": "", "release_started_at": ""},
+            )
             return {"ok": False, "error": err}
 
         self.db.update_project(
@@ -2484,6 +2520,8 @@ STRICT RULES (never violate):
                 "release_status": "watching_ci",
                 "release_pr_url": pr["pr_url"],
                 "release_error": "",
+                "release_detail": "Waiting for checks to start…",
+                "release_started_at": started_at,
             },
         )
         self._ci_wake.set()
@@ -2515,7 +2553,12 @@ STRICT RULES (never violate):
         if rel_mode != "auto":
             self.db.update_project(
                 pid,
-                {"release_status": "needs_attention", "release_error": clean_err[-500:]},
+                {
+                    "release_status": "needs_attention",
+                    "release_error": clean_err[-500:],
+                    "release_detail": "",
+                    "release_started_at": "",
+                },
             )
             return
 
@@ -2523,7 +2566,11 @@ STRICT RULES (never violate):
             if (proj.get("release_status") or "") != "healing":
                 self.db.update_project(
                     pid,
-                    {"release_status": "healing", "release_error": f"Auto-fixing release failure: {summary_line}"},
+                    {
+                        "release_status": "healing",
+                        "release_error": f"Auto-fixing release failure: {summary_line}",
+                        "release_detail": "Auto-fixing release…",
+                    },
                 )
             return
 
@@ -2550,6 +2597,7 @@ STRICT RULES (never violate):
                 {
                     "release_status": "healing",
                     "release_error": f"Auto-fixing release failure ({attempts + 1}/3): {summary_line}",
+                    "release_detail": f"Auto-fixing release ({attempts + 1}/3)…",
                 },
             )
             return
@@ -2559,6 +2607,8 @@ STRICT RULES (never violate):
             {
                 "release_status": "needs_attention",
                 "release_error": f"Release command failed after {attempts} auto-fix attempt(s): {clean_err[-500:]}",
+                "release_detail": "",
+                "release_started_at": "",
             },
         )
 
@@ -2613,6 +2663,8 @@ STRICT RULES (never violate):
                             "release_pending_count": 0,
                             "release_last_at": finished_at,
                             "release_error": "",
+                            "release_detail": "",
+                            "release_started_at": "",
                         }
                         if commit:
                             patch["release_last_commit"] = commit
@@ -2641,10 +2693,50 @@ STRICT RULES (never violate):
                                 {
                                     "release_status": "needs_attention",
                                     "release_error": f"Release command `{deploy_cmd}` timed out after {int(self._release_stuck_timeout_seconds // 60)}m without writing a result.",
+                                    "release_detail": "",
+                                    "release_started_at": "",
                                 },
                             )
                     except Exception:
                         pass
+
+    def _update_release_fields_if_changed(self, proj: dict[str, Any], updates: dict[str, Any]) -> None:
+        """Persist only changed release fields so polling doesn't emit noisy SSE updates."""
+        diff = {k: v for k, v in updates.items() if proj.get(k) != v}
+        if diff:
+            self.db.update_project(proj["id"], diff)
+
+    @staticmethod
+    def _format_branch_release_detail(
+        info: dict[str, Any],
+        *,
+        rel_branch: str,
+        fallback: str = "",
+    ) -> str:
+        pending = info.get("checks_pending") or []
+        passed = info.get("checks_passed") or []
+        failed = info.get("checks_failed") or []
+        merge_state = info.get("merge_state", "UNKNOWN")
+
+        if pending:
+            rem = len(pending)
+            return f"Running checks ({rem} remaining)"
+        if failed:
+            names = ", ".join(f["name"] for f in failed[:2])
+            return f"Checks failed: {names}"
+        if merge_state == "BEHIND":
+            return f"Syncing branch with {rel_branch}…"
+        if merge_state == "DIRTY":
+            return f"Merge conflict with {rel_branch}"
+        if info.get("is_draft"):
+            return "Release PR is a draft"
+        if merge_state in ("CLEAN", "HAS_HOOKS"):
+            return "Merging to production…"
+        if not passed:
+            return fallback or "Waiting for checks to start…"
+        if merge_state == "BLOCKED":
+            return "Waiting on branch protection…"
+        return fallback or "Checking release status…"
 
     def poll_releases_once(self) -> None:
         """Poll all release-enabled projects (Branch Promotion OR Command Activation): reconcile results, batch, drain, self-heal, and release."""
@@ -2702,7 +2794,14 @@ STRICT RULES (never violate):
 
                 if cnt == 0:
                     if cur_status in ("batching", "healing", "needs_attention"):
-                        patch.update({"release_status": "released" if cur_status == "healing" else "", "release_error": ""})
+                        patch.update(
+                            {
+                                "release_status": "released" if cur_status == "healing" else "",
+                                "release_error": "",
+                                "release_detail": "",
+                                "release_started_at": "",
+                            }
+                        )
                     self._release_fix_attempts.pop(pid, None)
                     self._release_fixed_heads.pop(pid, None)
                     self._release_wait_since.pop(pid, None)
@@ -2718,7 +2817,10 @@ STRICT RULES (never violate):
                     if self._has_active_release_fix(pid):
                         continue
                     if head_sha and self._release_fixed_heads.get(pid) != head_sha:
-                        self.db.update_project(pid, {"release_status": "batching", "release_error": ""})
+                        self.db.update_project(
+                            pid,
+                            {"release_status": "batching", "release_error": "", "release_detail": ""},
+                        )
                         cur_status = "batching"
                     else:
                         self.db.update_project(
@@ -2726,6 +2828,8 @@ STRICT RULES (never violate):
                             {
                                 "release_status": "needs_attention",
                                 "release_error": proj.get("release_error") or "Auto-fix sprint ended without resolving the release failure.",
+                                "release_detail": "",
+                                "release_started_at": "",
                             },
                         )
                         continue
@@ -2799,10 +2903,13 @@ STRICT RULES (never violate):
                             "release_status": "released" if cur_status in ("watching_ci", "healing") else "",
                             "release_pr_url": "",
                             "release_error": "",
+                            "release_detail": "",
+                            "release_started_at": "",
                         }
                     )
                 self._release_fix_attempts.pop(pid, None)
                 self._release_fixed_heads.pop(pid, None)
+                self._release_updated_heads.pop(pid, None)
                 if patch:
                     self.db.update_project(pid, patch)
                 continue
@@ -2810,7 +2917,7 @@ STRICT RULES (never violate):
             if patch:
                 self.db.update_project(pid, patch)
 
-            # 1. Watch an active release PR -> auto-merge when green, auto-heal on failure in auto mode!
+            # 1. Watch an active release PR -> auto-sync BEHIND, auto-merge when green, auto-heal on failure in auto mode!
             if pr_url and cur_status in ("watching_ci", "healing", "needs_attention"):
                 # In manual mode, don't auto-heal a failed PR; still detect if user/CI turned it green or merged it.
                 info = inspect_pull_request(repo, pr_url)
@@ -2820,6 +2927,11 @@ STRICT RULES (never violate):
                 if st == "MERGED":
                     self._release_fix_attempts.pop(pid, None)
                     self._release_fixed_heads.pop(pid, None)
+                    self._release_updated_heads.pop(pid, None)
+                    try:
+                        sync_release_back_to_default(repo, def_branch, rel_branch)
+                    except Exception:
+                        pass
                     self.db.update_project(
                         pid,
                         {
@@ -2828,24 +2940,47 @@ STRICT RULES (never violate):
                             "release_pr_url": "",
                             "release_last_at": utcnow(),
                             "release_error": "",
+                            "release_detail": "",
+                            "release_started_at": "",
                         },
                     )
                     continue
                 if st == "CLOSED":
                     self._release_fix_attempts.pop(pid, None)
                     self._release_fixed_heads.pop(pid, None)
-                    self.db.update_project(pid, {"release_status": "", "release_pr_url": "", "release_error": ""})
+                    self._release_updated_heads.pop(pid, None)
+                    self.db.update_project(
+                        pid,
+                        {
+                            "release_status": "",
+                            "release_pr_url": "",
+                            "release_error": "",
+                            "release_detail": "",
+                            "release_started_at": "",
+                        },
+                    )
                     continue
 
                 pending = info.get("checks_pending") or []
                 failed = info.get("checks_failed") or []
                 merge_state = info.get("merge_state", "UNKNOWN")
+                head_sha = (info.get("head_sha") or "").strip() or get_branch_head(repo, def_branch, fetch=False)
+                started_at = (
+                    (proj.get("release_started_at") or "").strip()
+                    or (info.get("created_at") or "").strip()
+                    or utcnow()
+                )
 
                 if not pending and not failed and not info.get("is_draft") and merge_state in ("CLEAN", "HAS_HOOKS"):
                     mres = merge_pull_request(repo, pr_url, delete_branch=False)
                     if mres.get("ok"):
                         self._release_fix_attempts.pop(pid, None)
                         self._release_fixed_heads.pop(pid, None)
+                        self._release_updated_heads.pop(pid, None)
+                        try:
+                            sync_release_back_to_default(repo, def_branch, rel_branch)
+                        except Exception:
+                            pass
                         self.db.update_project(
                             pid,
                             {
@@ -2854,51 +2989,135 @@ STRICT RULES (never violate):
                                 "release_pr_url": "",
                                 "release_last_at": utcnow(),
                                 "release_error": "",
+                                "release_detail": "",
+                                "release_started_at": "",
                             },
                         )
-                    elif cur_status != "watching_ci":
-                        self.db.update_project(pid, {"release_status": "watching_ci", "release_error": ""})
+                    else:
+                        self._update_release_fields_if_changed(
+                            proj,
+                            {
+                                "release_status": "watching_ci",
+                                "release_error": "",
+                                "release_detail": "Waiting to merge release…",
+                                "release_started_at": started_at,
+                            },
+                        )
                     continue
 
-                # Checks are actively running again (e.g. after an auto-fix pushed to dev) -> resume watching_ci!
+                # Strict branch protection BEHIND check: auto-sync base branch into head branch (once per head SHA)
+                if (
+                    merge_state == "BEHIND"
+                    and not failed
+                    and not info.get("is_draft")
+                    and (rel_mode == "auto" or not pending)
+                ):
+                    sync_detail = f"Syncing branch with {rel_branch}…"
+                    sha_key = head_sha or pr_url
+                    if self._release_updated_heads.get(pid) != sha_key:
+                        self._release_updated_heads[pid] = sha_key
+                        upd = update_pull_request_branch(repo, pr_url)
+                        if upd.get("ok"):
+                            self._update_release_fields_if_changed(
+                                proj,
+                                {
+                                    "release_status": "watching_ci",
+                                    "release_error": "",
+                                    "release_detail": sync_detail,
+                                    "release_started_at": started_at,
+                                },
+                            )
+                        else:
+                            err_txt = redact_secrets(str(upd.get("error") or "Could not update release branch"))
+                            low_err = err_txt.lower()
+                            if "conflict" in low_err or "not mergeable" in low_err:
+                                self._update_release_fields_if_changed(
+                                    proj,
+                                    {
+                                        "release_status": "needs_attention",
+                                        "release_error": f"Branch sync conflict with {rel_branch}: {err_txt[:300]}",
+                                        "release_detail": f"Merge conflict with {rel_branch}",
+                                        "release_started_at": started_at,
+                                    },
+                                )
+                            else:
+                                self._update_release_fields_if_changed(
+                                    proj,
+                                    {
+                                        "release_status": "watching_ci",
+                                        "release_error": "",
+                                        "release_detail": sync_detail,
+                                        "release_started_at": started_at,
+                                    },
+                                )
+                    else:
+                        detail = self._format_branch_release_detail(info, rel_branch=rel_branch, fallback=sync_detail)
+                        self._update_release_fields_if_changed(
+                            proj,
+                            {
+                                "release_status": "watching_ci",
+                                "release_error": "",
+                                "release_detail": detail,
+                                "release_started_at": started_at,
+                            },
+                        )
+                    continue
+
+                # Checks are actively running again (e.g. after an auto-fix or branch sync pushed to dev) -> watching_ci!
                 if pending:
+                    detail = self._format_branch_release_detail(info, rel_branch=rel_branch)
+                    updates: dict[str, Any] = {
+                        "release_detail": detail,
+                        "release_started_at": started_at,
+                    }
                     if cur_status in ("healing", "needs_attention") and rel_mode == "auto":
-                        self.db.update_project(pid, {"release_status": "watching_ci", "release_error": ""})
+                        updates["release_status"] = "watching_ci"
+                        updates["release_error"] = ""
+                    self._update_release_fields_if_changed(proj, updates)
                     continue
 
                 if failed and not pending:
                     prioritized = prioritize_failed_checks(failed)
                     names = ", ".join(f["name"] for f in prioritized[:3])
                     if rel_mode != "auto":
-                        if cur_status != "needs_attention":
-                            self.db.update_project(
-                                pid,
-                                {"release_status": "needs_attention", "release_error": f"Release check failed: {names}"},
-                            )
+                        self._update_release_fields_if_changed(
+                            proj,
+                            {
+                                "release_status": "needs_attention",
+                                "release_error": f"Release check failed: {names}",
+                                "release_detail": f"Check failed: {names}",
+                                "release_started_at": started_at,
+                            },
+                        )
                         continue
 
                     # Auto mode: NEVER leave the user with a manual Retry while we can self-heal!
                     if self._has_active_release_fix(pid):
-                        if cur_status != "healing":
-                            self.db.update_project(
-                                pid,
-                                {"release_status": "healing", "release_error": f"Auto-fixing release checks: {names}"},
-                            )
+                        self._update_release_fields_if_changed(
+                            proj,
+                            {
+                                "release_status": "healing",
+                                "release_error": f"Auto-fixing release checks: {names}",
+                                "release_detail": "Auto-fixing failing checks…",
+                                "release_started_at": started_at,
+                            },
+                        )
                         continue
 
                     # Grace window right after a fix ships to default_branch while GitHub queues fresh CI checks
                     last_ship = self._release_last_ship_ts.get(pid, 0.0)
                     if last_ship > 0 and (now_m - last_ship) < 45.0:
-                        if cur_status != "watching_ci":
-                            self.db.update_project(pid, {"release_status": "watching_ci", "release_error": ""})
+                        self._update_release_fields_if_changed(
+                            proj,
+                            {
+                                "release_status": "watching_ci",
+                                "release_error": "",
+                                "release_detail": "Waiting for new checks…",
+                                "release_started_at": started_at,
+                            },
+                        )
                         continue
 
-                    head_r = subprocess.run(
-                        ["git", "-C", str(repo), "rev-parse", f"origin/{def_branch}"],
-                        capture_output=True,
-                        text=True,
-                    )
-                    head_sha = head_r.stdout.strip()
                     attempts = self._release_fix_attempts.get(pid, 0)
 
                     # Spawn an autonomous fix sprint (up to 3 consecutive attempts per release cycle, once per failing head SHA)
@@ -2920,7 +3139,12 @@ STRICT RULES (never violate):
                         self.enqueue(fix_task["id"], skip_clarify=True)
                         self.db.update_project(
                             pid,
-                            {"release_status": "healing", "release_error": f"Auto-fixing release checks: {names}"},
+                            {
+                                "release_status": "healing",
+                                "release_error": f"Auto-fixing release checks: {names}",
+                                "release_detail": "Auto-fixing failing checks…",
+                                "release_started_at": started_at,
+                            },
                         )
                     elif cur_status != "needs_attention":
                         # Only escalate after retries are exhausted or a fix finished without advancing default_branch
@@ -2929,8 +3153,21 @@ STRICT RULES (never violate):
                             {
                                 "release_status": "needs_attention",
                                 "release_error": f"Release check still failing after {attempts} auto-fix attempt(s): {names}",
+                                "release_detail": f"Check failed: {names}",
+                                "release_started_at": started_at,
                             },
                         )
+                    continue
+
+                # Non-pending, non-failed, non-mergeable intermediate state (e.g. UNKNOWN / BLOCKED / DIRTY / draft)
+                detail = self._format_branch_release_detail(info, rel_branch=rel_branch)
+                self._update_release_fields_if_changed(
+                    proj,
+                    {
+                        "release_detail": detail,
+                        "release_started_at": started_at,
+                    },
+                )
                 continue
 
             # 1b. If a pre-release default_branch auto-fix finished without opening a PR, recover or escalate cleanly

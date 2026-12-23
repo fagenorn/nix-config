@@ -3241,6 +3241,176 @@ class WorkbenchEndToEndTest(unittest.TestCase):
             self.runner.poll_releases_once()
             self.assertTrue(triggered.wait(timeout=3.0))
 
+    def test_behind_release_pr_auto_syncs_once_per_head_and_merges_when_clean(self) -> None:
+        """BEHIND release PR auto-updates branch once per head SHA, shows live progress detail, and auto-merges when CLEAN."""
+        from unittest import mock
+        from workbench.server import runner as runner_mod
+
+        repo = _init_repo(self.tmp / "behind-repo")
+        subprocess.run(["git", "-C", str(repo), "checkout", "-b", "dev"], check=True, capture_output=True)
+        (repo / "feature.txt").write_text("v1\n")
+        subprocess.run(["git", "-C", str(repo), "add", "feature.txt"], check=True)
+        subprocess.run(["git", "-C", str(repo), "commit", "-m", "Add feature", "--no-gpg-sign"], check=True, capture_output=True)
+        sha1 = subprocess.run(["git", "-C", str(repo), "rev-parse", "HEAD"], check=True, capture_output=True, text=True).stdout.strip()
+        subprocess.run(["git", "-C", str(repo), "update-ref", "refs/remotes/origin/dev", sha1], check=True)
+
+        proj = onboard_local_project(self.db, path=str(repo), name="behind-demo", verify_cmd="", ship_mode="auto_merge")
+        pr_url = "https://github.com/org/behind-demo/pull/42"
+        self.db.update_project(
+            proj["id"],
+            {
+                "release_branch": "main",
+                "release_mode": "auto",
+                "release_status": "watching_ci",
+                "release_pr_url": pr_url,
+            },
+        )
+
+        # 1. PR is BEHIND with green checks -> calls update_pull_request_branch once and records clear sync detail
+        behind_pr = {
+            "ok": True,
+            "state": "OPEN",
+            "is_draft": False,
+            "merge_state": "BEHIND",
+            "head_sha": sha1,
+            "created_at": "2026-12-22T20:00:00Z",
+            "checks_pending": [],
+            "checks_failed": [],
+            "checks_passed": ["Nix Eval", "Conformance"],
+        }
+        with (
+            mock.patch.object(runner_mod, "count_unreleased_commits", return_value=(1, ["Add feature"])),
+            mock.patch.object(runner_mod, "inspect_pull_request", return_value=behind_pr),
+            mock.patch.object(runner_mod, "update_pull_request_branch", return_value={"ok": True}) as mock_update,
+            mock.patch.object(runner_mod, "merge_pull_request") as mock_merge,
+        ):
+            self.runner.poll_releases_once()
+            self.assertEqual(mock_update.call_count, 1)
+            self.assertEqual(mock_update.call_args[0], (repo.resolve(), pr_url))
+            self.assertEqual(mock_merge.call_count, 0)
+            p1 = self.db.get_project(proj["id"])
+            assert p1 is not None
+            self.assertEqual(p1["release_status"], "watching_ci")
+            self.assertEqual(p1["release_detail"], "Syncing branch with main…")
+            self.assertEqual(p1["release_started_at"], "2026-12-22T20:00:00Z")
+
+            # 2. Polling again with the SAME head_sha while still BEHIND must NOT call update_pull_request_branch again
+            self.runner.poll_releases_once()
+            self.assertEqual(mock_update.call_count, 1)
+
+        # 3. Branch advances to sha2 and CI runs 2 checks -> release_detail reflects live check progress
+        sha2 = "b" * 40
+        running_pr = {
+            "ok": True,
+            "state": "OPEN",
+            "is_draft": False,
+            "merge_state": "BLOCKED",
+            "head_sha": sha2,
+            "created_at": "2026-12-22T20:00:00Z",
+            "checks_pending": ["Nix Eval", "Conformance"],
+            "checks_failed": [],
+            "checks_passed": ["Lint"],
+        }
+        with (
+            mock.patch.object(runner_mod, "count_unreleased_commits", return_value=(1, ["Add feature"])),
+            mock.patch.object(runner_mod, "inspect_pull_request", return_value=running_pr),
+            mock.patch.object(runner_mod, "update_pull_request_branch") as mock_update,
+        ):
+            self.runner.poll_releases_once()
+            self.assertEqual(mock_update.call_count, 0)
+            p3 = self.db.get_project(proj["id"])
+            assert p3 is not None
+            self.assertEqual(p3["release_status"], "watching_ci")
+            self.assertEqual(p3["release_detail"], "Running checks (2 remaining)")
+
+        # 4. Checks turn green and merge_state becomes CLEAN -> auto-merges, syncs main back to dev, clears detail
+        clean_pr = {
+            "ok": True,
+            "state": "OPEN",
+            "is_draft": False,
+            "merge_state": "CLEAN",
+            "head_sha": sha2,
+            "created_at": "2026-12-22T20:00:00Z",
+            "checks_pending": [],
+            "checks_failed": [],
+            "checks_passed": ["Lint", "Nix Eval", "Conformance"],
+        }
+        with (
+            mock.patch.object(runner_mod, "count_unreleased_commits", return_value=(1, ["Add feature"])),
+            mock.patch.object(runner_mod, "inspect_pull_request", return_value=clean_pr),
+            mock.patch.object(runner_mod, "merge_pull_request", return_value={"ok": True}) as mock_merge,
+            mock.patch.object(runner_mod, "sync_release_back_to_default", return_value={"ok": True, "synced": True}) as mock_sync_back,
+        ):
+            self.runner.poll_releases_once()
+            self.assertEqual(mock_merge.call_count, 1)
+            self.assertEqual(mock_merge.call_args[0], (repo.resolve(), pr_url))
+            self.assertEqual(mock_merge.call_args[1], {"delete_branch": False})
+            self.assertEqual(mock_sync_back.call_count, 1)
+            self.assertEqual(mock_sync_back.call_args[0], (repo.resolve(), "dev", "main"))
+            p4 = self.db.get_project(proj["id"])
+            assert p4 is not None
+            self.assertEqual(p4["release_status"], "released")
+            self.assertEqual(p4["release_pending_count"], 0)
+            self.assertEqual(p4["release_pr_url"], "")
+            self.assertEqual(p4["release_detail"], "")
+            self.assertEqual(p4["release_started_at"], "")
+
+    def test_sync_release_back_to_default_real_git_remote(self) -> None:
+        """Post-merge sync fast-forwards origin/dev to origin/main when undiverged, and refuses to clobber diverged dev."""
+        from workbench.server.git_ops import sync_release_back_to_default
+
+        bare = self.tmp / "origin.git"
+        subprocess.run(["git", "init", "--bare", "-b", "main", str(bare)], check=True, capture_output=True)
+
+        repo = _init_repo(self.tmp / "local-clone")
+        subprocess.run(["git", "-C", str(repo), "remote", "add", "origin", str(bare)], check=True, capture_output=True)
+        subprocess.run(["git", "-C", str(repo), "push", "-u", "origin", "main"], check=True, capture_output=True)
+
+        # Create dev branch with a new commit and push it
+        subprocess.run(["git", "-C", str(repo), "checkout", "-b", "dev"], check=True, capture_output=True)
+        (repo / "feature.txt").write_text("from dev\n")
+        subprocess.run(["git", "-C", str(repo), "add", "feature.txt"], check=True)
+        subprocess.run(["git", "-C", str(repo), "commit", "-m", "Dev feature", "--no-gpg-sign"], check=True, capture_output=True)
+        subprocess.run(["git", "-C", str(repo), "push", "-u", "origin", "dev"], check=True, capture_output=True)
+
+        # Simulate GitHub merging dev -> main with a merge commit in a separate clone
+        gh_clone = self.tmp / "gh-side"
+        subprocess.run(["git", "clone", str(bare), str(gh_clone)], check=True, capture_output=True)
+        subprocess.run(["git", "-C", str(gh_clone), "config", "user.email", "gh@example.com"], check=True)
+        subprocess.run(["git", "-C", str(gh_clone), "config", "user.name", "GitHub"], check=True)
+        subprocess.run(["git", "-C", str(gh_clone), "checkout", "main"], check=True, capture_output=True)
+        subprocess.run(["git", "-C", str(gh_clone), "merge", "--no-ff", "origin/dev", "-m", "Merge pull request #1"], check=True, capture_output=True)
+        subprocess.run(["git", "-C", str(gh_clone), "push", "origin", "main"], check=True, capture_output=True)
+        main_merge_sha = subprocess.run(["git", "-C", str(gh_clone), "rev-parse", "HEAD"], check=True, capture_output=True, text=True).stdout.strip()
+
+        # 1. Undiverged dev -> fast-forwards origin/dev AND local dev to the merge commit!
+        res = sync_release_back_to_default(repo, "dev", "main")
+        self.assertTrue(res["ok"])
+        self.assertTrue(res["synced"])
+        remote_dev = subprocess.run(["git", "--git-dir", str(bare), "rev-parse", "refs/heads/dev"], check=True, capture_output=True, text=True).stdout.strip()
+        local_dev = subprocess.run(["git", "-C", str(repo), "rev-parse", "dev"], check=True, capture_output=True, text=True).stdout.strip()
+        self.assertEqual(remote_dev, main_merge_sha)
+        self.assertEqual(local_dev, main_merge_sha)
+
+        # 2. Diverged dev (new unmerged commit on dev + independent hotfix on main) -> never overwrites origin/dev!
+        (repo / "next.txt").write_text("newer dev work\n")
+        subprocess.run(["git", "-C", str(repo), "add", "next.txt"], check=True)
+        subprocess.run(["git", "-C", str(repo), "commit", "-m", "New dev work", "--no-gpg-sign"], check=True, capture_output=True)
+        subprocess.run(["git", "-C", str(repo), "push", "origin", "dev"], check=True, capture_output=True)
+        new_dev_sha = subprocess.run(["git", "-C", str(repo), "rev-parse", "HEAD"], check=True, capture_output=True, text=True).stdout.strip()
+
+        (gh_clone / "hotfix.txt").write_text("hotfix on main\n")
+        subprocess.run(["git", "-C", str(gh_clone), "add", "hotfix.txt"], check=True)
+        subprocess.run(["git", "-C", str(gh_clone), "commit", "-m", "Hotfix on main", "--no-gpg-sign"], check=True, capture_output=True)
+        subprocess.run(["git", "-C", str(gh_clone), "push", "origin", "main"], check=True, capture_output=True)
+
+        res2 = sync_release_back_to_default(repo, "dev", "main")
+        self.assertTrue(res2["ok"])
+        self.assertFalse(res2["synced"])
+        self.assertTrue(res2.get("diverged"))
+        remote_dev_after = subprocess.run(["git", "--git-dir", str(bare), "rev-parse", "refs/heads/dev"], check=True, capture_output=True, text=True).stdout.strip()
+        self.assertEqual(remote_dev_after, new_dev_sha)
+
 
 if __name__ == "__main__":
     unittest.main()

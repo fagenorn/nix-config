@@ -45,6 +45,8 @@ CREATE TABLE IF NOT EXISTS projects (
     release_last_commit TEXT NOT NULL DEFAULT '',
     release_last_at TEXT NOT NULL DEFAULT '',
     release_error TEXT NOT NULL DEFAULT '',
+    release_detail TEXT NOT NULL DEFAULT '',
+    release_started_at TEXT NOT NULL DEFAULT '',
     default_backend TEXT NOT NULL DEFAULT '',
     default_model TEXT NOT NULL DEFAULT '',
     default_effort TEXT NOT NULL DEFAULT '',
@@ -239,6 +241,8 @@ class Database:
                 ("release_last_commit", "TEXT NOT NULL DEFAULT ''"),
                 ("release_last_at", "TEXT NOT NULL DEFAULT ''"),
                 ("release_error", "TEXT NOT NULL DEFAULT ''"),
+                ("release_detail", "TEXT NOT NULL DEFAULT ''"),
+                ("release_started_at", "TEXT NOT NULL DEFAULT ''"),
             ]:
                 if col not in pcols:
                     self._conn.execute(f"ALTER TABLE projects ADD COLUMN {col} {ddl}")
@@ -456,6 +460,8 @@ class Database:
             "release_last_commit",
             "release_last_at",
             "release_error",
+            "release_detail",
+            "release_started_at",
             "default_backend",
             "default_model",
             "default_effort",

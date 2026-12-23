@@ -54,6 +54,8 @@ export interface Project {
   release_last_commit?: string;
   release_last_at?: string;
   release_error?: string;
+  release_detail?: string;
+  release_started_at?: string;
   default_backend: string;
   default_model: string;
   default_effort: string;
