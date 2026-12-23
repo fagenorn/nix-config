@@ -5,6 +5,7 @@ from __future__ import annotations
 import json
 import os
 import re
+import signal
 import subprocess
 import sys
 import threading
@@ -19,6 +20,7 @@ from .backends import BackendRegistry, TurnResult
 from .db import Database, utcnow
 from .git_ops import (
     abort_rebase,
+    cleanup_interrupted_git_state,
     commit_wip_if_dirty,
     complete_merge_and_push,
     count_commits_since,
@@ -729,6 +731,14 @@ except Exception as exc:
 """
 
 
+_SHUTDOWN_CHECKPOINT_MSG = "Paused cleanly for system update — will resume automatically on startup."
+_RESUME_CONTINUATION_PROMPT = (
+    "Swarm restarted cleanly after a system update. "
+    "Inspect your current worktree (`git status`) and continue right where you left off "
+    "without redoing completed work."
+)
+
+
 class TaskRunner:
     """Concurrent background task executor with bounded parallelism, MergeQueue, and autonomous CIWatcher."""
 
@@ -748,9 +758,12 @@ class TaskRunner:
         self._pool = ThreadPoolExecutor(max_workers=16, thread_name_prefix="wb-task")
         self._ask_pool = ThreadPoolExecutor(max_workers=8, thread_name_prefix="wb-ask")
         self._lock = threading.Lock()
+        self._shutting_down = threading.Event()
+        self._shutdown_notified: set[str] = set()
         self._cancels: dict[str, threading.Event] = {}
         self._procs: dict[str, dict[str, Any]] = {}
         self._active: set[str] = set()
+        self._shipping_active: set[str] = set()
         self._ask_lock = threading.Lock()
         self._ask_cancels: dict[str, threading.Event] = {}
         self._ask_procs: dict[str, dict[str, Any]] = {}
@@ -762,6 +775,7 @@ class TaskRunner:
         self._ci_poll_interval = max(0.5, ci_poll_interval)
         self._release_debounce_seconds = 45.0
         self._release_stuck_timeout_seconds = 1200.0
+        self._self_release_max_wait_seconds = 600.0
         self._ci_stop = threading.Event()
         self._ci_wake = threading.Event()
         self._ci_fix_attempts: dict[str, int] = {}
@@ -770,6 +784,7 @@ class TaskRunner:
         self._ci_remediating: set[str] = set()
         self._post_merge_done: set[str] = set()
         self._release_last_ship_ts: dict[str, float] = {}
+        self._release_wait_since: dict[str, float] = {}
         self._release_busy: set[str] = set()
         self._release_procs: dict[str, subprocess.Popen[Any]] = {}
         self._release_fixed_heads: dict[str, str] = {}
@@ -793,31 +808,76 @@ class TaskRunner:
         except Exception:
             return 6
 
+    def _record_shutdown_checkpoint(self, task_id: str) -> None:
+        """Post a single quiet checkpoint note during graceful shutdown without altering task status."""
+        with self._lock:
+            if task_id in self._shutdown_notified:
+                return
+            self._shutdown_notified.add(task_id)
+        try:
+            task = self.db.get_task(task_id)
+            if task and task["status"] in ("queued", "triaging", "planning", "running", "verifying", "shipping"):
+                self.db.add_message(
+                    task_id,
+                    "system",
+                    _SHUTDOWN_CHECKPOINT_MSG,
+                    project_id=task["project_id"],
+                )
+        except Exception:
+            pass
+
     def shutdown(self) -> None:
+        self._shutting_down.set()
         self._ci_stop.set()
         self._ci_wake.set()
+        procs_to_wait: list[subprocess.Popen[Any]] = []
         with self._lock:
             self._pending.clear()
             self._pending_ids.clear()
+            active_task_ids = list(self._active | self._shipping_active)
             for ev in self._cancels.values():
                 ev.set()
             for holder in self._procs.values():
                 proc = holder.get("proc")
                 if proc and proc.poll() is None:
+                    procs_to_wait.append(proc)
                     try:
-                        os.killpg(proc.pid, 15)
+                        os.killpg(proc.pid, signal.SIGTERM)
                     except Exception:
-                        pass
+                        try:
+                            proc.terminate()
+                        except Exception:
+                            pass
         with self._ask_lock:
             for ev in self._ask_cancels.values():
                 ev.set()
             for holder in self._ask_procs.values():
                 proc = holder.get("proc")
                 if proc and proc.poll() is None:
+                    procs_to_wait.append(proc)
                     try:
-                        os.killpg(proc.pid, 15)
+                        os.killpg(proc.pid, signal.SIGTERM)
                     except Exception:
-                        pass
+                        try:
+                            proc.terminate()
+                        except Exception:
+                            pass
+
+        # Record quiet pause checkpoints while SQLite is still open; never mark tasks cancelled/failed.
+        for tid in active_task_ids:
+            self._record_shutdown_checkpoint(tid)
+
+        # Wait briefly (up to 2s) for child processes to terminate cleanly on SIGTERM
+        # and active worker turns to unwind before the database closes.
+        deadline = time.monotonic() + 2.0
+        while time.monotonic() < deadline:
+            procs_alive = any(p.poll() is None for p in procs_to_wait)
+            with self._lock:
+                workers_alive = bool(self._active or self._shipping_active)
+            if not procs_alive and not workers_alive:
+                break
+            time.sleep(0.05)
+
         self._pool.shutdown(wait=False)
         self._ask_pool.shutdown(wait=False)
 
@@ -833,7 +893,7 @@ class TaskRunner:
             self._pool.submit(self._run_safe, nid, ev, holder, sc, fu, rp)
 
     def _pop_next_locked(self) -> tuple[str, bool, str, bool, threading.Event, dict[str, Any]] | None:
-        if len(self._active) >= self._max_parallel():
+        if self._shutting_down.is_set() or len(self._active) >= self._max_parallel():
             return None
         while self._pending:
             tid, sc, fu, rp = self._pending.popleft()
@@ -850,19 +910,97 @@ class TaskRunner:
 
     def is_running(self, task_id: str) -> bool:
         with self._lock:
-            return task_id in self._active
+            return task_id in self._active or task_id in self._shipping_active
+
+    def _resume_ship_safe(self, task_id: str) -> None:
+        try:
+            if self._shutting_down.is_set():
+                self._record_shutdown_checkpoint(task_id)
+                return
+            self.ship_task_sync(task_id, push=True)
+        except Exception as exc:
+            if self._shutting_down.is_set():
+                self._record_shutdown_checkpoint(task_id)
+                return
+            task = self.db.get_task(task_id)
+            pid = task["project_id"] if task else ""
+            self.db.update_task(task_id, {"status": "ready", "error": f"Resume ship error: {exc}"})
+            self.db.add_message(task_id, "system", f"Resume ship failed: {exc}", project_id=pid)
+        finally:
+            with self._lock:
+                self._shipping_active.discard(task_id)
+            if not self._shutting_down.is_set():
+                self._sync_parent_mission(task_id)
 
     def resume_interrupted(self) -> list[str]:
-        """Reconcile any completed detached releases and re-enqueue tasks interrupted by a restart/switch."""
+        """Reconcile detached releases and losslessly recover all tasks interrupted by a restart/switch."""
         try:
             self.reconcile_command_releases()
         except Exception:
             pass
         resumed: list[str] = []
-        for t in self.db.list_tasks(limit=100):
-            if t["status"] in ("queued", "triaging", "running", "verifying"):
-                if self.enqueue(t["id"], skip_clarify=bool(t.get("session_id"))):
-                    resumed.append(t["id"])
+        seen: set[str] = set()
+
+        for status in ("shipping", "running", "verifying", "triaging", "queued"):
+            for t in self.db.list_tasks(status=status, limit=500):
+                tid = t["id"]
+                if tid in seen:
+                    continue
+                seen.add(tid)
+                wt_str = (t.get("worktree_path") or "").strip()
+                wt_path = Path(wt_str) if wt_str else None
+                has_worktree = bool(wt_path and wt_path.is_dir())
+                has_session = bool((t.get("session_id") or "").strip())
+
+                if status == "shipping":
+                    if has_worktree and wt_path is not None:
+                        cleanup_interrupted_git_state(wt_path)
+                        with self._lock:
+                            if tid in self._active or tid in self._pending_ids or tid in self._shipping_active:
+                                continue
+                            self._shipping_active.add(tid)
+                        self._pool.submit(self._resume_ship_safe, tid)
+                        resumed.append(tid)
+                    elif t.get("pr_url"):
+                        self.db.update_task(tid, {"status": "watching_ci", "error": ""})
+                        self._ci_wake.set()
+                        resumed.append(tid)
+                    else:
+                        project = self.db.get_project(t["project_id"])
+                        head = (t.get("head_commit") or "").strip()
+                        if project and head:
+                            repo = Path(project["path"])
+                            def_head = get_branch_head(repo, project["default_branch"], fetch=False)
+                            if def_head and is_commit_ancestor_or_equal(repo, head, def_head):
+                                self._finalize_shipped(tid, project, head, run_deploy=True)
+                                resumed.append(tid)
+                                continue
+                        self.db.update_task(
+                            tid,
+                            {
+                                "status": "ready",
+                                "error": "Worktree missing after restart while shipping — please review or retry.",
+                            },
+                        )
+                        self._sync_parent_mission(tid)
+                elif status in ("running", "verifying"):
+                    if has_worktree and wt_path is not None:
+                        cleanup_interrupted_git_state(wt_path)
+                    if has_session and has_worktree:
+                        if self.enqueue(tid, skip_clarify=True, follow_up_prompt=_RESUME_CONTINUATION_PROMPT):
+                            resumed.append(tid)
+                    else:
+                        if self.enqueue(tid, skip_clarify=has_session):
+                            resumed.append(tid)
+                else:
+                    # queued / triaging
+                    if self.enqueue(tid, skip_clarify=has_session):
+                        resumed.append(tid)
+
+        # Re-sync parent mission rollup for any swarming parent tasks once children recover.
+        for parent in self.db.list_tasks(status="swarming", limit=500):
+            self._sync_parent_mission_by_id(parent["id"])
+
         return resumed
 
     def stop_task(self, task_id: str) -> bool:
@@ -900,6 +1038,8 @@ class TaskRunner:
         """Schedule a task on the bounded concurrent pool; excess tasks wait cleanly in FIFO order."""
         job: tuple[str, bool, str, bool, threading.Event, dict[str, Any]] | None = None
         with self._lock:
+            if self._shutting_down.is_set():
+                return False
             if task_id in self._active or task_id in self._pending_ids:
                 return False
             self._pending.append((task_id, skip_clarify, follow_up_prompt, revise_plan))
@@ -922,20 +1062,26 @@ class TaskRunner:
         try:
             self._execute_pipeline(task_id, cancel_ev, proc_holder, skip_clarify, follow_up_prompt, revise_plan)
         except Exception as exc:
+            if self._shutting_down.is_set():
+                self._record_shutdown_checkpoint(task_id)
+                return
             task = self.db.get_task(task_id)
             pid = task["project_id"] if task else ""
             self.db.update_task(task_id, {"status": "failed", "error": str(exc), "finished_at": utcnow()})
             self.db.add_message(task_id, "system", f"Unexpected runner error: {exc}", project_id=pid)
         finally:
             self._clear_active_and_dispatch(task_id)
-            self._sync_parent_mission(task_id)
+            if not self._shutting_down.is_set():
+                self._sync_parent_mission(task_id)
 
     def _sync_parent_mission(self, child_task_id: str) -> None:
         """Roll up child worker status onto parent Swarm mission automatically."""
         child = self.db.get_task(child_task_id)
         if not child or not child.get("parent_task_id"):
             return
-        parent_id = child["parent_task_id"]
+        self._sync_parent_mission_by_id(child["parent_task_id"])
+
+    def _sync_parent_mission_by_id(self, parent_id: str) -> None:
         parent = self.db.get_task(parent_id)
         if not parent:
             return
@@ -1034,6 +1180,9 @@ class TaskRunner:
             proc_holder=proc_holder,
         )
         self._record_usage(task_id, rev_res)
+        if self._shutting_down.is_set():
+            self._record_shutdown_checkpoint(task_id)
+            return
         if cancel_ev.is_set():
             return
 
@@ -1137,6 +1286,9 @@ class TaskRunner:
                 proc_holder=proc_holder,
             )
             self._record_usage(task_id, triage_res)
+            if self._shutting_down.is_set():
+                self._record_shutdown_checkpoint(task_id)
+                return
             if cancel_ev.is_set():
                 return
 
@@ -1218,6 +1370,9 @@ class TaskRunner:
                 self.db.add_message(task_id, "system", f"Backend `{backend_id}` error: {triage_res.error}", project_id=project["id"])
                 return
 
+        if self._shutting_down.is_set():
+            self._record_shutdown_checkpoint(task_id)
+            return
         if cancel_ev.is_set():
             return
 
@@ -1226,14 +1381,25 @@ class TaskRunner:
         task = self.db.get_task(task_id) or task
 
         with self._merge_lock_for(project["id"]):
-            wt_dir, branch, base_commit = ensure_worktree(
-                repo=repo,
-                worktrees_root=self.worktrees_root,
-                project_id=project["id"],
-                task_id=task_id,
-                title=task["title"],
-                default_branch=project["default_branch"],
-            )
+            existing_wt = Path(task["worktree_path"]) if task.get("worktree_path") else None
+            if existing_wt and existing_wt.is_dir() and (existing_wt / ".git").exists():
+                wt_dir = existing_wt
+                cur_br = subprocess.run(
+                    ["git", "-C", str(wt_dir), "branch", "--show-current"],
+                    capture_output=True,
+                    text=True,
+                ).stdout.strip()
+                branch = cur_br or task.get("branch") or ""
+                base_commit = task.get("base_commit") or get_branch_head(repo, project["default_branch"], fetch=False)
+            else:
+                wt_dir, branch, base_commit = ensure_worktree(
+                    repo=repo,
+                    worktrees_root=self.worktrees_root,
+                    project_id=project["id"],
+                    task_id=task_id,
+                    title=task["title"],
+                    default_branch=project["default_branch"],
+                )
         task = (
             self.db.update_task(
                 task_id,
@@ -1265,8 +1431,14 @@ class TaskRunner:
         )
         self._record_usage(task_id, res)
         if res.session_id:
-            self.db.update_task(task_id, {"session_id": res.session_id}, emit_event=False)
+            try:
+                self.db.update_task(task_id, {"session_id": res.session_id}, emit_event=False)
+            except Exception:
+                pass
 
+        if self._shutting_down.is_set():
+            self._record_shutdown_checkpoint(task_id)
+            return
         if cancel_ev.is_set():
             return
 
@@ -1279,6 +1451,11 @@ class TaskRunner:
                 project_id=project["id"],
             )
             if cancel_ev.wait(5.0):
+                if self._shutting_down.is_set():
+                    self._record_shutdown_checkpoint(task_id)
+                return
+            if self._shutting_down.is_set():
+                self._record_shutdown_checkpoint(task_id)
                 return
             task = self.db.get_task(task_id) or task
             res = backend.run_turn(
@@ -1294,7 +1471,13 @@ class TaskRunner:
             )
             self._record_usage(task_id, res)
             if res.session_id:
-                self.db.update_task(task_id, {"session_id": res.session_id}, emit_event=False)
+                try:
+                    self.db.update_task(task_id, {"session_id": res.session_id}, emit_event=False)
+                except Exception:
+                    pass
+            if self._shutting_down.is_set():
+                self._record_shutdown_checkpoint(task_id)
+                return
             if cancel_ev.is_set():
                 return
 
@@ -1326,11 +1509,19 @@ class TaskRunner:
             self.db.update_task(task_id, {"status": "verifying"})
             effective_verify = verify_cmd
             for attempt in range(1, 4):
+                if self._shutting_down.is_set():
+                    self._record_shutdown_checkpoint(task_id)
+                    return
                 if cancel_ev.is_set():
                     return
                 ok_v, v_out, v_rc = self._run_shell_step(
                     task_id, project["id"], wt_dir, effective_verify, "verify", cancel_ev, proc_holder
                 )
+                if self._shutting_down.is_set():
+                    self._record_shutdown_checkpoint(task_id)
+                    return
+                if cancel_ev.is_set():
+                    return
                 # Auto-wrap in `devenv shell --` on exit 127 (command not found) in devenv.nix repos
                 if (
                     not ok_v
@@ -1348,6 +1539,11 @@ class TaskRunner:
                     ok_v, v_out, v_rc = self._run_shell_step(
                         task_id, project["id"], wt_dir, effective_verify, "verify", cancel_ev, proc_holder
                     )
+                    if self._shutting_down.is_set():
+                        self._record_shutdown_checkpoint(task_id)
+                        return
+                    if cancel_ev.is_set():
+                        return
                 if ok_v:
                     self.db.add_message(
                         task_id,
@@ -1404,10 +1600,26 @@ class TaskRunner:
                     proc_holder=proc_holder,
                 )
                 self._record_usage(task_id, fix_res)
+                if fix_res.session_id:
+                    try:
+                        self.db.update_task(task_id, {"session_id": fix_res.session_id}, emit_event=False)
+                    except Exception:
+                        pass
+                if self._shutting_down.is_set():
+                    self._record_shutdown_checkpoint(task_id)
+                    return
+                if cancel_ev.is_set():
+                    return
                 if fix_res.text:
                     self.db.add_message(task_id, "assistant", fix_res.text, project_id=project["id"])
                     self._capture_learnings(fix_res.text, project_id=project["id"], task_id=task_id, wt_dir=wt_dir)
                 self.db.update_task(task_id, {"status": "verifying"})
+
+        if self._shutting_down.is_set():
+            self._record_shutdown_checkpoint(task_id)
+            return
+        if cancel_ev.is_set():
+            return
 
         # --- Stage 4: Finalize Diff & Autonomous End-to-End Delivery ---
         head = commit_wip_if_dirty(wt_dir, task["title"])
@@ -1501,22 +1713,23 @@ class TaskRunner:
 
         rc = proc.returncode if proc.returncode is not None else -1
         out = "".join(lines)
-        ok = rc == 0 and not cancel_ev.is_set()
-        self.db.emit(
-            "stream.tool",
-            {
-                "type": "tool",
-                "state": "DONE",
-                "name": label,
-                "parameters": {"command": command},
-                "output": out[-4000:],
-                "duration_seconds": round(time.monotonic() - t0, 1),
-                "error": None if ok else {"message": f"exit code {rc}"},
-            },
-            task_id=task_id,
-            project_id=project_id,
-            persist=True,
-        )
+        ok = rc == 0 and not cancel_ev.is_set() and not self._shutting_down.is_set()
+        if not self._shutting_down.is_set():
+            self.db.emit(
+                "stream.tool",
+                {
+                    "type": "tool",
+                    "state": "DONE",
+                    "name": label,
+                    "parameters": {"command": command},
+                    "output": out[-4000:],
+                    "duration_seconds": round(time.monotonic() - t0, 1),
+                    "error": None if ok else {"message": f"exit code {rc}"},
+                },
+                task_id=task_id,
+                project_id=project_id,
+                persist=True,
+            )
         return ok, out, rc
 
     def _capture_learnings(self, text: str, *, project_id: str, task_id: str, wt_dir: Path | None = None) -> None:
@@ -2134,8 +2347,11 @@ STRICT RULES (never violate):
         self.reconcile_command_releases()
         projects = self.db.list_projects()
         total_active = self.db.count_active_tasks()
+        shipping_active = self.db.count_shipping_tasks()
         with self._lock:
-            total_active = max(total_active, len(self._active) + len(self._pending_ids))
+            in_mem_active = len(self._active | self._pending_ids | self._shipping_active)
+            total_active = max(total_active, in_mem_active)
+            shipping_active = max(shipping_active, len(self._shipping_active))
         now_m = time.monotonic()
 
         for proj in projects:
@@ -2160,6 +2376,7 @@ STRICT RULES (never violate):
             # --- Mechanism B: Command Activation (detached self-safe deploy_cmd) ---
             if mech == "command":
                 if cur_status == "releasing":
+                    self._release_wait_since.pop(pid, None)
                     continue
 
                 last_commit = (proj.get("release_last_commit") or "").strip()
@@ -2171,6 +2388,7 @@ STRICT RULES (never violate):
                         init_patch: dict[str, Any] = {"release_last_commit": head_sha, "release_pending_count": 0}
                         if cur_status == "batching":
                             init_patch["release_status"] = ""
+                            init_patch["release_error"] = ""
                         self.db.update_project(pid, init_patch)
                     continue
 
@@ -2183,6 +2401,7 @@ STRICT RULES (never violate):
                         patch.update({"release_status": "released" if cur_status == "healing" else "", "release_error": ""})
                     self._release_fix_attempts.pop(pid, None)
                     self._release_fixed_heads.pop(pid, None)
+                    self._release_wait_since.pop(pid, None)
                     if patch:
                         self.db.update_project(pid, patch)
                     continue
@@ -2191,6 +2410,7 @@ STRICT RULES (never violate):
                     self.db.update_project(pid, patch)
 
                 if cur_status == "healing":
+                    self._release_wait_since.pop(pid, None)
                     if self._has_active_release_fix(pid):
                         continue
                     if head_sha and self._release_fixed_heads.get(pid) != head_sha:
@@ -2208,13 +2428,55 @@ STRICT RULES (never violate):
 
                 if rel_mode == "auto" and cur_status not in ("releasing", "healing", "needs_attention"):
                     self_restarting = _is_self_restarting_project(proj)
-                    busy_count = total_active if self_restarting else active_on_proj
                     last_ship = self._release_last_ship_ts.get(pid, 0.0)
-                    if busy_count > 0 or (last_ship > 0 and (now_m - last_ship) < self._release_debounce_seconds):
-                        if cur_status != "batching":
-                            self.db.update_project(pid, {"release_status": "batching"})
-                    else:
-                        self._pool.submit(self.trigger_release_sync, pid)
+                    in_debounce = last_ship > 0 and (now_m - last_ship) < self._release_debounce_seconds
+
+                    if not self_restarting:
+                        if active_on_proj > 0 or in_debounce:
+                            if cur_status != "batching":
+                                self.db.update_project(pid, {"release_status": "batching"})
+                        else:
+                            self._pool.submit(self.trigger_release_sync, pid)
+                        continue
+
+                    # Self-restarting project: prefer clean fleet-wide drain, NEVER interrupt own tasks or any shipping task,
+                    # and proceed safely after max wait expires once shipping == 0 and active_on_proj == 0.
+                    if active_on_proj > 0 or in_debounce:
+                        self._release_wait_since.pop(pid, None)
+                        wait_msg = (
+                            "Waiting for active sprints on this project to finish before applying update."
+                            if active_on_proj > 0
+                            else "Batching recent updates before applying system update."
+                        )
+                        if cur_status != "batching" or (proj.get("release_error") or "") != wait_msg:
+                            self.db.update_project(pid, {"release_status": "batching", "release_error": wait_msg})
+                        continue
+
+                    if shipping_active > 0:
+                        self._release_wait_since.setdefault(pid, now_m)
+                        wait_msg = "Waiting for an in-flight git ship to complete before applying system update."
+                        if cur_status != "batching" or (proj.get("release_error") or "") != wait_msg:
+                            self.db.update_project(pid, {"release_status": "batching", "release_error": wait_msg})
+                        continue
+
+                    if total_active > 0:
+                        wait_since = self._release_wait_since.setdefault(pid, now_m)
+                        waited = now_m - wait_since
+                        if waited < self._self_release_max_wait_seconds:
+                            rem_s = max(1, int(round(self._self_release_max_wait_seconds - waited)))
+                            rem_label = f"{(rem_s + 59) // 60}m" if rem_s >= 60 else f"{rem_s}s"
+                            other_label = "1 active sprint" if total_active == 1 else f"{total_active} active sprints"
+                            wait_msg = (
+                                f"Waiting for {other_label} on other projects to finish cleanly "
+                                f"(will safely pause & auto-resume after {rem_label})."
+                            )
+                            if cur_status != "batching" or (proj.get("release_error") or "") != wait_msg:
+                                self.db.update_project(pid, {"release_status": "batching", "release_error": wait_msg})
+                            continue
+
+                    # Either fleet drained to 0, or max wait elapsed with 0 shipping tasks and 0 tasks on this project
+                    self._release_wait_since.pop(pid, None)
+                    self._pool.submit(self.trigger_release_sync, pid)
                 continue
 
             # --- Mechanism A: Branch Promotion (default_branch -> release_branch) ---
@@ -2580,8 +2842,12 @@ STRICT RULES (never violate):
                         effort=effort,
                         timeout_seconds=600,
                         on_event=self._stream_handler(task_id, project["id"]),
+                        cancel_event=self._shutting_down,
                     )
                     self._record_usage(task_id, res_fix)
+                    if self._shutting_down.is_set():
+                        self._record_shutdown_checkpoint(task_id)
+                        return
                     if res_fix.text:
                         self.db.add_message(task_id, "assistant", res_fix.text, project_id=project["id"])
                     if not res_fix.ok or is_rebase_in_progress(wt):
@@ -2640,6 +2906,9 @@ STRICT RULES (never violate):
 
                 self.db.update_task(task_id, {"status": "shipping", "error": ""})
                 mres = merge_pull_request(cwd, pr_ref)
+                if self._shutting_down.is_set():
+                    self._record_shutdown_checkpoint(task_id)
+                    return
                 if not mres.get("ok"):
                     # Might have raced with another merge; return to watching_ci so next tick rebases cleanly
                     self.db.update_task(task_id, {"status": "watching_ci"})
@@ -2666,6 +2935,9 @@ STRICT RULES (never violate):
         pr_body: str = "",
     ) -> dict[str, Any]:
         """Serialize per-project landing via MergeQueue, with AI conflict resolution and protected-branch PR fallback."""
+        if self._shutting_down.is_set():
+            self._record_shutdown_checkpoint(task_id)
+            return {"ok": False, "interrupted": True, "error": "Paused for system update"}
         task = self.db.get_task(task_id)
         if not task:
             return {"ok": False, "error": "Task not found"}
@@ -2676,98 +2948,159 @@ STRICT RULES (never violate):
         if not wt or not wt.is_dir():
             return {"ok": False, "error": "Task has no active worktree to ship"}
 
-        self.db.update_task(task_id, {"status": "shipping", "error": ""})
-        repo = Path(project["path"])
-        merge_lock = self._merge_lock_for(project["id"])
+        added_shipping = False
+        created_cancel = False
+        created_proc = False
+        with self._lock:
+            if task_id not in self._shipping_active:
+                self._shipping_active.add(task_id)
+                added_shipping = True
+            ship_cancel = self._cancels.get(task_id)
+            if ship_cancel is None:
+                ship_cancel = threading.Event()
+                self._cancels[task_id] = ship_cancel
+                created_cancel = True
+            ship_proc = self._procs.get(task_id)
+            if ship_proc is None:
+                ship_proc = {}
+                self._procs[task_id] = ship_proc
+                created_proc = True
 
-        with merge_lock:
-            rb = start_rebase_onto_target(
-                repo=repo,
-                wt_dir=wt,
-                default_branch=project["default_branch"],
-                title=task["title"],
-            )
-            if not rb["ok"]:
-                conflicts = rb.get("conflicts") or []
-                if conflicts:
-                    # Automatic AI-assisted conflict resolution inside the isolated worktree!
-                    self.db.add_message(
-                        task_id,
-                        "system",
-                        f"Rebase onto `{rb['target_ref']}` hit conflicts in {', '.join(conflicts)} — auto-resolving with agent...",
-                        project_id=project["id"],
-                    )
-                    backend_id, model, effort = self._resolve_backend_model(project, task)
-                    backend = self.backends.get(backend_id)
-                    verify_cmd = (project.get("verify_cmd") or "").strip()
-                    verify_line = f"Then run `{verify_cmd}` to verify everything passes." if verify_cmd else ""
-                    resolve_prompt = (
-                        f"Another concurrent task merged onto `{rb['target_ref']}` while you worked, "
-                        f"causing a git rebase conflict in: {', '.join(conflicts)}.\n\n"
-                        "Please:\n"
-                        "1. Inspect the conflict markers in those files and resolve them cleanly, preserving BOTH the newly merged changes AND your task's changes.\n"
-                        "2. Stage the resolved files (`git add <files>`) and finish the rebase (`GIT_EDITOR=true git rebase --continue`).\n"
-                        f"3. {verify_line}\n"
-                        "Keep your response concise."
-                    )
-                    res_fix = backend.run_turn(
-                        cwd=wt,
-                        prompt=resolve_prompt,
-                        session_id=task.get("session_id", ""),
-                        model=model,
-                        effort=effort,
-                        timeout_seconds=600,
-                        on_event=self._stream_handler(task_id, project["id"]),
-                    )
-                    self._record_usage(task_id, res_fix)
-                    if res_fix.text:
-                        self.db.add_message(task_id, "assistant", res_fix.text, project_id=project["id"])
-                    if not res_fix.ok or is_rebase_in_progress(wt):
-                        abort_rebase(wt)
-                        err = res_fix.error or f"Auto-resolve did not finish rebase on {', '.join(conflicts)}"
-                        self.db.update_task(task_id, {"status": "ready", "error": err})
-                        self.db.add_message(task_id, "system", f"Ship paused: {err}", project_id=project["id"])
-                        return {"ok": False, "error": err}
-                    if verify_cmd:
-                        ok_v, v_out, _ = self._run_shell_step(
-                            task_id, project["id"], wt, verify_cmd, "verify-after-rebase", threading.Event(), {}
+        try:
+            self.db.update_task(task_id, {"status": "shipping", "error": ""})
+            repo = Path(project["path"])
+            merge_lock = self._merge_lock_for(project["id"])
+
+            with merge_lock:
+                if self._shutting_down.is_set():
+                    self._record_shutdown_checkpoint(task_id)
+                    return {"ok": False, "interrupted": True, "error": "Paused for system update"}
+
+                rb = start_rebase_onto_target(
+                    repo=repo,
+                    wt_dir=wt,
+                    default_branch=project["default_branch"],
+                    title=task["title"],
+                )
+                if self._shutting_down.is_set():
+                    self._record_shutdown_checkpoint(task_id)
+                    return {"ok": False, "interrupted": True, "error": "Paused for system update"}
+
+                if not rb["ok"]:
+                    conflicts = rb.get("conflicts") or []
+                    if conflicts:
+                        # Automatic AI-assisted conflict resolution inside the isolated worktree!
+                        self.db.add_message(
+                            task_id,
+                            "system",
+                            f"Rebase onto `{rb['target_ref']}` hit conflicts in {', '.join(conflicts)} — auto-resolving with agent...",
+                            project_id=project["id"],
                         )
-                        if not ok_v:
-                            err = f"Post-rebase verify failed: {v_out[-500:]}"
+                        backend_id, model, effort = self._resolve_backend_model(project, task)
+                        backend = self.backends.get(backend_id)
+                        verify_cmd = (project.get("verify_cmd") or "").strip()
+                        verify_line = f"Then run `{verify_cmd}` to verify everything passes." if verify_cmd else ""
+                        resolve_prompt = (
+                            f"Another concurrent task merged onto `{rb['target_ref']}` while you worked, "
+                            f"causing a git rebase conflict in: {', '.join(conflicts)}.\n\n"
+                            "Please:\n"
+                            "1. Inspect the conflict markers in those files and resolve them cleanly, preserving BOTH the newly merged changes AND your task's changes.\n"
+                            "2. Stage the resolved files (`git add <files>`) and finish the rebase (`GIT_EDITOR=true git rebase --continue`).\n"
+                            f"3. {verify_line}\n"
+                            "Keep your response concise."
+                        )
+                        res_fix = backend.run_turn(
+                            cwd=wt,
+                            prompt=resolve_prompt,
+                            session_id=task.get("session_id", ""),
+                            model=model,
+                            effort=effort,
+                            timeout_seconds=600,
+                            on_event=self._stream_handler(task_id, project["id"]),
+                            cancel_event=ship_cancel,
+                            proc_holder=ship_proc,
+                        )
+                        self._record_usage(task_id, res_fix)
+                        if res_fix.session_id:
+                            try:
+                                self.db.update_task(task_id, {"session_id": res_fix.session_id}, emit_event=False)
+                            except Exception:
+                                pass
+                        if self._shutting_down.is_set():
+                            self._record_shutdown_checkpoint(task_id)
+                            return {"ok": False, "interrupted": True, "error": "Paused for system update"}
+                        if ship_cancel.is_set():
+                            abort_rebase(wt)
+                            return {"ok": False, "error": "Stopped by user"}
+                        if res_fix.text:
+                            self.db.add_message(task_id, "assistant", res_fix.text, project_id=project["id"])
+                        if not res_fix.ok or is_rebase_in_progress(wt):
+                            abort_rebase(wt)
+                            err = res_fix.error or f"Auto-resolve did not finish rebase on {', '.join(conflicts)}"
                             self.db.update_task(task_id, {"status": "ready", "error": err})
-                            self.db.add_message(task_id, "system", err, project_id=project["id"])
+                            self.db.add_message(task_id, "system", f"Ship paused: {err}", project_id=project["id"])
                             return {"ok": False, "error": err}
-                else:
-                    abort_rebase(wt)
-                    err = f"Rebase onto {rb['target_ref']} failed: {rb.get('error', '')}"
-                    self.db.update_task(task_id, {"status": "ready", "error": err})
-                    self.db.add_message(task_id, "system", f"Ship failed: {err}", project_id=project["id"])
-                    return {"ok": False, "error": err}
+                        if verify_cmd:
+                            ok_v, v_out, _ = self._run_shell_step(
+                                task_id, project["id"], wt, verify_cmd, "verify-after-rebase", ship_cancel, ship_proc
+                            )
+                            if self._shutting_down.is_set():
+                                self._record_shutdown_checkpoint(task_id)
+                                return {"ok": False, "interrupted": True, "error": "Paused for system update"}
+                            if ship_cancel.is_set():
+                                return {"ok": False, "error": "Stopped by user"}
+                            if not ok_v:
+                                err = f"Post-rebase verify failed: {v_out[-500:]}"
+                                self.db.update_task(task_id, {"status": "ready", "error": err})
+                                self.db.add_message(task_id, "system", err, project_id=project["id"])
+                                return {"ok": False, "error": err}
+                    else:
+                        abort_rebase(wt)
+                        err = f"Rebase onto {rb['target_ref']} failed: {rb.get('error', '')}"
+                        self.db.update_task(task_id, {"status": "ready", "error": err})
+                        self.db.add_message(task_id, "system", f"Ship failed: {err}", project_id=project["id"])
+                        return {"ok": False, "error": err}
 
-            res = complete_merge_and_push(
-                repo=repo,
-                wt_dir=wt,
-                branch=task["branch"],
-                default_branch=project["default_branch"],
-                target_ref=rb["target_ref"],
-                has_origin=rb["has_origin"],
-                push=push,
-            )
-            if not res.get("ok"):
-                if res.get("protected"):
-                    # Branch is protected on GitHub: seamlessly hand off to autonomous PR -> CI -> Auto-Merge!
-                    self.db.add_message(
-                        task_id,
-                        "system",
-                        f"`{project['default_branch']}` is branch-protected on GitHub — automatically switching to PR → CI → Auto-Merge.",
-                        project_id=project["id"],
-                    )
-                    return self._enter_auto_pr_mode(task_id, pr_body=pr_body)
-                self.db.update_task(task_id, {"status": "ready", "error": res.get("error", "Merge failed")})
-                self.db.add_message(task_id, "system", f"Ship failed: {res.get('error')}", project_id=project["id"])
-                return res
+                if self._shutting_down.is_set():
+                    self._record_shutdown_checkpoint(task_id)
+                    return {"ok": False, "interrupted": True, "error": "Paused for system update"}
 
-        return self._finalize_shipped(task_id, project, res["head"], run_deploy=run_deploy)
+                res = complete_merge_and_push(
+                    repo=repo,
+                    wt_dir=wt,
+                    branch=task["branch"],
+                    default_branch=project["default_branch"],
+                    target_ref=rb["target_ref"],
+                    has_origin=rb["has_origin"],
+                    push=push,
+                )
+                if self._shutting_down.is_set() and not res.get("ok"):
+                    self._record_shutdown_checkpoint(task_id)
+                    return {"ok": False, "interrupted": True, "error": "Paused for system update"}
+
+                if not res.get("ok"):
+                    if res.get("protected"):
+                        # Branch is protected on GitHub: seamlessly hand off to autonomous PR -> CI -> Auto-Merge!
+                        self.db.add_message(
+                            task_id,
+                            "system",
+                            f"`{project['default_branch']}` is branch-protected on GitHub — automatically switching to PR → CI → Auto-Merge.",
+                            project_id=project["id"],
+                        )
+                        return self._enter_auto_pr_mode(task_id, pr_body=pr_body)
+                    self.db.update_task(task_id, {"status": "ready", "error": res.get("error", "Merge failed")})
+                    self.db.add_message(task_id, "system", f"Ship failed: {res.get('error')}", project_id=project["id"])
+                    return res
+
+            return self._finalize_shipped(task_id, project, res["head"], run_deploy=run_deploy)
+        finally:
+            with self._lock:
+                if added_shipping:
+                    self._shipping_active.discard(task_id)
+                if created_cancel:
+                    self._cancels.pop(task_id, None)
+                if created_proc:
+                    self._procs.pop(task_id, None)
 
     def open_pr_sync(self, task_id: str) -> dict[str, Any]:
         task = self.db.get_task(task_id)
@@ -2943,6 +3276,9 @@ STRICT RULES (never violate):
                 proc_holder=proc_holder,
             )
 
+            if self._shutting_down.is_set():
+                return
+
             if not self.db.get_ask_thread(thread_id, include_messages=False):
                 # Thread was deleted while running
                 return
@@ -2983,6 +3319,8 @@ STRICT RULES (never violate):
                     persist=False,
                 )
         except Exception as exc:
+            if self._shutting_down.is_set():
+                return
             err = redact_secrets(str(exc))
             if self.db.get_ask_thread(thread_id, include_messages=False):
                 self.db.update_ask_thread(thread_id, {"status": "error", "error": err})

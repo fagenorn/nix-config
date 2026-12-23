@@ -1883,6 +1883,330 @@ class WorkbenchEndToEndTest(unittest.TestCase):
         self.assertEqual(p_stuck["release_status"], "needs_attention")
         self.assertIn("timed out", p_stuck["release_error"])
 
+    def test_graceful_shutdown_preserves_active_task_and_terminates_child_process(self) -> None:
+        """shutdown() sets _shutting_down, SIGTERMs child processes cleanly, leaves task state intact, and never logs user stop."""
+        import sys
+
+        repo = _init_repo(self.tmp / "graceful-shutdown-repo")
+        proj = onboard_local_project(self.db, path=str(repo), name="graceful-demo", verify_cmd="", ship_mode="manual")
+
+        started_ev = threading.Event()
+        spawned: dict[str, subprocess.Popen[str]] = {}
+
+        class BlockingSubprocessBackend(AgentBackend):
+            id = "agy"
+            label = "Blocking Subprocess Fake"
+
+            def binary(self) -> str | None:
+                return sys.executable
+
+            def status(self) -> dict[str, Any]:
+                return {"id": self.id, "label": self.label, "installed": True, "authenticated": True, "models": []}
+
+            def list_models(self) -> list[dict[str, str]]:
+                return []
+
+            def run_turn(
+                self,
+                *,
+                cwd: Path,
+                prompt: str,
+                session_id: str = "",
+                model: str = "",
+                effort: str = "",
+                json_schema=None,
+                read_only: bool = False,
+                timeout_seconds: int = 1800,
+                on_event=None,
+                cancel_event=None,
+                proc_holder=None,
+            ) -> TurnResult:
+                sid = session_id or "conv-graceful-42"
+                if on_event:
+                    on_event({"type": "init", "session_id": sid})
+                proc = subprocess.Popen(
+                    [sys.executable, "-c", "import time; time.sleep(30)"],
+                    cwd=str(cwd),
+                    stdout=subprocess.PIPE,
+                    stderr=subprocess.PIPE,
+                    text=True,
+                    start_new_session=True,
+                )
+                spawned["proc"] = proc
+                if proc_holder is not None:
+                    proc_holder["proc"] = proc
+                started_ev.set()
+                try:
+                    proc.wait(timeout=10)
+                finally:
+                    if proc_holder is not None:
+                        proc_holder.pop("proc", None)
+                    for pipe in (proc.stdout, proc.stderr):
+                        if pipe:
+                            pipe.close()
+                return TurnResult(ok=False, session_id=sid, error="Stopped by user", exit_code=-15)
+
+        self.backends._map["agy"] = BlockingSubprocessBackend()
+
+        created = self._post(
+            "/api/tasks",
+            {"project_id": proj["id"], "prompt": "Long running task", "skip_clarify": True},
+        )
+        tid = created["task"]["id"]
+        self.assertTrue(started_ev.wait(timeout=5.0), "Child process should have started")
+        # Wait until DB records the session_id emitted by init
+        deadline = time.monotonic() + 3.0
+        while time.monotonic() < deadline:
+            cur = self.db.get_task(tid)
+            if cur and cur["status"] == "running" and cur["session_id"] == "conv-graceful-42":
+                break
+            time.sleep(0.05)
+
+        self.runner.shutdown()
+
+        self.assertTrue(self.runner._shutting_down.is_set())
+        self.assertIsNotNone(spawned["proc"].poll(), "Child process should have exited cleanly on SIGTERM")
+
+        after = self.db.get_task(tid)
+        assert after is not None
+        self.assertEqual(after["status"], "running")
+        self.assertEqual(after["session_id"], "conv-graceful-42")
+        self.assertTrue(after["worktree_path"] and Path(after["worktree_path"]).is_dir())
+        self.assertEqual(after["error"], "")
+        self.assertEqual(after["finished_at"], "")
+
+        msgs = self.db.list_messages(tid)
+        sys_texts = [m["content"] for m in msgs if m["role"] == "system"]
+        self.assertTrue(any("Paused cleanly for system update" in s for s in sys_texts), f"Expected pause checkpoint in {sys_texts}")
+        self.assertFalse(any("Task stopped by user." in s for s in sys_texts), f"Must not log user stop: {sys_texts}")
+        self.assertFalse(any("Execution failed" in s for s in sys_texts), f"Must not log execution failure: {sys_texts}")
+
+    def test_resume_interrupted_recovers_running_session_shipping_rebase_and_swarm_parent(self) -> None:
+        """resume_interrupted() continues running tasks with session_id, aborts half-finished shipping rebases and ships them, and rolls up swarming parents."""
+        import os
+        from workbench.server.git_ops import _git_dir, ensure_worktree, is_rebase_in_progress
+
+        repo = _init_repo(self.tmp / "resume-full-repo")
+        proj = onboard_local_project(self.db, path=str(repo), name="resume-demo", verify_cmd="", ship_mode="auto_merge")
+
+        # 1. Running task with existing session_id and isolated worktree
+        t_run = self.db.create_task(project_id=proj["id"], title="Resume running task", prompt="Build widget")
+        wt_run, br_run, base_run = ensure_worktree(
+            repo=repo,
+            worktrees_root=self.data_dir / "worktrees",
+            project_id=proj["id"],
+            task_id=t_run["id"],
+            title=t_run["title"],
+            default_branch="main",
+        )
+        (wt_run / "wip.txt").write_text("partial progress\n")
+        self.db.update_task(
+            t_run["id"],
+            {
+                "status": "running",
+                "session_id": "conv-resume-99",
+                "worktree_path": str(wt_run),
+                "branch": br_run,
+                "base_commit": base_run,
+            },
+        )
+
+        # 2. Swarming parent with Child 1 already shipped and Child 2 stuck in 'shipping' mid-rebase + stale index.lock
+        parent = self.db.create_task(project_id=proj["id"], title="Swarm parent mission", prompt="Big feature", mode="swarm")
+        self.db.update_task(parent["id"], {"status": "swarming", "diff_summary": "1/2 workers done"})
+
+        child_done = self.db.create_task(
+            project_id=proj["id"],
+            parent_task_id=parent["id"],
+            title="Done child",
+            prompt="Part 1",
+        )
+        self.db.update_task(child_done["id"], {"status": "shipped"})
+
+        t_ship = self.db.create_task(
+            project_id=proj["id"],
+            parent_task_id=parent["id"],
+            title="Interrupted shipping child",
+            prompt="Part 2",
+        )
+        wt_ship, br_ship, base_ship = ensure_worktree(
+            repo=repo,
+            worktrees_root=self.data_dir / "worktrees",
+            project_id=proj["id"],
+            task_id=t_ship["id"],
+            title=t_ship["title"],
+            default_branch="main",
+        )
+        (wt_ship / "shipped_feature.txt").write_text("recovered ship content\n")
+        subprocess.run(["git", "-C", str(wt_ship), "add", "shipped_feature.txt"], check=True)
+        subprocess.run(["git", "-C", str(wt_ship), "commit", "-m", "Add shipped_feature", "--no-gpg-sign"], check=True, capture_output=True)
+        ship_head = subprocess.run(["git", "-C", str(wt_ship), "rev-parse", "HEAD"], check=True, capture_output=True, text=True).stdout.strip()
+
+        # Advance main with a non-conflicting commit so rebase onto main pauses cleanly in rebase-merge
+        (repo / "other_main.txt").write_text("main moved forward\n")
+        subprocess.run(["git", "-C", str(repo), "add", "other_main.txt"], check=True)
+        subprocess.run(["git", "-C", str(repo), "commit", "-m", "Main moved", "--no-gpg-sign"], check=True, capture_output=True)
+
+        # Put wt_ship into a genuine half-finished rebase state + drop a stale index.lock in its git dir
+        rb_env = dict(os.environ)
+        rb_env["GIT_SEQUENCE_EDITOR"] = "python3 -c \"import sys, pathlib; p = pathlib.Path(sys.argv[1]); p.write_text(p.read_text().replace('pick ', 'edit ', 1))\""
+        rb_proc = subprocess.run(
+            ["git", "-C", str(wt_ship), "rebase", "-i", "main"],
+            env=rb_env,
+            capture_output=True,
+            text=True,
+        )
+        self.assertEqual(rb_proc.returncode, 0, f"Expected paused interactive rebase: {rb_proc.stderr}")
+        self.assertTrue(is_rebase_in_progress(wt_ship), "Worktree should have an active rebase-merge state")
+        gdir_ship = _git_dir(wt_ship)
+        assert gdir_ship is not None
+        stale_lock = gdir_ship / "index.lock"
+        stale_lock.write_text("stale lock")
+        self.assertTrue(stale_lock.is_file())
+
+        self.db.update_task(
+            t_ship["id"],
+            {
+                "status": "shipping",
+                "worktree_path": str(wt_ship),
+                "branch": br_ship,
+                "base_commit": base_ship,
+                "head_commit": ship_head,
+            },
+        )
+
+        # 3. Triaging task interrupted before execution
+        t_tri = self.db.create_task(project_id=proj["id"], title="Interrupted triage", prompt="Add triage greeting")
+        self.db.update_task(t_tri["id"], {"status": "triaging"})
+
+        # Simulate daemon restart with a fresh TaskRunner sharing the same SQLite DB
+        fresh_runner = TaskRunner(self.db, self.backends, self.data_dir, ci_poll_interval=60.0)
+        try:
+            resumed = fresh_runner.resume_interrupted()
+            self.assertIn(t_run["id"], resumed)
+            self.assertIn(t_ship["id"], resumed)
+            self.assertIn(t_tri["id"], resumed)
+
+            # Verify shipping task aborted rebase, cleared stale lock, and completed ship_task_sync -> shipped!
+            shipped_task = self._wait_status(t_ship["id"], {"shipped"}, timeout=10.0)
+            self.assertEqual(shipped_task["status"], "shipped")
+            self.assertEqual(shipped_task["error"], "")
+            self.assertTrue((repo / "shipped_feature.txt").is_file())
+            self.assertEqual((repo / "shipped_feature.txt").read_text(), "recovered ship content\n")
+            self.assertFalse(stale_lock.exists())
+
+            # Verify swarming parent mission automatically rolled up to shipped!
+            parent_done = self._wait_status(parent["id"], {"shipped"}, timeout=10.0)
+            self.assertEqual(parent_done["diff_summary"], "2/2 workers done")
+
+            # Verify running task resumed with existing session_id + crisp continuation prompt (no triage!)
+            run_done = self._wait_status(t_run["id"], {"shipped"}, timeout=10.0)
+            self.assertEqual(run_done["status"], "shipped")
+            run_calls = [c for c in self.fake.calls if c["cwd"] == str(wt_run)]
+            self.assertTrue(run_calls, f"Expected execution call in {wt_run}, got {self.fake.calls}")
+            self.assertEqual(run_calls[0]["session_id"], "conv-resume-99")
+            self.assertFalse(run_calls[0]["read_only"])
+            self.assertIn("Swarm restarted cleanly", run_calls[0]["prompt"])
+            self.assertIn("git status", run_calls[0]["prompt"])
+
+            # Verify triaging task also completed cleanly
+            tri_done = self._wait_status(t_tri["id"], {"shipped"}, timeout=10.0)
+            self.assertEqual(tri_done["status"], "shipped")
+        finally:
+            fresh_runner.shutdown()
+
+    def test_self_restarting_release_waits_for_drain_never_interrupts_shipping_and_proceeds_after_max_wait(self) -> None:
+        """Self-restarting command release waits during drain window, NEVER interrupts shipping or own tasks, and proceeds after max wait."""
+        repo_a = _init_repo(self.tmp / "smart-self-repo")
+        (repo_a / "workbench" / "server").mkdir(parents=True)
+        (repo_a / "workbench" / "server" / "runner.py").write_text("# runner\n")
+        subprocess.run(["git", "-C", str(repo_a), "add", "-A"], check=True, capture_output=True)
+        subprocess.run(["git", "-C", str(repo_a), "commit", "-m", "Add runner", "--no-gpg-sign"], check=True, capture_output=True)
+        base_a = subprocess.run(["git", "-C", str(repo_a), "rev-parse", "HEAD"], check=True, capture_output=True, text=True).stdout.strip()
+
+        (repo_a / "flake.nix").write_text("{ outputs = _: {}; }\n")
+        subprocess.run(["git", "-C", str(repo_a), "add", "-A"], check=True, capture_output=True)
+        subprocess.run(["git", "-C", str(repo_a), "commit", "-m", "Update flake", "--no-gpg-sign"], check=True, capture_output=True)
+        head_a = subprocess.run(["git", "-C", str(repo_a), "rev-parse", "HEAD"], check=True, capture_output=True, text=True).stdout.strip()
+
+        marker = self.tmp / "smart-self-switch.done"
+        proj_a = onboard_local_project(self.db, path=str(repo_a), name="nix-config-smart", verify_cmd="", ship_mode="manual")
+        self.db.update_project(
+            proj_a["id"],
+            {
+                "deploy_cmd": f"echo switch > {marker}",
+                "release_mode": "auto",
+                "release_last_commit": base_a,
+            },
+        )
+
+        repo_b = _init_repo(self.tmp / "smart-other-repo")
+        proj_b = onboard_local_project(self.db, path=str(repo_b), name="other-project", verify_cmd="", ship_mode="manual")
+        other_task = self.db.create_task(project_id=proj_b["id"], prompt="Long sprint on other repo", title="Other Running")
+        self.db.update_task(other_task["id"], {"status": "running"})
+
+        self.runner._release_debounce_seconds = 0.0
+        self.runner._self_release_max_wait_seconds = 60.0
+
+        # 1. Within drain window while another project is running -> stays batching with clear honest message
+        self.runner.poll_releases_once()
+        pa1 = self.db.get_project(proj_a["id"])
+        assert pa1 is not None
+        self.assertEqual(pa1["release_status"], "batching")
+        self.assertIn("other projects", pa1["release_error"])
+        self.assertIn("auto-resume", pa1["release_error"])
+        self.assertIn(proj_a["id"], self.runner._release_wait_since)
+        self.assertFalse(marker.exists())
+
+        # 2. Even after max wait elapses, NEVER interrupt an in-flight shipping task across the fleet!
+        self.runner._release_wait_since[proj_a["id"]] = time.monotonic() - 120.0
+        self.db.update_task(other_task["id"], {"status": "shipping"})
+        self.runner.poll_releases_once()
+        pa2 = self.db.get_project(proj_a["id"])
+        assert pa2 is not None
+        self.assertEqual(pa2["release_status"], "batching")
+        self.assertIn("git ship", pa2["release_error"])
+        self.assertFalse(marker.exists())
+
+        # 3. NEVER interrupt an active task on the self-restarting project itself (even if shipping == 0)!
+        self.db.update_task(other_task["id"], {"status": "running"})
+        own_task = self.db.create_task(project_id=proj_a["id"], prompt="Own project sprint", title="Own Running")
+        self.db.update_task(own_task["id"], {"status": "running"})
+        self.runner.poll_releases_once()
+        pa3 = self.db.get_project(proj_a["id"])
+        assert pa3 is not None
+        self.assertEqual(pa3["release_status"], "batching")
+        self.assertFalse(marker.exists())
+
+        # 4. Once active_on_proj == 0 and shipping == 0 and max wait elapses (while other_task is still running),
+        #    proceed cleanly with the detached release!
+        self.db.update_task(own_task["id"], {"status": "shipped"})
+        self.runner._release_wait_since[proj_a["id"]] = time.monotonic() - 120.0
+        self.runner.poll_releases_once()
+
+        res_file = self.runner.data_dir / "release-results" / f"{proj_a['id']}.json"
+        deadline = time.time() + 10.0
+        while time.time() < deadline:
+            if res_file.is_file():
+                break
+            p_chk = self.db.get_project(proj_a["id"])
+            if p_chk and p_chk["release_status"] == "released":
+                break
+            time.sleep(0.1)
+
+        self.runner.poll_releases_once()
+        pa_done = self.db.get_project(proj_a["id"])
+        assert pa_done is not None
+        self.assertEqual(pa_done["release_status"], "released")
+        self.assertEqual(pa_done["release_last_commit"], head_a)
+        self.assertEqual(pa_done["release_pending_count"], 0)
+        self.assertEqual(pa_done["release_error"], "")
+        self.assertTrue(marker.is_file())
+        # The running task on project B remained untouched during the release trigger
+        other_after = self.db.get_task(other_task["id"])
+        assert other_after is not None
+        self.assertEqual(other_after["status"], "running")
+
 
 if __name__ == "__main__":
     unittest.main()

@@ -248,19 +248,60 @@ def start_rebase_onto_target(
     }
 
 
-def is_rebase_in_progress(wt_dir: Path) -> bool:
+def _git_dir(wt_dir: Path) -> Path | None:
+    if not wt_dir.is_dir():
+        return None
     r = _git(wt_dir, "rev-parse", "--git-dir", check=False)
-    if r.returncode != 0:
-        return False
+    if r.returncode != 0 or not r.stdout.strip():
+        return None
     gdir = Path(r.stdout.strip())
     if not gdir.is_absolute():
         gdir = (wt_dir / gdir).resolve()
+    return gdir if gdir.is_dir() else None
+
+
+def is_rebase_in_progress(wt_dir: Path) -> bool:
+    gdir = _git_dir(wt_dir)
+    if gdir is None:
+        return False
     return (gdir / "rebase-merge").exists() or (gdir / "rebase-apply").exists()
 
 
 def abort_rebase(wt_dir: Path) -> None:
     if is_rebase_in_progress(wt_dir):
         _git(wt_dir, "rebase", "--abort", check=False)
+
+
+def cleanup_interrupted_git_state(wt_dir: Path) -> dict[str, Any]:
+    """Remove stale per-worktree lock files and abort any half-finished rebase/merge after a restart."""
+    cleaned: dict[str, Any] = {"aborted_rebase": False, "aborted_merge": False, "removed_locks": []}
+    gdir = _git_dir(wt_dir)
+    if gdir is None:
+        return cleaned
+
+    for lock_name in ("index.lock", "HEAD.lock"):
+        lock_path = gdir / lock_name
+        if lock_path.is_file():
+            try:
+                lock_path.unlink()
+                cleaned["removed_locks"].append(lock_name)
+            except OSError:
+                pass
+
+    if is_rebase_in_progress(wt_dir):
+        _git(wt_dir, "rebase", "--abort", check=False)
+        cleaned["aborted_rebase"] = True
+        if is_rebase_in_progress(wt_dir):
+            for dname in ("rebase-merge", "rebase-apply"):
+                dpath = gdir / dname
+                if dpath.exists():
+                    shutil.rmtree(dpath, ignore_errors=True)
+
+    if (gdir / "MERGE_HEAD").exists():
+        _git(wt_dir, "merge", "--abort", check=False)
+        cleaned["aborted_merge"] = True
+
+    return cleaned
 
 
 def sync_local_default_branch(repo: Path, default_branch: str) -> None:

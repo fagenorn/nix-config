@@ -1285,9 +1285,10 @@ export default function App() {
                           <span
                             className="inline-flex items-center gap-1.5 rounded-lg border border-zinc-800 bg-zinc-900/70 px-3 py-1.5 text-xs text-zinc-300"
                             title={
-                              isCommandRelease
+                              activeProject.release_error ||
+                              (isCommandRelease
                                 ? `Waiting for active sprints to finish before running ${deployCmd}`
-                                : `Waiting for active sprints to finish before promoting ${activeProject.default_branch} → ${relBranch}`
+                                : `Waiting for active sprints to finish before promoting ${activeProject.default_branch} → ${relBranch}`)
                             }
                           >
                             <Loader2 className="w-3 h-3 animate-spin text-zinc-400" />

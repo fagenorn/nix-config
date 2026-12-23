@@ -483,6 +483,10 @@ class Database:
         )
         return int(row["cnt"]) if row else 0
 
+    def count_shipping_tasks(self) -> int:
+        row = self.query_one("SELECT COUNT(*) AS cnt FROM tasks WHERE status = 'shipping'")
+        return int(row["cnt"]) if row else 0
+
     # --- Tasks ---
 
     def list_tasks(
