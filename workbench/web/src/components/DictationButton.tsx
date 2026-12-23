@@ -4,6 +4,7 @@ import { api } from "../api";
 import {
   type BrowserSpeechRecognition,
   convertBlobToMono16kWav,
+  type DictationPhase,
   getBrowserSpeechRecognitionCtor,
   LivePcmCapture,
   mimeToFilename,
@@ -11,6 +12,8 @@ import {
   TARGET_SAMPLE_RATE,
 } from "../audio/voiceCapture";
 import type { TranscribeStatus } from "../types";
+
+export type { DictationPhase };
 
 export interface DictationHandle {
   toggle: () => void;
@@ -28,14 +31,14 @@ interface Props {
   onSessionEnd?: () => void;
   /** Called when the user cancels (X or Esc) so the caller can revert only this session's text. */
   onCancel?: () => void;
+  /** Called whenever dictation transitions between idle, recording, and transcribing. */
+  onPhaseChange?: (phase: DictationPhase) => void;
   /** Simple one-shot fallback callback when caller does not supply live streaming callbacks. */
   onTranscript?: (text: string) => void;
   onError?: (message: string) => void;
   disabled?: boolean;
   compact?: boolean;
 }
-
-type Phase = "idle" | "recording" | "transcribing";
 
 const LIVE_CADENCE_MS = 700;
 const MIN_SNAPSHOT_SAMPLES = Math.round(TARGET_SAMPLE_RATE * 0.25); // 250ms
@@ -96,6 +99,7 @@ export const DictationButton = forwardRef<DictationHandle, Props>(function Dicta
     onCommitSegment,
     onSessionEnd,
     onCancel,
+    onPhaseChange,
     onTranscript,
     onError,
     disabled = false,
@@ -103,12 +107,13 @@ export const DictationButton = forwardRef<DictationHandle, Props>(function Dicta
   },
   ref
 ) {
-  const [phase, setPhase] = useState<Phase>("idle");
+  const [phase, setPhase] = useState<DictationPhase>("idle");
   const [elapsedSec, setElapsedSec] = useState(0);
   const [sttStatus, setSttStatus] = useState<TranscribeStatus | null>(cachedStatus?.value ?? null);
 
-  const phaseRef = useRef<Phase>("idle");
+  const phaseRef = useRef<DictationPhase>("idle");
   phaseRef.current = phase;
+  const notifiedPhaseRef = useRef<DictationPhase>("idle");
 
   // Keep latest callbacks in refs so timers/async continuations never hold stale closures.
   const cbRef = useRef({
@@ -117,6 +122,7 @@ export const DictationButton = forwardRef<DictationHandle, Props>(function Dicta
     onCommitSegment,
     onSessionEnd,
     onCancel,
+    onPhaseChange,
     onTranscript,
     onError,
   });
@@ -126,6 +132,7 @@ export const DictationButton = forwardRef<DictationHandle, Props>(function Dicta
     onCommitSegment,
     onSessionEnd,
     onCancel,
+    onPhaseChange,
     onTranscript,
     onError,
   };
@@ -779,6 +786,14 @@ export const DictationButton = forwardRef<DictationHandle, Props>(function Dicta
     [toggle, cancel]
   );
 
+  // Notify parent composer whenever dictation phase transitions so input boxes reflect active state.
+  useEffect(() => {
+    if (notifiedPhaseRef.current !== phase) {
+      notifiedPhaseRef.current = phase;
+      cbRef.current.onPhaseChange?.(phase);
+    }
+  }, [phase]);
+
   // Esc cancels active recording (or final pass) from anywhere and reverts session text cleanly.
   useEffect(() => {
     if (phase === "idle") return;
@@ -826,6 +841,10 @@ export const DictationButton = forwardRef<DictationHandle, Props>(function Dicta
       }
       recorderRef.current = null;
       releaseTracks();
+      if (notifiedPhaseRef.current !== "idle") {
+        notifiedPhaseRef.current = "idle";
+        cbRef.current.onPhaseChange?.("idle");
+      }
     };
   }, [releaseTracks, stopMeterAndTimer, stopPollingTimer]);
 

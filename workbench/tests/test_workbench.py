@@ -2117,6 +2117,46 @@ class WorkbenchEndToEndTest(unittest.TestCase):
             self.assertTrue(st_ready["loaded"])
             self.assertEqual(st_ready["resolved_model"], "parakeet-tdt-0.6b-v3")
 
+    def test_voice_dictation_input_feedback_bundle_and_behavior(self) -> None:
+        """Built frontend exposes active voice transcription state in input boxes and passes JS dictation tests."""
+        import re
+        import shutil
+
+        with urllib.request.urlopen(self.base + "/", timeout=5) as resp:
+            self.assertEqual(resp.status, 200)
+            html = resp.read().decode("utf-8")
+
+        m = re.search(r'<script[^>]+src="(/assets/[^"]+\.js)"', html)
+        self.assertIsNotNone(m, "Built index.html must reference a compiled JS asset")
+        assert m is not None
+        with urllib.request.urlopen(self.base + m.group(1), timeout=5) as resp:
+            self.assertEqual(resp.status, 200)
+            js_bundle = resp.read().decode("utf-8")
+
+        # Compiled UI bundle reflects active dictation state directly on input containers & status banners
+        for marker in (
+            "data-dictation-phase",
+            "data-dictation-banner",
+            "Transcribing live",
+            "Finalizing transcript",
+            "Editable while speaking",
+        ):
+            self.assertIn(marker, js_bundle, f"Expected compiled bundle to contain {marker!r}")
+
+        # Run real TypeScript dictation state & concurrent-editing behavioral tests when Node >= 22 is available
+        node_bin = shutil.which("node")
+        if node_bin:
+            ver = subprocess.run([node_bin, "-p", "process.versions.node.split('.')[0]"], capture_output=True, text=True)
+            if ver.returncode == 0 and int(ver.stdout.strip() or "0") >= 22:
+                web_dir = self.static_dir.parent
+                res = subprocess.run(
+                    [node_bin, "--test", "tests/voiceCapture.test.mjs"],
+                    cwd=str(web_dir),
+                    capture_output=True,
+                    text=True,
+                )
+                self.assertEqual(res.returncode, 0, f"voiceCapture.test.mjs failed:\n{res.stdout}\n{res.stderr}")
+
     def test_spa_deep_link_fallback_and_missing_asset_404(self) -> None:
         """SPA deep-link routes serve index.html with 200 while missing /assets/* and /api/* return 404."""
         index_html = (self.static_dir / "index.html").read_bytes()

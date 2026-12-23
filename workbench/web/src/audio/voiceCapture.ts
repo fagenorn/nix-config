@@ -585,6 +585,64 @@ export function adjustSessionForUserEdit(
   };
 }
 
+export type DictationPhase = "idle" | "recording" | "transcribing";
+
+export interface DictationInputPresentation {
+  isActive: boolean;
+  isRecording: boolean;
+  isTranscribing: boolean;
+  placeholder: string;
+  badgeLabel: string;
+  compactBadgeLabel: string;
+  hintLabel: string;
+  ariaLabel: string;
+}
+
+/**
+ * Pure presentation descriptor for inputs that accept live voice dictation.
+ * Keeps placeholder, active status badge, and accessibility metadata consistent
+ * across multi-line and single-line composers while keeping inputs editable.
+ */
+export function getDictationInputPresentation(
+  phase: DictationPhase,
+  idlePlaceholder: string
+): DictationInputPresentation {
+  if (phase === "recording") {
+    return {
+      isActive: true,
+      isRecording: true,
+      isTranscribing: false,
+      placeholder: "Listening — speak to transcribe here (editable anytime)…",
+      badgeLabel: "Transcribing live",
+      compactBadgeLabel: "Transcribing",
+      hintLabel: "Editable while speaking · Esc to revert",
+      ariaLabel: "Voice transcription active",
+    };
+  }
+  if (phase === "transcribing") {
+    return {
+      isActive: true,
+      isRecording: false,
+      isTranscribing: true,
+      placeholder: "Finalizing voice transcript…",
+      badgeLabel: "Finalizing transcript…",
+      compactBadgeLabel: "Finalizing…",
+      hintLabel: "Finishing last words",
+      ariaLabel: "Finalizing voice transcription",
+    };
+  }
+  return {
+    isActive: false,
+    isRecording: false,
+    isTranscribing: false,
+    placeholder: idlePlaceholder,
+    badgeLabel: "",
+    compactBadgeLabel: "",
+    hintLabel: "",
+    ariaLabel: "",
+  };
+}
+
 export interface BrowserSpeechRecognitionEvent {
   resultIndex: number;
   results: {

@@ -6,6 +6,8 @@ import {
   applyLiveSegment,
   commitLiveSegment,
   createDictationSession,
+  type DictationPhase,
+  getDictationInputPresentation,
   type LiveDictationSession,
   revertDictationSession,
 } from "../audio/voiceCapture";
@@ -66,6 +68,7 @@ export function TaskComposer({
   const [attachments, setAttachments] = useState<Attachment[]>([]);
   const [submitting, setSubmitting] = useState(false);
   const [error, setError] = useState("");
+  const [dictationPhase, setDictationPhase] = useState<DictationPhase>("idle");
   const fileRef = useRef<HTMLInputElement>(null);
   const textareaRef = useRef<HTMLTextAreaElement>(null);
   const dictationRef = useRef<DictationHandle>(null);
@@ -238,15 +241,37 @@ export function TaskComposer({
     onQuickAsk({ projectId: effectiveProjectId, question: q, backend, model });
   }
 
+  const idlePlaceholder = activeProject
+    ? `Ask a question or describe what to build in ${activeProject.name}…`
+    : "Select or add a project to begin…";
+  const dictationUi = getDictationInputPresentation(dictationPhase, idlePlaceholder);
+
   return (
     <div
-      className="rounded-xl border border-zinc-800/90 bg-[#111114] focus-within:border-zinc-700 transition-colors"
+      data-dictation-phase={dictationPhase}
+      className={`relative rounded-xl border transition-all duration-200 ${
+        dictationPhase === "recording"
+          ? "border-rose-500/45 bg-[#151115] ring-1 ring-rose-500/20 focus-within:border-rose-400/65 shadow-[0_0_24px_-12px_rgba(244,63,94,0.45)]"
+          : dictationPhase === "transcribing"
+          ? "border-rose-400/35 bg-[#131115] ring-1 ring-rose-400/15 focus-within:border-rose-400/50"
+          : "border-zinc-800/90 bg-[#111114] focus-within:border-zinc-700"
+      }`}
       onDragOver={(e) => e.preventDefault()}
       onDrop={(e) => {
         e.preventDefault();
         if (e.dataTransfer.files?.length) handleFiles(e.dataTransfer.files);
       }}
     >
+      {dictationUi.isActive && (
+        <div
+          aria-hidden="true"
+          className={`pointer-events-none absolute inset-x-0 top-0 h-[2px] rounded-t-xl animate-pulse ${
+            dictationUi.isRecording
+              ? "bg-gradient-to-r from-rose-500/20 via-rose-400/80 to-rose-500/20"
+              : "bg-gradient-to-r from-zinc-600/20 via-rose-300/65 to-zinc-600/20"
+          }`}
+        />
+      )}
       <div className="p-3.5 pb-2">
         <textarea
           ref={textareaRef}
@@ -297,13 +322,33 @@ export function TaskComposer({
             }
           }}
           rows={3}
-          placeholder={
-            activeProject
-              ? `Ask a question or describe what to build in ${activeProject.name}…`
-              : "Select or add a project to begin…"
-          }
-          className="w-full resize-none bg-transparent text-sm text-zinc-100 placeholder-zinc-500 focus:outline-none leading-relaxed"
+          placeholder={dictationUi.placeholder}
+          aria-busy={dictationUi.isTranscribing || undefined}
+          data-dictation-phase={dictationPhase}
+          className={`w-full resize-none bg-transparent text-sm text-zinc-100 focus:outline-none leading-relaxed ${
+            dictationUi.isActive ? "placeholder-rose-300/55" : "placeholder-zinc-500"
+          }`}
         />
+
+        {dictationUi.isActive && (
+          <div
+            className="mt-1.5 flex items-center justify-between gap-2 rounded-md border border-rose-500/20 bg-rose-500/[0.06] px-2.5 py-1 text-[11px] select-none"
+            aria-label={dictationUi.ariaLabel}
+            data-dictation-banner={dictationPhase}
+          >
+            <span className="inline-flex items-center gap-1.5 font-medium text-rose-200/95">
+              {dictationUi.isTranscribing ? (
+                <Loader2 className="w-3 h-3 animate-spin text-rose-300 shrink-0" />
+              ) : (
+                <span className="w-1.5 h-1.5 rounded-full bg-rose-400 animate-pulse shrink-0" />
+              )}
+              <span>{dictationUi.badgeLabel}</span>
+            </span>
+            <span className="text-[10px] text-rose-200/60 hidden sm:inline">
+              {dictationUi.hintLabel}
+            </span>
+          </div>
+        )}
 
         {attachments.length > 0 && (
           <div className="flex flex-wrap gap-2 mt-2">
@@ -334,7 +379,11 @@ export function TaskComposer({
         {error && <p className="text-xs text-rose-400 mt-1.5">{error}</p>}
       </div>
 
-      <div className="flex flex-wrap items-center justify-between gap-2 border-t border-zinc-800/70 px-3 py-2 bg-[#0d0d10] rounded-b-xl">
+      <div
+        className={`flex flex-wrap items-center justify-between gap-2 border-t px-3 py-2 bg-[#0d0d10] rounded-b-xl transition-colors ${
+          dictationUi.isActive ? "border-rose-500/20" : "border-zinc-800/70"
+        }`}
+      >
         <div className="flex flex-wrap items-center gap-1.5">
           {!selectedProjectId && projects.length > 0 && (
             <select
@@ -377,6 +426,7 @@ export function TaskComposer({
             onCommitSegment={handleCommitSegment}
             onSessionEnd={handleSessionEnd}
             onCancel={handleCancelDictation}
+            onPhaseChange={setDictationPhase}
             onError={showTransientError}
             disabled={submitting}
           />

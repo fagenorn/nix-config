@@ -28,6 +28,8 @@ import {
   applyLiveSegment,
   commitLiveSegment,
   createDictationSession,
+  type DictationPhase,
+  getDictationInputPresentation,
   type LiveDictationSession,
   revertDictationSession,
 } from "../audio/voiceCapture";
@@ -82,6 +84,7 @@ export function TaskDetail({
   const [showRequest, setShowRequest] = useState(false);
   const [showFullNotes, setShowFullNotes] = useState(false);
   const [replyVoiceError, setReplyVoiceError] = useState("");
+  const [replyDictationPhase, setReplyDictationPhase] = useState<DictationPhase>("idle");
   const bottomRef = useRef<HTMLDivElement>(null);
   const replyInputRef = useRef<HTMLInputElement>(null);
   const replyDictationRef = useRef<DictationHandle>(null);
@@ -161,6 +164,14 @@ export function TaskDetail({
   const allTools = [...persistedTools, ...liveTools];
   const latestTool = allTools[allTools.length - 1];
   const progressSteps = getProgressSteps(task.status);
+
+  const replyIdlePlaceholder =
+    task.status === "awaiting_approval"
+      ? "Tweak this plan (fast update, no build started yet)…"
+      : isActive
+      ? "Add a note or adjust direction while it works…"
+      : "Ask for a follow-up change or tweak…";
+  const replyDictationUi = getDictationInputPresentation(replyDictationPhase, replyIdlePlaceholder);
 
   // Separate human-facing conversation from internal system/plumbing logs
   const conversationMessages = messages.filter((m) => m.role === "user" || m.role === "assistant");
@@ -1254,47 +1265,77 @@ export function TaskDetail({
       <div className="border-t border-zinc-800 bg-[#0c0c0f] p-3 px-4 sm:px-6">
         {replyVoiceError && <p className="text-xs text-rose-400 mb-1.5">{replyVoiceError}</p>}
         <div className="flex items-center gap-2">
-          <input
-            ref={replyInputRef}
-            type="text"
-            value={reply}
-            onChange={(e) => {
-              const nextVal = e.target.value;
-              if (replySessionRef.current) {
-                replySessionRef.current = adjustSessionForUserEdit(
-                  replyRef.current,
-                  nextVal,
-                  replySessionRef.current
-                );
-              }
-              replyRef.current = nextVal;
-              setReply(nextVal);
-            }}
-            onKeyDown={(e) => {
-              if (e.key === "Enter" && !e.shiftKey) {
+          <div
+            data-dictation-phase={replyDictationPhase}
+            onMouseDown={(e) => {
+              if (e.target !== replyInputRef.current) {
                 e.preventDefault();
-                sendSteering();
-                return;
-              }
-              if (e.altKey && e.code === "Space") {
-                e.preventDefault();
-                replyDictationRef.current?.toggle();
-                return;
-              }
-              if (e.key === "Escape" && replyDictationRef.current?.isRecording()) {
-                e.preventDefault();
-                replyDictationRef.current.cancel();
+                replyInputRef.current?.focus();
               }
             }}
-            placeholder={
-              task.status === "awaiting_approval"
-                ? "Tweak this plan (fast update, no build started yet)…"
-                : isActive
-                ? "Add a note or adjust direction while it works…"
-                : "Ask for a follow-up change or tweak…"
-            }
-            className="flex-1 rounded-lg border border-zinc-800 bg-zinc-950 px-3.5 py-2 text-sm text-zinc-100 placeholder-zinc-500 focus:outline-none focus:border-zinc-600"
-          />
+            className={`relative flex-1 flex items-center gap-2 rounded-lg border px-3.5 transition-all duration-200 ${
+              replyDictationPhase === "recording"
+                ? "border-rose-500/45 bg-rose-950/[0.18] ring-1 ring-rose-500/20 focus-within:border-rose-400/65 shadow-[0_0_20px_-10px_rgba(244,63,94,0.45)]"
+                : replyDictationPhase === "transcribing"
+                ? "border-rose-400/35 bg-rose-950/[0.10] ring-1 ring-rose-400/15 focus-within:border-rose-400/50"
+                : "border-zinc-800 bg-zinc-950 focus-within:border-zinc-600"
+            }`}
+          >
+            <input
+              ref={replyInputRef}
+              type="text"
+              value={reply}
+              onChange={(e) => {
+                const nextVal = e.target.value;
+                if (replySessionRef.current) {
+                  replySessionRef.current = adjustSessionForUserEdit(
+                    replyRef.current,
+                    nextVal,
+                    replySessionRef.current
+                  );
+                }
+                replyRef.current = nextVal;
+                setReply(nextVal);
+              }}
+              onKeyDown={(e) => {
+                if (e.key === "Enter" && !e.shiftKey) {
+                  e.preventDefault();
+                  sendSteering();
+                  return;
+                }
+                if (e.altKey && e.code === "Space") {
+                  e.preventDefault();
+                  replyDictationRef.current?.toggle();
+                  return;
+                }
+                if (e.key === "Escape" && replyDictationRef.current?.isRecording()) {
+                  e.preventDefault();
+                  replyDictationRef.current.cancel();
+                }
+              }}
+              placeholder={replyDictationUi.placeholder}
+              aria-busy={replyDictationUi.isTranscribing || undefined}
+              data-dictation-phase={replyDictationPhase}
+              className={`flex-1 min-w-0 bg-transparent py-2 text-sm text-zinc-100 focus:outline-none ${
+                replyDictationUi.isActive ? "placeholder-rose-300/55" : "placeholder-zinc-500"
+              }`}
+            />
+            {replyDictationUi.isActive && (
+              <span
+                className="inline-flex items-center gap-1.5 rounded-full border border-rose-500/30 bg-rose-500/10 px-2 py-0.5 text-[10px] font-medium text-rose-200/95 shrink-0 select-none"
+                aria-label={replyDictationUi.ariaLabel}
+                data-dictation-banner={replyDictationPhase}
+                title={replyDictationUi.hintLabel}
+              >
+                {replyDictationUi.isTranscribing ? (
+                  <Loader2 className="w-2.5 h-2.5 animate-spin text-rose-300 shrink-0" />
+                ) : (
+                  <span className="w-1.5 h-1.5 rounded-full bg-rose-400 animate-pulse shrink-0" />
+                )}
+                <span>{replyDictationUi.compactBadgeLabel}</span>
+              </span>
+            )}
+          </div>
           <DictationButton
             ref={replyDictationRef}
             onBeforeStart={startReplyDictationSession}
@@ -1302,6 +1343,7 @@ export function TaskDetail({
             onCommitSegment={handleReplyCommitSegment}
             onSessionEnd={handleReplySessionEnd}
             onCancel={handleReplyCancelDictation}
+            onPhaseChange={setReplyDictationPhase}
             onError={showReplyVoiceError}
             disabled={busy === "message"}
             compact

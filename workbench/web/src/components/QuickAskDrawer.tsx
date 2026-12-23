@@ -21,6 +21,8 @@ import {
   applyLiveSegment,
   commitLiveSegment,
   createDictationSession,
+  type DictationPhase,
+  getDictationInputPresentation,
   type LiveDictationSession,
   revertDictationSession,
 } from "../audio/voiceCapture";
@@ -100,6 +102,7 @@ export function QuickAskDrawer({
   const [copied, setCopied] = useState(false);
   const [error, setError] = useState("");
   const [elapsedMs, setElapsedMs] = useState(0);
+  const [dictationPhase, setDictationPhase] = useState<DictationPhase>("idle");
 
   const scrollRef = useRef<HTMLDivElement>(null);
   const inputRef = useRef<HTMLTextAreaElement>(null);
@@ -114,6 +117,12 @@ export function QuickAskDrawer({
   const activeProject = projects.find((p) => p.id === effectiveProjectId) || null;
   const messages = activeThread?.messages || [];
   const isRunning = activeThread?.status === "running";
+  const idlePlaceholder = activeThread
+    ? "Ask a follow-up…"
+    : activeProject
+    ? `Ask anything about ${activeProject.name}…`
+    : "Select a project…";
+  const dictationUi = getDictationInputPresentation(dictationPhase, idlePlaceholder);
 
   const projectHistory = history.filter((h) => !effectiveProjectId || h.project_id === effectiveProjectId);
   const lastAssistantMsg = [...messages].reverse().find((m) => m.role === "assistant");
@@ -703,7 +712,26 @@ export function QuickAskDrawer({
             </div>
           )}
 
-          <div className="rounded-xl border border-zinc-800/80 bg-[#111114] focus-within:border-zinc-700 transition-colors">
+          <div
+            data-dictation-phase={dictationPhase}
+            className={`relative rounded-xl border transition-all duration-200 ${
+              dictationPhase === "recording"
+                ? "border-rose-500/45 bg-[#151115] ring-1 ring-rose-500/20 focus-within:border-rose-400/65 shadow-[0_0_24px_-12px_rgba(244,63,94,0.45)]"
+                : dictationPhase === "transcribing"
+                ? "border-rose-400/35 bg-[#131115] ring-1 ring-rose-400/15 focus-within:border-rose-400/50"
+                : "border-zinc-800/80 bg-[#111114] focus-within:border-zinc-700"
+            }`}
+          >
+            {dictationUi.isActive && (
+              <div
+                aria-hidden="true"
+                className={`pointer-events-none absolute inset-x-0 top-0 h-[2px] rounded-t-xl animate-pulse ${
+                  dictationUi.isRecording
+                    ? "bg-gradient-to-r from-rose-500/20 via-rose-400/80 to-rose-500/20"
+                    : "bg-gradient-to-r from-zinc-600/20 via-rose-300/65 to-zinc-600/20"
+                }`}
+              />
+            )}
             <div className="px-3 pt-2.5 pb-1.5">
               <textarea
                 ref={inputRef}
@@ -739,18 +767,39 @@ export function QuickAskDrawer({
                 }}
                 rows={2}
                 disabled={!effectiveProjectId}
-                placeholder={
-                  activeThread
-                    ? "Ask a follow-up…"
-                    : activeProject
-                    ? `Ask anything about ${activeProject.name}…`
-                    : "Select a project…"
-                }
-                className="w-full resize-none bg-transparent text-[13px] text-zinc-100 placeholder-zinc-500 focus:outline-none leading-relaxed max-h-32"
+                placeholder={dictationUi.placeholder}
+                aria-busy={dictationUi.isTranscribing || undefined}
+                data-dictation-phase={dictationPhase}
+                className={`w-full resize-none bg-transparent text-[13px] text-zinc-100 focus:outline-none leading-relaxed max-h-32 ${
+                  dictationUi.isActive ? "placeholder-rose-300/55" : "placeholder-zinc-500"
+                }`}
               />
+              {dictationUi.isActive && (
+                <div
+                  className="mt-1 flex items-center justify-between gap-2 rounded-md border border-rose-500/20 bg-rose-500/[0.06] px-2 py-1 text-[11px] select-none"
+                  aria-label={dictationUi.ariaLabel}
+                  data-dictation-banner={dictationPhase}
+                >
+                  <span className="inline-flex items-center gap-1.5 font-medium text-rose-200/95">
+                    {dictationUi.isTranscribing ? (
+                      <Loader2 className="w-3 h-3 animate-spin text-rose-300 shrink-0" />
+                    ) : (
+                      <span className="w-1.5 h-1.5 rounded-full bg-rose-400 animate-pulse shrink-0" />
+                    )}
+                    <span>{dictationUi.badgeLabel}</span>
+                  </span>
+                  <span className="text-[10px] text-rose-200/60 hidden sm:inline">
+                    {dictationUi.hintLabel}
+                  </span>
+                </div>
+              )}
             </div>
 
-            <div className="flex items-center justify-between gap-2 border-t border-zinc-800/70 bg-[#0d0d10] px-2.5 py-1.5 rounded-b-xl">
+            <div
+              className={`flex items-center justify-between gap-2 border-t bg-[#0d0d10] px-2.5 py-1.5 rounded-b-xl transition-colors ${
+                dictationUi.isActive ? "border-rose-500/20" : "border-zinc-800/70"
+              }`}
+            >
               <div className="flex items-center gap-2">
                 <DictationButton
                   ref={dictationRef}
@@ -759,6 +808,7 @@ export function QuickAskDrawer({
                   onCommitSegment={handleCommitSegment}
                   onSessionEnd={handleSessionEnd}
                   onCancel={handleCancelDictation}
+                  onPhaseChange={setDictationPhase}
                   onError={showTransientError}
                   disabled={submitting || isRunning || !effectiveProjectId}
                 />
