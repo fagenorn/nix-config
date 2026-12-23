@@ -52,7 +52,7 @@ The agent-facing surface is scarce: design for that. Few tools and few parameter
 
 A test fails for one reason and asserts observable behaviour, such as the row written, never that a method was called; fixtures look like the values production carries. To check a guard that looks redundant with an upstream filter, remove it for the run and restore it: if no test turns red it was untested, and a guard B1 requires at a trust boundary stays.
 
-At review three tests are findings: one whose subject is a mock or fake, one that pins wording no caller or person parses as a contract, and one that stays green with its behaviour broken. Break that behaviour and watch which assertion turns red; if none does, the test is cut or rewritten.
+Reject three kinds of weak tests: one whose subject is a mock or fake, one that pins wording no caller or person parses as a contract, and one that stays green with its behaviour broken. Break that behaviour and watch which assertion turns red; if none does, cut or rewrite the test.
 
 ### B15. Verify before claiming done
 
@@ -60,44 +60,28 @@ Run it and show the behaviour. Neither the absence of an error nor a plausible d
 
 ### B16. Test runs leave nothing behind
 
-A test run creates what it uses, removes it when it ends, takes no fixed port and leaves nothing behind. ([decision](https://github.com/fagenorn/nix-config/issues/1417))
+A test run creates what it uses, removes it when it ends, takes no fixed port and leaves nothing behind.
 
 ### B17. Files stay under 1,500 lines
 
-No source file but a declared test is over 1,500 lines; one that crosses or grows over it reports a finding with its merge-base trend, and the console page gzip bytes report beside its lines. ([decision](https://github.com/fagenorn/nix-config/issues/1422))
+No source file other than a declared test exceeds 1,500 lines. Split cohesive modules before a file becomes unwieldy.
 
 ### B18. Comments say why the code is as it is
 
-A comment states in the present tense a constraint, invariant or consequence a reader would not guess; it does not restate the code, tell its history or name an issue or pull request. It may cite a decision-record id, a rule id, or on a workaround an upstream bug link with the condition for removing it. ([decision](https://github.com/fagenorn/nix-config/issues/1420))
+A comment states in the present tense a constraint, invariant or consequence a reader would not guess; it does not restate the code, tell its history or name an issue or pull request. It may cite a decision-record id, a rule id, or on a workaround an upstream bug link with the condition for removing it.
 
 ### B19. Comments stay short
 
-A comment block is at most five lines of at most 120 characters; a module docstring or file header is exempt. A why that needs more room is a decision record. ([decision](https://github.com/fagenorn/nix-config/issues/1420))
+A comment block is at most five lines of at most 120 characters; a module docstring or file header is exempt. A why that needs more room belongs in docs.
 
 ### B20. No TODO or FIXME
 
-Committed code carries no `TODO` and no `FIXME` comment: unfinished work is an issue on the tracker. ([decision](https://github.com/fagenorn/nix-config/issues/1420))
+Committed code carries no `TODO` and no `FIXME` comment: finish the work or track it outside source.
 
-### B21. Decision records stay under 1,500 bytes
+### B23. No skipped or disabled tests
 
-A decision record is at most 1,500 bytes; one that is added or grows over it reports a finding against the merge base. ([decision](https://github.com/fagenorn/nix-config/issues/1428))
+Do not commit skipped, disabled, focused, or excluded tests. Fix the test, fix the code, or delete it.
 
-### B22. A decision record is a title and one paragraph
+### B24. No duplicate test bodies
 
-After its title a decision record is one paragraph: no heading, status line, list or second paragraph. Breaches are judged against the merge base, which carries the records written before the rule. ([decision](https://github.com/fagenorn/nix-config/issues/1428))
-
-### B23. No skipped or disabled test is added
-
-The count of tests a framework skips, disables, focuses away or excludes may not rise against the merge base. ([decision](https://github.com/fagenorn/nix-config/issues/1421))
-
-### B24. No two tests share a body
-
-The count of tests whose body, minus comments and whitespace, repeats another's may not rise against the merge base: give the case to the first test as data. ([decision](https://github.com/fagenorn/nix-config/issues/1421))
-
-### B25. Instruction surfaces stay in budget
-
-No instruction surface grows past its platform budget, and one already over it may not grow. A SKILL.md body over 500 lines or a reference over 100 reports. ([decision](https://github.com/fagenorn/nix-config/issues/1422))
-
-### B26. A path's routed set stays within 24 KB
-
-The bar, shards and area decision index routed for one path total at most 24 KB; a path over it reports a finding against the merge base, as do the per-file measures the lint prints. ([decision](https://github.com/fagenorn/nix-config/issues/1419))
+Do not copy-paste test bodies that differ only by inputs; parameterize the test with data cases instead.

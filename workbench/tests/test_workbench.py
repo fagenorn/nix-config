@@ -20,7 +20,7 @@ from workbench.server.backends import AgentBackend, BackendRegistry, TokenUsage,
 from workbench.server.db import Database
 from workbench.server.git_ops import redact_secrets
 from workbench.server.projects import bootstrap_new_project, detect_stack_and_commands, onboard_local_project
-from workbench.server.runner import TaskRunner
+from workbench.server.runner import TaskRunner, _build_execute_prompt
 
 
 class FakeBackend(AgentBackend):
@@ -555,6 +555,35 @@ class WorkbenchEndToEndTest(unittest.TestCase):
         self.assertGreaterEqual(len(seen_prompts), 2)
         self.assertIn("Always run migrations via devenv shell before tests.", seen_prompts[1])
         self.assertIn("Never mock the logger; use NullLogger.", seen_prompts[1])
+
+    def test_repo_standards_and_progressive_disclosure_prompt(self) -> None:
+        """Modernized repo standards, AGENTS.md consolidation, and prompt injection stay consistent."""
+        repo_root = Path(__file__).resolve().parents[2]
+        agents_md = repo_root / "AGENTS.md"
+        self.assertTrue(agents_md.is_file())
+        agents_lines = agents_md.read_text(encoding="utf-8").splitlines()
+        self.assertLess(len(agents_lines), 100)
+        agents_text = "\n".join(agents_lines)
+        for heading in ("# nix-config", "## Commands", "## Stack", "## Boundaries", "## References"):
+            self.assertIn(heading, agents_text)
+        for removed in ("CLAUDE.md", ".claude", ".superpowers", ".agents/knowledge", ".agents/runtime", ".agents/artifacts"):
+            self.assertFalse((repo_root / removed).exists(), f"{removed} should not exist")
+
+        the_bar = (repo_root / "home/common/agent-skills/standards/the-bar.md").read_text(encoding="utf-8")
+        for kept in ("### B1.", "### B14.", "### B20.", "### B23.", "### B24."):
+            self.assertIn(kept, the_bar)
+        for pruned in ("### B21.", "### B22.", "### B25.", "### B26."):
+            self.assertNotIn(pruned, the_bar)
+
+        stacks_dir = repo_root / "home/common/agent-skills/standards/stacks"
+        for shard in ("dotnet.md", "node.md", "python.md", "typescript-react.md"):
+            self.assertTrue((stacks_dir / shard).is_file())
+
+        proj = onboard_local_project(self.db, path=str(repo_root), name="nix-config-self", verify_cmd="just swarm-test", ship_mode="manual")
+        task = {"id": "t1", "title": "Check standards", "prompt": "Audit", "plan_text": ""}
+        prompt = _build_execute_prompt(proj, task, self.db, answered_qa=[])
+        self.assertIn("docs/standards/", prompt)
+        self.assertIn("docs/learnings.md", prompt)
 
 
 if __name__ == "__main__":

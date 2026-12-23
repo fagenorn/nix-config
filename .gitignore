@@ -2,9 +2,8 @@ result
 __pycache__/
 *.pyc
 
-# Ephemeral agent-workflow scratch. Their real homes are the primary checkout's
-# .superpowers/ and $TMPDIR; these patterns are only the backstop, tracked here
-# because .git/info/exclude is machine-local and invisible to every other clone.
+# Ephemeral agent-workflow scratch and runtime state.
+.agents/runtime/
 .superpowers/
 .worktrees/
 **/.claude/worktrees/

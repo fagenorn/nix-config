@@ -1,7 +1,7 @@
 # Issue 856: the console's darwin service (the page and service of home/common/console).
 #
 # Declared with `command`, not with program arguments, so launchd waits for the Nix
-# volume before starting it (the rule in CLAUDE.md). `RunAtLoad` starts it and `KeepAlive`
+# volume before starting it (see docs/learnings.md). `RunAtLoad` starts it and `KeepAlive`
 # restarts it whenever it exits. On a login host it is a user agent in gui/<uid>, started
 # at login. On a boot host (`ownerServices.atBoot`, issue 1290) it is a system daemon that
 # runs as the owner, started at boot with nobody logged in; launchd restarts it on exit.

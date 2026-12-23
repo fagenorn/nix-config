@@ -8,7 +8,7 @@
 # The job runs the home module's pass command (home/common/verify-pending) every
 # 15 minutes and at load. It is declared with `command`, never
 # `serviceConfig.ProgramArguments`, so launchd waits for the Nix volume before
-# starting it (the rule in CLAUDE.md).
+# starting it (see docs/learnings.md).
 #
 # The post-switch trigger is the `postActivation` kick below, not `WatchPaths`:
 # a `WatchPaths` entry on /run/current-system never fires (spike S2 on issue 632).

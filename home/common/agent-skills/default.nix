@@ -13,7 +13,23 @@ let
   # cleanup removes their links on switch (#238 D6). The step below only
   # reports a retired directory that is still present, because whatever is
   # left in it is not Home Manager's to delete.
-  retiredSkillNames = [ "ui-ux-pro-max" "orchestrate-issues" ];
+  retiredSkillNames = [
+    "ui-ux-pro-max"
+    "orchestrate-issues"
+    "deliver-direct"
+    "design"
+    "doc-grounded-questions"
+    "grill-with-docs"
+    "handoff"
+    "improve-codebase-architecture"
+    "research"
+    "retro"
+    "ship-release"
+    "to-issues"
+    "wayfind"
+    "worktrees"
+    "writing-plans"
+  ];
 
   # Each command-table row of lib/agent-tools.nix becomes ~/.agents/bin/<name>.
   # It enters home.file as a separate definition, so a leftover hand-written

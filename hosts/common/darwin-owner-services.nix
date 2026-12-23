@@ -45,7 +45,7 @@ let
 
   # The daemon form of a home-manager agent: the same program, environment, restart and
   # log settings (only these keys, by name), run as the owner with HOME set. `command`,
-  # not program arguments, so launchd waits for the Nix volume (the rule in CLAUDE.md).
+  # not program arguments, so launchd waits for the Nix volume (see docs/learnings.md).
   daemonOf =
     label: agent:
     let

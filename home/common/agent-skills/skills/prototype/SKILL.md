@@ -13,7 +13,7 @@ Settle which question the prototype answers (from the prompt, a read-only look a
 
 ## 2. Start in a fresh worktree
 
-Invoke the `worktrees` skill (or run `git worktree add` if it is unavailable) and name the worktree after the question, e.g. `prototype-billing-state-machine`. Outside a git repo, use a clearly named scratch directory outside the source tree. Reuse a worktree that already exists for this prototype; never nest worktrees.
+Create a fresh worktree (`git worktree add`) and name it after the question, e.g. `prototype-billing-state-machine`. Outside a git repo, use a clearly named scratch directory outside the source tree. Reuse a worktree that already exists for this prototype; never nest worktrees.
 
 ## 3. Pick the branch
 
