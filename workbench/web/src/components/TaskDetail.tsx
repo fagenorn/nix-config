@@ -23,7 +23,9 @@ import {
   Trash2,
 } from "lucide-react";
 import { api } from "../api";
+import { spliceTranscript } from "../audio/voiceCapture";
 import type { DiffInfo, Task, TaskDetailData, ToolEvent } from "../types";
+import { DictationButton, type DictationHandle } from "./DictationButton";
 import { ACTIVE_STATUSES, formatTokens, StatusBadge, StatusDot, timeAgo } from "./StatusBadge";
 import {
   extractExecutiveSummary,
@@ -68,7 +70,19 @@ export function TaskDetail({
   const [expandedTools, setExpandedTools] = useState<Record<number, boolean>>({});
   const [showRequest, setShowRequest] = useState(false);
   const [showFullNotes, setShowFullNotes] = useState(false);
+  const [replyVoiceError, setReplyVoiceError] = useState("");
   const bottomRef = useRef<HTMLDivElement>(null);
+  const replyInputRef = useRef<HTMLInputElement>(null);
+  const replyDictationRef = useRef<DictationHandle>(null);
+  const replySelRef = useRef<{ start: number; end: number } | null>(null);
+  const replyPendingCursorRef = useRef<number | null>(null);
+  const replyErrTimerRef = useRef<number | null>(null);
+
+  useEffect(() => {
+    return () => {
+      if (replyErrTimerRef.current !== null) window.clearTimeout(replyErrTimerRef.current);
+    };
+  }, []);
 
   useEffect(() => {
     let cancelled = false;
@@ -170,6 +184,49 @@ export function TaskDetail({
   async function answerSinglePill(questionId: string, option: string) {
     await runAction("answer", () => api.answerQuestions(taskId, { [questionId]: option }));
     setAnswers({});
+  }
+
+  function showReplyVoiceError(msg: string) {
+    if (replyErrTimerRef.current !== null) {
+      window.clearTimeout(replyErrTimerRef.current);
+      replyErrTimerRef.current = null;
+    }
+    setReplyVoiceError(msg);
+    if (msg) {
+      replyErrTimerRef.current = window.setTimeout(() => {
+        setReplyVoiceError((cur) => (cur === msg ? "" : cur));
+        replyErrTimerRef.current = null;
+      }, 4500);
+    }
+  }
+
+  function snapshotReplySelection() {
+    const el = replyInputRef.current;
+    if (el) {
+      const pos = el.selectionStart ?? reply.length;
+      replySelRef.current = { start: pos, end: el.selectionEnd ?? pos };
+    } else {
+      replySelRef.current = { start: reply.length, end: reply.length };
+    }
+  }
+
+  function handleReplyTranscript(text: string) {
+    const capturedSel = replySelRef.current;
+    setReply((prev) => {
+      const sel = capturedSel ?? { start: prev.length, end: prev.length };
+      const { nextValue, nextCursor } = spliceTranscript(prev, sel.start, sel.end, text);
+      replyPendingCursorRef.current = nextCursor;
+      return nextValue;
+    });
+    requestAnimationFrame(() => {
+      const pos = replyPendingCursorRef.current;
+      const el = replyInputRef.current;
+      if (el && pos !== null) {
+        el.focus();
+        el.setSelectionRange(pos, pos);
+        replySelRef.current = { start: pos, end: pos };
+      }
+    });
   }
 
   function renderProposedPlanCard(showApprovalBar: boolean) {
@@ -315,7 +372,6 @@ export function TaskDetail({
       </div>
     );
   }
-
   return (
     <div className="flex flex-col h-full min-h-0">
       {/* Header */}
@@ -1121,8 +1177,10 @@ export function TaskDetail({
 
       {/* Sticky Follow-up Bar */}
       <div className="border-t border-zinc-800 bg-[#0c0c0f] p-3 px-4 sm:px-6">
+        {replyVoiceError && <p className="text-xs text-rose-400 mb-1.5">{replyVoiceError}</p>}
         <div className="flex items-center gap-2">
           <input
+            ref={replyInputRef}
             type="text"
             value={reply}
             onChange={(e) => setReply(e.target.value)}
@@ -1130,6 +1188,16 @@ export function TaskDetail({
               if (e.key === "Enter" && !e.shiftKey) {
                 e.preventDefault();
                 sendSteering();
+                return;
+              }
+              if (e.altKey && e.code === "Space") {
+                e.preventDefault();
+                replyDictationRef.current?.toggle();
+                return;
+              }
+              if (e.key === "Escape" && replyDictationRef.current?.isRecording()) {
+                e.preventDefault();
+                replyDictationRef.current.cancel();
               }
             }}
             placeholder={
@@ -1140,6 +1208,14 @@ export function TaskDetail({
                 : "Ask for a follow-up change or tweak…"
             }
             className="flex-1 rounded-lg border border-zinc-800 bg-zinc-950 px-3.5 py-2 text-sm text-zinc-100 placeholder-zinc-500 focus:outline-none focus:border-zinc-600"
+          />
+          <DictationButton
+            ref={replyDictationRef}
+            onBeforeStart={snapshotReplySelection}
+            onTranscript={handleReplyTranscript}
+            onError={showReplyVoiceError}
+            disabled={busy === "message"}
+            compact
           />
           <button
             onClick={sendSteering}

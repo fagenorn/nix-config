@@ -165,10 +165,21 @@ class DarwinAgent(unittest.TestCase):
                 got, plist = self.got[host], self.plist[host]
                 command = got["command"]
                 check_command(self, command, got["home"], got["workbench"])
-                self.assertEqual(got["daemonCommand" if got["atBoot"] else "agentCommand"], command)
+                launched = got["daemonCommand" if got["atBoot"] else "agentCommand"]
+                self.assertRegex(launched, r"^/nix/store/[0-9a-z]{32}-agent-console-launch$")
                 self.assertEqual(plist["ProgramArguments"],
-                                 ["/bin/sh", "-c", f"/bin/wait4path /nix/store && exec {command}"])
+                                 ["/bin/sh", "-c", f"/bin/wait4path /nix/store && exec {launched}"])
                 self.assertNotIn("Program", plist)
+
+    def test_the_launch_wrapper_injects_omlx_api_key_via_env_only(self):
+        for got, plist in self.hosts():
+            script = got["launchScript"]
+            self.assertIsInstance(script, str)
+            self.assertIn('-d --extract \'["omlx_api_key"]\'', script)
+            self.assertIn('export SWARM_OMLX_API_KEY="$key"', script)
+            self.assertIn(f"exec {got['command']}", script)
+            self.assertNotIn("SWARM_OMLX_API_KEY", got["command"])
+            self.assertNotIn("SWARM_OMLX_API_KEY", plist["EnvironmentVariables"])
 
     def test_a_boot_host_runs_the_console_as_a_daemon_of_the_owner(self):
         for got, plist in self.hosts():

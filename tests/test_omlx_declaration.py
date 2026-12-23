@@ -52,9 +52,18 @@ class OmlxDeclarationTest(unittest.TestCase):
                 "Qwen3.8-Flash-Next-oQ4e-mtp",
                 "Qwen3.8-Flash-Next-UD-Q4_K_XL",
                 "Qwen3.8-Flash-Next-DFlash2",
+                "parakeet-tdt-0.6b-v3",
                 JARBIRD,
             },
         )
+
+    def test_parakeet_v3_is_hidden_stt_alias_and_never_default_or_pinned(self):
+        entry = self.got["models"]["parakeet-tdt-0.6b-v3"]
+        self.assertEqual(entry["model_alias"], "parakeet-v3")
+        self.assertIs(entry["is_hidden"], True)
+        self.assertIs(entry["is_default"], False)
+        self.assertIs(entry["is_pinned"], False)
+        self.assertIn("mlx-community/parakeet-tdt-0.6b-v3", self.got["fetch"])
 
     def test_the_downloader_restarts_without_reconfiguring(self):
         self.assertNotIn("/bin/omlx-configure", self.got["fetch"])

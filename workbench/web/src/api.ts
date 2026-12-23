@@ -12,6 +12,8 @@ import type {
   StackTemplate,
   Task,
   TaskDetailData,
+  TranscribeResult,
+  TranscribeStatus,
 } from "./types";
 
 async function req<T>(url: string, init?: RequestInit): Promise<T> {
@@ -112,7 +114,6 @@ export const api = {
       method: "POST",
       body: JSON.stringify({ filename, mime, data_base64, task_id }),
     }),
-
   // Quick Ask (read-only Q&A)
   listAsks: (projectId?: string | null, limit = 50) => {
     const p = new URLSearchParams();
@@ -132,4 +133,30 @@ export const api = {
   stopAsk: (id: string) =>
     req<{ ok: boolean; stopped: boolean }>(`/api/ask/${id}/stop`, { method: "POST", body: "{}" }),
   deleteAsk: (id: string) => req<{ ok: boolean }>(`/api/ask/${id}`, { method: "DELETE" }),
+
+  // Local Voice-to-Text (oMLX Parakeet v3)
+  transcribeStatus: () => req<TranscribeStatus>("/api/transcribe/status"),
+  transcribeAudio: async (
+    audio: Blob,
+    opts: { filename?: string; model?: string; language?: string } = {}
+  ): Promise<TranscribeResult> => {
+    const params = new URLSearchParams();
+    if (opts.filename) params.set("filename", opts.filename);
+    if (opts.model) params.set("model", opts.model);
+    if (opts.language) params.set("language", opts.language);
+    const qs = params.toString();
+    const res = await fetch(`/api/transcribe${qs ? `?${qs}` : ""}`, {
+      method: "POST",
+      headers: {
+        "Content-Type": audio.type || "audio/wav",
+        ...(opts.filename ? { "X-Audio-Filename": opts.filename } : {}),
+      },
+      body: audio,
+    });
+    const data = await res.json().catch(() => ({}));
+    if (!res.ok) {
+      throw new Error(data.error || `Transcription failed (HTTP ${res.status})`);
+    }
+    return data as TranscribeResult;
+  },
 };

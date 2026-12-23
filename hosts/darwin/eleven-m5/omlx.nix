@@ -60,6 +60,14 @@ let
       repo = "incoai/Qwen3.8-Flash-Next-DFlash2";
       settings.is_hidden = true;
     }
+    # 600 MB; local MLX speech-to-text (Parakeet v3) for zero-cost Swarm voice dictation via
+    # /v1/audio/transcriptions. Hidden from /v1/models so it never shows up as a chat LLM or
+    # overrides LLM defaults.
+    {
+      repo = "mlx-community/parakeet-tdt-0.6b-v3";
+      alias = "parakeet-v3";
+      settings.is_hidden = true;
+    }
   ];
   modelName = m: baseNameOf m.repo;
 

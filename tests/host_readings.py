@@ -229,6 +229,7 @@ PARTS: dict[str, Part] = {
       atBoot = c.ownerServices.atBoot;
       agentCommand = if c.launchd.user.agents ? agent-console then c.launchd.user.agents.agent-console.command else null;
       daemonCommand = if c.launchd.daemons ? agent-console then c.launchd.daemons.agent-console.command else null;
+      launchScript = if c.system.build ? agentConsoleLaunch then c.system.build.agentConsoleLaunch.text else null;
       inUserAgents = c.environment.userLaunchAgents ? "org.nixos.agent-console.plist";
       inDaemons = c.environment.launchDaemons ? "org.nixos.agent-console.plist";
       homeAgent = u.launchd.agents ? agent-console;

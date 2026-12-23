@@ -1407,5 +1407,222 @@ class WorkbenchEndToEndTest(unittest.TestCase):
         finally:
             self.db.unsubscribe(ev_q)
 
+    def test_voice_transcribe_wav_fast_path_ffmpeg_fallback_status_and_no_secret_leak(self) -> None:
+        from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+        import os
+        import struct
+        from workbench.server import transcribe as transcribe_mod
+
+        def make_wav_bytes(num_samples: int = 160) -> bytes:
+            pcm = b"\x00\x00" * num_samples
+            header = struct.pack(
+                "<4sI4s4sIHHIIHH4sI",
+                b"RIFF",
+                36 + len(pcm),
+                b"WAVE",
+                b"fmt ",
+                16,
+                1,
+                1,
+                16000,
+                32000,
+                2,
+                16,
+                b"data",
+                len(pcm),
+            )
+            return header + pcm
+
+        wav_sample = make_wav_bytes()
+        secret_token = "omlx-test-secret-do-not-leak-98765"
+        captured_requests: list[dict[str, Any]] = []
+        omlx_state: dict[str, Any] = {
+            "health_code": 200,
+            "health_body": {"status": "healthy"},
+            "transcribe_code": 200,
+            "transcribe_body": {"text": "  Build the settings page.  \n"},
+        }
+
+        class MockOmlxHandler(BaseHTTPRequestHandler):
+            def log_message(self, format: str, *args: Any) -> None:
+                pass
+
+            def do_GET(self) -> None:
+                if self.path == "/health":
+                    body = json.dumps(omlx_state["health_body"]).encode("utf-8")
+                    self.send_response(omlx_state["health_code"])
+                    self.send_header("Content-Type", "application/json")
+                    self.send_header("Content-Length", str(len(body)))
+                    self.end_headers()
+                    self.wfile.write(body)
+                    return
+                self.send_response(404)
+                self.end_headers()
+
+            def do_POST(self) -> None:
+                length = int(self.headers.get("Content-Length") or "0")
+                raw = self.rfile.read(length)
+                ctype = self.headers.get("Content-Type") or ""
+                audio_bytes, file_mime, fname, model, lang = transcribe_mod.parse_multipart_upload(ctype, raw)
+                captured_requests.append(
+                    {
+                        "path": self.path,
+                        "auth": self.headers.get("Authorization") or "",
+                        "content_type": ctype,
+                        "audio_bytes": audio_bytes,
+                        "file_mime": file_mime,
+                        "filename": fname,
+                        "model": model,
+                        "language": lang,
+                    }
+                )
+                body = json.dumps(omlx_state["transcribe_body"]).encode("utf-8")
+                self.send_response(omlx_state["transcribe_code"])
+                self.send_header("Content-Type", "application/json")
+                self.send_header("Content-Length", str(len(body)))
+                self.end_headers()
+                self.wfile.write(body)
+
+        mock_omlx = ThreadingHTTPServer(("127.0.0.1", 0), MockOmlxHandler)
+        mock_port = mock_omlx.server_address[1]
+        t_srv = threading.Thread(target=mock_omlx.serve_forever, daemon=True)
+        t_srv.start()
+        self.addCleanup(mock_omlx.server_close)
+        self.addCleanup(mock_omlx.shutdown)
+
+        env_patch = {
+            "SWARM_OMLX_URL": f"http://127.0.0.1:{mock_port}",
+            "SWARM_STT_MODEL": "parakeet-v3",
+            "SWARM_OMLX_API_KEY": secret_token,
+        }
+
+        with mock.patch.dict(os.environ, env_patch, clear=False):
+            # 1. GET /api/transcribe/status -> healthy
+            st = self._get("/api/transcribe/status")
+            self.assertEqual(st, {"available": True, "provider": "omlx", "model": "parakeet-v3"})
+
+            # 2. GET /api/transcribe/status -> loading (503) reports unavailable
+            omlx_state["health_code"] = 503
+            omlx_state["health_body"] = {"status": "loading"}
+            st_loading = self._get("/api/transcribe/status")
+            self.assertEqual(st_loading, {"available": False, "provider": "omlx", "model": "parakeet-v3"})
+            omlx_state["health_code"] = 200
+            omlx_state["health_body"] = {"status": "healthy"}
+
+            # 3. Fast path: raw binary audio/wav skips ffmpeg completely and forwards multipart to oMLX
+            with mock.patch.object(transcribe_mod, "transcode_to_wav", side_effect=AssertionError("ffmpeg should be skipped for WAV")):
+                req = urllib.request.Request(
+                    f"http://127.0.0.1:{self.server.port}/api/transcribe?filename=dictation.wav",
+                    data=wav_sample,
+                    headers={"Content-Type": "audio/wav"},
+                    method="POST",
+                )
+                with urllib.request.urlopen(req, timeout=10) as resp:
+                    res = json.loads(resp.read().decode("utf-8"))
+
+            self.assertTrue(res["ok"])
+            self.assertEqual(res["text"], "Build the settings page.")
+            self.assertEqual(res["model"], "parakeet-v3")
+            self.assertIsInstance(res["duration_ms"], int)
+            self.assertGreaterEqual(res["duration_ms"], 0)
+            self.assertNotIn(secret_token, json.dumps(res))
+
+            self.assertEqual(len(captured_requests), 1)
+            sent = captured_requests[0]
+            self.assertEqual(sent["path"], "/v1/audio/transcriptions")
+            self.assertEqual(sent["auth"], f"Bearer {secret_token}")
+            self.assertIn("multipart/form-data", sent["content_type"])
+            self.assertEqual(sent["model"], "parakeet-v3")
+            self.assertEqual(sent["audio_bytes"], wav_sample)
+
+            # 4. Non-WAV fallback: base64 WebM data URL invokes ffmpeg with 16kHz mono PCM WAV args
+            ffmpeg_invocations: list[list[str]] = []
+
+            def fake_ffmpeg(cmd: list[str], **_kwargs: Any) -> subprocess.CompletedProcess[str]:
+                ffmpeg_invocations.append(cmd)
+                out_path = Path(cmd[-1])
+                out_path.write_bytes(wav_sample)
+                return subprocess.CompletedProcess(cmd, 0, stdout="", stderr="")
+
+            webm_fake = b"\x1a\x45\xdf\xa3fake-webm-opus-payload"
+            data_url = "data:audio/webm;codecs=opus;base64," + base64.b64encode(webm_fake).decode("ascii")
+            with (
+                mock.patch.object(transcribe_mod, "find_ffmpeg", return_value="/run/current-system/sw/bin/ffmpeg"),
+                mock.patch.object(transcribe_mod.subprocess, "run", side_effect=fake_ffmpeg),
+            ):
+                res_webm = self._post(
+                    "/api/transcribe",
+                    {"audio_base64": data_url, "filename": "clip.webm"},
+                )
+
+            self.assertTrue(res_webm["ok"])
+            self.assertEqual(res_webm["text"], "Build the settings page.")
+            self.assertEqual(len(ffmpeg_invocations), 1)
+            ff_cmd = ffmpeg_invocations[0]
+            self.assertEqual(ff_cmd[0], "/run/current-system/sw/bin/ffmpeg")
+            self.assertIn("16000", ff_cmd)
+            self.assertIn("pcm_s16le", ff_cmd)
+            self.assertEqual(captured_requests[-1]["audio_bytes"], wav_sample)
+
+            # 5. Multipart direct upload with custom model override
+            mp_body, mp_ctype = transcribe_mod.encode_multipart_form(
+                fields=[("model", "custom-stt")],
+                files=[("file", "note.wav", "audio/wav", wav_sample)],
+            )
+            mp_req = urllib.request.Request(
+                f"http://127.0.0.1:{self.server.port}/api/transcribe",
+                data=mp_body,
+                headers={"Content-Type": mp_ctype},
+                method="POST",
+            )
+            with urllib.request.urlopen(mp_req, timeout=10) as resp:
+                mp_res = json.loads(resp.read().decode("utf-8"))
+            self.assertTrue(mp_res["ok"])
+            self.assertEqual(mp_res["model"], "custom-stt")
+            self.assertEqual(captured_requests[-1]["model"], "custom-stt")
+
+            # 6. Upstream error never leaks the API key
+            omlx_state["transcribe_code"] = 500
+            omlx_state["transcribe_body"] = {"detail": f"Backend error for token {secret_token}"}
+            err_req = urllib.request.Request(
+                f"http://127.0.0.1:{self.server.port}/api/transcribe",
+                data=wav_sample,
+                headers={"Content-Type": "audio/wav"},
+                method="POST",
+            )
+            with self.assertRaises(urllib.error.HTTPError) as ctx:
+                urllib.request.urlopen(err_req, timeout=10)
+            self.assertEqual(ctx.exception.code, 500)
+            err_payload = ctx.exception.read().decode("utf-8")
+            self.assertNotIn(secret_token, err_payload)
+            self.assertIn("[REDACTED]", err_payload)
+
+            # 7. Empty upload rejected cleanly with 400
+            empty_req = urllib.request.Request(
+                f"http://127.0.0.1:{self.server.port}/api/transcribe",
+                data=b"",
+                headers={"Content-Type": "audio/wav"},
+                method="POST",
+            )
+            with self.assertRaises(urllib.error.HTTPError) as ctx_empty:
+                urllib.request.urlopen(empty_req, timeout=10)
+            self.assertEqual(ctx_empty.exception.code, 400)
+
+        # 8. Fallback key resolution from ~/.omlx/settings.json when env vars are unset
+        settings_file = self.tmp / "omlx-settings.json"
+        settings_file.write_text(json.dumps({"auth": {"api_key": "fallback-file-key"}}), encoding="utf-8")
+        with mock.patch.dict(os.environ, {"SWARM_OMLX_API_KEY": "", "OMLX_API_KEY": ""}, clear=False):
+            self.assertEqual(transcribe_mod.resolve_omlx_api_key(settings_file), "fallback-file-key")
+
+        # 9. Unreachable oMLX URL reports available=False cleanly
+        sock = socket.socket()
+        sock.bind(("127.0.0.1", 0))
+        closed_port = sock.getsockname()[1]
+        sock.close()
+        with mock.patch.dict(os.environ, {"SWARM_OMLX_URL": f"http://127.0.0.1:{closed_port}"}, clear=False):
+            st_down = self._get("/api/transcribe/status")
+            self.assertEqual(st_down, {"available": False, "provider": "omlx", "model": "parakeet-v3"})
+
+
 if __name__ == "__main__":
     unittest.main()

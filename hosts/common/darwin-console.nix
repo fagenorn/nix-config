@@ -17,6 +17,7 @@
 {
   config,
   lib,
+  pkgs,
   username,
   ...
 }:
@@ -26,8 +27,24 @@ let
   ac = user.agentConsole;
   home = user.home.homeDirectory;
   log = "${home}/Library/Logs/agent-console.log";
+  # Pass the local oMLX API key in the environment (never on argv or inside the plist) when
+  # the host has the sops age key, so Workbench can call http://127.0.0.1:8000/v1/audio/transcriptions
+  # without hardcoding secrets. Missing age key or sops failure falls through cleanly.
+  launchText = ''
+    set -euo pipefail
+    if [ -z "''${SWARM_OMLX_API_KEY:-}" ] && [ -r "${home}/.config/sops/age/keys.txt" ]; then
+      if key=$(SOPS_AGE_KEY_FILE="${home}/.config/sops/age/keys.txt" \
+        ${lib.getExe pkgs.sops} -d --extract '["omlx_api_key"]' ${../../secrets/secrets.yaml} 2>/dev/null); then
+        export SWARM_OMLX_API_KEY="$key"
+      fi
+    fi
+    exec ${ac.command}
+  '';
+  launch = (pkgs.writeShellScript "agent-console-launch" launchText).overrideAttrs (_: {
+    passthru.text = launchText;
+  });
   job = {
-    command = ac.command;
+    command = "${launch}";
     serviceConfig = {
       Label = "org.nixos.agent-console";
       RunAtLoad = true;
@@ -54,6 +71,7 @@ in
   };
 
   config = lib.mkIf config.ownerServices.console {
+    system.build.agentConsoleLaunch = launch;
     launchd.user.agents.agent-console = lib.mkIf (!atBoot) job;
     launchd.daemons.agent-console = lib.mkIf atBoot (
       lib.recursiveUpdate job { serviceConfig.UserName = username; }

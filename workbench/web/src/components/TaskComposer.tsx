@@ -1,7 +1,9 @@
 import { useEffect, useRef, useState } from "react";
 import { ArrowUp, ImagePlus, Loader2, MessageSquare, Paperclip, SlidersHorizontal, X } from "lucide-react";
 import { api } from "../api";
+import { spliceTranscript } from "../audio/voiceCapture";
 import type { Attachment, BackendStatus, Project, Settings, Task } from "../types";
+import { DictationButton, type DictationHandle } from "./DictationButton";
 
 export interface ComposerDraft {
   text: string;
@@ -41,6 +43,10 @@ export function TaskComposer({
   const [error, setError] = useState("");
   const fileRef = useRef<HTMLInputElement>(null);
   const textareaRef = useRef<HTMLTextAreaElement>(null);
+  const dictationRef = useRef<DictationHandle>(null);
+  const savedSelRef = useRef<{ start: number; end: number } | null>(null);
+  const pendingCursorRef = useRef<number | null>(null);
+  const errorTimerRef = useRef<number | null>(null);
 
   useEffect(() => {
     if (!draft) return;
@@ -57,6 +63,55 @@ export function TaskComposer({
     }, 50);
     return () => clearTimeout(id);
   }, [draft, selectedProjectId]);
+
+  useEffect(() => {
+    return () => {
+      if (errorTimerRef.current !== null) window.clearTimeout(errorTimerRef.current);
+    };
+  }, []);
+
+  function showTransientError(msg: string) {
+    if (errorTimerRef.current !== null) {
+      window.clearTimeout(errorTimerRef.current);
+      errorTimerRef.current = null;
+    }
+    setError(msg);
+    if (msg) {
+      errorTimerRef.current = window.setTimeout(() => {
+        setError((cur) => (cur === msg ? "" : cur));
+        errorTimerRef.current = null;
+      }, 4500);
+    }
+  }
+
+  function snapshotSelection() {
+    const el = textareaRef.current;
+    if (el) {
+      const pos = el.selectionStart ?? prompt.length;
+      savedSelRef.current = { start: pos, end: el.selectionEnd ?? pos };
+    } else {
+      savedSelRef.current = { start: prompt.length, end: prompt.length };
+    }
+  }
+
+  function handleTranscript(text: string) {
+    const capturedSel = savedSelRef.current;
+    setPrompt((prev) => {
+      const sel = capturedSel ?? { start: prev.length, end: prev.length };
+      const { nextValue, nextCursor } = spliceTranscript(prev, sel.start, sel.end, text);
+      pendingCursorRef.current = nextCursor;
+      return nextValue;
+    });
+    requestAnimationFrame(() => {
+      const pos = pendingCursorRef.current;
+      const el = textareaRef.current;
+      if (el && pos !== null) {
+        el.focus();
+        el.setSelectionRange(pos, pos);
+        savedSelRef.current = { start: pos, end: pos };
+      }
+    });
+  }
 
   const defaultBackend = activeProject?.default_backend || settings.default_backend || "agy";
   const defaultModel = activeProject?.default_model || settings.default_model || "";
@@ -147,6 +202,16 @@ export function TaskComposer({
               } else {
                 submit();
               }
+              return;
+            }
+            if (e.altKey && e.code === "Space") {
+              e.preventDefault();
+              dictationRef.current?.toggle();
+              return;
+            }
+            if (e.key === "Escape" && dictationRef.current?.isRecording()) {
+              e.preventDefault();
+              dictationRef.current.cancel();
             }
           }}
           rows={3}
@@ -211,11 +276,19 @@ export function TaskComposer({
           <button
             type="button"
             onClick={() => fileRef.current?.click()}
-            className="inline-flex items-center rounded-md border border-zinc-800 bg-zinc-900 p-1.5 text-zinc-400 hover:text-zinc-200 hover:border-zinc-700 transition"
+            className="inline-flex items-center justify-center rounded-md border border-zinc-800 bg-zinc-900 h-[28px] w-[28px] text-zinc-400 hover:text-zinc-200 hover:border-zinc-700 transition"
             title="Attach image or file"
           >
             <ImagePlus className="w-3.5 h-3.5" />
           </button>
+
+          <DictationButton
+            ref={dictationRef}
+            onBeforeStart={snapshotSelection}
+            onTranscript={handleTranscript}
+            onError={showTransientError}
+            disabled={submitting}
+          />
 
           {!showModelPicker ? (
             <button

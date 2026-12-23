@@ -169,6 +169,20 @@ export interface Attachment {
   created_at: string;
 }
 
+export interface TranscribeStatus {
+  available: boolean;
+  provider: string;
+  model: string;
+}
+
+export interface TranscribeResult {
+  ok: boolean;
+  text: string;
+  model: string;
+  duration_ms: number;
+  error?: string;
+}
+
 export interface ToolEvent {
   type: "tool";
   state: string;

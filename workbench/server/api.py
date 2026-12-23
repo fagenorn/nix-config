@@ -37,6 +37,14 @@ from .projects import (
     scan_local_repos,
 )
 from .runner import TaskRunner
+from .transcribe import (
+    MAX_AUDIO_BYTES,
+    TranscriptionError,
+    check_transcribe_status,
+    decode_json_audio_payload,
+    parse_multipart_upload,
+    transcribe_audio,
+)
 
 
 class _ThreadingTCPServer(socketserver.ThreadingMixIn, socketserver.TCPServer):
@@ -193,6 +201,10 @@ def _make_handler(app: WorkbenchApp) -> type[BaseHTTPRequestHandler]:
                     self._send_json({"backends": app.backends.all_statuses()})
                     return
 
+                if path == "/api/transcribe/status":
+                    self._send_json(check_transcribe_status())
+                    return
+
                 if path == "/api/settings":
                     self._send_json({"settings": app.db.get_settings()})
                     return
@@ -300,8 +312,13 @@ def _make_handler(app: WorkbenchApp) -> type[BaseHTTPRequestHandler]:
         # --- POST / PATCH / DELETE ---
 
         def do_POST(self) -> None:
-            path = urlparse(self.path).path
+            parsed = urlparse(self.path)
+            path = parsed.path
             try:
+                if path == "/api/transcribe":
+                    self._handle_transcribe(parse_qs(parsed.query))
+                    return
+
                 body = self._read_json()
 
                 if path == "/api/settings":
@@ -683,6 +700,48 @@ def _make_handler(app: WorkbenchApp) -> type[BaseHTTPRequestHandler]:
                 self._send_json({"error": "Not found"}, 404)
             except Exception as exc:
                 self._send_json({"error": str(exc)}, 500)
+
+        def _handle_transcribe(self, qs: dict[str, list[str]]) -> None:
+            try:
+                length = int(self.headers.get("Content-Length") or "0")
+                if length <= 0:
+                    self._send_json({"ok": False, "error": "Audio payload is empty"}, 400)
+                    return
+                if length > MAX_AUDIO_BYTES:
+                    self._send_json({"ok": False, "error": "Audio payload too large (max 25 MiB)"}, 413)
+                    return
+
+                raw = self.rfile.read(length)
+                ctype = (self.headers.get("Content-Type") or "").strip()
+                base_ctype = ctype.split(";", 1)[0].strip().lower()
+
+                if base_ctype.startswith("audio/") or base_ctype == "application/octet-stream":
+                    audio_bytes = raw
+                    mime = (self.headers.get("X-Audio-Mime") or ctype).strip()
+                    filename = (self.headers.get("X-Audio-Filename") or qs.get("filename", [""])[0]).strip()
+                    model = qs.get("model", [""])[0].strip()
+                    language = qs.get("language", [""])[0].strip()
+                elif base_ctype == "multipart/form-data":
+                    audio_bytes, mime, filename, model, language = parse_multipart_upload(ctype, raw)
+                else:
+                    body = json.loads(raw.decode("utf-8"))
+                    if not isinstance(body, dict):
+                        self._send_json({"ok": False, "error": "Invalid JSON body"}, 400)
+                        return
+                    audio_bytes, mime, filename, model, language = decode_json_audio_payload(body)
+
+                result = transcribe_audio(
+                    audio_bytes,
+                    mime=mime,
+                    filename=filename,
+                    model=model,
+                    language=language,
+                )
+                self._send_json(result, 200)
+            except TranscriptionError as exc:
+                self._send_json({"ok": False, "error": exc.message}, exc.status_code)
+            except ValueError as exc:
+                self._send_json({"ok": False, "error": str(exc)}, 400)
 
         def _handle_sse(self) -> None:
             q: queue.Queue[dict[str, Any]] = queue.Queue(maxsize=256)
