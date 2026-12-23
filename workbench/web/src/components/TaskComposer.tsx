@@ -210,6 +210,10 @@ export function TaskComposer({
     setError("");
   }
 
+  function dismissSprintHandoff() {
+    setSprintHandoff(null);
+  }
+
   async function handleFiles(files: FileList | File[]) {
     for (const file of Array.from(files)) {
       if (file.size > 15 * 1024 * 1024) {
@@ -307,16 +311,28 @@ export function TaskComposer({
               Edit if needed, then start sprint
             </span>
           </div>
-          <button
-            type="button"
-            onClick={clearSprintDraft}
-            disabled={submitting || dictationUi.isLocked}
-            className="inline-flex items-center gap-1 rounded-md px-1.5 py-0.5 text-[11px] text-zinc-400 hover:text-zinc-100 hover:bg-zinc-800/90 disabled:opacity-40 transition shrink-0"
-            title="Clear draft and return to normal mode"
-          >
-            <X className="w-3 h-3" />
-            Clear
-          </button>
+          <div className="flex items-center gap-1 shrink-0">
+            <button
+              type="button"
+              onClick={clearSprintDraft}
+              disabled={submitting || dictationUi.isLocked}
+              className="inline-flex items-center gap-1 rounded-md px-1.5 py-0.5 text-[11px] text-zinc-400 hover:text-zinc-100 hover:bg-zinc-800/90 disabled:opacity-40 transition"
+              title="Clear draft and return to normal mode"
+            >
+              Clear
+            </button>
+            <button
+              type="button"
+              onClick={dismissSprintHandoff}
+              disabled={submitting || dictationUi.isLocked}
+              data-sprint-handoff-dismiss="true"
+              aria-label="Dismiss Quick Ask handoff"
+              className="inline-flex items-center justify-center rounded-md p-1 text-zinc-400 hover:text-zinc-100 hover:bg-zinc-800/90 disabled:opacity-40 transition"
+              title="Dismiss handoff lock and keep draft text"
+            >
+              <X className="w-3 h-3" />
+            </button>
+          </div>
         </div>
       )}
       <div className="p-3.5 pb-2">

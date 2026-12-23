@@ -6,7 +6,7 @@ const QUESTION_PREFIX_RE =
 const ACTION_MUTATION_RE =
   /\b(?:fix|add|build|implement|change|update|create|remove|delete|refactor|redesign|deploy|ship|migrate|make\s+it)\b/i;
 
-const QUICK_ASK_CONTEXT_MARKER_RE = /^context from quick ask:/im;
+const QUICK_ASK_CONTEXT_MARKER_RE = /context from quick ask:/i;
 
 export type ComposerDraftSource = "quick_ask";
 

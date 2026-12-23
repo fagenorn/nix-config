@@ -485,6 +485,9 @@ User request:
 
 
 _VALID_ASK_EFFORTS = {"low", "medium", "high", "xhigh"}
+ASK_TIMEOUT_SECONDS = 600
+ASK_IDLE_TIMEOUT_SECONDS = 240
+ASK_TOOL_IDLE_TIMEOUT_SECONDS = 480
 
 _ASK_PARAM_KEYS = (
     "Path",
@@ -687,6 +690,37 @@ def _format_friendly_execution_error(error: str, *, recovery_attempts: int = 0) 
     if raw:
         return f"The agent couldn't finish this task{retry_suffix}: {raw}"
     return f"The agent stopped unexpectedly{retry_suffix}. Please retry."
+
+
+def _format_friendly_ask_error(error: str, *, recovery_attempts: int = 0) -> str:
+    """Translate raw Quick Ask backend errors into clear plain English."""
+    raw = redact_secrets(str(error or "")).strip()
+    low = raw.lower()
+    retry_suffix = (
+        f" after {recovery_attempts} automatic recovery {'attempt' if recovery_attempts == 1 else 'attempts'}"
+        if recovery_attempts > 0
+        else ""
+    )
+
+    if "stalled" in low:
+        return f"Quick Ask stopped responding (connection stalled){retry_suffix}. Please try asking again."
+    if "interrupted" in low:
+        return f"Quick Ask was interrupted before it could finish{retry_suffix}. Please try asking again."
+    if "timed out" in low:
+        return f"Quick Ask ran past its time limit{retry_suffix}. Please try again or narrow the question."
+    if "rate limit" in low or "429" in low:
+        return f"The AI provider is temporarily rate-limiting requests{retry_suffix}. Please wait a moment and try again."
+    if any(k in low for k in ("502", "503", "temporarily unavailable")):
+        return f"The AI provider is temporarily unavailable{retry_suffix}. Please try again shortly."
+    if any(k in low for k in ("reset by peer", "connection reset", "econnreset", "eof", "stream")):
+        return f"The connection to the AI provider dropped unexpectedly{retry_suffix}. Please try asking again."
+    if any(k in low for k in ("verification required", "not authenticated", "unauthorized", "401")):
+        return "Your AI provider sign-in needs attention. Please reconnect in Settings and try again."
+    if "not installed" in low:
+        return raw
+    if raw:
+        return f"Quick Ask couldn't finish answering{retry_suffix}: {raw}"
+    return f"Quick Ask stopped unexpectedly{retry_suffix}. Please try asking again."
 
 
 def _shell_env() -> dict[str, str]:
@@ -3977,18 +4011,78 @@ STRICT RULES (never violate):
                         persist=False,
                     )
 
-            res = backend.run_turn(
-                cwd=cwd,
-                prompt=prompt,
-                session_id=existing_sid,
-                model=model,
-                effort=effort,
-                read_only=True,
-                timeout_seconds=180,
-                on_event=_on_ask_event,
-                cancel_event=cancel_ev,
-                proc_holder=proc_holder,
-            )
+            def _invoke_ask(turn_prompt: str, sid: str) -> TurnResult:
+                return backend.run_turn(
+                    cwd=cwd,
+                    prompt=turn_prompt,
+                    session_id=sid,
+                    model=model,
+                    effort=effort,
+                    read_only=True,
+                    timeout_seconds=ASK_TIMEOUT_SECONDS,
+                    idle_timeout_seconds=ASK_IDLE_TIMEOUT_SECONDS,
+                    tool_idle_timeout_seconds=ASK_TOOL_IDLE_TIMEOUT_SECONDS,
+                    on_event=_on_ask_event,
+                    cancel_event=cancel_ev,
+                    proc_holder=proc_holder,
+                )
+
+            res = _invoke_ask(prompt, existing_sid)
+            recovery_attempts = 0
+
+            if res.session_id and self.db.get_ask_thread(thread_id, include_messages=False):
+                self.db.update_ask_thread(thread_id, {"session_id": res.session_id})
+
+            if (
+                not self._shutting_down.is_set()
+                and not cancel_ev.is_set()
+                and not res.ok
+                and (
+                    _is_transient_backend_error(res.error)
+                    or (bool(existing_sid) and _is_session_error(res.error))
+                )
+            ):
+                if not (self._recovery_backoff_seconds > 0 and cancel_ev.wait(self._recovery_backoff_seconds)):
+                    if (
+                        not self._shutting_down.is_set()
+                        and not cancel_ev.is_set()
+                        and self.db.get_ask_thread(thread_id, include_messages=False)
+                    ):
+                        recovery_attempts = 1
+                        pending_tool_idx.clear()
+                        current_phase = "searching"
+                        _emit_status("searching")
+
+                        if existing_sid and _is_session_error(res.error):
+                            resume_sid = ""
+                            retry_prompt = _build_ask_prompt(
+                                project,
+                                question,
+                                prior_messages=prior_msgs,
+                                has_session=False,
+                            )
+                        else:
+                            latest_thread = self.db.get_ask_thread(thread_id, include_messages=False)
+                            resume_sid = (
+                                res.session_id
+                                or (latest_thread.get("session_id") if latest_thread else "")
+                                or existing_sid
+                                or ""
+                            ).strip()
+                            retry_prompt = (
+                                "Your previous Quick Ask turn was interrupted by a transient connection issue before finishing. "
+                                "Pick up where you left off and finish answering the user's question directly and concisely "
+                                "(read-only — NEVER edit files or git state):\n\n"
+                                f"{question.strip()}"
+                                if resume_sid
+                                else _build_ask_prompt(
+                                    project,
+                                    question,
+                                    prior_messages=prior_msgs,
+                                    has_session=False,
+                                )
+                            )
+                        res = _invoke_ask(retry_prompt, resume_sid)
 
             if self._shutting_down.is_set():
                 return
@@ -4047,7 +4141,10 @@ STRICT RULES (never violate):
                     persist=False,
                 )
             else:
-                err = redact_secrets(res.error or f"Backend `{backend_id}` failed")
+                err = _format_friendly_ask_error(
+                    res.error or f"Backend `{backend_id}` failed",
+                    recovery_attempts=recovery_attempts,
+                )
                 self.db.update_ask_thread(thread_id, {"status": "error", "error": err})
                 updated = self.db.get_ask_thread(thread_id, include_messages=True)
                 self.db.emit(
@@ -4067,7 +4164,7 @@ STRICT RULES (never violate):
         except Exception as exc:
             if self._shutting_down.is_set():
                 return
-            err = redact_secrets(str(exc))
+            err = _format_friendly_ask_error(str(exc))
             if self.db.get_ask_thread(thread_id, include_messages=False):
                 self.db.update_ask_thread(thread_id, {"status": "error", "error": err})
             self.db.emit(

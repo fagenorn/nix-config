@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import base64
+import hashlib
 import json
 import mimetypes
 
@@ -76,6 +77,17 @@ def _host_health() -> dict[str, Any]:
     }
 
 
+def _compute_ui_version(static_dir: Path) -> str:
+    """Compute a deterministic UI version fingerprint from the built index.html."""
+    index_path = Path(static_dir) / "index.html"
+    try:
+        if index_path.is_file():
+            return hashlib.sha256(index_path.read_bytes()).hexdigest()[:12]
+    except OSError:
+        pass
+    return ""
+
+
 class WorkbenchApp:
     def __init__(
         self,
@@ -92,6 +104,7 @@ class WorkbenchApp:
         self.runner = runner
         self.insights = InsightsService(db, backends)
         self.static_dir = Path(static_dir)
+        self.ui_version = _compute_ui_version(self.static_dir)
         self.data_dir = Path(data_dir)
         self.attachments_dir = self.data_dir / "attachments"
         self.attachments_dir.mkdir(parents=True, exist_ok=True)
@@ -163,6 +176,7 @@ def _make_handler(app: WorkbenchApp) -> type[BaseHTTPRequestHandler]:
         def do_HEAD(self) -> None:
             self.send_response(200)
             self.send_header("Content-Type", "text/html; charset=utf-8")
+            self.send_header("Cache-Control", "no-cache, no-store, must-revalidate")
             self.end_headers()
 
         def do_GET(self) -> None:
@@ -176,6 +190,7 @@ def _make_handler(app: WorkbenchApp) -> type[BaseHTTPRequestHandler]:
                         {
                             "ok": True,
                             "uptime_seconds": round(time.time() - app.started_at, 1),
+                            "ui_version": app.ui_version,
                             "actor": self._actor(),
                             "host": _host_health(),
                         }
@@ -187,6 +202,7 @@ def _make_handler(app: WorkbenchApp) -> type[BaseHTTPRequestHandler]:
                         {
                             "actor": self._actor(),
                             "host": _host_health(),
+                            "ui_version": app.ui_version,
                             "settings": app.db.get_settings(),
                             "projects": app.db.list_projects(),
                             "tasks": app.db.list_tasks(limit=200),
@@ -790,6 +806,15 @@ def _make_handler(app: WorkbenchApp) -> type[BaseHTTPRequestHandler]:
             self.end_headers()
             try:
                 self.wfile.write(b": connected\n\n")
+                hello_ev = {
+                    "seq": 0,
+                    "kind": "server.hello",
+                    "task_id": "",
+                    "project_id": "",
+                    "payload": {"ui_version": app.ui_version},
+                    "created_at": "",
+                }
+                self.wfile.write(f"event: server.hello\ndata: {json.dumps(hello_ev)}\n\n".encode("utf-8"))
                 self.wfile.flush()
                 while True:
                     try:
@@ -832,7 +857,12 @@ def _make_handler(app: WorkbenchApp) -> type[BaseHTTPRequestHandler]:
             content_type = mime or "application/octet-stream"
             if content_type == "text/html":
                 content_type = "text/html; charset=utf-8"
-            cache = "public, max-age=31536000, immutable" if is_asset_path else "no-cache"
+            if is_asset_path:
+                cache = "public, max-age=31536000, immutable"
+            elif candidate.name == "index.html" or content_type.startswith("text/html"):
+                cache = "no-cache, no-store, must-revalidate"
+            else:
+                cache = "no-cache"
             self._send_bytes(candidate.read_bytes(), content_type, cache=cache)
 
     return Handler

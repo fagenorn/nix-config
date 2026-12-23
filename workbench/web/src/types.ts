@@ -289,6 +289,7 @@ export interface StackTemplate {
 export interface BootstrapData {
   actor: string;
   host: HostHealth;
+  ui_version?: string;
   settings: Settings;
   projects: Project[];
   tasks: Task[];

@@ -15,6 +15,7 @@ import {
   Loader2,
   Menu,
   Plus,
+  RefreshCw,
   Search,
   Settings as SettingsIcon,
   SlidersHorizontal,
@@ -91,6 +92,8 @@ function formatReleaseElapsed(startedAt?: string, nowMs: number = Date.now()): s
 export default function App() {
   const [data, setData] = useState<BootstrapData | null>(null);
   const [connected, setConnected] = useState(false);
+  const initialUiVersionRef = useRef<string | null>(null);
+  const [updateAvailable, setUpdateAvailable] = useState(false);
   const [route, setRoute] = useState<RouteState>(() => readCurrentRoute());
   const { nav, selectedProjectId, selectedTaskId } = route;
   const [loadedTaskMeta, setLoadedTaskMeta] = useState<{ id: string; title: string } | null>(null);
@@ -177,15 +180,28 @@ export default function App() {
     );
   }, []);
 
+  const checkUiVersion = useCallback((nextVersion?: string | null) => {
+    const v = (nextVersion || "").trim();
+    if (!v) return;
+    if (initialUiVersionRef.current === null) {
+      initialUiVersionRef.current = v;
+      return;
+    }
+    if (v !== initialUiVersionRef.current) {
+      setUpdateAvailable(true);
+    }
+  }, []);
+
   const refresh = useCallback(async () => {
     try {
       const boot = await api.bootstrap();
+      checkUiVersion(boot.ui_version);
       setData(boot);
       setRefreshTick((t) => t + 1);
     } catch {
       // keep existing state on transient hiccup
     }
-  }, []);
+  }, [checkUiVersion]);
 
   useEffect(() => {
     refresh();
@@ -234,12 +250,23 @@ export default function App() {
   // Live SSE subscription
   useEffect(() => {
     const es = new EventSource("/api/events");
-    es.onopen = () => setConnected(true);
+    let hasOpenedOnce = false;
+    es.onopen = () => {
+      setConnected(true);
+      if (hasOpenedOnce) {
+        refresh();
+      }
+      hasOpenedOnce = true;
+    };
     es.onerror = () => setConnected(false);
 
     const handleEvent = (raw: MessageEvent) => {
       try {
         const ev = JSON.parse(raw.data) as SwarmEvent;
+        if (ev.kind === "server.hello") {
+          checkUiVersion(String(ev.payload.ui_version || ""));
+          return;
+        }
         if (ev.kind === "ask.status") {
           const tid = String(ev.payload.thread_id || "");
           const phase = String(ev.payload.phase || "searching") as AskPhase;
@@ -391,6 +418,7 @@ export default function App() {
     };
 
     const kinds = [
+      "server.hello",
       "ask.status",
       "ask.delta",
       "ask.tool",
@@ -415,7 +443,7 @@ export default function App() {
     }
 
     return () => es.close();
-  }, [refresh, refreshAskHistory]);
+  }, [refresh, refreshAskHistory, checkUiVersion]);
 
   const tasks = data?.tasks || [];
 
@@ -1217,6 +1245,26 @@ export default function App() {
             <Search className="w-4 h-4" />
           </button>
         </div>
+
+        {/* Stale-tab update banner when a newer Swarm UI build is live */}
+        {updateAvailable && (
+          <div
+            data-ui-update-banner="true"
+            className="border-b border-emerald-500/25 bg-emerald-500/10 px-4 py-2 flex items-center justify-between gap-3 text-xs"
+          >
+            <span className="inline-flex items-center gap-2 text-emerald-200 font-medium">
+              <RefreshCw className="w-3.5 h-3.5 text-emerald-400 shrink-0" />
+              Swarm updated — Refresh
+            </span>
+            <button
+              type="button"
+              onClick={() => window.location.reload()}
+              className="rounded-md bg-emerald-400 px-2.5 py-1 text-[11px] font-semibold text-zinc-950 hover:bg-emerald-300 transition shrink-0"
+            >
+              Reload
+            </button>
+          </div>
+        )}
 
         {/* Auth nudge if agy is selected as default but not signed in yet */}
         {showAgyAuthBanner && nav !== "settings" && (

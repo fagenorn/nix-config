@@ -65,6 +65,8 @@ class FakeBackend(AgentBackend):
         json_schema: dict[str, Any] | None = None,
         read_only: bool = False,
         timeout_seconds: int = 1800,
+        idle_timeout_seconds: int = 300,
+        tool_idle_timeout_seconds: int = 720,
         on_event=None,
         cancel_event=None,
         proc_holder=None,
@@ -1279,6 +1281,8 @@ class WorkbenchEndToEndTest(unittest.TestCase):
                 json_schema=None,
                 read_only: bool = False,
                 timeout_seconds: int = 1800,
+                idle_timeout_seconds: int = 300,
+                tool_idle_timeout_seconds: int = 720,
                 on_event=None,
                 cancel_event=None,
                 proc_holder=None,
@@ -1451,6 +1455,8 @@ class WorkbenchEndToEndTest(unittest.TestCase):
                 json_schema=None,
                 read_only: bool = False,
                 timeout_seconds: int = 1800,
+                idle_timeout_seconds: int = 300,
+                tool_idle_timeout_seconds: int = 720,
                 on_event=None,
                 cancel_event=None,
                 proc_holder=None,
@@ -3674,6 +3680,180 @@ class WorkbenchEndToEndTest(unittest.TestCase):
             self.assertIn("/tmp", prompt)
             self.assertIn("NEVER edit", prompt)
             self.assertIn("NEVER print secrets", prompt.replace("NEVER print, quote, or reveal secrets", "NEVER print secrets"))
+
+    def test_quick_ask_timeout_recovery_and_friendly_errors(self) -> None:
+        """Quick Ask uses >=600s timeout with stall watchdogs, recovers from transient 'interrupted', and translates persistent errors to plain English."""
+        repo = _init_repo(self.tmp / "ask-recover-repo")
+        proj = onboard_local_project(self.db, path=str(repo), name="recover-demo", verify_cmd="", ship_mode="manual")
+        self.runner._recovery_backoff_seconds = 0.02
+
+        class FlakyAskBackend(AgentBackend):
+            id = "agy"
+            label = "Flaky Ask Fake"
+
+            def __init__(self) -> None:
+                self.calls: list[dict[str, Any]] = []
+                self.outcomes: list[TurnResult] = []
+
+            def binary(self) -> str | None:
+                return "/usr/bin/true"
+
+            def status(self) -> dict[str, Any]:
+                return {
+                    "id": "agy",
+                    "label": "Flaky Ask Fake",
+                    "installed": True,
+                    "authenticated": True,
+                    "version": "1.0",
+                    "auth_detail": "ok",
+                    "binary": "/usr/bin/true",
+                    "models": [],
+                }
+
+            def list_models(self) -> list[dict[str, str]]:
+                return []
+
+            def run_turn(
+                self,
+                *,
+                cwd: Path,
+                prompt: str,
+                session_id: str = "",
+                model: str = "",
+                effort: str = "",
+                json_schema=None,
+                read_only: bool = False,
+                timeout_seconds: int = 1800,
+                idle_timeout_seconds: int = 300,
+                tool_idle_timeout_seconds: int = 720,
+                on_event=None,
+                cancel_event=None,
+                proc_holder=None,
+            ) -> TurnResult:
+                self.calls.append(
+                    {
+                        "prompt": prompt,
+                        "session_id": session_id,
+                        "read_only": read_only,
+                        "timeout_seconds": timeout_seconds,
+                        "idle_timeout_seconds": idle_timeout_seconds,
+                        "tool_idle_timeout_seconds": tool_idle_timeout_seconds,
+                    }
+                )
+                res = self.outcomes.pop(0)
+                if on_event and res.session_id:
+                    on_event({"type": "init", "session_id": res.session_id})
+                return res
+
+        flaky = FlakyAskBackend()
+        self.backends._map["agy"] = flaky
+
+        # 1. Transient 'interrupted' error on attempt 1 -> automatically resumes session_id and finishes done
+        flaky.outcomes = [
+            TurnResult(ok=False, session_id="ask-sess-recover-1", error="interrupted"),
+            TurnResult(ok=True, session_id="ask-sess-recover-1", text="Found 14 open GitHub issues across 3 labels."),
+        ]
+        created = self._post(
+            "/api/ask",
+            {"project_id": proj["id"], "question": "Audit all open GitHub issues"},
+        )
+        aid = created["ask"]["id"]
+
+        deadline = time.monotonic() + 5.0
+        while time.monotonic() < deadline:
+            cur = self._get(f"/api/ask/{aid}")["ask"]
+            if cur["status"] in ("done", "error"):
+                break
+            time.sleep(0.05)
+
+        cur = self._get(f"/api/ask/{aid}")["ask"]
+        self.assertEqual(cur["status"], "done")
+        self.assertEqual(cur["error"], "")
+        self.assertEqual(cur["messages"][-1]["content"], "Found 14 open GitHub issues across 3 labels.")
+        self.assertEqual(len(flaky.calls), 2)
+        self.assertGreaterEqual(flaky.calls[0]["timeout_seconds"], 600)
+        self.assertEqual(flaky.calls[0]["idle_timeout_seconds"], 240)
+        self.assertEqual(flaky.calls[0]["tool_idle_timeout_seconds"], 480)
+        self.assertTrue(flaky.calls[0]["read_only"])
+        self.assertEqual(flaky.calls[1]["session_id"], "ask-sess-recover-1")
+        self.assertGreaterEqual(flaky.calls[1]["timeout_seconds"], 600)
+
+        # 2. Persistent 'interrupted' error after automatic retry -> plain-English message (never raw 'interrupted')
+        flaky.calls.clear()
+        flaky.outcomes = [
+            TurnResult(ok=False, session_id="ask-sess-fail-2", error="interrupted"),
+            TurnResult(ok=False, session_id="ask-sess-fail-2", error="interrupted"),
+        ]
+        created2 = self._post(
+            "/api/ask",
+            {"project_id": proj["id"], "question": "Audit every open PR"},
+        )
+        aid2 = created2["ask"]["id"]
+
+        deadline = time.monotonic() + 5.0
+        while time.monotonic() < deadline:
+            cur2 = self._get(f"/api/ask/{aid2}")["ask"]
+            if cur2["status"] in ("done", "error"):
+                break
+            time.sleep(0.05)
+
+        cur2 = self._get(f"/api/ask/{aid2}")["ask"]
+        self.assertEqual(cur2["status"], "error")
+        self.assertEqual(len(flaky.calls), 2)
+        self.assertNotEqual(cur2["error"].strip().lower(), "interrupted")
+        self.assertIn("automatic recovery attempt", cur2["error"].lower())
+        self.assertIn("try asking again", cur2["error"].lower())
+
+    def test_ui_version_exposed_and_index_no_cache(self) -> None:
+        """/api/health, /api/bootstrap, and SSE expose deterministic ui_version; index.html returns no-cache headers."""
+        import hashlib
+        import re
+
+        index_bytes = (self.static_dir / "index.html").read_bytes()
+        expected_version = hashlib.sha256(index_bytes).hexdigest()[:12]
+
+        health = self._get("/api/health")
+        boot = self._get("/api/bootstrap")
+        self.assertEqual(health.get("ui_version"), expected_version)
+        self.assertEqual(boot.get("ui_version"), expected_version)
+        self.assertEqual(len(expected_version), 12)
+
+        # Root '/' and SPA deep links must return strict no-cache headers
+        for route in ("/", "/settings", "/tasks/task_123"):
+            with urllib.request.urlopen(self.base + route, timeout=5) as resp:
+                self.assertEqual(resp.status, 200)
+                cc = (resp.headers.get("Cache-Control") or "").lower()
+                self.assertIn("no-cache", cc)
+                self.assertIn("no-store", cc)
+                self.assertIn("must-revalidate", cc)
+                html = resp.read().decode("utf-8")
+
+        # Hashed /assets/* keeps immutable caching and compiled bundle includes update banner + handoff dismiss
+        m = re.search(r'<script[^>]+src="(/assets/[^"]+\.js)"', html)
+        self.assertIsNotNone(m)
+        assert m is not None
+        with urllib.request.urlopen(self.base + m.group(1), timeout=5) as resp:
+            self.assertEqual(resp.status, 200)
+            self.assertIn("immutable", (resp.headers.get("Cache-Control") or "").lower())
+            js_bundle = resp.read().decode("utf-8")
+
+        self.assertIn("Swarm updated — Refresh", js_bundle)
+        self.assertIn("data-ui-update-banner", js_bundle)
+        self.assertIn("data-sprint-handoff-dismiss", js_bundle)
+
+        # SSE stream announces ui_version in initial server.hello frame
+        with urllib.request.urlopen(self.base + "/api/events", timeout=5) as resp:
+            lines: list[str] = []
+            for _ in range(5):
+                line = resp.readline().decode("utf-8")
+                lines.append(line)
+                if line.startswith("data: "):
+                    ev = json.loads(line[len("data: ") :])
+                    self.assertEqual(ev["kind"], "server.hello")
+                    self.assertEqual(ev["payload"]["ui_version"], expected_version)
+                    break
+            else:
+                self.fail(f"Did not receive server.hello SSE event: {lines!r}")
 
 
 if __name__ == "__main__":

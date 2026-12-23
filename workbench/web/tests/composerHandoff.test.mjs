@@ -169,3 +169,19 @@ test("buildSprintDraftFromAskThread clips very long assistant answers cleanly", 
   assert.ok(draft.text.includes("Context from Quick Ask:\n" + "A".repeat(1600) + "…"));
   assert.equal(draft.text.includes("A".repeat(1601)), false);
 });
+
+test("looksLikeQuestion recognizes Quick Ask context marker anywhere in the text", () => {
+  // Leading whitespace, dictation, or inline prefix before the marker must still suppress question routing.
+  assert.equal(
+    looksLikeQuestion("   Context from Quick Ask:\nThere are 12 open issues?"),
+    false
+  );
+  assert.equal(
+    looksLikeQuestion("Can we turn this into a sprint? Context from Quick Ask: 12 open issues found?"),
+    false
+  );
+  assert.equal(
+    looksLikeQuestion("Dictated preface — context from quick ask: details follow?"),
+    false
+  );
+});
