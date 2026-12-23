@@ -51,6 +51,7 @@ export interface Project {
   release_status?: string;
   release_pr_url?: string;
   release_pending_count?: number;
+  release_last_commit?: string;
   release_last_at?: string;
   release_error?: string;
   default_backend: string;
@@ -259,6 +260,7 @@ export interface ScannedRepo {
   stack: string;
   verify_cmd: string;
   deploy_cmd: string;
+  release_branch?: string;
   already_added: boolean;
 }
 

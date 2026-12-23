@@ -6,10 +6,12 @@ import json
 import os
 import re
 import subprocess
+import sys
 import threading
 import time
 from collections import deque
 from concurrent.futures import ThreadPoolExecutor
+from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any
 
@@ -19,14 +21,17 @@ from .git_ops import (
     abort_rebase,
     commit_wip_if_dirty,
     complete_merge_and_push,
+    count_commits_since,
     count_unreleased_commits,
     create_pull_request,
     ensure_release_pr,
     ensure_worktree,
     fetch_failed_run_logs,
+    get_branch_head,
     get_diff_info,
     inspect_pull_request,
     is_branch_protected,
+    is_commit_ancestor_or_equal,
     is_rebase_in_progress,
     merge_pull_request,
     redact_secrets,
@@ -580,6 +585,7 @@ def _shell_env() -> dict[str, str]:
     user = env.get("USER") or Path.home().name
     extra_paths = [
         f"/etc/profiles/per-user/{user}/bin",
+        str(Path.home() / ".nix-profile" / "bin"),
         "/run/current-system/sw/bin",
         "/nix/var/nix/profiles/default/bin",
         "/opt/homebrew/bin",
@@ -592,6 +598,135 @@ def _shell_env() -> dict[str, str]:
             parts.append(ep)
     env["PATH"] = ":".join(parts)
     return env
+
+
+def _detect_release_kind(project: dict[str, Any]) -> str:
+    """Return 'branch', 'command', or '' based on configured target (ignoring release_mode)."""
+    rel_branch = (project.get("release_branch") or "").strip()
+    def_branch = (project.get("default_branch") or "main").strip()
+    if rel_branch and rel_branch != def_branch:
+        return "branch"
+    if (project.get("deploy_cmd") or "").strip():
+        return "command"
+    return ""
+
+
+def _release_mechanism(project: dict[str, Any]) -> str:
+    """Return active release mechanism ('branch' | 'command' | '') respecting release_mode."""
+    rel_mode = (project.get("release_mode") or "none").strip()
+    if rel_mode not in ("auto", "manual"):
+        return ""
+    return _detect_release_kind(project)
+
+
+def _is_self_restarting_project(project: dict[str, Any]) -> bool:
+    """Detect projects whose activation reloads/restarts the host or Swarm daemon itself."""
+    cmd_low = (project.get("deploy_cmd") or "").lower()
+    if any(tok in cmd_low for tok in ("switch", "darwin-rebuild", "nixos-rebuild")):
+        return True
+    repo_path = project.get("path") or ""
+    if repo_path and (Path(repo_path) / "workbench" / "server" / "runner.py").is_file():
+        return True
+    return False
+
+
+_DETACHED_RELEASE_HELPER = r"""
+import datetime
+import json
+import os
+import subprocess
+import sys
+from pathlib import Path
+
+repo_str, def_branch, deploy_cmd, result_path_str, log_path_str = sys.argv[1:6]
+repo = Path(repo_str)
+result_path = Path(result_path_str)
+log_path = Path(log_path_str)
+
+def _utcnow() -> str:
+    return datetime.datetime.now(datetime.timezone.utc).strftime("%Y-%m-%dT%H:%M:%S.%fZ")
+
+def _write_result(ok: bool, commit: str, error: str) -> None:
+    result_path.parent.mkdir(parents=True, exist_ok=True)
+    tmp = result_path.with_name(result_path.name + ".tmp")
+    payload = {
+        "ok": bool(ok),
+        "commit": commit,
+        "finished_at": _utcnow(),
+        "error": "" if ok else error,
+    }
+    tmp.write_text(json.dumps(payload, indent=2), encoding="utf-8")
+    os.replace(str(tmp), str(result_path))
+
+def _tail_log(limit: int = 4000) -> str:
+    try:
+        sys.stdout.flush()
+        sys.stderr.flush()
+        txt = log_path.read_text(encoding="utf-8", errors="replace")
+        return txt[-limit:].strip()
+    except Exception:
+        return ""
+
+head_sha = ""
+try:
+    print(f"[{_utcnow()}] Starting detached release in {repo}: {deploy_cmd}", flush=True)
+    has_origin = subprocess.run(
+        ["git", "-C", str(repo), "remote", "get-url", "origin"],
+        stdout=subprocess.DEVNULL,
+        stderr=subprocess.DEVNULL,
+    ).returncode == 0
+    if has_origin:
+        print(f"[{_utcnow()}] Updating checkout from origin/{def_branch}...", flush=True)
+        f_rc = subprocess.run(["git", "-C", str(repo), "fetch", "origin", def_branch], text=True, timeout=60).returncode
+        if f_rc != 0:
+            raise RuntimeError(f"git fetch origin {def_branch} failed with exit code {f_rc}")
+        cur_br = subprocess.run(
+            ["git", "-C", str(repo), "branch", "--show-current"],
+            capture_output=True,
+            text=True,
+        ).stdout.strip()
+        if cur_br and cur_br != def_branch:
+            dirty = subprocess.run(
+                ["git", "-C", str(repo), "status", "--porcelain"],
+                capture_output=True,
+                text=True,
+            ).stdout.strip()
+            if not dirty:
+                subprocess.run(["git", "-C", str(repo), "checkout", def_branch], text=True, timeout=30)
+        p_rc = subprocess.run(
+            ["git", "-C", str(repo), "pull", "--rebase", "--autostash", "origin", def_branch],
+            text=True,
+            timeout=120,
+        ).returncode
+        if p_rc != 0:
+            raise RuntimeError(f"git pull --rebase --autostash origin {def_branch} failed with exit code {p_rc}")
+
+    hr = subprocess.run(["git", "-C", str(repo), "rev-parse", "HEAD"], capture_output=True, text=True)
+    if hr.returncode == 0:
+        head_sha = hr.stdout.strip()
+
+    print(f"[{_utcnow()}] Executing deploy command at {head_sha[:12]}: {deploy_cmd}", flush=True)
+    cmd_res = subprocess.run(["/bin/sh", "-lc", deploy_cmd], cwd=str(repo))
+    if cmd_res.returncode != 0:
+        print(f"[{_utcnow()}] Deploy command failed with exit code {cmd_res.returncode}", flush=True)
+        _write_result(False, head_sha, _tail_log() or f"Command exited with code {cmd_res.returncode}")
+        sys.exit(cmd_res.returncode)
+
+    hr2 = subprocess.run(["git", "-C", str(repo), "rev-parse", "HEAD"], capture_output=True, text=True)
+    if hr2.returncode == 0 and hr2.stdout.strip():
+        head_sha = hr2.stdout.strip()
+
+    print(f"[{_utcnow()}] Release succeeded at {head_sha[:12]}", flush=True)
+    _write_result(True, head_sha, "")
+except Exception as exc:
+    print(f"[{_utcnow()}] Release error: {exc}", flush=True)
+    tail = _tail_log()
+    err_msg = tail if tail else str(exc)
+    if str(exc) not in err_msg:
+        err_msg = (err_msg + "\n" + str(exc)).strip()
+    _write_result(False, head_sha, err_msg[-4000:])
+    sys.exit(1)
+"""
 
 
 class TaskRunner:
@@ -626,6 +761,7 @@ class TaskRunner:
         # Autonomous CI watcher & ReleaseManager state
         self._ci_poll_interval = max(0.5, ci_poll_interval)
         self._release_debounce_seconds = 45.0
+        self._release_stuck_timeout_seconds = 1200.0
         self._ci_stop = threading.Event()
         self._ci_wake = threading.Event()
         self._ci_fix_attempts: dict[str, int] = {}
@@ -635,6 +771,7 @@ class TaskRunner:
         self._post_merge_done: set[str] = set()
         self._release_last_ship_ts: dict[str, float] = {}
         self._release_busy: set[str] = set()
+        self._release_procs: dict[str, subprocess.Popen[Any]] = {}
         self._release_fixed_heads: dict[str, str] = {}
         self._release_fix_attempts: dict[str, int] = {}
         self._release_last_poll_ts: float = 0.0
@@ -716,7 +853,11 @@ class TaskRunner:
             return task_id in self._active
 
     def resume_interrupted(self) -> list[str]:
-        """Re-enqueue tasks that were in-flight when the server restarted or switched."""
+        """Reconcile any completed detached releases and re-enqueue tasks interrupted by a restart/switch."""
+        try:
+            self.reconcile_command_releases()
+        except Exception:
+            pass
         resumed: list[str] = []
         for t in self.db.list_tasks(limit=100):
             if t["status"] in ("queued", "triaging", "running", "verifying"):
@@ -1479,7 +1620,8 @@ class TaskRunner:
         wt = Path(task["worktree_path"]) if task.get("worktree_path") else None
 
         deploy_cmd = (project.get("deploy_cmd") or "").strip()
-        if run_deploy and deploy_cmd:
+        rel_mode = (project.get("release_mode") or "none").strip()
+        if run_deploy and deploy_cmd and rel_mode == "none":
             ev = threading.Event()
             ok_d, d_out, _ = self._run_shell_step(task_id, project["id"], repo, deploy_cmd, "deploy", ev, {})
             if not ok_d:
@@ -1527,13 +1669,33 @@ class TaskRunner:
         )
         self._sync_parent_mission(task_id)
         self._schedule_layman_summary(task_id, "")
-        # Notify smart release batching if project has a separate production release branch
-        if project.get("release_branch") and project.get("release_mode") in ("auto", "manual"):
+        # Notify unified ReleaseManager (Branch Promotion or Command Activation)
+        fresh_proj = self.db.get_project(project["id"]) or project
+        mech = _release_mechanism(fresh_proj)
+        if mech:
             self._release_last_ship_ts[project["id"]] = time.monotonic()
-            fresh_proj = self.db.get_project(project["id"]) or project
+            rel_patch: dict[str, Any] = {}
+            if mech == "command" and not (fresh_proj.get("release_last_commit") or "").strip():
+                base_c = (task.get("base_commit") or "").strip()
+                if base_c and base_c != head:
+                    rel_patch["release_last_commit"] = base_c
+                elif head:
+                    prev_r = subprocess.run(
+                        ["git", "-C", str(repo), "rev-parse", "--verify", f"{head}~1"],
+                        capture_output=True,
+                        text=True,
+                    )
+                    if prev_r.returncode == 0 and prev_r.stdout.strip():
+                        rel_patch["release_last_commit"] = prev_r.stdout.strip()
             if fresh_proj.get("release_mode") == "auto" and fresh_proj.get("release_status") in ("healing", "needs_attention"):
-                next_st = "watching_ci" if fresh_proj.get("release_pr_url") else "batching"
-                self.db.update_project(project["id"], {"release_status": next_st, "release_error": ""})
+                next_st = "watching_ci" if (mech == "branch" and fresh_proj.get("release_pr_url")) else "batching"
+                rel_patch["release_status"] = next_st
+                rel_patch["release_error"] = ""
+            if rel_patch:
+                self.db.update_project(project["id"], rel_patch)
+            self._ci_wake.set()
+        else:
+            # Even if this project has no release, finishing a sprint may unblock a fleet-draining release
             self._ci_wake.set()
         return {"ok": True, "head": head}
 
@@ -1643,88 +1805,172 @@ STRICT RULES (never violate):
             return {"ok": True, "summary": clean}
         return {"ok": False, "error": res.error or "Summary generation failed"}
 
-    # --- Production Release Manager (Smart Auto-Batching + 1-Click Manual) ---
+    # --- Unified Production Release Manager (Branch Promotion OR Command Activation) ---
 
-    def trigger_release_sync(self, project_id: str) -> dict[str, Any]:
-        """Promote default_branch (e.g. dev) to release_branch (e.g. main) cleanly via PR+CI or direct push."""
+    def trigger_release_sync(self, project_id: str, *, force: bool = False) -> dict[str, Any]:
+        """Execute a production release via Branch Promotion (release_branch) or detached Command Activation (deploy_cmd)."""
         project = self.db.get_project(project_id)
         if not project:
             return {"ok": False, "error": "Project not found"}
-        rel_branch = (project.get("release_branch") or "").strip()
-        def_branch = (project.get("default_branch") or "main").strip()
-        if not rel_branch or rel_branch == def_branch:
-            return {"ok": False, "error": "No separate production release branch configured for this project"}
+        kind = _detect_release_kind(project)
+        if not kind:
+            return {"ok": False, "error": "No production release branch or deploy command configured for this project"}
 
-        repo = Path(project["path"])
         with self._lock:
             if project_id in self._release_busy:
                 return {"ok": False, "error": "Release is already in progress"}
             self._release_busy.add(project_id)
 
         try:
-            cnt, subjects = count_unreleased_commits(repo, def_branch, rel_branch)
-            if cnt == 0:
-                self.db.update_project(
-                    project_id,
-                    {"release_pending_count": 0, "release_status": "", "release_error": ""},
-                )
-                return {"ok": True, "already_up_to_date": True, "pending_count": 0}
-
-            self.db.update_project(
-                project_id,
-                {"release_pending_count": cnt, "release_status": "releasing", "release_error": ""},
-            )
-
-            protected = is_branch_protected(project.get("repo_slug", ""), rel_branch)
-            if not protected:
-                dr = release_direct_push(repo, def_branch, rel_branch)
-                if dr.get("ok"):
-                    self.db.update_project(
-                        project_id,
-                        {
-                            "release_pending_count": 0,
-                            "release_status": "released",
-                            "release_pr_url": "",
-                            "release_last_at": utcnow(),
-                            "release_error": "",
-                        },
-                    )
-                    return {"ok": True, "released": True, "count": cnt}
-                if not dr.get("protected"):
-                    err = dr.get("error", "Release push failed")
-                    self.db.update_project(project_id, {"release_status": "needs_attention", "release_error": err})
-                    return {"ok": False, "error": err}
-
-            # Protected production branch (e.g. jarbird/main, nodocom/main): open/reuse release PR and watch CI!
-            bullets = "\n".join(f"- {s}" for s in subjects[:15])
-            title = f"Release to {rel_branch} ({cnt} {'update' if cnt == 1 else 'updates'})"
-            body = f"### Changes included in this release ({cnt})\n\n{bullets}"
-            pr = ensure_release_pr(
-                repo=repo,
-                default_branch=def_branch,
-                release_branch=rel_branch,
-                title=title,
-                body=body,
-            )
-            if not pr.get("ok"):
-                err = pr.get("error", "Could not create release PR")
-                self.db.update_project(project_id, {"release_status": "needs_attention", "release_error": err})
-                return {"ok": False, "error": err}
-
-            self.db.update_project(
-                project_id,
-                {
-                    "release_pending_count": cnt,
-                    "release_status": "watching_ci",
-                    "release_pr_url": pr["pr_url"],
-                    "release_error": "",
-                },
-            )
-            self._ci_wake.set()
-            return {"ok": True, "watching_ci": True, "pr_url": pr["pr_url"], "count": cnt}
+            if kind == "command":
+                return self._trigger_command_release_locked(project, force=force)
+            return self._trigger_branch_release_locked(project)
         finally:
             with self._lock:
                 self._release_busy.discard(project_id)
+
+    def _trigger_command_release_locked(self, project: dict[str, Any], *, force: bool = False) -> dict[str, Any]:
+        project_id = project["id"]
+        deploy_cmd = (project.get("deploy_cmd") or "").strip()
+        def_branch = (project.get("default_branch") or "main").strip()
+        repo = Path(project["path"])
+        if not repo.is_dir():
+            return {"ok": False, "error": f"Project directory does not exist: {repo}"}
+
+        if not force and (project.get("release_status") or "") == "releasing":
+            return {"ok": False, "error": "Release is already in progress"}
+
+        last_commit = (project.get("release_last_commit") or "").strip()
+        cnt, _, head_sha = count_commits_since(repo, def_branch, last_commit, fetch=True)
+        if not force and last_commit and cnt == 0:
+            self.db.update_project(
+                project_id,
+                {"release_pending_count": 0, "release_status": "", "release_error": ""},
+            )
+            return {"ok": True, "already_up_to_date": True, "pending_count": 0}
+
+        log_dir = self.data_dir / "release-logs"
+        res_dir = self.data_dir / "release-results"
+        log_dir.mkdir(parents=True, exist_ok=True)
+        res_dir.mkdir(parents=True, exist_ok=True)
+        log_path = log_dir / f"{project_id}.log"
+        result_path = res_dir / f"{project_id}.json"
+        result_path.unlink(missing_ok=True)
+
+        self.db.update_project(
+            project_id,
+            {
+                "release_pending_count": cnt if cnt > 0 else int(project.get("release_pending_count") or 0),
+                "release_status": "releasing",
+                "release_error": "",
+            },
+        )
+
+        try:
+            with open(log_path, "wb") as log_f:
+                proc = subprocess.Popen(
+                    [
+                        sys.executable,
+                        "-c",
+                        _DETACHED_RELEASE_HELPER,
+                        str(repo),
+                        def_branch,
+                        deploy_cmd,
+                        str(result_path),
+                        str(log_path),
+                    ],
+                    cwd=str(repo),
+                    stdin=subprocess.DEVNULL,
+                    stdout=log_f,
+                    stderr=subprocess.STDOUT,
+                    env=_shell_env(),
+                    start_new_session=True,
+                    close_fds=True,
+                )
+            with self._lock:
+                self._release_procs[project_id] = proc
+        except Exception as exc:
+            err = f"Failed to launch release command: {exc}"
+            self.db.update_project(project_id, {"release_status": "needs_attention", "release_error": err})
+            return {"ok": False, "error": err}
+
+        self._ci_wake.set()
+        return {
+            "ok": True,
+            "releasing": True,
+            "mechanism": "command",
+            "pending_count": cnt,
+            "commit": head_sha,
+            "log_path": str(log_path),
+            "result_path": str(result_path),
+        }
+
+    def _trigger_branch_release_locked(self, project: dict[str, Any]) -> dict[str, Any]:
+        project_id = project["id"]
+        rel_branch = (project.get("release_branch") or "").strip()
+        def_branch = (project.get("default_branch") or "main").strip()
+        repo = Path(project["path"])
+
+        cnt, subjects = count_unreleased_commits(repo, def_branch, rel_branch)
+        if cnt == 0:
+            self.db.update_project(
+                project_id,
+                {"release_pending_count": 0, "release_status": "", "release_error": ""},
+            )
+            return {"ok": True, "already_up_to_date": True, "pending_count": 0}
+
+        self.db.update_project(
+            project_id,
+            {"release_pending_count": cnt, "release_status": "releasing", "release_error": ""},
+        )
+
+        protected = is_branch_protected(project.get("repo_slug", ""), rel_branch)
+        if not protected:
+            dr = release_direct_push(repo, def_branch, rel_branch)
+            if dr.get("ok"):
+                self.db.update_project(
+                    project_id,
+                    {
+                        "release_pending_count": 0,
+                        "release_status": "released",
+                        "release_pr_url": "",
+                        "release_last_at": utcnow(),
+                        "release_error": "",
+                    },
+                )
+                return {"ok": True, "released": True, "count": cnt}
+            if not dr.get("protected"):
+                err = dr.get("error", "Release push failed")
+                self.db.update_project(project_id, {"release_status": "needs_attention", "release_error": err})
+                return {"ok": False, "error": err}
+
+        # Protected production branch (e.g. jarbird/main, nodocom/main): open/reuse release PR and watch CI!
+        bullets = "\n".join(f"- {s}" for s in subjects[:15])
+        title = f"Release to {rel_branch} ({cnt} {'update' if cnt == 1 else 'updates'})"
+        body = f"### Changes included in this release ({cnt})\n\n{bullets}"
+        pr = ensure_release_pr(
+            repo=repo,
+            default_branch=def_branch,
+            release_branch=rel_branch,
+            title=title,
+            body=body,
+        )
+        if not pr.get("ok"):
+            err = pr.get("error", "Could not create release PR")
+            self.db.update_project(project_id, {"release_status": "needs_attention", "release_error": err})
+            return {"ok": False, "error": err}
+
+        self.db.update_project(
+            project_id,
+            {
+                "release_pending_count": cnt,
+                "release_status": "watching_ci",
+                "release_pr_url": pr["pr_url"],
+                "release_error": "",
+            },
+        )
+        self._ci_wake.set()
+        return {"ok": True, "watching_ci": True, "pr_url": pr["pr_url"], "count": cnt}
 
     def _has_active_release_fix(self, project_id: str) -> bool:
         """Return True if an autonomous swarm-release fix task is already queued or running for this project."""
@@ -1734,18 +1980,170 @@ STRICT RULES (never violate):
                 return True
         return False
 
-    def poll_releases_once(self) -> None:
-        """Poll projects with release_branch configured: refresh pending counts, batch auto-releases, self-heal, and merge green release PRs."""
+    def _handle_command_release_failure(
+        self,
+        proj: dict[str, Any],
+        *,
+        commit: str,
+        err_tail: str,
+        rel_mode: str,
+        deploy_cmd: str,
+        def_branch: str,
+    ) -> None:
+        pid = proj["id"]
+        repo = Path(proj["path"])
+        clean_err = err_tail[-3000:] if err_tail else f"Release command `{deploy_cmd}` failed."
+        summary_line = clean_err.splitlines()[-1][:200] if clean_err else deploy_cmd
+
+        if rel_mode != "auto":
+            self.db.update_project(
+                pid,
+                {"release_status": "needs_attention", "release_error": clean_err[-500:]},
+            )
+            return
+
+        if self._has_active_release_fix(pid):
+            if (proj.get("release_status") or "") != "healing":
+                self.db.update_project(
+                    pid,
+                    {"release_status": "healing", "release_error": f"Auto-fixing release failure: {summary_line}"},
+                )
+            return
+
+        head_sha = commit or get_branch_head(repo, def_branch, fetch=False)
+        attempts = self._release_fix_attempts.get(pid, 0)
+        if attempts < 3 and (not head_sha or self._release_fixed_heads.get(pid) != head_sha):
+            if head_sha:
+                self._release_fixed_heads[pid] = head_sha
+            self._release_fix_attempts[pid] = attempts + 1
+            fix_task = self.db.create_task(
+                project_id=pid,
+                title=f"Fix release failure ({deploy_cmd[:48]})",
+                prompt=(
+                    f"Production release command `{deploy_cmd}` failed for project `{proj['name']}` on `{def_branch}`.\n\n"
+                    f"Failure log tail:\n```\n{clean_err}\n```\n\n"
+                    "Diagnose and fix the root cause cleanly, verify locally, and commit so the next automated release succeeds."
+                ),
+                mode="ship",
+                created_by="swarm-release",
+            )
+            self.enqueue(fix_task["id"], skip_clarify=True)
+            self.db.update_project(
+                pid,
+                {
+                    "release_status": "healing",
+                    "release_error": f"Auto-fixing release failure ({attempts + 1}/3): {summary_line}",
+                },
+            )
+            return
+
+        self.db.update_project(
+            pid,
+            {
+                "release_status": "needs_attention",
+                "release_error": f"Release command failed after {attempts} auto-fix attempt(s): {clean_err[-500:]}",
+            },
+        )
+
+    def reconcile_command_releases(self) -> None:
+        """Consume completed detached command-release result files and guard against stuck releasing states."""
+        res_dir = self.data_dir / "release-results"
         projects = self.db.list_projects()
+        now_dt = datetime.now(timezone.utc)
+        for proj in projects:
+            pid = proj["id"]
+            if _detect_release_kind(proj) != "command":
+                continue
+            repo = Path(proj["path"])
+            def_branch = (proj.get("default_branch") or "main").strip()
+            deploy_cmd = (proj.get("deploy_cmd") or "").strip()
+            rel_mode = (proj.get("release_mode") or "none").strip()
+            result_path = res_dir / f"{pid}.json"
+
+            if result_path.is_file():
+                with self._lock:
+                    proc = self._release_procs.pop(pid, None)
+                if proc is not None:
+                    try:
+                        proc.wait(timeout=2.0)
+                    except Exception:
+                        pass
+                try:
+                    raw = json.loads(result_path.read_text(encoding="utf-8"))
+                except Exception:
+                    raw = {"ok": False, "error": "Malformed release result JSON"}
+                finally:
+                    result_path.unlink(missing_ok=True)
+
+                ok = bool(raw.get("ok"))
+                commit = str(raw.get("commit") or "").strip()
+                finished_at = str(raw.get("finished_at") or utcnow()).strip()
+                err_raw = redact_secrets(str(raw.get("error") or "").strip())
+
+                if ok:
+                    last_c = (proj.get("release_last_commit") or "").strip()
+                    advances = (
+                        not last_c
+                        or not commit
+                        or commit == last_c
+                        or (repo.is_dir() and is_commit_ancestor_or_equal(repo, last_c, commit))
+                    )
+                    if advances:
+                        self._release_fix_attempts.pop(pid, None)
+                        self._release_fixed_heads.pop(pid, None)
+                        patch: dict[str, Any] = {
+                            "release_status": "released",
+                            "release_pending_count": 0,
+                            "release_last_at": finished_at,
+                            "release_error": "",
+                        }
+                        if commit:
+                            patch["release_last_commit"] = commit
+                        self.db.update_project(pid, patch)
+                else:
+                    self._handle_command_release_failure(
+                        proj,
+                        commit=commit,
+                        err_tail=err_raw,
+                        rel_mode=rel_mode,
+                        deploy_cmd=deploy_cmd,
+                        def_branch=def_branch,
+                    )
+                continue
+
+            # Guard against stuck "releasing" state (e.g. detached process died without writing result JSON)
+            if (proj.get("release_status") or "") == "releasing":
+                updated_raw = (proj.get("updated_at") or "").strip()
+                if updated_raw:
+                    try:
+                        clean = updated_raw[:-1] + "+00:00" if updated_raw.endswith("Z") else updated_raw
+                        age_s = (now_dt - datetime.fromisoformat(clean)).total_seconds()
+                        if age_s > self._release_stuck_timeout_seconds:
+                            self.db.update_project(
+                                pid,
+                                {
+                                    "release_status": "needs_attention",
+                                    "release_error": f"Release command `{deploy_cmd}` timed out after {int(self._release_stuck_timeout_seconds // 60)}m without writing a result.",
+                                },
+                            )
+                    except Exception:
+                        pass
+
+    def poll_releases_once(self) -> None:
+        """Poll all release-enabled projects (Branch Promotion OR Command Activation): reconcile results, batch, drain, self-heal, and release."""
+        self.reconcile_command_releases()
+        projects = self.db.list_projects()
+        total_active = self.db.count_active_tasks()
+        with self._lock:
+            total_active = max(total_active, len(self._active) + len(self._pending_ids))
         now_m = time.monotonic()
+
         for proj in projects:
             if self._ci_stop.is_set():
                 return
             pid = proj["id"]
-            rel_branch = (proj.get("release_branch") or "").strip()
-            rel_mode = (proj.get("release_mode") or "none").strip()
-            def_branch = (proj.get("default_branch") or "main").strip()
-            if not rel_branch or rel_mode == "none" or rel_branch == def_branch:
+            mech = _release_mechanism(proj)
+            if not mech:
                 continue
             with self._lock:
                 if pid in self._release_busy:
@@ -1754,12 +2152,78 @@ STRICT RULES (never violate):
             if not repo.is_dir():
                 continue
 
+            rel_mode = (proj.get("release_mode") or "none").strip()
+            def_branch = (proj.get("default_branch") or "main").strip()
+            cur_status = proj.get("release_status") or ""
+            active_on_proj = int(proj.get("active_count") or 0)
+
+            # --- Mechanism B: Command Activation (detached self-safe deploy_cmd) ---
+            if mech == "command":
+                if cur_status == "releasing":
+                    continue
+
+                last_commit = (proj.get("release_last_commit") or "").strip()
+                cnt, _, head_sha = count_commits_since(repo, def_branch, last_commit, fetch=True)
+
+                # First initialization on an untouched repo: anchor baseline to current HEAD so no surprise deploy runs
+                if not last_commit:
+                    if head_sha:
+                        init_patch: dict[str, Any] = {"release_last_commit": head_sha, "release_pending_count": 0}
+                        if cur_status == "batching":
+                            init_patch["release_status"] = ""
+                        self.db.update_project(pid, init_patch)
+                    continue
+
+                patch: dict[str, Any] = {}
+                if cnt != int(proj.get("release_pending_count") or 0):
+                    patch["release_pending_count"] = cnt
+
+                if cnt == 0:
+                    if cur_status in ("batching", "healing", "needs_attention"):
+                        patch.update({"release_status": "released" if cur_status == "healing" else "", "release_error": ""})
+                    self._release_fix_attempts.pop(pid, None)
+                    self._release_fixed_heads.pop(pid, None)
+                    if patch:
+                        self.db.update_project(pid, patch)
+                    continue
+
+                if patch:
+                    self.db.update_project(pid, patch)
+
+                if cur_status == "healing":
+                    if self._has_active_release_fix(pid):
+                        continue
+                    if head_sha and self._release_fixed_heads.get(pid) != head_sha:
+                        self.db.update_project(pid, {"release_status": "batching", "release_error": ""})
+                        cur_status = "batching"
+                    else:
+                        self.db.update_project(
+                            pid,
+                            {
+                                "release_status": "needs_attention",
+                                "release_error": proj.get("release_error") or "Auto-fix sprint ended without resolving the release failure.",
+                            },
+                        )
+                        continue
+
+                if rel_mode == "auto" and cur_status not in ("releasing", "healing", "needs_attention"):
+                    self_restarting = _is_self_restarting_project(proj)
+                    busy_count = total_active if self_restarting else active_on_proj
+                    last_ship = self._release_last_ship_ts.get(pid, 0.0)
+                    if busy_count > 0 or (last_ship > 0 and (now_m - last_ship) < self._release_debounce_seconds):
+                        if cur_status != "batching":
+                            self.db.update_project(pid, {"release_status": "batching"})
+                    else:
+                        self._pool.submit(self.trigger_release_sync, pid)
+                continue
+
+            # --- Mechanism A: Branch Promotion (default_branch -> release_branch) ---
+            rel_branch = (proj.get("release_branch") or "").strip()
             cnt, _ = count_unreleased_commits(repo, def_branch, rel_branch)
-            patch: dict[str, Any] = {}
+            patch = {}
             if cnt != int(proj.get("release_pending_count") or 0):
                 patch["release_pending_count"] = cnt
 
-            cur_status = proj.get("release_status") or ""
             pr_url = proj.get("release_pr_url") or ""
 
             if cnt == 0:
@@ -1905,7 +2369,6 @@ STRICT RULES (never violate):
 
             # 2. Smart Auto-Release with Batching: wait for in-flight project tasks + short quiet window
             if rel_mode == "auto" and cur_status not in ("releasing", "watching_ci", "healing", "needs_attention"):
-                active_on_proj = int(proj.get("active_count") or 0)
                 last_ship = self._release_last_ship_ts.get(pid, 0.0)
                 if active_on_proj > 0 or (last_ship > 0 and (now_m - last_ship) < self._release_debounce_seconds):
                     if cur_status != "batching":

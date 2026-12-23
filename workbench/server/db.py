@@ -42,6 +42,7 @@ CREATE TABLE IF NOT EXISTS projects (
     release_status TEXT NOT NULL DEFAULT '',
     release_pr_url TEXT NOT NULL DEFAULT '',
     release_pending_count INTEGER NOT NULL DEFAULT 0,
+    release_last_commit TEXT NOT NULL DEFAULT '',
     release_last_at TEXT NOT NULL DEFAULT '',
     release_error TEXT NOT NULL DEFAULT '',
     default_backend TEXT NOT NULL DEFAULT '',
@@ -231,6 +232,7 @@ class Database:
                 ("release_status", "TEXT NOT NULL DEFAULT ''"),
                 ("release_pr_url", "TEXT NOT NULL DEFAULT ''"),
                 ("release_pending_count", "INTEGER NOT NULL DEFAULT 0"),
+                ("release_last_commit", "TEXT NOT NULL DEFAULT ''"),
                 ("release_last_at", "TEXT NOT NULL DEFAULT ''"),
                 ("release_error", "TEXT NOT NULL DEFAULT ''"),
             ]:
@@ -406,6 +408,7 @@ class Database:
             "ship_mode": data.get("ship_mode", "auto_merge"),
             "release_branch": data.get("release_branch", ""),
             "release_mode": data.get("release_mode", "none"),
+            "release_last_commit": data.get("release_last_commit", ""),
             "default_backend": data.get("default_backend", ""),
             "default_model": data.get("default_model", ""),
             "default_effort": data.get("default_effort", ""),
@@ -419,11 +422,11 @@ class Database:
                 """
                 INSERT INTO projects (
                     id, name, path, repo_slug, default_branch, stack, verify_cmd, deploy_cmd,
-                    ship_mode, release_branch, release_mode, default_backend, default_model,
+                    ship_mode, release_branch, release_mode, release_last_commit, default_backend, default_model,
                     default_effort, instructions, archived, created_at, updated_at
                 ) VALUES (
                     :id, :name, :path, :repo_slug, :default_branch, :stack, :verify_cmd, :deploy_cmd,
-                    :ship_mode, :release_branch, :release_mode, :default_backend, :default_model,
+                    :ship_mode, :release_branch, :release_mode, :release_last_commit, :default_backend, :default_model,
                     :default_effort, :instructions, :archived, :created_at, :updated_at
                 )
                 """,
@@ -446,6 +449,7 @@ class Database:
             "release_status",
             "release_pr_url",
             "release_pending_count",
+            "release_last_commit",
             "release_last_at",
             "release_error",
             "default_backend",
@@ -472,6 +476,12 @@ class Database:
         if n:
             self.emit("project.deleted", {"project_id": project_id}, project_id=project_id)
         return n > 0
+
+    def count_active_tasks(self) -> int:
+        row = self.query_one(
+            "SELECT COUNT(*) AS cnt FROM tasks WHERE status IN ('queued','triaging','planning','swarming','running','verifying','watching_ci','shipping')"
+        )
+        return int(row["cnt"]) if row else 0
 
     # --- Tasks ---
 

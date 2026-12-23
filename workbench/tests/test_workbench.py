@@ -19,7 +19,7 @@ from workbench.server.api import WorkbenchApp, WorkbenchServer
 from workbench.server.backends import AgentBackend, BackendRegistry, TokenUsage, TurnResult
 from workbench.server.db import Database
 from workbench.server.git_ops import redact_secrets
-from workbench.server.projects import bootstrap_new_project, detect_stack_and_commands, onboard_local_project
+from workbench.server.projects import bootstrap_new_project, detect_project_info, detect_stack_and_commands, onboard_local_project
 from workbench.server.runner import TaskRunner, _build_execute_prompt
 
 TIER = "fast"
@@ -1658,6 +1658,230 @@ class WorkbenchEndToEndTest(unittest.TestCase):
         with self.assertRaises(urllib.error.HTTPError) as ctx_api:
             urllib.request.urlopen(self.base + "/api/does-not-exist", timeout=5)
         self.assertEqual(ctx_api.exception.code, 404)
+
+    def test_detect_project_info_conventions(self) -> None:
+        """Convention-based onboarding auto-detects branch promotion and command activation defaults."""
+        # 1. Both dev and main branches -> release_branch = "main"
+        repo_bm = _init_repo(self.tmp / "conv-branch")
+        subprocess.run(["git", "-C", str(repo_bm), "checkout", "-b", "dev"], check=True, capture_output=True)
+        info_bm = detect_project_info(repo_bm)
+        self.assertEqual(info_bm["release_branch"], "main")
+        self.assertEqual(info_bm["deploy_cmd"], "")
+
+        # 2. flake.nix + justfile with parameterized switch target -> deploy_cmd = "just switch"
+        repo_nix = _init_repo(self.tmp / "conv-nix")
+        (repo_nix / "flake.nix").write_text("{ outputs = _: {}; }\n")
+        (repo_nix / "justfile").write_text("default: switch\nswitch target_host=hostname:\n  echo ok\n")
+        info_nix = detect_project_info(repo_nix)
+        self.assertEqual(info_nix["release_branch"], "")
+        self.assertEqual(info_nix["deploy_cmd"], "just switch")
+
+        # 3. justfile with release: -> "just release"; deploy: -> "just deploy"
+        repo_rel = _init_repo(self.tmp / "conv-release")
+        (repo_rel / "justfile").write_text("release:\n  echo rel\n")
+        self.assertEqual(detect_project_info(repo_rel)["deploy_cmd"], "just release")
+
+        repo_dep = _init_repo(self.tmp / "conv-deploy")
+        (repo_dep / "justfile").write_text("deploy env='prod':\n  echo dep\n")
+        self.assertEqual(detect_project_info(repo_dep)["deploy_cmd"], "just deploy")
+
+        # 4. fly.toml -> "fly deploy"
+        repo_fly = _init_repo(self.tmp / "conv-fly")
+        (repo_fly / "fly.toml").write_text("app = 'demo'\n")
+        self.assertEqual(detect_project_info(repo_fly)["deploy_cmd"], "fly deploy")
+
+    def test_command_auto_release_batches_detached_and_reconciles(self) -> None:
+        """Command-based auto release batches updates, skips inline ship deploy, runs detached, and reconciles cleanly."""
+        repo = _init_repo(self.tmp / "cmd-rel-repo")
+        marker = self.tmp / "cmd-deploy-runs.log"
+        deploy_cmd = f"git rev-parse HEAD >> {marker}"
+
+        proj = onboard_local_project(self.db, path=str(repo), name="cmd-rel", verify_cmd="", ship_mode="auto_merge")
+        self.db.update_project(
+            proj["id"],
+            {"deploy_cmd": deploy_cmd, "release_mode": "auto", "release_last_commit": ""},
+        )
+        self.runner._release_debounce_seconds = 0.0
+
+        # 1. Untouched repo initializes release_last_commit to HEAD without triggering a surprise deploy
+        self.runner.poll_releases_once()
+        p0 = self.db.get_project(proj["id"])
+        assert p0 is not None
+        base_head = subprocess.run(["git", "-C", str(repo), "rev-parse", "HEAD"], capture_output=True, text=True, check=True).stdout.strip()
+        self.assertEqual(p0["release_last_commit"], base_head)
+        self.assertEqual(p0["release_pending_count"], 0)
+        self.assertFalse(marker.exists())
+
+        # 2. Ship a real task via auto_merge while another task on the same project is active:
+        #    ship_task_sync MUST NOT run deploy_cmd inline when release_mode == "auto"
+        blocker = self.db.create_task(project_id=proj["id"], prompt="In-flight sibling", title="Sibling")
+        self.db.update_task(blocker["id"], {"status": "running"})
+
+        tid = self._post(
+            "/api/tasks",
+            {"project_id": proj["id"], "prompt": "Add greeting update 1", "skip_clarify": True},
+        )["task"]["id"]
+        self._wait_status(tid, {"shipped"}, timeout=10.0)
+        self.assertFalse(marker.exists(), "deploy_cmd must not execute inline during ship_task_sync when release_mode is auto")
+
+        # While blocker is still active, poll_releases_once enters batching (does not deploy yet)
+        self.runner.poll_releases_once()
+        p_batch = self.db.get_project(proj["id"])
+        assert p_batch is not None
+        self.assertEqual(p_batch["release_status"], "batching")
+        self.assertEqual(p_batch["release_pending_count"], 1)
+        self.assertFalse(marker.exists())
+
+        # Add a second commit before blocker finishes so both updates batch into a single release
+        (repo / "second.txt").write_text("v2\n")
+        subprocess.run(["git", "-C", str(repo), "add", "-A"], check=True, capture_output=True)
+        subprocess.run(["git", "-C", str(repo), "commit", "-m", "Second update", "--no-gpg-sign"], check=True, capture_output=True)
+        latest_head = subprocess.run(["git", "-C", str(repo), "rev-parse", "HEAD"], capture_output=True, text=True, check=True).stdout.strip()
+
+        # Drain active task -> poll_releases_once launches detached deploy_cmd once for both commits
+        self.db.update_task(blocker["id"], {"status": "shipped"})
+        self.runner.poll_releases_once()
+
+        res_file = self.runner.data_dir / "release-results" / f"{proj['id']}.json"
+        deadline = time.time() + 10.0
+        while time.time() < deadline:
+            if res_file.is_file():
+                break
+            p_chk = self.db.get_project(proj["id"])
+            if p_chk and p_chk["release_status"] == "released":
+                break
+            time.sleep(0.1)
+
+        # Reconcile result JSON -> released, release_last_commit updated, pending count = 0
+        self.runner.poll_releases_once()
+        p_done = self.db.get_project(proj["id"])
+        assert p_done is not None
+        self.assertEqual(p_done["release_status"], "released")
+        self.assertEqual(p_done["release_last_commit"], latest_head)
+        self.assertEqual(p_done["release_pending_count"], 0)
+        self.assertTrue(p_done["release_last_at"])
+        self.assertEqual(p_done["release_error"], "")
+        self.assertFalse(res_file.exists())
+
+        # Deploy command ran exactly once for the batched commits
+        runs = marker.read_text(encoding="utf-8").strip().splitlines()
+        self.assertEqual(runs, [latest_head])
+
+    def test_self_restarting_command_release_waits_for_fleet_wide_drain(self) -> None:
+        """Self-restarting projects wait while ANY other project has an active task (fleet-wide drain)."""
+        # Project A: self-restarting (contains workbench/server/runner.py + deploy_cmd with 'switch')
+        repo_a = _init_repo(self.tmp / "fleet-self-repo")
+        (repo_a / "workbench" / "server").mkdir(parents=True)
+        (repo_a / "workbench" / "server" / "runner.py").write_text("# runner\n")
+        subprocess.run(["git", "-C", str(repo_a), "add", "-A"], check=True, capture_output=True)
+        subprocess.run(["git", "-C", str(repo_a), "commit", "-m", "Add runner", "--no-gpg-sign"], check=True, capture_output=True)
+        base_a = subprocess.run(["git", "-C", str(repo_a), "rev-parse", "HEAD"], capture_output=True, text=True, check=True).stdout.strip()
+
+        (repo_a / "config.nix").write_text("{}\n")
+        subprocess.run(["git", "-C", str(repo_a), "add", "-A"], check=True, capture_output=True)
+        subprocess.run(["git", "-C", str(repo_a), "commit", "-m", "Update config", "--no-gpg-sign"], check=True, capture_output=True)
+        head_a = subprocess.run(["git", "-C", str(repo_a), "rev-parse", "HEAD"], capture_output=True, text=True, check=True).stdout.strip()
+
+        marker = self.tmp / "fleet-switch.done"
+        proj_a = onboard_local_project(self.db, path=str(repo_a), name="nix-config-sim", verify_cmd="", ship_mode="manual")
+        self.db.update_project(
+            proj_a["id"],
+            {
+                "deploy_cmd": f"echo switch > {marker}",
+                "release_mode": "auto",
+                "release_last_commit": base_a,
+            },
+        )
+
+        # Project B: completely separate repo with 1 active task
+        repo_b = _init_repo(self.tmp / "fleet-other-repo")
+        proj_b = onboard_local_project(self.db, path=str(repo_b), name="other-app", verify_cmd="", ship_mode="manual")
+        other_task = self.db.create_task(project_id=proj_b["id"], prompt="Working on other repo", title="Other Sprint")
+        self.db.update_task(other_task["id"], {"status": "running"})
+
+        self.runner._release_debounce_seconds = 0.0
+
+        # Project A has 0 active tasks itself, yet MUST wait because Project B has an active task!
+        self.runner.poll_releases_once()
+        pa = self.db.get_project(proj_a["id"])
+        assert pa is not None
+        self.assertEqual(pa["release_status"], "batching")
+        self.assertEqual(pa["release_pending_count"], 1)
+        self.assertFalse(marker.exists())
+
+        # Once Project B's task completes (fleet total_active == 0), Project A releases cleanly!
+        self.db.update_task(other_task["id"], {"status": "shipped"})
+        self.runner.poll_releases_once()
+
+        res_file = self.runner.data_dir / "release-results" / f"{proj_a['id']}.json"
+        deadline = time.time() + 10.0
+        while time.time() < deadline:
+            if res_file.is_file():
+                break
+            p_chk = self.db.get_project(proj_a["id"])
+            if p_chk and p_chk["release_status"] == "released":
+                break
+            time.sleep(0.1)
+
+        self.runner.poll_releases_once()
+        pa_done = self.db.get_project(proj_a["id"])
+        assert pa_done is not None
+        self.assertEqual(pa_done["release_status"], "released")
+        self.assertEqual(pa_done["release_last_commit"], head_a)
+        self.assertEqual(pa_done["release_pending_count"], 0)
+        self.assertTrue(marker.is_file())
+
+    def test_failed_command_release_auto_heals_with_swarm_release_sprint(self) -> None:
+        """Failed command release in auto mode enters healing and spawns a swarm-release fix sprint with error tail."""
+        repo = _init_repo(self.tmp / "cmd-heal-repo")
+        base_sha = subprocess.run(["git", "-C", str(repo), "rev-parse", "HEAD"], capture_output=True, text=True, check=True).stdout.strip()
+        (repo / "broken.nix").write_text("bad\n")
+        subprocess.run(["git", "-C", str(repo), "add", "-A"], check=True, capture_output=True)
+        subprocess.run(["git", "-C", str(repo), "commit", "-m", "Introduce broken config", "--no-gpg-sign"], check=True, capture_output=True)
+
+        proj = onboard_local_project(self.db, path=str(repo), name="cmd-heal", verify_cmd="", ship_mode="manual")
+        self.db.update_project(
+            proj["id"],
+            {
+                "deploy_cmd": "echo 'FATAL: nix eval missing attr foo' >&2; exit 2",
+                "release_mode": "auto",
+                "release_last_commit": base_sha,
+            },
+        )
+        self.runner._release_debounce_seconds = 0.0
+
+        # Launch detached release -> fails and writes result JSON with ok=False + error tail
+        res = self.runner.trigger_release_sync(proj["id"])
+        self.assertTrue(res.get("ok"))
+        self.assertTrue(res.get("releasing"))
+
+        res_file = self.runner.data_dir / "release-results" / f"{proj['id']}.json"
+        deadline = time.time() + 10.0
+        while time.time() < deadline and not res_file.is_file():
+            time.sleep(0.1)
+        self.assertTrue(res_file.is_file(), "Detached release should write result JSON on failure")
+
+        # Reconcile failure in auto mode -> enters healing & spawns swarm-release fix task with failure log tail
+        with mock.patch.object(self.runner, "enqueue") as mock_enq:
+            self.runner.poll_releases_once()
+            p_heal = self.db.get_project(proj["id"])
+            assert p_heal is not None
+            self.assertEqual(p_heal["release_status"], "healing")
+            self.assertEqual(mock_enq.call_count, 1)
+
+        fix_tasks = [t for t in self.db.list_tasks(project_id=proj["id"]) if t.get("created_by") == "swarm-release"]
+        self.assertEqual(len(fix_tasks), 1)
+        self.assertIn("FATAL: nix eval missing attr foo", fix_tasks[0]["prompt"])
+        self.assertFalse(res_file.exists())
+
+        # Stuck releasing timeout guard (> 20m without result file -> needs_attention)
+        self.db.update_project(proj["id"], {"release_status": "releasing", "release_error": ""})
+        self.db.execute("UPDATE projects SET updated_at = '2020-01-01T00:00:00.000000Z' WHERE id = ?", (proj["id"],))
+        self.runner.reconcile_command_releases()
+        p_stuck = self.db.get_project(proj["id"])
+        assert p_stuck is not None
+        self.assertEqual(p_stuck["release_status"], "needs_attention")
+        self.assertIn("timed out", p_stuck["release_error"])
 
 
 if __name__ == "__main__":

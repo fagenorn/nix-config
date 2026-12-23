@@ -25,18 +25,24 @@ export function ProjectSettingsModal({ project, backends, onClose, onUpdated, on
   const [saving, setSaving] = useState(false);
 
   const selectedBackend = backends.find((b) => b.id === (defaultBackend || "agy"));
+  const cleanRelBranch = releaseBranch.trim();
+  const cleanDefBranch = defaultBranch.trim() || "main";
+  const cleanDeployCmd = deployCmd.trim();
+  const isBranchRelease = Boolean(cleanRelBranch) && cleanRelBranch !== cleanDefBranch;
+  const isCommandRelease = !isBranchRelease && Boolean(cleanDeployCmd);
+  const hasReleaseTarget = isBranchRelease || isCommandRelease;
 
   async function save() {
     setSaving(true);
     try {
       await api.updateProject(project.id, {
         name,
-        default_branch: defaultBranch,
+        default_branch: cleanDefBranch,
         verify_cmd: verifyCmd,
-        deploy_cmd: deployCmd,
+        deploy_cmd: cleanDeployCmd,
         ship_mode: shipMode,
-        release_branch: releaseBranch.trim(),
-        release_mode: releaseBranch.trim() ? releaseMode : "none",
+        release_branch: cleanRelBranch,
+        release_mode: hasReleaseTarget ? releaseMode : "none",
         default_backend: defaultBackend,
         default_model: defaultModel,
         instructions,
@@ -105,31 +111,6 @@ export function ProjectSettingsModal({ project, backends, onClose, onUpdated, on
             </select>
           </div>
 
-          <div className="grid grid-cols-2 gap-3">
-            <div className="space-y-1">
-              <label className="text-xs font-medium text-zinc-400">Production Release Branch</label>
-              <input
-                value={releaseBranch}
-                onChange={(e) => setReleaseBranch(e.target.value)}
-                placeholder="e.g. main (blank for single-branch)"
-                className="w-full rounded-lg border border-zinc-800 bg-zinc-950 px-3 py-1.5 text-sm text-zinc-100 font-mono placeholder-zinc-600"
-              />
-            </div>
-            <div className="space-y-1">
-              <label className="text-xs font-medium text-zinc-400">Production Release Policy</label>
-              <select
-                value={releaseMode}
-                onChange={(e) => setReleaseMode(e.target.value as "auto" | "manual" | "none")}
-                disabled={!releaseBranch.trim()}
-                className="w-full rounded-lg border border-zinc-800 bg-zinc-950 px-3 py-1.5 text-sm text-zinc-100 disabled:opacity-40"
-              >
-                <option value="auto">Auto-release (smart batching)</option>
-                <option value="manual">Manual 1-click Release button</option>
-                <option value="none">Disabled</option>
-              </select>
-            </div>
-          </div>
-
           <div className="space-y-1">
             <label className="text-xs font-medium text-zinc-400">Fast Local Verify Command (leave blank to skip)</label>
             <input
@@ -140,14 +121,61 @@ export function ProjectSettingsModal({ project, backends, onClose, onUpdated, on
             />
           </div>
 
-          <div className="space-y-1">
-            <label className="text-xs font-medium text-zinc-400">Optional Deploy Command (runs right after Ship)</label>
-            <input
-              value={deployCmd}
-              onChange={(e) => setDeployCmd(e.target.value)}
-              placeholder="e.g. railway up --detach  or  just switch"
-              className="w-full rounded-lg border border-zinc-800 bg-zinc-950 px-3 py-1.5 text-sm text-zinc-100 font-mono placeholder-zinc-600"
-            />
+          <div className="rounded-xl border border-zinc-800/90 bg-zinc-950/50 p-3.5 space-y-3">
+            <div className="flex items-center justify-between gap-2 flex-wrap">
+              <span className="text-xs font-semibold text-zinc-200">Production Release</span>
+              <span className="rounded-md border border-zinc-800 bg-zinc-900 px-2 py-0.5 text-[11px] font-mono text-zinc-400">
+                {isBranchRelease
+                  ? `Branch: ${cleanDefBranch} → ${cleanRelBranch}`
+                  : isCommandRelease
+                  ? `Command: ${cleanDeployCmd}`
+                  : "Not configured"}
+              </span>
+            </div>
+
+            <div className="grid grid-cols-2 gap-3">
+              <div className="space-y-1">
+                <label className="text-xs font-medium text-zinc-400">Release Branch</label>
+                <input
+                  value={releaseBranch}
+                  onChange={(e) => setReleaseBranch(e.target.value)}
+                  placeholder="e.g. main (blank for command)"
+                  className="w-full rounded-lg border border-zinc-800 bg-zinc-950 px-3 py-1.5 text-sm text-zinc-100 font-mono placeholder-zinc-600"
+                />
+              </div>
+              <div className="space-y-1">
+                <label className="text-xs font-medium text-zinc-400">Release Cadence</label>
+                <select
+                  value={hasReleaseTarget ? releaseMode : "none"}
+                  onChange={(e) => setReleaseMode(e.target.value as "auto" | "manual" | "none")}
+                  disabled={!hasReleaseTarget}
+                  className="w-full rounded-lg border border-zinc-800 bg-zinc-950 px-3 py-1.5 text-sm text-zinc-100 disabled:opacity-40"
+                >
+                  <option value="auto">Auto (smart batching)</option>
+                  <option value="manual">Manual (1-click)</option>
+                  <option value="none">Off</option>
+                </select>
+              </div>
+            </div>
+
+            <div className="space-y-1">
+              <label className="text-xs font-medium text-zinc-400">Deploy / Release Command</label>
+              <input
+                value={deployCmd}
+                onChange={(e) => setDeployCmd(e.target.value)}
+                placeholder="e.g. just switch  or  just release  or  fly deploy"
+                className="w-full rounded-lg border border-zinc-800 bg-zinc-950 px-3 py-1.5 text-sm text-zinc-100 font-mono placeholder-zinc-600"
+              />
+              <p className="text-[11px] text-zinc-500">
+                {isBranchRelease
+                  ? "Branch promotion takes priority while Release Branch is set; clear it to release via command."
+                  : isCommandRelease && releaseMode !== "none"
+                  ? "Runs detached via Release Manager after sprints finish (fleet-wide drain for self-restarting hosts)."
+                  : isCommandRelease
+                  ? "With Release Cadence set to Off, this command runs immediately after each Ship."
+                  : "Configure either a Release Branch (e.g. dev → main) or a Deploy Command (e.g. just switch)."}
+              </p>
+            </div>
           </div>
 
           <div className="grid grid-cols-2 gap-3">

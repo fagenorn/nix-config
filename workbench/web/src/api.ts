@@ -75,7 +75,17 @@ export const api = {
   deleteProject: (id: string) =>
     req<{ ok: boolean }>(`/api/projects/${id}`, { method: "DELETE" }),
   releaseProject: (id: string) =>
-    req<{ ok: boolean; released?: boolean; watching_ci?: boolean; pr_url?: string; already_up_to_date?: boolean; error?: string }>(
+    req<{
+      ok: boolean;
+      released?: boolean;
+      releasing?: boolean;
+      mechanism?: string;
+      watching_ci?: boolean;
+      pr_url?: string;
+      pending_count?: number;
+      already_up_to_date?: boolean;
+      error?: string;
+    }>(
       `/api/projects/${id}/release`,
       { method: "POST", body: "{}" }
     ),

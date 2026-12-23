@@ -11,7 +11,73 @@ from pathlib import Path
 from typing import Any
 
 from .db import Database
-from .git_ops import detect_default_branch, detect_repo_slug, is_branch_protected
+from .git_ops import detect_default_branch, detect_repo_slug, get_branch_head, is_branch_protected
+
+
+def _has_git_branch(repo: Path, branch: str) -> bool:
+    for ref in (f"origin/{branch}", f"refs/heads/{branch}"):
+        r = subprocess.run(
+            ["git", "-C", str(repo), "rev-parse", "--verify", ref],
+            capture_output=True,
+            text=True,
+        )
+        if r.returncode == 0:
+            return True
+    return False
+
+
+def _justfile_has_target(repo: Path, target: str) -> bool:
+    for name in ("justfile", "Justfile"):
+        jf = repo / name
+        if jf.is_file():
+            try:
+                text = jf.read_text(encoding="utf-8", errors="replace")
+            except Exception:
+                return False
+            pat = rf"(?m)^@?{re.escape(target)}(?:\s+[^:\n]*)?:(?!=)"
+            return bool(re.search(pat, text))
+    return False
+
+
+def detect_project_info(repo: Path) -> dict[str, str]:
+    """Auto-detect stack, verification command, and unified release convention (branch promotion or command activation)."""
+    info = detect_stack_and_commands(repo)
+    files = {p.name for p in repo.iterdir()} if repo.is_dir() else set()
+    default_branch = detect_default_branch(repo)
+    repo_slug = detect_repo_slug(repo)
+
+    release_branch = ""
+    deploy_cmd = info.get("deploy_cmd", "")
+    release_mode = "none"
+
+    has_dev = _has_git_branch(repo, "dev")
+    has_main = _has_git_branch(repo, "main")
+
+    if has_dev and has_main:
+        release_branch = "main"
+        release_mode = "manual"
+    elif "flake.nix" in files and _justfile_has_target(repo, "switch"):
+        deploy_cmd = "just switch"
+        release_mode = "manual"
+    elif _justfile_has_target(repo, "release"):
+        deploy_cmd = "just release"
+        release_mode = "manual"
+    elif _justfile_has_target(repo, "deploy"):
+        deploy_cmd = "just deploy"
+        release_mode = "manual"
+    elif "fly.toml" in files:
+        deploy_cmd = "fly deploy"
+        release_mode = "manual"
+
+    return {
+        "stack": info["stack"],
+        "verify_cmd": info["verify_cmd"],
+        "deploy_cmd": deploy_cmd,
+        "default_branch": default_branch,
+        "repo_slug": repo_slug,
+        "release_branch": release_branch,
+        "release_mode": release_mode,
+    }
 
 
 def detect_stack_and_commands(repo: Path) -> dict[str, str]:
@@ -94,16 +160,17 @@ def scan_local_repos(extra_roots: list[Path] | None = None) -> list[dict[str, An
             if resolved in seen:
                 continue
             seen.add(resolved)
-            info = detect_stack_and_commands(child)
+            info = detect_project_info(child)
             results.append(
                 {
                     "name": child.name,
                     "path": resolved,
-                    "repo_slug": detect_repo_slug(child),
-                    "default_branch": detect_default_branch(child),
+                    "repo_slug": info["repo_slug"],
+                    "default_branch": info["default_branch"],
                     "stack": info["stack"],
                     "verify_cmd": info["verify_cmd"],
                     "deploy_cmd": info["deploy_cmd"],
+                    "release_branch": info["release_branch"],
                 }
             )
     return results
@@ -115,7 +182,7 @@ def onboard_local_project(
     path: str,
     name: str = "",
     verify_cmd: str | None = None,
-    deploy_cmd: str = "",
+    deploy_cmd: str | None = None,
     ship_mode: str | None = None,
     default_backend: str = "",
     default_model: str = "",
@@ -130,42 +197,34 @@ def onboard_local_project(
     existing = db.get_project_by_path(str(p))
     if existing:
         return existing
-    detected = detect_stack_and_commands(p)
-    repo_slug = detect_repo_slug(p)
-    default_branch = detect_default_branch(p)
+    info = detect_project_info(p)
+    repo_slug = info["repo_slug"]
+    default_branch = info["default_branch"]
     resolved_ship_mode = ship_mode
     if not resolved_ship_mode:
         resolved_ship_mode = "auto_pr" if is_branch_protected(repo_slug, default_branch) else "auto_merge"
-    # Auto-detect dev -> main production release flow when default_branch is 'dev' and 'main' exists
-    release_branch = ""
-    release_mode = "none"
-    if default_branch == "dev":
-        chk_main = subprocess.run(
-            ["git", "-C", str(p), "rev-parse", "--verify", "origin/main"],
-            capture_output=True,
-            text=True,
-        )
-        if chk_main.returncode != 0:
-            chk_main = subprocess.run(
-                ["git", "-C", str(p), "rev-parse", "--verify", "refs/heads/main"],
-                capture_output=True,
-                text=True,
-            )
-        if chk_main.returncode == 0:
-            release_branch = "main"
-            release_mode = "manual"
+
+    resolved_deploy_cmd = info["deploy_cmd"] if deploy_cmd is None else deploy_cmd
+    release_branch = info["release_branch"] if info["release_branch"] != default_branch else ""
+    release_mode = info["release_mode"] if (release_branch or resolved_deploy_cmd) else "none"
+    release_last_commit = (
+        get_branch_head(p, default_branch, fetch=False)
+        if (not release_branch and resolved_deploy_cmd)
+        else ""
+    )
     return db.create_project(
         {
             "name": name.strip() or p.name,
             "path": str(p),
             "repo_slug": repo_slug,
             "default_branch": default_branch,
-            "stack": detected["stack"],
-            "verify_cmd": detected["verify_cmd"] if verify_cmd is None else verify_cmd,
-            "deploy_cmd": deploy_cmd,
+            "stack": info["stack"],
+            "verify_cmd": info["verify_cmd"] if verify_cmd is None else verify_cmd,
+            "deploy_cmd": resolved_deploy_cmd,
             "ship_mode": resolved_ship_mode,
             "release_branch": release_branch,
             "release_mode": release_mode,
+            "release_last_commit": release_last_commit,
             "default_backend": default_backend,
             "default_model": default_model,
             "instructions": instructions,

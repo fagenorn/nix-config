@@ -361,7 +361,7 @@ def _make_handler(app: WorkbenchApp) -> type[BaseHTTPRequestHandler]:
                         path=str(body.get("path", "")),
                         name=str(body.get("name", "")),
                         verify_cmd=body.get("verify_cmd"),
-                        deploy_cmd=str(body.get("deploy_cmd", "")),
+                        deploy_cmd=body.get("deploy_cmd"),
                         ship_mode=body.get("ship_mode"),
                         default_backend=str(body.get("default_backend", "")),
                         default_model=str(body.get("default_model", "")),
@@ -529,7 +529,7 @@ def _make_handler(app: WorkbenchApp) -> type[BaseHTTPRequestHandler]:
                 # Project actions: /api/projects/<id>/release
                 pparts = [p for p in path.split("/") if p]
                 if len(pparts) == 4 and pparts[0] == "api" and pparts[1] == "projects" and pparts[3] == "release":
-                    res = app.runner.trigger_release_sync(pparts[2])
+                    res = app.runner.trigger_release_sync(pparts[2], force=True)
                     self._send_json(res, 200 if res.get("ok") else 400)
                     return
 

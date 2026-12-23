@@ -565,6 +565,64 @@ def count_unreleased_commits(repo: Path, default_branch: str, release_branch: st
     return cnt, subjects
 
 
+def get_branch_head(repo: Path, default_branch: str, *, fetch: bool = False) -> str:
+    """Return the commit SHA at origin/<default_branch> (when origin exists) or local <default_branch>/HEAD."""
+    if not repo.is_dir():
+        return ""
+    has_origin = _git(repo, "remote", "get-url", "origin", check=False).returncode == 0
+    if has_origin and fetch:
+        _git(repo, "fetch", "origin", default_branch, check=False, timeout=45)
+    candidates = [f"origin/{default_branch}", default_branch, "HEAD"] if has_origin else [default_branch, "HEAD"]
+    for ref in candidates:
+        r = _git(repo, "rev-parse", "--verify", ref, check=False)
+        if r.returncode == 0 and r.stdout.strip():
+            return r.stdout.strip()
+    return ""
+
+
+def is_commit_ancestor_or_equal(repo: Path, older: str, newer: str) -> bool:
+    """Return True if `older` is equal to or an ancestor of `newer` (or if `older` is unknown)."""
+    if not older or not newer or older == newer:
+        return True
+    if not repo.is_dir():
+        return True
+    if _git(repo, "rev-parse", "--verify", f"{older}^{{commit}}", check=False).returncode != 0:
+        return True
+    if _git(repo, "rev-parse", "--verify", f"{newer}^{{commit}}", check=False).returncode != 0:
+        return False
+    r = _git(repo, "merge-base", "--is-ancestor", older, newer, check=False)
+    return r.returncode == 0
+
+
+def count_commits_since(
+    repo: Path,
+    default_branch: str,
+    since_commit: str,
+    *,
+    fetch: bool = True,
+) -> tuple[int, list[str], str]:
+    """Return (count, recent_subjects, head_sha) on origin/<default_branch> (or local) since `since_commit`."""
+    if not repo.is_dir():
+        return 0, [], ""
+    head_sha = get_branch_head(repo, default_branch, fetch=fetch)
+    if not head_sha:
+        return 0, [], ""
+    since = (since_commit or "").strip()
+    if not since or since == head_sha:
+        return 0, [], head_sha
+    if _git(repo, "rev-parse", "--verify", f"{since}^{{commit}}", check=False).returncode != 0:
+        subj = _git(repo, "log", "-1", "--pretty=format:%s", head_sha, check=False).stdout.strip()
+        return 1, ([subj] if subj else []), head_sha
+    r = _git(repo, "log", f"{since}..{head_sha}", "--pretty=format:%s", "--max-count=30", check=False)
+    subjects = [ln.strip() for ln in r.stdout.splitlines() if ln.strip()]
+    cnt_r = _git(repo, "rev-list", "--count", f"{since}..{head_sha}", check=False)
+    try:
+        cnt = int(cnt_r.stdout.strip() or "0")
+    except ValueError:
+        cnt = len(subjects)
+    return cnt, subjects, head_sha
+
+
 def ensure_release_pr(
     *,
     repo: Path,
