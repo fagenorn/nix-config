@@ -16,7 +16,7 @@ from typing import Any
 
 from . import git_ops
 from .backends import BackendRegistry, TurnResult
-from .db import Database, utcnow
+from .db import Database, parse_depends_on, utcnow
 from .git_ops import (
     cleanup_interrupted_git_state,
     commit_wip_if_dirty,
@@ -25,6 +25,7 @@ from .git_ops import (
     get_diff_info,
     is_commit_ancestor_or_equal,
     redact_secrets,
+    snapshot_worktree_tree_sha,
 )
 from .projects import upgrade_weak_verify_commands
 from .prompts import (
@@ -43,6 +44,7 @@ from .prompts import (
     _is_transient_backend_error,
     _normalize_plan,
     _normalize_questions,
+    _sanitize_subtask_dag,
     _shell_env,
     _strip_control_blocks,
     build_sprint_from_ask_thread,
@@ -107,6 +109,8 @@ class TaskRunner(ReleaseMixin, ShippingMixin, QuickAskMixin):
         self._procs: dict[str, dict[str, Any]] = {}
         self._active: set[str] = set()
         self._shipping_active: set[str] = set()
+        self._shipping_inflight: set[str] = set()
+        self._verify_proofs: set[tuple[str, str, str]] = set()
         self._ask_lock = threading.Lock()
         self._ask_cancels: dict[str, threading.Event] = {}
         self._ask_procs: dict[str, dict[str, Any]] = {}
@@ -114,6 +118,7 @@ class TaskRunner(ReleaseMixin, ShippingMixin, QuickAskMixin):
         self._pending: deque[tuple[str, bool, str, bool, bool]] = deque()
         self._pending_ids: set[str] = set()
         self._merge_locks: dict[str, threading.Lock] = {}
+        self._fetch_locks: dict[str, threading.Lock] = {}
         # Autonomous CI watcher & ReleaseManager state
         self._ci_poll_interval = max(0.5, ci_poll_interval)
         self._release_debounce_seconds = 45.0
@@ -148,6 +153,14 @@ class TaskRunner(ReleaseMixin, ShippingMixin, QuickAskMixin):
             if lk is None:
                 lk = threading.Lock()
                 self._merge_locks[project_id] = lk
+            return lk
+
+    def _fetch_lock_for(self, project_id: str) -> threading.Lock:
+        with self._lock:
+            lk = self._fetch_locks.get(project_id)
+            if lk is None:
+                lk = threading.Lock()
+                self._fetch_locks[project_id] = lk
             return lk
 
     def _max_parallel(self) -> int:
@@ -230,32 +243,141 @@ class TaskRunner(ReleaseMixin, ShippingMixin, QuickAskMixin):
         self._pool.shutdown(wait=False)
         self._ask_pool.shutdown(wait=False)
 
+    def _dependency_state(self, task: dict[str, Any] | None) -> tuple[str, list[str]]:
+        """Evaluate prerequisite tasks in `depends_on_json`: returns ('ready'|'waiting'|'blocked', ids)."""
+        if not task:
+            return "ready", []
+        dep_ids = parse_depends_on(task.get("depends_on_json"))
+        if not dep_ids:
+            return "ready", []
+        blocked: list[str] = []
+        waiting: list[str] = []
+        for dep_id in dep_ids:
+            dep = self.db.get_task(dep_id)
+            if not dep or dep.get("status") in ("failed", "stopped"):
+                blocked.append(dep_id)
+            elif dep.get("status") != "shipped":
+                waiting.append(dep_id)
+        if blocked:
+            return "blocked", blocked
+        if waiting:
+            return "waiting", waiting
+        return "ready", []
+
+    def _fail_blocked_task(self, task: dict[str, Any], blocked_ids: list[str]) -> None:
+        """Fail a queued dependent task cleanly when one or more prerequisite tasks failed or stopped."""
+        tid = task["id"]
+        fresh = self.db.get_task(tid)
+        if not fresh or fresh.get("status") != "queued":
+            return
+        labels: list[str] = []
+        for bid in blocked_ids[:3]:
+            bt = self.db.get_task(bid)
+            if bt:
+                labels.append(f"{bt['title']} ({bt['status']})")
+            else:
+                labels.append(f"{bid} (missing)")
+        err = f"Blocked: prerequisite task did not ship ({', '.join(labels)})."
+        self.db.update_task(tid, {"status": "failed", "error": err, "finished_at": utcnow()})
+        self.db.add_message(tid, "system", err, project_id=fresh["project_id"])
+        self._sync_parent_mission(tid)
+        self._on_task_terminal_state(tid, "failed")
+
+    def _on_task_terminal_state(self, task_id: str, _terminal_status: str) -> None:
+        """Unblock ready wave dependents or cleanly fail blocked dependents when a prerequisite finishes."""
+        if self._shutting_down.is_set():
+            return
+        dependents = self.db.list_dependent_tasks(task_id)
+        if not dependents:
+            return
+        need_dispatch = False
+        for dep in dependents:
+            if dep.get("status") != "queued":
+                continue
+            state, ids = self._dependency_state(dep)
+            did = dep["id"]
+            if state == "blocked":
+                with self._lock:
+                    if did in self._pending_ids:
+                        self._pending = deque(x for x in self._pending if x[0] != did)
+                        self._pending_ids.discard(did)
+                self._fail_blocked_task(dep, ids)
+            elif state == "ready":
+                self.db.add_message(
+                    did,
+                    "system",
+                    "All prerequisite tasks shipped — starting dependent wave task.",
+                    project_id=dep["project_id"],
+                )
+                with self._lock:
+                    in_pending = did in self._pending_ids
+                if in_pending:
+                    need_dispatch = True
+                else:
+                    self.enqueue(did, skip_clarify=True)
+        if need_dispatch:
+            self._dispatch_pending()
+
+    def _dispatch_pending(self) -> None:
+        jobs: list[tuple[str, bool, str, bool, bool, threading.Event, dict[str, Any]]] = []
+        blocked_to_fail: list[tuple[dict[str, Any], list[str]]] = []
+        with self._lock:
+            while not self._shutting_down.is_set() and len(self._active) < self._max_parallel():
+                job = self._pop_next_locked(blocked_to_fail)
+                if job is None:
+                    break
+                jobs.append(job)
+        for task, b_ids in blocked_to_fail:
+            self._fail_blocked_task(task, b_ids)
+        for nid, sc, fu, rp, vo, ev, holder in jobs:
+            self._pool.submit(self._run_safe, nid, ev, holder, sc, fu, rp, vo)
+
     def _clear_active_and_dispatch(self, task_id: str) -> None:
-        next_job: tuple[str, bool, str, bool, bool, threading.Event, dict[str, Any]] | None = None
         with self._lock:
             self._active.discard(task_id)
             self._cancels.pop(task_id, None)
             self._procs.pop(task_id, None)
-            next_job = self._pop_next_locked()
-        if next_job is not None:
-            nid, sc, fu, rp, vo, ev, holder = next_job
-            self._pool.submit(self._run_safe, nid, ev, holder, sc, fu, rp, vo)
+        self._dispatch_pending()
 
-    def _pop_next_locked(self) -> tuple[str, bool, str, bool, bool, threading.Event, dict[str, Any]] | None:
+    def _pop_next_locked(
+        self,
+        blocked_to_fail: list[tuple[dict[str, Any], list[str]]] | None = None,
+    ) -> tuple[str, bool, str, bool, bool, threading.Event, dict[str, Any]] | None:
         if self._shutting_down.is_set() or len(self._active) >= self._max_parallel():
             return None
+        kept: deque[tuple[str, bool, str, bool, bool]] = deque()
+        picked: tuple[str, bool, str, bool, bool, threading.Event, dict[str, Any]] | None = None
         while self._pending:
-            tid, sc, fu, rp, vo = self._pending.popleft()
-            self._pending_ids.discard(tid)
+            item = self._pending.popleft()
+            tid, sc, fu, rp, vo = item
             if tid in self._active:
+                self._pending_ids.discard(tid)
                 continue
+            task = self.db.get_task(tid)
+            if not task or task.get("status") in ("stopped", "failed", "shipped"):
+                self._pending_ids.discard(tid)
+                continue
+            dep_state, dep_ids = self._dependency_state(task)
+            if dep_state == "blocked":
+                self._pending_ids.discard(tid)
+                if blocked_to_fail is not None:
+                    blocked_to_fail.append((task, dep_ids))
+                continue
+            if dep_state == "waiting":
+                kept.append(item)
+                continue
+            self._pending_ids.discard(tid)
             self._active.add(tid)
             ev = threading.Event()
             holder: dict[str, Any] = {}
             self._cancels[tid] = ev
             self._procs[tid] = holder
-            return tid, sc, fu, rp, vo, ev, holder
-        return None
+            picked = (tid, sc, fu, rp, vo, ev, holder)
+            break
+        if kept:
+            kept.extend(self._pending)
+            self._pending = kept
+        return picked
 
     def is_running(self, task_id: str) -> bool:
         with self._lock:
@@ -299,6 +421,7 @@ class TaskRunner(ReleaseMixin, ShippingMixin, QuickAskMixin):
             self.reconcile_interrupted_asks()
         except Exception:
             pass
+        self._cleanup_stale_worktree_trash()
         resumed: list[str] = []
         seen: set[str] = set()
 
@@ -377,7 +500,14 @@ class TaskRunner(ReleaseMixin, ShippingMixin, QuickAskMixin):
                             resumed.append(tid)
                 else:
                     # queued / triaging
-                    if self.enqueue(tid, skip_clarify=has_session):
+                    if status == "queued":
+                        dep_state, dep_ids = self._dependency_state(t)
+                        if dep_state == "blocked":
+                            self._fail_blocked_task(t, dep_ids)
+                            continue
+                        if dep_state == "waiting":
+                            continue
+                    if self.enqueue(tid, skip_clarify=has_session or bool(t.get("parent_task_id"))):
                         resumed.append(tid)
 
         # Re-sync parent mission rollup for any swarming parent tasks once children recover.
@@ -386,7 +516,24 @@ class TaskRunner(ReleaseMixin, ShippingMixin, QuickAskMixin):
 
         return resumed
 
-    def stop_task(self, task_id: str) -> bool:
+    def _cleanup_stale_worktree_trash(self) -> None:
+        """Sweep any leftover `.trash-*` directories from prior crashed cleanups in a background thread."""
+        root = self.worktrees_root
+        if not root.is_dir():
+            return
+
+        def _sweep() -> None:
+            import shutil
+
+            try:
+                for p in root.glob("*/.trash-*"):
+                    shutil.rmtree(p, ignore_errors=True)
+            except Exception:
+                pass
+
+        threading.Thread(target=_sweep, name="wb-wt-sweep", daemon=True).start()
+
+    def stop_task(self, task_id: str, *, _cascade: bool = False) -> bool:
         with self._lock:
             if task_id in self._pending_ids:
                 self._pending = deque(x for x in self._pending if x[0] != task_id)
@@ -404,11 +551,32 @@ class TaskRunner(ReleaseMixin, ShippingMixin, QuickAskMixin):
                     except Exception:
                         pass
         task = self.db.get_task(task_id)
-        if task and task["status"] in ("queued", "triaging", "planning", "running", "verifying", "watching_ci", "shipping"):
-            self.db.update_task(task_id, {"status": "stopped", "error": "Stopped by user", "finished_at": utcnow()})
-            self.db.add_message(task_id, "system", "Task stopped by user.", project_id=task["project_id"])
-            return True
-        return False
+        if not task:
+            return False
+        stoppable = ("queued", "triaging", "planning", "swarming", "running", "verifying", "watching_ci", "shipping")
+        cascade_stoppable = stoppable + ("needs_input", "awaiting_approval")
+        allowed_states = cascade_stoppable if _cascade else stoppable
+        if task["status"] not in allowed_states:
+            return False
+
+        was_swarming = task["status"] == "swarming"
+        # Mark parent stopped FIRST so concurrent child exit rollups never overwrite user stop.
+        self.db.update_task(task_id, {"status": "stopped", "error": "Stopped by user", "finished_at": utcnow()})
+        self.db.add_message(task_id, "system", "Task stopped by user.", project_id=task["project_id"])
+        if was_swarming and not _cascade:
+            children = self.db.list_child_tasks(task_id)
+            # Stop queued children BEFORE cancelling running children so a cancelled child's
+            # exit handler never fails a sibling queued dependent with a prereq-blocked error.
+            for child in children:
+                if child.get("status") == "queued":
+                    self.stop_task(child["id"], _cascade=True)
+            for child in children:
+                if child.get("status") in cascade_stoppable and child.get("status") != "queued":
+                    self.stop_task(child["id"], _cascade=True)
+        if not _cascade:
+            self._sync_parent_mission(task_id)
+            self._on_task_terminal_state(task_id, "stopped")
+        return True
 
     def enqueue(
         self,
@@ -419,8 +587,15 @@ class TaskRunner(ReleaseMixin, ShippingMixin, QuickAskMixin):
         revise_plan: bool = False,
         verify_only: bool = False,
     ) -> bool:
-        """Schedule a task on the bounded concurrent pool; excess tasks wait cleanly in FIFO order."""
-        job: tuple[str, bool, str, bool, bool, threading.Event, dict[str, Any]] | None = None
+        """Schedule a task on the bounded concurrent pool; excess or dependency-gated tasks wait cleanly."""
+        if self._shutting_down.is_set():
+            return False
+        task = self.db.get_task(task_id)
+        if task and task.get("status") == "queued":
+            dep_state, dep_ids = self._dependency_state(task)
+            if dep_state == "blocked":
+                self._fail_blocked_task(task, dep_ids)
+                return False
         with self._lock:
             if self._shutting_down.is_set():
                 return False
@@ -428,10 +603,7 @@ class TaskRunner(ReleaseMixin, ShippingMixin, QuickAskMixin):
                 return False
             self._pending.append((task_id, skip_clarify, follow_up_prompt, revise_plan, verify_only))
             self._pending_ids.add(task_id)
-            job = self._pop_next_locked()
-        if job is not None:
-            tid, sc, fu, rp, vo, ev, holder = job
-            self._pool.submit(self._run_safe, tid, ev, holder, sc, fu, rp, vo)
+        self._dispatch_pending()
         return True
 
     def _run_safe(
@@ -458,6 +630,9 @@ class TaskRunner(ReleaseMixin, ShippingMixin, QuickAskMixin):
             self._clear_active_and_dispatch(task_id)
             if not self._shutting_down.is_set():
                 self._sync_parent_mission(task_id)
+                latest = self.db.get_task(task_id)
+                if latest and latest.get("status") in ("failed", "stopped"):
+                    self._on_task_terminal_state(task_id, latest["status"])
 
     def _sync_parent_mission(self, child_task_id: str) -> None:
         """Roll up child worker status onto parent Swarm mission automatically."""
@@ -468,7 +643,7 @@ class TaskRunner(ReleaseMixin, ShippingMixin, QuickAskMixin):
 
     def _sync_parent_mission_by_id(self, parent_id: str) -> None:
         parent = self.db.get_task(parent_id)
-        if not parent:
+        if not parent or parent.get("status") == "stopped":
             return
         children = self.db.list_child_tasks(parent_id)
         if not children:
@@ -477,25 +652,36 @@ class TaskRunner(ReleaseMixin, ShippingMixin, QuickAskMixin):
         total = len(children)
         shipped = sum(1 for s in statuses if s == "shipped")
         ready = sum(1 for s in statuses if s == "ready")
-        failed = sum(1 for s in statuses if s == "failed")
+        failed_children = [c for c in children if c["status"] == "failed"]
+        failed = len(failed_children)
         needs = sum(1 for s in statuses if s in ("needs_input", "awaiting_approval"))
         active = sum(1 for s in statuses if s in ("queued", "triaging", "planning", "running", "verifying", "watching_ci", "shipping"))
 
         summary = f"{shipped + ready}/{total} workers done"
+        patch: dict[str, Any] = {}
         if shipped == total:
             new_status = "shipped"
+            patch["error"] = ""
         elif active > 0:
             new_status = "swarming"
+            patch["error"] = ""
         elif needs > 0:
             new_status = "needs_input"
-        elif failed > 0 and (shipped + ready) == 0:
+        elif failed > 0:
             new_status = "failed"
+            names = ", ".join(c["title"] for c in failed_children[:3])
+            summary = f"{shipped + ready}/{total} workers done ({failed} failed)"
+            if (shipped + ready) > 0:
+                patch["error"] = f"{failed}/{total} worker(s) failed ({names}); {shipped} shipped."
+            else:
+                patch["error"] = f"All {failed}/{total} worker(s) failed ({names})."
         elif (shipped + ready) > 0:
             new_status = "ready"
         else:
             new_status = "stopped"
 
-        patch: dict[str, Any] = {"status": new_status, "diff_summary": summary}
+        patch["status"] = new_status
+        patch["diff_summary"] = summary
         if new_status in ("shipped", "ready", "failed", "stopped"):
             patch["finished_at"] = utcnow()
         self.db.update_task(parent_id, patch)
@@ -506,7 +692,15 @@ class TaskRunner(ReleaseMixin, ShippingMixin, QuickAskMixin):
         effort = task.get("effort") or project.get("default_effort") or self.db.get_setting("default_effort", "high")
         return backend_id, model, effort
 
-    def _stream_handler(self, task_id: str, project_id: str, *, save_session: bool = True):
+    def _stream_handler(
+        self,
+        task_id: str,
+        project_id: str,
+        *,
+        save_session: bool = True,
+        wt_dir: Path | None = None,
+        verify_cmd: str = "",
+    ):
         def _on_event(ev: dict[str, Any]) -> None:
             etype = ev.get("type")
             if etype == "text_delta":
@@ -515,6 +709,10 @@ class TaskRunner(ReleaseMixin, ShippingMixin, QuickAskMixin):
                 # Persist completed tool calls for replay; stream active ones live
                 persist = ev.get("state") == "DONE"
                 self.db.emit("stream.tool", ev, task_id=task_id, project_id=project_id, persist=persist)
+                if persist and wt_dir is not None and verify_cmd and self._tool_event_passed_verify_cmd(ev, verify_cmd):
+                    tree_sha = snapshot_worktree_tree_sha(wt_dir)
+                    if tree_sha:
+                        self._record_verify_proof(project_id, tree_sha, verify_cmd)
             elif etype == "subagent":
                 self.db.emit("stream.subagent", ev, task_id=task_id, project_id=project_id, persist=True)
             elif etype == "init" and save_session:
@@ -551,6 +749,7 @@ class TaskRunner(ReleaseMixin, ShippingMixin, QuickAskMixin):
         proc_holder: dict[str, Any],
         preserve_rebase: bool = False,
         early_done_check: Callable[[], bool] | None = None,
+        verify_cmd: str = "",
     ) -> tuple[TurnResult, int]:
         """Run an execution turn with up to 2 automatic recovery attempts on stall/interrupt/transient errors.
 
@@ -569,7 +768,12 @@ class TaskRunner(ReleaseMixin, ShippingMixin, QuickAskMixin):
                 model=model,
                 effort=effort,
                 timeout_seconds=timeout_seconds,
-                on_event=self._stream_handler(task_id, project_id),
+                on_event=self._stream_handler(
+                    task_id,
+                    project_id,
+                    wt_dir=cwd if verify_cmd else None,
+                    verify_cmd=verify_cmd,
+                ),
                 cancel_event=cancel_ev,
                 proc_holder=proc_holder,
             )
@@ -921,24 +1125,39 @@ class TaskRunner(ReleaseMixin, ShippingMixin, QuickAskMixin):
                     self.db.update_task(task_id, {"status": "awaiting_approval"})
                     return
 
-                # Adaptive Flat 1-Level Swarm Fan-Out (2..5 parallel workers in isolated worktrees!)
+                # Adaptive Swarm DAG Fan-Out (2..5 workers in isolated worktrees with wave gating!)
                 raw_subs = [
                     sub
                     for sub in (s.get("subtasks") or [])
                     if isinstance(sub, dict) and sub.get("title") and sub.get("prompt")
                 ][:5]
                 if allow_swarm and s.get("scope") == "swarm" and len(raw_subs) >= 2:
+                    dag_deps = _sanitize_subtask_dag(raw_subs)
+                    parent_att_ids = [a["id"] for a in self.db.list_attachments(task_id)]
                     self.db.update_task(
                         task_id,
                         {"status": "swarming", "diff_summary": f"0/{len(raw_subs)} workers done"},
                     )
-                    bullet_list = "\n".join(f"- **{sub['title']}**" for sub in raw_subs)
+                    bullet_lines: list[str] = []
+                    for idx, sub in enumerate(raw_subs):
+                        if dag_deps[idx]:
+                            wait_names = ", ".join(str(raw_subs[d]["title"])[:40] for d in dag_deps[idx])
+                            bullet_lines.append(f"- **{sub['title']}** _(waits for: {wait_names})_")
+                        else:
+                            bullet_lines.append(f"- **{sub['title']}**")
+                    has_waves = any(dag_deps)
+                    header = (
+                        f"Swarming **{len(raw_subs)} wave-ordered worker agents** in isolated worktrees:"
+                        if has_waves
+                        else f"Swarming **{len(raw_subs)} parallel worker agents** in isolated worktrees:"
+                    )
                     self.db.add_message(
                         task_id,
                         "assistant",
-                        f"Swarming **{len(raw_subs)} parallel worker agents** in isolated worktrees:\n\n{bullet_list}",
+                        f"{header}\n\n" + "\n".join(bullet_lines),
                         project_id=project["id"],
                     )
+                    created_children: list[dict[str, Any]] = []
                     for sub in raw_subs:
                         child = self.db.create_task(
                             project_id=project["id"],
@@ -950,8 +1169,16 @@ class TaskRunner(ReleaseMixin, ShippingMixin, QuickAskMixin):
                             model=model,
                             effort=effort,
                             created_by=task.get("created_by", "owner"),
+                            attachment_ids=parent_att_ids,
                         )
-                        self.enqueue(child["id"], skip_clarify=True)
+                        created_children.append(child)
+                    for idx, child in enumerate(created_children):
+                        if dag_deps[idx]:
+                            dep_task_ids = [created_children[d]["id"] for d in dag_deps[idx]]
+                            self.db.update_task(child["id"], {"depends_on_json": json.dumps(dep_task_ids)})
+                    for idx, child in enumerate(created_children):
+                        if not dag_deps[idx]:
+                            self.enqueue(child["id"], skip_clarify=True)
                     return
             elif not triage_res.ok:
                 if _is_auth_error(triage_res.error):
@@ -986,7 +1213,7 @@ class TaskRunner(ReleaseMixin, ShippingMixin, QuickAskMixin):
         if not can_skip_to_verify:
             self.db.update_task(task_id, {"status": "running", "error": ""})
 
-        with self._merge_lock_for(project["id"]):
+        with self._fetch_lock_for(project["id"]):
             existing_wt = Path(task["worktree_path"]) if task.get("worktree_path") else None
             if existing_wt and existing_wt.is_dir() and (existing_wt / ".git").exists():
                 wt_dir = existing_wt
@@ -1040,6 +1267,7 @@ class TaskRunner(ReleaseMixin, ShippingMixin, QuickAskMixin):
                 timeout_seconds=3600,
                 cancel_ev=cancel_ev,
                 proc_holder=proc_holder,
+                verify_cmd=(project.get("verify_cmd") or "").strip(),
             )
             if self._shutting_down.is_set():
                 self._record_shutdown_checkpoint(task_id)
@@ -1145,278 +1373,6 @@ class TaskRunner(ReleaseMixin, ShippingMixin, QuickAskMixin):
         else:
             self.db.update_task(task_id, {"status": "ready", "finished_at": utcnow()})
             self._schedule_layman_summary(task_id, res_text)
-
-    def _verify_worktree_with_autofix(
-        self,
-        *,
-        task_id: str,
-        project: dict[str, Any],
-        task: dict[str, Any],
-        wt_dir: Path,
-        verify_cmd: str,
-        cancel_ev: threading.Event,
-        proc_holder: dict[str, Any],
-        label: str = "verify",
-        max_fix_attempts: int = 2,
-        context_note: str = "",
-        update_task_status: bool = False,
-        timeout_seconds: int = 600,
-    ) -> tuple[bool, str, bool]:
-        """Run `verify_cmd` in `wt_dir`, auto-wrapping `devenv shell` and letting the agent auto-fix failures.
-
-        Returns `(ok, error_message, interrupted_or_cancelled)`.
-        """
-        effective_verify = verify_cmd
-        backend_id, model, effort = self._resolve_backend_model(project, task)
-        backend = self.backends.get(backend_id)
-        max_rounds = max(1, max_fix_attempts + 1)
-
-        for attempt in range(1, max_rounds + 1):
-            if self._shutting_down.is_set():
-                self._record_shutdown_checkpoint(task_id)
-                return False, "Paused for system update", True
-            if cancel_ev.is_set():
-                return False, "Stopped by user", True
-            ok_v, v_out, v_rc = self._run_shell_step(
-                task_id,
-                project["id"],
-                wt_dir,
-                effective_verify,
-                label,
-                cancel_ev,
-                proc_holder,
-                timeout_seconds=timeout_seconds,
-            )
-            if self._shutting_down.is_set():
-                self._record_shutdown_checkpoint(task_id)
-                return False, "Paused for system update", True
-            if cancel_ev.is_set():
-                return False, "Stopped by user", True
-            # Auto-wrap in `devenv shell --` on exit 127 (command not found) in devenv.nix repos
-            if (
-                not ok_v
-                and (v_rc == 127 or "command not found" in v_out.lower())
-                and (wt_dir / "devenv.nix").is_file()
-                and not effective_verify.lstrip().startswith("devenv")
-            ):
-                effective_verify = f"devenv shell -- {effective_verify}"
-                self.db.add_message(
-                    task_id,
-                    "system",
-                    "Detected `devenv.nix` after `command not found` — retrying verification inside `devenv shell`...",
-                    project_id=project["id"],
-                )
-                ok_v, v_out, v_rc = self._run_shell_step(
-                    task_id,
-                    project["id"],
-                    wt_dir,
-                    effective_verify,
-                    label,
-                    cancel_ev,
-                    proc_holder,
-                    timeout_seconds=timeout_seconds,
-                )
-                if self._shutting_down.is_set():
-                    self._record_shutdown_checkpoint(task_id)
-                    return False, "Paused for system update", True
-                if cancel_ev.is_set():
-                    return False, "Stopped by user", True
-            if ok_v:
-                commit_wip_if_dirty(wt_dir, task["title"])
-                passed_prefix = "Post-rebase verification passed" if label == "verify-after-rebase" else "Verification passed"
-                self.db.add_message(
-                    task_id,
-                    "system",
-                    f"{passed_prefix} (`{effective_verify}`).",
-                    metadata={"verify_output": v_out[-3000:]},
-                    project_id=project["id"],
-                )
-                return True, "", False
-            if attempt == max_rounds:
-                fail_prefix = (
-                    "Post-rebase verification failed"
-                    if label == "verify-after-rebase"
-                    else "Verification failed"
-                )
-                self.db.add_message(
-                    task_id,
-                    "system",
-                    f"{fail_prefix} after {max_fix_attempts} auto-fix attempts (`{effective_verify}`):\n```\n{v_out[-3000:]}\n```",
-                    project_id=project["id"],
-                )
-                return False, f"{fail_prefix}: {effective_verify}", False
-
-            retry_prefix = (
-                "Post-rebase verification failed"
-                if label == "verify-after-rebase"
-                else "Verification failed"
-            )
-            self.db.add_message(
-                task_id,
-                "system",
-                f"{retry_prefix} (attempt {attempt}), asking agent to fix...",
-                metadata={"verify_output": v_out[-2000:]},
-                project_id=project["id"],
-            )
-            if update_task_status:
-                self.db.update_task(task_id, {"status": "running"})
-            ctx_line = f"{context_note}\n\n" if context_note else ""
-            fix_prompt = (
-                f"{ctx_line}"
-                f"The verification command `{effective_verify}` failed with this output:\n\n"
-                f"```\n{v_out[-6000:]}\n```\n\n"
-                "Please fix the failure cleanly, verify it passes, and commit your fix."
-            )
-            task = self.db.get_task(task_id) or task
-            fix_res, _ = self._run_turn_with_recovery(
-                task_id=task_id,
-                project_id=project["id"],
-                backend=backend,
-                cwd=wt_dir,
-                prompt=fix_prompt,
-                session_id=task.get("session_id", ""),
-                model=model,
-                effort=effort,
-                timeout_seconds=900,
-                cancel_ev=cancel_ev,
-                proc_holder=proc_holder,
-            )
-            if self._shutting_down.is_set():
-                self._record_shutdown_checkpoint(task_id)
-                return False, "Paused for system update", True
-            if cancel_ev.is_set():
-                return False, "Stopped by user", True
-            if fix_res.text:
-                self.db.add_message(task_id, "assistant", fix_res.text, project_id=project["id"])
-                self._capture_learnings(fix_res.text, project_id=project["id"], task_id=task_id, wt_dir=wt_dir)
-            commit_wip_if_dirty(wt_dir, task["title"])
-            if update_task_status:
-                self.db.update_task(task_id, {"status": "verifying"})
-        return False, f"Verification command failed: {effective_verify}", False
-
-
-    def _run_shell_step(
-        self,
-        task_id: str,
-        project_id: str,
-        cwd: Path,
-        command: str,
-        label: str,
-        cancel_ev: threading.Event,
-        proc_holder: dict[str, Any],
-        timeout_seconds: int = 300,
-        max_output_chars: int = 65536,
-    ) -> tuple[bool, str, int]:
-        self.db.emit(
-            "stream.tool",
-            {"type": "tool", "state": "ACTIVE", "name": label, "parameters": {"command": command}, "output": ""},
-            task_id=task_id,
-            project_id=project_id,
-            persist=False,
-        )
-        t0 = time.monotonic()
-        proc = subprocess.Popen(
-            ["/bin/sh", "-lc", command],
-            cwd=str(cwd),
-            stdin=subprocess.DEVNULL,
-            stdout=subprocess.PIPE,
-            stderr=subprocess.STDOUT,
-            text=True,
-            env=_shell_env(),
-            start_new_session=True,
-        )
-        proc_holder["proc"] = proc
-
-        timed_out = False
-        cancelled = False
-
-        def _kill_shell_group() -> None:
-            try:
-                os.killpg(proc.pid, signal.SIGTERM)
-            except Exception:
-                try:
-                    proc.terminate()
-                except Exception:
-                    pass
-            try:
-                proc.wait(timeout=3)
-            except Exception:
-                try:
-                    os.killpg(proc.pid, signal.SIGKILL)
-                except Exception:
-                    try:
-                        proc.kill()
-                    except Exception:
-                        pass
-
-        def _shell_watchdog() -> None:
-            nonlocal timed_out, cancelled
-            deadline = t0 + timeout_seconds
-            while proc.poll() is None:
-                if cancel_ev.is_set() or self._shutting_down.is_set():
-                    cancelled = True
-                    _kill_shell_group()
-                    return
-                if time.monotonic() > deadline:
-                    timed_out = True
-                    _kill_shell_group()
-                    return
-                time.sleep(0.1)
-
-        wd = threading.Thread(target=_shell_watchdog, daemon=True)
-        wd.start()
-
-        tail_chunks: deque[str] = deque()
-        buffered_chars = 0
-        cap = max(4096, int(max_output_chars))
-        assert proc.stdout is not None
-        try:
-            for line in proc.stdout:
-                if len(line) > cap:
-                    line = line[-cap:]
-                tail_chunks.append(line)
-                buffered_chars += len(line)
-                while buffered_chars > cap and len(tail_chunks) > 1:
-                    buffered_chars -= len(tail_chunks.popleft())
-            proc.wait(timeout=5)
-        except Exception:
-            _kill_shell_group()
-        finally:
-            wd.join(timeout=2)
-            try:
-                if proc.stdout:
-                    proc.stdout.close()
-            except Exception:
-                pass
-            proc_holder.pop("proc", None)
-
-        out = "".join(tail_chunks)
-        if timed_out:
-            rc = -9
-            out = (out + f"\n[timed out after {timeout_seconds}s]").strip()
-        elif cancelled:
-            rc = -15
-        else:
-            rc = proc.returncode if proc.returncode is not None else -1
-        ok = rc == 0 and not timed_out and not cancelled and not cancel_ev.is_set() and not self._shutting_down.is_set()
-        if not self._shutting_down.is_set():
-            err_msg = f"timed out after {timeout_seconds}s" if timed_out else f"exit code {rc}"
-            self.db.emit(
-                "stream.tool",
-                {
-                    "type": "tool",
-                    "state": "DONE",
-                    "name": label,
-                    "parameters": {"command": command},
-                    "output": out[-4000:],
-                    "duration_seconds": round(time.monotonic() - t0, 1),
-                    "error": None if ok else {"message": err_msg},
-                },
-                task_id=task_id,
-                project_id=project_id,
-                persist=True,
-            )
-        return ok, out, rc
 
     def _capture_learnings(self, text: str, *, project_id: str, task_id: str, wt_dir: Path | None = None) -> None:
         items = _extract_learnings(text)

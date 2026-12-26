@@ -3,6 +3,8 @@
 from __future__ import annotations
 
 import json
+import os
+import signal
 import subprocess
 import sys
 import time
@@ -25,109 +27,172 @@ from .prompts import (
     _release_mechanism,
     _shell_env,
 )
-
-
-_DETACHED_RELEASE_HELPER = r"""
-import datetime
-import json
-import os
-import subprocess
-import sys
-from pathlib import Path
-
-repo_str, def_branch, deploy_cmd, result_path_str, log_path_str = sys.argv[1:6]
-repo = Path(repo_str)
-result_path = Path(result_path_str)
-log_path = Path(log_path_str)
-
-def _utcnow() -> str:
-    return datetime.datetime.now(datetime.timezone.utc).strftime("%Y-%m-%dT%H:%M:%S.%fZ")
-
-def _write_result(ok: bool, commit: str, error: str) -> None:
-    result_path.parent.mkdir(parents=True, exist_ok=True)
-    tmp = result_path.with_name(result_path.name + ".tmp")
-    payload = {
-        "ok": bool(ok),
-        "commit": commit,
-        "finished_at": _utcnow(),
-        "error": "" if ok else error,
-    }
-    tmp.write_text(json.dumps(payload, indent=2), encoding="utf-8")
-    os.replace(str(tmp), str(result_path))
-
-def _tail_log(limit: int = 4000) -> str:
-    try:
-        sys.stdout.flush()
-        sys.stderr.flush()
-        txt = log_path.read_text(encoding="utf-8", errors="replace")
-        return txt[-limit:].strip()
-    except Exception:
-        return ""
-
-head_sha = ""
-try:
-    print(f"[{_utcnow()}] Starting detached release in {repo}: {deploy_cmd}", flush=True)
-    has_origin = subprocess.run(
-        ["git", "-C", str(repo), "remote", "get-url", "origin"],
-        stdout=subprocess.DEVNULL,
-        stderr=subprocess.DEVNULL,
-    ).returncode == 0
-    if has_origin:
-        print(f"[{_utcnow()}] Updating checkout from origin/{def_branch}...", flush=True)
-        f_rc = subprocess.run(["git", "-C", str(repo), "fetch", "origin", def_branch], text=True, timeout=60).returncode
-        if f_rc != 0:
-            raise RuntimeError(f"git fetch origin {def_branch} failed with exit code {f_rc}")
-        cur_br = subprocess.run(
-            ["git", "-C", str(repo), "branch", "--show-current"],
-            capture_output=True,
-            text=True,
-        ).stdout.strip()
-        if cur_br and cur_br != def_branch:
-            dirty = subprocess.run(
-                ["git", "-C", str(repo), "status", "--porcelain"],
-                capture_output=True,
-                text=True,
-            ).stdout.strip()
-            if not dirty:
-                subprocess.run(["git", "-C", str(repo), "checkout", def_branch], text=True, timeout=30)
-        p_rc = subprocess.run(
-            ["git", "-C", str(repo), "pull", "--rebase", "--autostash", "origin", def_branch],
-            text=True,
-            timeout=120,
-        ).returncode
-        if p_rc != 0:
-            raise RuntimeError(f"git pull --rebase --autostash origin {def_branch} failed with exit code {p_rc}")
-
-    hr = subprocess.run(["git", "-C", str(repo), "rev-parse", "HEAD"], capture_output=True, text=True)
-    if hr.returncode == 0:
-        head_sha = hr.stdout.strip()
-
-    print(f"[{_utcnow()}] Executing deploy command at {head_sha[:12]}: {deploy_cmd}", flush=True)
-    cmd_res = subprocess.run(["/bin/sh", "-lc", deploy_cmd], cwd=str(repo))
-    if cmd_res.returncode != 0:
-        print(f"[{_utcnow()}] Deploy command failed with exit code {cmd_res.returncode}", flush=True)
-        _write_result(False, head_sha, _tail_log() or f"Command exited with code {cmd_res.returncode}")
-        sys.exit(cmd_res.returncode)
-
-    hr2 = subprocess.run(["git", "-C", str(repo), "rev-parse", "HEAD"], capture_output=True, text=True)
-    if hr2.returncode == 0 and hr2.stdout.strip():
-        head_sha = hr2.stdout.strip()
-
-    print(f"[{_utcnow()}] Release succeeded at {head_sha[:12]}", flush=True)
-    _write_result(True, head_sha, "")
-except Exception as exc:
-    print(f"[{_utcnow()}] Release error: {exc}", flush=True)
-    tail = _tail_log()
-    err_msg = tail if tail else str(exc)
-    if str(exc) not in err_msg:
-        err_msg = (err_msg + "\n" + str(exc)).strip()
-    _write_result(False, head_sha, err_msg[-4000:])
-    sys.exit(1)
-"""
+from .release_helper import _DETACHED_RELEASE_HELPER
 
 
 
 class ReleaseMixin:
+    def _release_heal_key(self, pid: str) -> str:
+        return f"release_heal:{pid}"
+
+    def _load_release_heal(self, pid: str) -> dict[str, Any]:
+        raw = self.db.get_setting(self._release_heal_key(pid), None)
+        state: dict[str, Any] = dict(raw) if isinstance(raw, dict) else {}
+        return {
+            "fix_attempts": int(state.get("fix_attempts") or 0),
+            "fixed_head": str(state.get("fixed_head") or ""),
+            "deploy_fix_attempts": int(state.get("deploy_fix_attempts") or 0),
+            "deploy_fixed_key": str(state.get("deploy_fixed_key") or ""),
+            "reruns": [str(x) for x in (state.get("reruns") or []) if str(x)],
+        }
+
+    def _save_release_heal(self, pid: str, state: dict[str, Any]) -> None:
+        clean = {
+            "fix_attempts": int(state.get("fix_attempts") or 0),
+            "fixed_head": str(state.get("fixed_head") or ""),
+            "deploy_fix_attempts": int(state.get("deploy_fix_attempts") or 0),
+            "deploy_fixed_key": str(state.get("deploy_fixed_key") or ""),
+            "reruns": [str(x) for x in (state.get("reruns") or []) if str(x)][-32:],
+        }
+        try:
+            self.db.set_setting(self._release_heal_key(pid), clean)
+        except Exception:
+            pass
+
+    def _clear_release_heal(self, pid: str, *, include_deploy: bool = False) -> None:
+        self._release_fix_attempts.pop(pid, None)
+        self._release_fixed_heads.pop(pid, None)
+        self._release_updated_heads.pop(pid, None)
+        if include_deploy:
+            self._release_deploy_started.pop(pid, None)
+            self._release_deploy_fix_attempts.pop(pid, None)
+            self._release_deploy_fixed_commits.pop(pid, None)
+        state = self._load_release_heal(pid)
+        state["fix_attempts"] = 0
+        state["fixed_head"] = ""
+        if include_deploy:
+            state["deploy_fix_attempts"] = 0
+            state["deploy_fixed_key"] = ""
+            state["reruns"] = []
+        self._save_release_heal(pid, state)
+
+    def _get_release_fix_state(self, pid: str) -> tuple[int, str]:
+        st = self._load_release_heal(pid)
+        attempts = max(int(self._release_fix_attempts.get(pid, 0)), st["fix_attempts"])
+        fixed_head = self._release_fixed_heads.get(pid) or st["fixed_head"]
+        return attempts, fixed_head
+
+    def _record_release_fix_attempt(self, pid: str, head_sha: str) -> int:
+        st = self._load_release_heal(pid)
+        nxt = max(int(self._release_fix_attempts.get(pid, 0)), st["fix_attempts"]) + 1
+        self._release_fix_attempts[pid] = nxt
+        if head_sha:
+            self._release_fixed_heads[pid] = head_sha
+            st["fixed_head"] = head_sha
+        st["fix_attempts"] = nxt
+        self._save_release_heal(pid, st)
+        return nxt
+
+    def _get_deploy_fix_state(self, pid: str) -> tuple[int, str]:
+        st = self._load_release_heal(pid)
+        attempts = max(int(self._release_deploy_fix_attempts.get(pid, 0)), st["deploy_fix_attempts"])
+        fixed_key = self._release_deploy_fixed_commits.get(pid) or st["deploy_fixed_key"]
+        return attempts, fixed_key
+
+    def _record_deploy_fix_attempt(self, pid: str, fail_key: str) -> int:
+        st = self._load_release_heal(pid)
+        nxt = max(int(self._release_deploy_fix_attempts.get(pid, 0)), st["deploy_fix_attempts"]) + 1
+        self._release_deploy_fix_attempts[pid] = nxt
+        self._release_deploy_fixed_commits[pid] = fail_key
+        st["deploy_fix_attempts"] = nxt
+        st["deploy_fixed_key"] = fail_key
+        self._save_release_heal(pid, st)
+        return nxt
+
+    def _try_rerun_infra_failure(
+        self,
+        proj: dict[str, Any],
+        *,
+        repo: Path,
+        head_sha: str,
+        failed_checks: list[dict[str, Any]],
+        log_text: str,
+        conclusion: str = "",
+        target_status: str = "watching_ci",
+        started_at: str = "",
+    ) -> bool:
+        """Detect infra/runner/timeout CI failures and run `gh run rerun <run_id> --failed` once per (project, sha, run_id)."""
+        pid = proj["id"]
+        run_ids: list[str] = []
+        for chk in failed_checks:
+            rid = str(chk.get("run_id") or "").strip()
+            if rid and rid not in run_ids:
+                run_ids.append(rid)
+        if not run_ids:
+            return False
+        is_infra, _reason = git_ops.is_likely_infra_ci_failure(
+            checks_failed=failed_checks,
+            log_text=log_text,
+            conclusion=conclusion,
+            has_run_id=True,
+        )
+        if not is_infra:
+            return False
+        st = self._load_release_heal(pid)
+        reruns: list[str] = list(st["reruns"])
+        to_rerun = [rid for rid in run_ids[:2] if f"{head_sha}:{rid}" not in reruns]
+        if not to_rerun:
+            return False
+        any_ok = False
+        for rid in to_rerun:
+            reruns.append(f"{head_sha}:{rid}")
+            r = git_ops.rerun_failed_workflow_run(repo, rid)
+            if r.get("ok"):
+                any_ok = True
+        st["reruns"] = reruns[-32:]
+        self._save_release_heal(pid, st)
+        if not any_ok:
+            return False
+        patch: dict[str, Any] = {
+            "release_status": target_status,
+            "release_error": "",
+            "release_detail": "Re-running failed CI jobs after runner issue…",
+        }
+        if started_at:
+            patch["release_started_at"] = started_at
+        self._update_release_fields_if_changed(proj, patch)
+        return True
+
+    def _terminate_release_proc(self, pid: str, res_dir: Path) -> None:
+        """Terminate any wedged detached release process group cleanly."""
+        with self._lock:
+            proc = self._release_procs.pop(pid, None)
+        pids_to_kill: list[int] = []
+        if proc is not None and proc.poll() is None:
+            pids_to_kill.append(proc.pid)
+        pid_file = res_dir / f"{pid}.pid"
+        if pid_file.is_file():
+            try:
+                raw_pid = int(pid_file.read_text(encoding="utf-8").strip())
+                if raw_pid > 1 and raw_pid != os.getpid() and raw_pid not in pids_to_kill:
+                    pids_to_kill.append(raw_pid)
+            except Exception:
+                pass
+            pid_file.unlink(missing_ok=True)
+        for target_pid in pids_to_kill:
+            for sig in (signal.SIGTERM, signal.SIGKILL):
+                try:
+                    os.killpg(target_pid, sig)
+                except ProcessLookupError:
+                    break
+                except Exception:
+                    try:
+                        os.kill(target_pid, sig)
+                    except Exception:
+                        break
+                if sig == signal.SIGTERM:
+                    time.sleep(0.1)
+
     def _fetch_prioritized_failure_logs(self, repo: Path, failed: list[dict[str, str]]) -> str:
         """Fetch failed run logs from up to 2 distinct root-cause checks (concrete jobs first)."""
         prioritized = git_ops.prioritize_failed_checks(failed)
@@ -225,6 +290,7 @@ class ReleaseMixin:
                         deploy_cmd,
                         str(result_path),
                         str(log_path),
+                        str(max(5, int(self._release_stuck_timeout_seconds))),
                     ],
                     cwd=str(repo),
                     stdin=subprocess.DEVNULL,
@@ -393,11 +459,9 @@ class ReleaseMixin:
             return
 
         head_sha = commit or get_branch_head(repo, def_branch, fetch=False)
-        attempts = self._release_fix_attempts.get(pid, 0)
-        if attempts < 3 and (not head_sha or self._release_fixed_heads.get(pid) != head_sha):
-            if head_sha:
-                self._release_fixed_heads[pid] = head_sha
-            self._release_fix_attempts[pid] = attempts + 1
+        attempts, fixed_head = self._get_release_fix_state(pid)
+        if attempts < 3 and (not head_sha or fixed_head != head_sha):
+            new_attempt = self._record_release_fix_attempt(pid, head_sha)
             fix_task = self.db.create_task(
                 project_id=pid,
                 title=f"Fix release failure ({deploy_cmd[:48]})",
@@ -414,8 +478,8 @@ class ReleaseMixin:
                 pid,
                 {
                     "release_status": "healing",
-                    "release_error": f"Auto-fixing release failure ({attempts + 1}/3): {summary_line}",
-                    "release_detail": f"Auto-fixing release ({attempts + 1}/3)…",
+                    "release_error": f"Auto-fixing release failure ({new_attempt}/3): {summary_line}",
+                    "release_detail": f"Auto-fixing release ({new_attempt}/3)…",
                 },
             )
             return
@@ -474,8 +538,7 @@ class ReleaseMixin:
                         or (repo.is_dir() and is_commit_ancestor_or_equal(repo, last_c, commit))
                     )
                     if advances:
-                        self._release_fix_attempts.pop(pid, None)
-                        self._release_fixed_heads.pop(pid, None)
+                        self._clear_release_heal(pid)
                         patch: dict[str, Any] = {
                             "release_status": "released",
                             "release_pending_count": 0,
@@ -498,14 +561,15 @@ class ReleaseMixin:
                     )
                 continue
 
-            # Guard against stuck "releasing" state (e.g. detached process died without writing result JSON)
+            # Guard against stuck "releasing" state using release_started_at (immune to projects.updated_at mutations!)
             if (proj.get("release_status") or "") == "releasing":
-                updated_raw = (proj.get("updated_at") or "").strip()
-                if updated_raw:
+                started_raw = (proj.get("release_started_at") or proj.get("updated_at") or "").strip()
+                if started_raw:
                     try:
-                        clean = updated_raw[:-1] + "+00:00" if updated_raw.endswith("Z") else updated_raw
+                        clean = started_raw[:-1] + "+00:00" if started_raw.endswith("Z") else started_raw
                         age_s = (now_dt - datetime.fromisoformat(clean)).total_seconds()
                         if age_s > self._release_stuck_timeout_seconds:
+                            self._terminate_release_proc(pid, res_dir)
                             self.db.update_project(
                                 pid,
                                 {
@@ -519,12 +583,7 @@ class ReleaseMixin:
                         pass
 
     def _finalize_branch_released(self, pid: str, *, pending_count: int = 0) -> None:
-        self._release_deploy_started.pop(pid, None)
-        self._release_deploy_fix_attempts.pop(pid, None)
-        self._release_deploy_fixed_commits.pop(pid, None)
-        self._release_fix_attempts.pop(pid, None)
-        self._release_fixed_heads.pop(pid, None)
-        self._release_updated_heads.pop(pid, None)
+        self._clear_release_heal(pid, include_deploy=True)
         self.db.update_project(
             pid,
             {
@@ -548,9 +607,7 @@ class ReleaseMixin:
         started_at: str = "",
     ) -> None:
         pid = proj["id"]
-        self._release_fix_attempts.pop(pid, None)
-        self._release_fixed_heads.pop(pid, None)
-        self._release_updated_heads.pop(pid, None)
+        self._clear_release_heal(pid)
         try:
             git_ops.sync_release_back_to_default(repo, def_branch, rel_branch)
         except Exception:
@@ -640,12 +697,23 @@ class ReleaseMixin:
                         },
                     )
                     return
-                attempts = self._release_deploy_fix_attempts.get(pid, 0)
+                attempts, fixed_key = self._get_deploy_fix_state(pid)
                 fail_key = run_id or merge_sha
-                if attempts < 3 and self._release_deploy_fixed_commits.get(pid) != fail_key:
-                    self._release_deploy_fixed_commits[pid] = fail_key
-                    self._release_deploy_fix_attempts[pid] = attempts + 1
-                    log_txt = git_ops.fetch_failed_run_logs(repo, run_id) if run_id else ""
+                log_txt = git_ops.fetch_failed_run_logs(repo, run_id) if run_id else ""
+                if self._try_rerun_infra_failure(
+                    proj,
+                    repo=repo,
+                    head_sha=merge_sha,
+                    failed_checks=[{"name": label, "run_id": run_id, "conclusion": str(dinfo.get("conclusion") or "")}],
+                    log_text=log_txt,
+                    conclusion=str(dinfo.get("conclusion") or ""),
+                    target_status="deploying",
+                    started_at=started_at,
+                ):
+                    self._release_deploy_started[pid] = now_m
+                    return
+                if attempts < 3 and fixed_key != fail_key:
+                    new_attempt = self._record_deploy_fix_attempt(pid, fail_key)
                     fix_task = self.db.create_task(
                         project_id=pid,
                         title=f"Fix production deploy failure ({label})",
@@ -664,8 +732,8 @@ class ReleaseMixin:
                         {
                             "release_status": "healing",
                             "release_pr_url": run_url,
-                            "release_error": f"Auto-fixing production deploy failure ({attempts + 1}/3): {label}",
-                            "release_detail": f"Auto-fixing deploy ({attempts + 1}/3)…",
+                            "release_error": f"Auto-fixing production deploy failure ({new_attempt}/3): {label}",
+                            "release_detail": f"Auto-fixing deploy ({new_attempt}/3)…",
                             "release_started_at": started_at,
                         },
                     )
@@ -833,8 +901,7 @@ class ReleaseMixin:
                                 "release_started_at": "",
                             }
                         )
-                    self._release_fix_attempts.pop(pid, None)
-                    self._release_fixed_heads.pop(pid, None)
+                    self._clear_release_heal(pid)
                     self._release_wait_since.pop(pid, None)
                     if patch:
                         self.db.update_project(pid, patch)
@@ -847,7 +914,8 @@ class ReleaseMixin:
                     self._release_wait_since.pop(pid, None)
                     if self._has_active_release_fix(pid):
                         continue
-                    if head_sha and self._release_fixed_heads.get(pid) != head_sha:
+                    _, fixed_head = self._get_release_fix_state(pid)
+                    if head_sha and fixed_head != head_sha:
                         self.db.update_project(
                             pid,
                             {"release_status": "batching", "release_error": "", "release_detail": ""},
@@ -959,9 +1027,7 @@ class ReleaseMixin:
                             )
                             continue
                         if st == "CLOSED":
-                            self._release_fix_attempts.pop(pid, None)
-                            self._release_fixed_heads.pop(pid, None)
-                            self._release_updated_heads.pop(pid, None)
+                            self._clear_release_heal(pid)
                             self.db.update_project(
                                 pid,
                                 {
@@ -1061,9 +1127,7 @@ class ReleaseMixin:
                             "release_started_at": "",
                         }
                     )
-                self._release_fix_attempts.pop(pid, None)
-                self._release_fixed_heads.pop(pid, None)
-                self._release_updated_heads.pop(pid, None)
+                self._clear_release_heal(pid)
                 if patch:
                     self.db.update_project(pid, patch)
                 continue
@@ -1087,9 +1151,7 @@ class ReleaseMixin:
                     )
                     continue
                 if st == "CLOSED":
-                    self._release_fix_attempts.pop(pid, None)
-                    self._release_fixed_heads.pop(pid, None)
-                    self._release_updated_heads.pop(pid, None)
+                    self._clear_release_heal(pid)
                     self.db.update_project(
                         pid,
                         {
@@ -1247,13 +1309,22 @@ class ReleaseMixin:
                         )
                         continue
 
-                    attempts = self._release_fix_attempts.get(pid, 0)
+                    attempts, fixed_head = self._get_release_fix_state(pid)
+                    log_txt = self._fetch_prioritized_failure_logs(repo, prioritized)
+                    if self._try_rerun_infra_failure(
+                        proj,
+                        repo=repo,
+                        head_sha=head_sha,
+                        failed_checks=prioritized,
+                        log_text=log_txt,
+                        target_status="watching_ci",
+                        started_at=started_at,
+                    ):
+                        continue
 
                     # Spawn an autonomous fix sprint (up to 3 consecutive attempts per release cycle, once per failing head SHA)
-                    if head_sha and self._release_fixed_heads.get(pid) != head_sha and attempts < 3:
-                        self._release_fixed_heads[pid] = head_sha
-                        self._release_fix_attempts[pid] = attempts + 1
-                        log_txt = self._fetch_prioritized_failure_logs(repo, prioritized)
+                    if head_sha and fixed_head != head_sha and attempts < 3:
+                        self._record_release_fix_attempt(pid, head_sha)
                         fix_task = self.db.create_task(
                             project_id=pid,
                             title=f"Fix release check failure ({names})",
@@ -1276,7 +1347,6 @@ class ReleaseMixin:
                             },
                         )
                     elif cur_status != "needs_attention":
-                        # Only escalate after retries are exhausted or a fix finished without advancing default_branch
                         self.db.update_project(
                             pid,
                             {
@@ -1304,7 +1374,8 @@ class ReleaseMixin:
                 if self._has_active_release_fix(pid):
                     continue
                 head_sha = get_branch_head(repo, def_branch, fetch=False)
-                if head_sha and self._release_fixed_heads.get(pid) != head_sha:
+                _, fixed_head = self._get_release_fix_state(pid)
+                if head_sha and fixed_head != head_sha:
                     self.db.update_project(
                         pid,
                         {"release_status": "batching", "release_pr_url": "", "release_error": "", "release_detail": ""},
@@ -1349,11 +1420,19 @@ class ReleaseMixin:
                             )
                             continue
                         head_sha = (bchk.get("sha") or "").strip() or get_branch_head(repo, def_branch, fetch=False)
-                        attempts = self._release_fix_attempts.get(pid, 0)
-                        if head_sha and self._release_fixed_heads.get(pid) != head_sha and attempts < 3:
-                            self._release_fixed_heads[pid] = head_sha
-                            self._release_fix_attempts[pid] = attempts + 1
-                            log_txt = self._fetch_prioritized_failure_logs(repo, prioritized)
+                        attempts, fixed_head = self._get_release_fix_state(pid)
+                        log_txt = self._fetch_prioritized_failure_logs(repo, prioritized)
+                        if self._try_rerun_infra_failure(
+                            proj,
+                            repo=repo,
+                            head_sha=head_sha,
+                            failed_checks=prioritized,
+                            log_text=log_txt,
+                            target_status="batching",
+                        ):
+                            continue
+                        if head_sha and fixed_head != head_sha and attempts < 3:
+                            self._record_release_fix_attempt(pid, head_sha)
                             fix_task = self.db.create_task(
                                 project_id=pid,
                                 title=f"Fix {def_branch} check failure ({names})",

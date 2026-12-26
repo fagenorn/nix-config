@@ -2601,9 +2601,11 @@ class WorkbenchEndToEndTest(unittest.TestCase):
         self.assertIn("FATAL: nix eval missing attr foo", fix_tasks[0]["prompt"])
         self.assertFalse(res_file.exists())
 
-        # Stuck releasing timeout guard (> 20m without result file -> needs_attention)
-        self.db.update_project(proj["id"], {"release_status": "releasing", "release_error": ""})
-        self.db.execute("UPDATE projects SET updated_at = '2020-01-01T00:00:00.000000Z' WHERE id = ?", (proj["id"],))
+        # Stuck releasing timeout guard (> 20m past release_started_at without result file -> needs_attention, even if updated_at is fresh!)
+        self.db.update_project(
+            proj["id"],
+            {"release_status": "releasing", "release_error": "", "release_started_at": "2020-01-01T00:00:00.000000Z"},
+        )
         self.runner.reconcile_command_releases()
         p_stuck = self.db.get_project(proj["id"])
         assert p_stuck is not None
@@ -3230,9 +3232,10 @@ class WorkbenchEndToEndTest(unittest.TestCase):
         self.db.update_task(t1["id"], {"worktree_path": str(wt1), "branch": br1, "base_commit": base1})
         self.db.update_task(t2["id"], {"worktree_path": str(wt2), "branch": br2, "base_commit": base2})
 
-        # Worker 1 changes button.txt -> '+ Add relay' and ships first (target did NOT advance -> no post-rebase verify!)
+        # Worker 1 changes button.txt + shared build config package.json and ships first (target did NOT advance -> no post-rebase verify!)
         (wt1 / "button.txt").write_text("+ Add relay\n")
-        subprocess.run(["git", "-C", str(wt1), "add", "button.txt"], check=True)
+        (wt1 / "package.json").write_text('{"name": "semantic-demo", "version": "1.0.1"}\n')
+        subprocess.run(["git", "-C", str(wt1), "add", "button.txt", "package.json"], check=True)
         subprocess.run(["git", "-C", str(wt1), "commit", "-m", "Rename button to + Add relay", "--no-gpg-sign"], check=True, capture_output=True)
         res1 = self.runner.ship_task_sync(t1["id"], push=False, run_deploy=False)
         self.assertTrue(res1["ok"], res1)
@@ -3298,6 +3301,7 @@ class WorkbenchEndToEndTest(unittest.TestCase):
                 cwd: Path,
                 prompt: str,
                 session_id: str = "",
+                effort: str = "",
                 json_schema=None,
                 timeout_seconds: int = 1800,
                 **kwargs: Any,
@@ -3319,6 +3323,7 @@ class WorkbenchEndToEndTest(unittest.TestCase):
                         "attempt": attempt,
                         "prompt": prompt,
                         "session_id": session_id,
+                        "effort": effort,
                         "timeout_seconds": timeout_seconds,
                         "rebase_active": is_rebase_in_progress(cwd),
                     }
@@ -3396,7 +3401,8 @@ class WorkbenchEndToEndTest(unittest.TestCase):
         self.assertEqual(len(calls), 3)
         self.assertTrue(all(c["timeout_seconds"] == 1200 for c in calls), calls)
         self.assertTrue(all(c["rebase_active"] for c in calls), calls)
-        self.assertEqual(calls[0]["session_id"], "s-orig")
+        self.assertEqual(calls[0]["session_id"], "")
+        self.assertEqual(calls[0]["effort"], "medium")
         self.assertEqual(calls[1]["session_id"], "s-conflict-1")
         self.assertEqual(calls[2]["session_id"], "")
         # Prompt must instruct NOT to run full test suites during conflict resolution
@@ -4406,14 +4412,20 @@ class WorkbenchEndToEndTest(unittest.TestCase):
         self.assertEqual(r_running["workflow_name"], "Deploy Production")
         self.assertEqual(r_running["run_url"], "https://github.com/org/repo/actions/runs/20")
 
-        # 3. Failed/cancelled/timed_out deploy workflow -> state == "failure"
+        # 3. Failed deploy workflow -> state == "failure" (timed_out/cancelled are NOT treated as code failures!)
         r_fail = _run_with_payload([
-            {"databaseId": 30, "workflowName": "Release App", "status": "completed", "conclusion": "timed_out", "url": "https://github.com/org/repo/actions/runs/30"},
+            {"databaseId": 30, "workflowName": "Release App", "status": "completed", "conclusion": "failure", "url": "https://github.com/org/repo/actions/runs/30"},
             {"databaseId": 29, "workflowName": "Publish Assets", "status": "completed", "conclusion": "success", "url": "https://github.com/org/repo/actions/runs/29"},
         ])
         self.assertEqual(r_fail["state"], "failure")
         self.assertEqual(r_fail["run_id"], "30")
         self.assertEqual(r_fail["workflow_name"], "Release App")
+
+        r_timeout_only = _run_with_payload([
+            {"databaseId": 31, "workflowName": "Release App", "status": "completed", "conclusion": "timed_out", "url": "https://github.com/org/repo/actions/runs/31"},
+            {"databaseId": 32, "workflowName": "Deploy App", "status": "completed", "conclusion": "cancelled", "url": "https://github.com/org/repo/actions/runs/32"},
+        ])
+        self.assertEqual(r_timeout_only["state"], "none")
 
         # 4. Newer successful rerun of the same deploy workflow supersedes older failed run -> state == "success"
         r_rerun = _run_with_payload([

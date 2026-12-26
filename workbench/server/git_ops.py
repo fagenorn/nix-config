@@ -2,11 +2,15 @@
 
 from __future__ import annotations
 
+import fnmatch
 import json
 import os
 import re
 import shutil
 import subprocess
+import tempfile
+import threading
+import uuid
 from pathlib import Path
 from typing import Any
 
@@ -72,14 +76,129 @@ def is_branch_protected(repo_slug: str, branch: str) -> bool:
 def _git(repo: Path, *args: str, check: bool = True, timeout: int = 120) -> subprocess.CompletedProcess[str]:
     env = dict(os.environ)
     env["GIT_TERMINAL_PROMPT"] = "0"
-    return subprocess.run(
-        ["git", "-C", str(repo), *args],
-        capture_output=True,
-        text=True,
-        timeout=timeout,
-        check=check,
-        env=env,
-    )
+    try:
+        return subprocess.run(
+            ["git", "-C", str(repo), *args],
+            capture_output=True,
+            text=True,
+            timeout=timeout,
+            check=check,
+            env=env,
+        )
+    except subprocess.TimeoutExpired as exc:
+        if check:
+            raise
+        out = exc.stdout.decode("utf-8", errors="replace") if isinstance(exc.stdout, bytes) else (exc.stdout or "")
+        err = exc.stderr.decode("utf-8", errors="replace") if isinstance(exc.stderr, bytes) else (exc.stderr or "")
+        note = f"git {' '.join(args)} timed out after {timeout}s"
+        err = f"{err}\n{note}".strip() if err else note
+        return subprocess.CompletedProcess(["git", "-C", str(repo), *args], 124, stdout=out, stderr=err)
+    except OSError as exc:
+        if check:
+            raise
+        return subprocess.CompletedProcess(["git", "-C", str(repo), *args], 127, stdout="", stderr=str(exc))
+
+
+def is_worktree_clean(wt_dir: Path) -> bool:
+    if not wt_dir.is_dir():
+        return False
+    r = _git(wt_dir, "status", "--porcelain", check=False, timeout=30)
+    return r.returncode == 0 and not r.stdout.strip()
+
+
+def get_head_tree_sha(wt_dir: Path) -> str:
+    if not wt_dir.is_dir():
+        return ""
+    r = _git(wt_dir, "rev-parse", "--verify", "HEAD^{tree}", check=False, timeout=15)
+    return r.stdout.strip() if r.returncode == 0 else ""
+
+
+def snapshot_worktree_tree_sha(wt_dir: Path) -> str:
+    """Compute the exact git tree SHA of `wt_dir` (including uncommitted changes) without mutating `.git/index`."""
+    if not wt_dir.is_dir():
+        return ""
+    if is_worktree_clean(wt_dir):
+        return get_head_tree_sha(wt_dir)
+    try:
+        with tempfile.TemporaryDirectory(prefix="wb-idx-") as tmpd:
+            tmp_idx = Path(tmpd) / "index"
+            env = dict(os.environ)
+            env["GIT_TERMINAL_PROMPT"] = "0"
+            env["GIT_INDEX_FILE"] = str(tmp_idx)
+            r_read = subprocess.run(
+                ["git", "-C", str(wt_dir), "read-tree", "HEAD"],
+                capture_output=True,
+                text=True,
+                timeout=15,
+                env=env,
+            )
+            if r_read.returncode != 0:
+                return ""
+            r_add = subprocess.run(
+                ["git", "-C", str(wt_dir), "add", "-A"],
+                capture_output=True,
+                text=True,
+                timeout=30,
+                env=env,
+            )
+            if r_add.returncode != 0:
+                return ""
+            r_tree = subprocess.run(
+                ["git", "-C", str(wt_dir), "write-tree"],
+                capture_output=True,
+                text=True,
+                timeout=15,
+                env=env,
+            )
+            return r_tree.stdout.strip() if r_tree.returncode == 0 else ""
+    except Exception:
+        return ""
+
+
+_SHARED_BUILD_CONFIG_BASENAMES: tuple[str, ...] = (
+    "devenv.*",
+    "Directory.*",
+    "*.slnx",
+    "*.csproj",
+    "package.json",
+    "pnpm-lock.yaml",
+    "flake.*",
+)
+
+
+def is_shared_build_config_path(rel_path: str) -> bool:
+    """Return True if `rel_path` is a shared build/root config file where cross-branch interaction requires re-verification."""
+    norm = (rel_path or "").replace("\\", "/")
+    while norm.startswith("./"):
+        norm = norm[2:]
+    norm = norm.lstrip("/")
+    if not norm:
+        return False
+    if norm.startswith(".github/") or "/.github/" in norm:
+        return True
+    base = norm.rsplit("/", 1)[-1]
+    return any(fnmatch.fnmatch(base, pat) for pat in _SHARED_BUILD_CONFIG_BASENAMES)
+
+
+def can_skip_post_rebase_verify(
+    *,
+    had_conflicts: bool,
+    merge_base_known: bool,
+    branch_files: list[str],
+    upstream_files: list[str],
+) -> tuple[bool, str]:
+    """Return `(True, reason)` iff a clean rebase touched strictly disjoint non-config files."""
+    if had_conflicts:
+        return False, "conflicts"
+    if not merge_base_known:
+        return False, "unknown_base"
+    b_set = {f.strip() for f in branch_files if f and f.strip()}
+    u_set = {f.strip() for f in upstream_files if f and f.strip()}
+    if b_set & u_set:
+        return False, "overlapping_files"
+    if any(is_shared_build_config_path(f) for f in (b_set | u_set)):
+        return False, "shared_build_config"
+    return True, "disjoint"
 
 
 def slugify(text: str, max_len: int = 36) -> str:
@@ -232,10 +351,28 @@ def start_rebase_onto_target(
         if (has_origin and _git(repo, "rev-parse", "--verify", f"origin/{default_branch}", check=False).returncode == 0)
         else default_branch
     )
+    target_sha = _git(repo, "rev-parse", "--verify", target_ref, check=False).stdout.strip()
     head_before = _git(wt_dir, "rev-parse", "HEAD", check=False).stdout.strip()
     already_based = (
         _git(wt_dir, "merge-base", "--is-ancestor", target_ref, "HEAD", check=False).returncode == 0
     )
+    mb_r = _git(wt_dir, "merge-base", "HEAD", target_ref, check=False)
+    merge_base_before = mb_r.stdout.strip() if mb_r.returncode == 0 else ""
+    merge_base_known = bool(merge_base_before)
+    branch_files: list[str] = []
+    upstream_files: list[str] = []
+    if merge_base_known:
+        branch_files = [
+            ln.strip()
+            for ln in _git(wt_dir, "diff", "--name-only", merge_base_before, "HEAD", check=False).stdout.splitlines()
+            if ln.strip()
+        ]
+        upstream_files = [
+            ln.strip()
+            for ln in _git(wt_dir, "diff", "--name-only", merge_base_before, target_ref, check=False).stdout.splitlines()
+            if ln.strip()
+        ]
+
     rb = _git(wt_dir, "rebase", target_ref, check=False)
     if rb.returncode == 0:
         head_after = _git(wt_dir, "rev-parse", "HEAD", check=False).stdout.strip()
@@ -243,9 +380,13 @@ def start_rebase_onto_target(
         return {
             "ok": True,
             "target_ref": target_ref,
+            "target_sha": target_sha,
             "has_origin": has_origin,
             "conflicts": [],
             "rebased": rebased,
+            "merge_base_known": merge_base_known,
+            "branch_files": branch_files,
+            "upstream_files": upstream_files,
         }
 
     conflicts = [
@@ -256,9 +397,13 @@ def start_rebase_onto_target(
     return {
         "ok": False,
         "target_ref": target_ref,
+        "target_sha": target_sha,
         "has_origin": has_origin,
         "conflicts": conflicts,
         "rebased": True,
+        "merge_base_known": merge_base_known,
+        "branch_files": branch_files,
+        "upstream_files": upstream_files,
         "error": (rb.stderr or rb.stdout).strip(),
     }
 
@@ -531,22 +676,26 @@ def prioritize_failed_checks(failed: list[dict[str, str]]) -> list[dict[str, str
         key = name.lower()
         if key in seen_names:
             # Prefer an entry that has a run_id if the earlier duplicate lacked one
-            if item.get("run_id"):
+            if item.get("run_id") or item.get("conclusion"):
                 for existing in deduped:
-                    if existing["name"].lower() == key and not existing.get("run_id"):
-                        existing["run_id"] = str(item.get("run_id") or "")
+                    if existing["name"].lower() == key:
+                        if item.get("run_id") and not existing.get("run_id"):
+                            existing["run_id"] = str(item.get("run_id") or "")
                         if item.get("details_url") and not existing.get("details_url"):
                             existing["details_url"] = str(item.get("details_url") or "")
+                        if item.get("conclusion") and not existing.get("conclusion"):
+                            existing["conclusion"] = str(item.get("conclusion") or "")
                         break
             continue
         seen_names.add(key)
-        deduped.append(
-            {
-                "name": name,
-                "details_url": str(item.get("details_url") or ""),
-                "run_id": str(item.get("run_id") or ""),
-            }
-        )
+        entry: dict[str, str] = {
+            "name": name,
+            "details_url": str(item.get("details_url") or ""),
+            "run_id": str(item.get("run_id") or ""),
+        }
+        if item.get("conclusion"):
+            entry["conclusion"] = str(item.get("conclusion") or "")
+        deduped.append(entry)
     concrete = [c for c in deduped if not _is_meta_check_name(c["name"])]
     meta = [c for c in deduped if _is_meta_check_name(c["name"])]
     return concrete + meta
@@ -621,7 +770,14 @@ def inspect_branch_checks(repo: Path, branch: str, *, sha: str = "") -> dict[str
             continue
         else:
             m = re.search(r"/actions/runs/(\d+)", details_url)
-            failed.append({"name": name, "details_url": details_url, "run_id": m.group(1) if m else ""})
+            failed.append(
+                {
+                    "name": name,
+                    "details_url": details_url,
+                    "run_id": m.group(1) if m else "",
+                    "conclusion": conc,
+                }
+            )
 
     failed = prioritize_failed_checks(failed)
     if pending:
@@ -729,11 +885,76 @@ _DEPLOY_WORKFLOW_TOKENS: tuple[str, ...] = ("deploy", "release", "publish")
 _DEPLOY_RUNNING_STATUSES: tuple[str, ...] = ("queued", "in_progress", "waiting", "pending", "requested")
 _DEPLOY_FAILURE_CONCLUSIONS: tuple[str, ...] = (
     "failure",
-    "timed_out",
-    "cancelled",
     "startup_failure",
     "action_required",
 )
+
+_INFRA_FAILURE_CONCLUSIONS: frozenset[str] = frozenset({"TIMED_OUT", "STARTUP_FAILURE"})
+_INFRA_LOG_SIGNATURE_RE = re.compile(
+    r"(?i)("
+    r"runner\s+has\s+received\s+a\s+shutdown\s+signal"
+    r"|lost\s+communication\s+with\s+the\s+server"
+    r"|self-hosted\s+runner.*(?:lost|offline|disconnected|shutdown)"
+    r"|the\s+runner\s+was\s+shut\s+down"
+    r"|process\s+completed\s+with\s+exit\s+code\s+137"
+    r"|(?:exit(?:ed)?\s+(?:with\s+)?code|status)\s*[:=]?\s*137\b"
+    r"|\bsigkill\b"
+    r"|signal:\s*killed"
+    r"|oom[- ]?kill(?:ed|er)?"
+    r"|memory-floor"
+    r"|exceeded\s+the\s+maximum\s+execution\s+time"
+    r")"
+)
+
+
+def is_likely_infra_ci_failure(
+    *,
+    checks_failed: list[dict[str, Any]] | None = None,
+    log_text: str = "",
+    conclusion: str = "",
+    has_run_id: bool = False,
+) -> tuple[bool, str]:
+    """Detect likely runner/infrastructure/timeout CI failures that merit `gh run rerun --failed` before coding."""
+    top_conc = (conclusion or "").strip().upper()
+    if top_conc in _INFRA_FAILURE_CONCLUSIONS:
+        return True, f"conclusion={top_conc}"
+    any_run_id = has_run_id
+    for chk in checks_failed or []:
+        if not isinstance(chk, dict):
+            continue
+        if (chk.get("run_id") or "").strip():
+            any_run_id = True
+        c_up = str(chk.get("conclusion") or "").strip().upper()
+        if c_up in _INFRA_FAILURE_CONCLUSIONS:
+            return True, f"conclusion={c_up}"
+    text = (log_text or "").strip()
+    if any_run_id and not text:
+        return True, "empty_failed_logs"
+    if text and _INFRA_LOG_SIGNATURE_RE.search(text):
+        return True, "runner_or_sigkill_signature"
+    return False, ""
+
+
+def rerun_failed_workflow_run(repo_or_wt: Path, run_id: str) -> dict[str, Any]:
+    """Re-run only failed jobs of a GitHub Actions workflow run via `gh run rerun <run_id> --failed`."""
+    gh = shutil.which("gh")
+    rid = (run_id or "").strip()
+    if not gh or not rid:
+        return {"ok": False, "error": "gh CLI not installed or missing run_id"}
+    try:
+        r = subprocess.run(
+            [gh, "run", "rerun", rid, "--failed"],
+            cwd=str(repo_or_wt),
+            capture_output=True,
+            text=True,
+            env=_gh_env(),
+            timeout=45,
+        )
+    except Exception as exc:
+        return {"ok": False, "error": str(exc)}
+    if r.returncode == 0:
+        return {"ok": True, "run_id": rid}
+    return {"ok": False, "error": (r.stderr or r.stdout).strip() or "gh run rerun failed"}
 
 
 def inspect_deploy_runs(repo: Path, branch: str, commit_sha: str) -> dict[str, Any]:
@@ -819,6 +1040,7 @@ def inspect_deploy_runs(repo: Path, branch: str, commit_sha: str) -> dict[str, A
             "run_id": "" if raw_id is None else str(raw_id),
             "run_url": str(run.get("url") or "").strip(),
             "workflow_name": str(run.get("workflowName") or "").strip(),
+            "conclusion": str(run.get("conclusion") or "").strip().lower(),
         }
 
     matched = list(latest_by_workflow.values())
@@ -1102,10 +1324,28 @@ def release_direct_push(repo: Path, default_branch: str, release_branch: str) ->
 
 
 def remove_worktree(repo: Path, wt_dir: Path, branch: str = "") -> None:
-    if wt_dir.exists():
-        _git(repo, "worktree", "remove", "--force", str(wt_dir), check=False)
+    """Fast, crash-safe worktree removal: atomic rename + sync prune, then async background delete."""
+    trash_dir: Path | None = None
+    try:
         if wt_dir.exists():
-            shutil.rmtree(wt_dir, ignore_errors=True)
-    _git(repo, "worktree", "prune", check=False)
+            candidate = wt_dir.parent / f".trash-{wt_dir.name}-{uuid.uuid4().hex[:8]}"
+            try:
+                wt_dir.rename(candidate)
+                trash_dir = candidate
+            except OSError:
+                _git(repo, "worktree", "remove", "--force", str(wt_dir), check=False, timeout=15)
+                if wt_dir.exists():
+                    trash_dir = wt_dir
+    except OSError:
+        pass
+    _git(repo, "worktree", "prune", check=False, timeout=15)
     if branch:
-        _git(repo, "branch", "-D", branch, check=False)
+        _git(repo, "branch", "-D", branch, check=False, timeout=15)
+    if trash_dir is not None:
+        def _bg_delete(p: Path) -> None:
+            try:
+                shutil.rmtree(p, ignore_errors=True)
+            except Exception:
+                pass
+
+        threading.Thread(target=_bg_delete, args=(trash_dir,), name="wb-wt-trash", daemon=True).start()

@@ -22,6 +22,29 @@ def new_id(prefix: str = "") -> str:
     return f"{prefix}{raw}" if prefix else raw
 
 
+def parse_depends_on(raw: Any) -> list[str]:
+    """Normalize a task's prerequisite task IDs from a JSON string or sequence."""
+    items: Any = raw
+    if isinstance(raw, str):
+        raw_s = raw.strip()
+        if not raw_s:
+            return []
+        try:
+            items = json.loads(raw_s)
+        except Exception:
+            return []
+    if not isinstance(items, (list, tuple)):
+        return []
+    out: list[str] = []
+    seen: set[str] = set()
+    for it in items:
+        tid = str(it or "").strip()
+        if tid and tid not in seen:
+            seen.add(tid)
+            out.append(tid)
+    return out
+
+
 SCHEMA_SQL = """
 PRAGMA journal_mode = WAL;
 PRAGMA foreign_keys = ON;
@@ -60,6 +83,7 @@ CREATE TABLE IF NOT EXISTS tasks (
     id TEXT PRIMARY KEY,
     project_id TEXT NOT NULL REFERENCES projects(id) ON DELETE CASCADE,
     parent_task_id TEXT NOT NULL DEFAULT '',
+    depends_on_json TEXT NOT NULL DEFAULT '[]',
     title TEXT NOT NULL,
     prompt TEXT NOT NULL,
     mode TEXT NOT NULL DEFAULT 'ship',
@@ -186,6 +210,14 @@ CREATE TABLE IF NOT EXISTS ask_messages (
 );
 
 CREATE INDEX IF NOT EXISTS idx_ask_messages_thread ON ask_messages(thread_id, created_at ASC);
+
+CREATE TABLE IF NOT EXISTS verify_proofs (
+    project_id TEXT NOT NULL,
+    tree_sha TEXT NOT NULL,
+    verify_cmd TEXT NOT NULL,
+    verified_at TEXT NOT NULL,
+    PRIMARY KEY (project_id, tree_sha, verify_cmd)
+);
 """
 
 
@@ -219,6 +251,8 @@ class Database:
             tcols = {r[1] for r in self._conn.execute("PRAGMA table_info(tasks)").fetchall()}
             if "parent_task_id" not in tcols:
                 self._conn.execute("ALTER TABLE tasks ADD COLUMN parent_task_id TEXT NOT NULL DEFAULT ''")
+            if "depends_on_json" not in tcols:
+                self._conn.execute("ALTER TABLE tasks ADD COLUMN depends_on_json TEXT NOT NULL DEFAULT '[]'")
             if "plan_json" not in tcols:
                 self._conn.execute("ALTER TABLE tasks ADD COLUMN plan_json TEXT NOT NULL DEFAULT ''")
             if "summary_json" not in tcols:
@@ -575,14 +609,17 @@ class Database:
         created_by: str = "owner",
         attachment_ids: list[str] | None = None,
         parent_task_id: str = "",
+        depends_on: list[str] | None = None,
     ) -> dict[str, Any]:
         now = utcnow()
         tid = new_id("task_")
         clean_title = title.strip() or prompt.strip().splitlines()[0][:80]
+        dep_ids = parse_depends_on(depends_on or [])
         row = {
             "id": tid,
             "project_id": project_id,
             "parent_task_id": parent_task_id,
+            "depends_on_json": json.dumps(dep_ids),
             "title": clean_title,
             "prompt": prompt.strip(),
             "mode": mode if mode in ("ship", "plan", "swarm") else "ship",
@@ -598,10 +635,10 @@ class Database:
             conn.execute(
                 """
                 INSERT INTO tasks (
-                    id, project_id, parent_task_id, title, prompt, mode, status, backend, model, effort,
+                    id, project_id, parent_task_id, depends_on_json, title, prompt, mode, status, backend, model, effort,
                     created_by, created_at, updated_at
                 ) VALUES (
-                    :id, :project_id, :parent_task_id, :title, :prompt, :mode, :status, :backend, :model, :effort,
+                    :id, :project_id, :parent_task_id, :depends_on_json, :title, :prompt, :mode, :status, :backend, :model, :effort,
                     :created_by, :created_at, :updated_at
                 )
                 """,
@@ -612,7 +649,24 @@ class Database:
                 (new_id("msg_"), tid, created_by, prompt.strip(), now),
             )
             for aid in attachment_ids or []:
-                conn.execute("UPDATE attachments SET task_id = ? WHERE id = ?", (tid, aid))
+                existing_att = conn.execute("SELECT * FROM attachments WHERE id = ?", (aid,)).fetchone()
+                if not existing_att:
+                    continue
+                if not (existing_att["task_id"] or "").strip():
+                    conn.execute("UPDATE attachments SET task_id = ? WHERE id = ?", (tid, aid))
+                elif existing_att["task_id"] != tid:
+                    conn.execute(
+                        "INSERT INTO attachments (id, task_id, filename, mime, path, size_bytes, created_at) VALUES (?, ?, ?, ?, ?, ?, ?)",
+                        (
+                            new_id("att_"),
+                            tid,
+                            existing_att["filename"],
+                            existing_att["mime"],
+                            existing_att["path"],
+                            existing_att["size_bytes"],
+                            now,
+                        ),
+                    )
             conn.execute("UPDATE projects SET updated_at = ? WHERE id = ?", (now, project_id))
         task = self.get_task(tid) or row
         self.emit("task.created", {"task": task}, task_id=tid, project_id=project_id)
@@ -623,6 +677,52 @@ class Database:
             "SELECT * FROM tasks WHERE parent_task_id = ? ORDER BY created_at ASC",
             (parent_task_id,),
         )
+
+    def list_dependent_tasks(self, prereq_task_id: str) -> list[dict[str, Any]]:
+        """Return tasks whose depends_on_json includes prereq_task_id."""
+        pid = (prereq_task_id or "").strip()
+        if not pid:
+            return []
+        candidates = self.query_all(
+            "SELECT * FROM tasks WHERE depends_on_json != '[]' AND depends_on_json LIKE ? ORDER BY created_at ASC",
+            (f"%{pid}%",),
+        )
+        return [r for r in candidates if pid in parse_depends_on(r.get("depends_on_json"))]
+
+    def record_verify_proof(self, project_id: str, tree_sha: str, verify_cmd: str) -> None:
+        norm_cmd = " ".join((verify_cmd or "").split())
+        sha = (tree_sha or "").strip()
+        if not project_id or not sha or not norm_cmd:
+            return
+        now = utcnow()
+        with self.tx() as conn:
+            conn.execute(
+                """
+                INSERT INTO verify_proofs (project_id, tree_sha, verify_cmd, verified_at)
+                VALUES (?, ?, ?, ?)
+                ON CONFLICT(project_id, tree_sha, verify_cmd) DO UPDATE SET verified_at = excluded.verified_at
+                """,
+                (project_id, sha, norm_cmd, now),
+            )
+            conn.execute(
+                """
+                DELETE FROM verify_proofs
+                WHERE rowid NOT IN (
+                    SELECT rowid FROM verify_proofs ORDER BY verified_at DESC LIMIT 500
+                )
+                """
+            )
+
+    def has_verify_proof(self, project_id: str, tree_sha: str, verify_cmd: str) -> bool:
+        norm_cmd = " ".join((verify_cmd or "").split())
+        sha = (tree_sha or "").strip()
+        if not project_id or not sha or not norm_cmd:
+            return False
+        row = self.query_one(
+            "SELECT 1 AS ok FROM verify_proofs WHERE project_id = ? AND tree_sha = ? AND verify_cmd = ?",
+            (project_id, sha, norm_cmd),
+        )
+        return row is not None
 
     def update_task(
         self,
@@ -636,6 +736,7 @@ class Database:
             "title",
             "mode",
             "status",
+            "depends_on_json",
             "backend",
             "model",
             "effort",

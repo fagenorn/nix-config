@@ -51,6 +51,10 @@ CLARIFY_SCHEMA: dict[str, Any] = {
                 "properties": {
                     "title": {"type": "string"},
                     "prompt": {"type": "string"},
+                    "depends_on": {
+                        "type": "array",
+                        "items": {"type": "integer"},
+                    },
                 },
                 "required": ["title", "prompt"],
             },
@@ -177,6 +181,44 @@ def _format_plan_text(plan: dict[str, Any] | None, fallback_summary: str = "") -
     return "\n".join(lines).strip()
 
 
+def _sanitize_subtask_dag(subtasks: list[dict[str, Any]]) -> list[list[int]]:
+    """Validate and sanitize 0-based `depends_on` indices across subtasks, dropping invalid/cyclic edges."""
+    n = len(subtasks)
+    deps: list[list[int]] = [[] for _ in range(n)]
+
+    def _reaches(start: int, target: int) -> bool:
+        stack = [start]
+        seen: set[int] = set()
+        while stack:
+            cur = stack.pop()
+            if cur == target:
+                return True
+            if cur in seen:
+                continue
+            seen.add(cur)
+            stack.extend(deps[cur])
+        return False
+
+    for idx, sub in enumerate(subtasks):
+        raw_deps = sub.get("depends_on") if isinstance(sub, dict) else None
+        if not isinstance(raw_deps, list):
+            continue
+        for raw_d in raw_deps:
+            if isinstance(raw_d, bool):
+                continue
+            try:
+                d = int(raw_d)
+            except (TypeError, ValueError):
+                continue
+            if d < 0 or d >= n or d == idx or d in deps[idx]:
+                continue
+            # Adding edge idx -> d creates a cycle iff d already reaches idx
+            if _reaches(d, idx):
+                continue
+            deps[idx].append(d)
+    return deps
+
+
 def _normalize_questions(raw_questions: Any) -> list[dict[str, Any]]:
     out: list[dict[str, Any]] = []
     for q in raw_questions or []:
@@ -237,15 +279,19 @@ def _build_clarify_prompt(project: dict[str, Any], task: dict[str, Any], db: Dat
         swarm_rule = '4. Set `scope: "single"` and `subtasks: []`.'
     elif force_swarm:
         swarm_rule = (
-            '4. The user requested Swarm mode: decompose into 2–5 cleanly separable, parallelizable `subtasks` '
-            '(each with a crisp `title` and self-contained `prompt` covering distinct files/surfaces) and set `scope: "swarm"`. '
+            '4. The user requested Swarm mode: decompose into 2–5 cleanly separable `subtasks` '
+            '(each with a crisp `title`, self-contained `prompt` covering distinct files/surfaces, and optional `depends_on`: array of 0-based prerequisite indices in `subtasks`) and set `scope: "swarm"`. '
+            'Use `depends_on` whenever an integration, wiring, or QA/verification track depends on earlier authoring tracks (e.g. `"depends_on": [0, 1]`) so later waves start only after prerequisites ship. '
+            'Avoid splitting tightly coupled repo invariants across parallel tracks — keep them in one track or order them with `depends_on`. '
             'Only use `scope: "single"` if the work truly cannot be split.'
         )
     else:
         swarm_rule = (
             '4. Adaptive Swarm Fan-Out: Set `scope: "single"` and `subtasks: []` for 80% of tasks (normal features, bugfixes, single pages, localized changes). '
-            'ONLY set `scope: "swarm"` with 2–5 independent `subtasks` when the request is genuinely large and cleanly splits into parallel non-overlapping tracks '
-            '(e.g. multiple separate pages, independent backend + frontend + docs tracks). Never split simple or medium tasks!'
+            'ONLY set `scope: "swarm"` with 2–5 `subtasks` when the request is genuinely large and cleanly splits into distinct tracks '
+            '(e.g. multiple separate pages, independent backend + frontend + docs tracks). '
+            'Use optional `depends_on` (0-based indices of prerequisite subtasks in `subtasks`) whenever a wiring, integration, or QA track depends on earlier authoring tracks — '
+            'never split tightly coupled repo invariants across parallel tracks without `depends_on`, and never split simple or medium tasks!'
         )
     if force_plan:
         plan_rule = (
