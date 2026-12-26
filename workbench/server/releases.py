@@ -211,24 +211,53 @@ class ReleaseMixin:
         return "\n\n".join(parts)
 
 
-    def trigger_release_sync(self, project_id: str, *, force: bool = False) -> dict[str, Any]:
-        """Execute a production release via Branch Promotion (release_branch) or detached Command Activation (deploy_cmd)."""
+    def _acquire_release_slot(self, project_id: str) -> tuple[dict[str, Any] | None, str, dict[str, Any] | None]:
         project = self.db.get_project(project_id)
         if not project:
-            return {"ok": False, "error": "Project not found"}
+            return None, "", {"ok": False, "error": "Project not found"}
         kind = _detect_release_kind(project)
         if not kind:
-            return {"ok": False, "error": "No production release branch or deploy command configured for this project"}
-
+            return None, "", {"ok": False, "error": "No production release branch or deploy command configured for this project"}
         with self._lock:
             if project_id in self._release_busy:
-                return {"ok": False, "error": "Release is already in progress"}
+                return None, "", {"ok": False, "error": "Release is already in progress"}
             self._release_busy.add(project_id)
+        return project, kind, None
 
+    def _trigger_release_locked(self, project: dict[str, Any], kind: str, *, force: bool = False) -> dict[str, Any]:
+        return self._trigger_command_release_locked(project, force=force) if kind == "command" else self._trigger_branch_release_locked(project)
+
+    def start_release_async(self, project_id: str, *, force: bool = True) -> dict[str, Any]:
+        """Validate and dispatch a production release asynchronously so HTTP handlers never block."""
+        if self._shutting_down.is_set():
+            return {"ok": False, "error": "Server is shutting down"}
+        project, kind, err = self._acquire_release_slot(project_id)
+        if err is not None or project is None:
+            return err or {"ok": False, "error": "Project not found"}
+
+        def _bg_release() -> None:
+            try:
+                self._trigger_release_locked(self.db.get_project(project_id) or project, kind, force=force)
+            except Exception as exc:
+                if not self._shutting_down.is_set():
+                    try:
+                        self.db.update_project(project_id, {"release_status": "needs_attention", "release_error": str(exc)[:500]})
+                    except Exception:
+                        pass
+            finally:
+                with self._lock:
+                    self._release_busy.discard(project_id)
+
+        self._pool.submit(_bg_release)
+        return {"ok": True, "releasing": True, "queued": True, "project_id": project_id, "mechanism": kind}
+
+    def trigger_release_sync(self, project_id: str, *, force: bool = False) -> dict[str, Any]:
+        """Execute a production release via Branch Promotion (release_branch) or detached Command Activation (deploy_cmd)."""
+        project, kind, err = self._acquire_release_slot(project_id)
+        if err is not None or project is None:
+            return err or {"ok": False, "error": "Project not found"}
         try:
-            if kind == "command":
-                return self._trigger_command_release_locked(project, force=force)
-            return self._trigger_branch_release_locked(project)
+            return self._trigger_release_locked(project, kind, force=force)
         finally:
             with self._lock:
                 self._release_busy.discard(project_id)

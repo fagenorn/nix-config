@@ -14,15 +14,19 @@ from .db import Database
 from .git_ops import detect_default_branch, detect_repo_slug, get_branch_head, is_branch_protected
 
 
-def _has_git_branch(repo: Path, branch: str) -> bool:
+def _has_git_branch(repo: Path, branch: str, *, timeout: int = 5) -> bool:
     for ref in (f"origin/{branch}", f"refs/heads/{branch}"):
-        r = subprocess.run(
-            ["git", "-C", str(repo), "rev-parse", "--verify", ref],
-            capture_output=True,
-            text=True,
-        )
-        if r.returncode == 0:
-            return True
+        try:
+            r = subprocess.run(
+                ["git", "-C", str(repo), "rev-parse", "--verify", ref],
+                capture_output=True,
+                text=True,
+                timeout=timeout,
+            )
+            if r.returncode == 0:
+                return True
+        except (subprocess.TimeoutExpired, OSError):
+            return False
     return False
 
 
@@ -39,19 +43,19 @@ def _justfile_has_target(repo: Path, target: str) -> bool:
     return False
 
 
-def detect_project_info(repo: Path) -> dict[str, str]:
+def detect_project_info(repo: Path, *, git_timeout: int = 5) -> dict[str, str]:
     """Auto-detect stack, verification command, and unified release convention (branch promotion or command activation)."""
     info = detect_stack_and_commands(repo)
     files = {p.name for p in repo.iterdir()} if repo.is_dir() else set()
-    default_branch = detect_default_branch(repo)
-    repo_slug = detect_repo_slug(repo)
+    default_branch = detect_default_branch(repo, timeout=git_timeout)
+    repo_slug = detect_repo_slug(repo, timeout=git_timeout)
 
     release_branch = ""
     deploy_cmd = info.get("deploy_cmd", "")
     release_mode = "none"
 
-    has_dev = _has_git_branch(repo, "dev")
-    has_main = _has_git_branch(repo, "main")
+    has_dev = _has_git_branch(repo, "dev", timeout=git_timeout)
+    has_main = _has_git_branch(repo, "main", timeout=git_timeout)
 
     if has_dev and has_main:
         release_branch = "main"
@@ -270,7 +274,10 @@ def scan_local_repos(extra_roots: list[Path] | None = None) -> list[dict[str, An
             if resolved in seen:
                 continue
             seen.add(resolved)
-            info = detect_project_info(child)
+            try:
+                info = detect_project_info(child, git_timeout=5)
+            except Exception:
+                continue
             results.append(
                 {
                     "name": child.name,
@@ -342,6 +349,25 @@ def onboard_local_project(
     )
 
 
+def _validate_clone_target(parent: Path, raw_name: str) -> Path:
+    """Validate clone destination stays strictly a direct child of `parent` (no traversal or separators)."""
+    target_name = (raw_name or "").strip()
+    if (
+        not target_name
+        or target_name in (".", "..")
+        or ".." in target_name
+        or "/" in target_name
+        or "\\" in target_name
+        or "\x00" in target_name
+    ):
+        raise ValueError(f"Invalid destination project name: {raw_name!r}")
+    parent_resolved = parent.expanduser().resolve()
+    dest = (parent_resolved / target_name).resolve()
+    if dest.parent != parent_resolved or dest == parent_resolved:
+        raise ValueError(f"Destination escapes parent directory: {raw_name!r}")
+    return dest
+
+
 def clone_and_onboard_github(
     db: Database,
     *,
@@ -355,6 +381,8 @@ def clone_and_onboard_github(
     raw = repo_url_or_slug.strip()
     if not raw:
         raise ValueError("Repository slug or URL is required")
+    if raw.startswith("-") or "\x00" in raw or "\n" in raw or "\r" in raw:
+        raise ValueError("Invalid repository slug or URL")
     if re.match(r"^[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+$", raw):
         clone_url = f"git@github.com:{raw}.git"
         repo_name = raw.split("/")[-1]
@@ -362,14 +390,15 @@ def clone_and_onboard_github(
         clone_url = raw
         repo_name = raw.rstrip("/").rsplit("/", 1)[-1].removesuffix(".git")
 
-    parent = dest_parent or (Path.home() / "Projects")
+    parent = (dest_parent or (Path.home() / "Projects")).expanduser().resolve()
     parent.mkdir(parents=True, exist_ok=True)
-    dest = parent / (name.strip() or repo_name)
+    target_name = name.strip() or repo_name
+    dest = _validate_clone_target(parent, target_name)
 
     if not dest.exists():
         env = dict(os.environ)
         env["GIT_TERMINAL_PROMPT"] = "0"
-        r = subprocess.run(["git", "clone", clone_url, str(dest)], capture_output=True, text=True, timeout=180, env=env)
+        r = subprocess.run(["git", "clone", "--", clone_url, str(dest)], capture_output=True, text=True, timeout=180, env=env)
         if r.returncode != 0:
             # Fallback to `gh repo clone` if SSH key isn't set for this remote
             gh = shutil.which("gh")
@@ -384,7 +413,7 @@ def clone_and_onboard_github(
     return onboard_local_project(
         db,
         path=str(dest),
-        name=name or repo_name,
+        name=target_name,
         ship_mode=ship_mode,
         default_backend=default_backend,
         default_model=default_model,

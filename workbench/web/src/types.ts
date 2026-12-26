@@ -233,6 +233,11 @@ export interface AskMessage {
   content: string;
   tools?: AskTool[];
   duration_seconds?: number;
+  input_tokens?: number;
+  output_tokens?: number;
+  cache_read_tokens?: number;
+  thinking_tokens?: number;
+  cost_usd?: number;
   created_at: string;
 }
 
@@ -248,6 +253,11 @@ export interface AskThread {
   model: string;
   session_id: string;
   error: string;
+  input_tokens?: number;
+  output_tokens?: number;
+  cache_read_tokens?: number;
+  thinking_tokens?: number;
+  cost_usd?: number;
   created_by: string;
   created_at: string;
   updated_at: string;
@@ -411,11 +421,22 @@ export interface ModelAnalyticsRow {
   estimated_cost_usd: number;
 }
 
+export interface QuickAskAnalytics {
+  threads: number;
+  total_tokens: number;
+  input_tokens: number;
+  output_tokens: number;
+  cache_read_tokens: number;
+  thinking_tokens: number;
+  estimated_cost_usd: number;
+}
+
 export interface InsightsData {
   quotas: ProviderQuotas;
   analytics: {
     summary: {
       total_runs: number;
+      swarm_missions?: number;
       completed_runs: number;
       active_runs: number;
       failed_runs: number;
@@ -430,7 +451,11 @@ export interface InsightsData {
       avg_duration_seconds: number;
       median_duration_seconds: number;
       total_duration_seconds: number;
+      quick_ask_threads?: number;
+      quick_ask_tokens?: number;
+      quick_ask_cost_usd?: number;
     };
+    quick_ask?: QuickAskAnalytics;
     by_project: ProjectAnalyticsRow[];
     by_model: ModelAnalyticsRow[];
     sprints: SprintAnalyticsRow[];

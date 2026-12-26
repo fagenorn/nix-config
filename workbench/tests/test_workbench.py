@@ -254,10 +254,10 @@ class WorkbenchEndToEndTest(unittest.TestCase):
         self.assertEqual(diff["files"][0]["path"], "hello.txt")
         self.assertIn("Hello from Workbench!", diff["diff"])
 
-        # 1-click Ship -> merges cleanly into main & cleans worktree
+        # 1-click Ship -> dispatches asynchronously, merges cleanly into main & cleans worktree
         ship = self._post(f"/api/tasks/{tid}/ship", {"push": False, "run_deploy": False})
         self.assertTrue(ship["ok"])
-        t2 = self.db.get_task(tid)
+        t2 = self._wait_status(tid, {"shipped"})
         self.assertEqual(t2["status"], "shipped")
         self.assertEqual((repo / "hello.txt").read_text(), "Hello from Workbench!\n")
         self.assertFalse(Path(t["worktree_path"]).exists())
@@ -359,6 +359,8 @@ class WorkbenchEndToEndTest(unittest.TestCase):
         r2 = self._post(f"/api/tasks/{t2}/ship", {"push": False, "run_deploy": False})
         self.assertTrue(r1["ok"])
         self.assertTrue(r2["ok"])
+        self._wait_status(t1, {"shipped"})
+        self._wait_status(t2, {"shipped"})
         final_text = (repo / "shared.txt").read_text()
         self.assertIn("from-task-A", final_text)
         self.assertIn("from-task-B", final_text)

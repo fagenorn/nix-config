@@ -1,5 +1,5 @@
 import { useEffect, useRef, useState } from "react";
-import { ArrowUp, ImagePlus, Loader2, MessageSquare, Paperclip, SlidersHorizontal, X } from "lucide-react";
+import { ArrowUp, ImagePlus, KeyRound, Loader2, MessageSquare, Paperclip, SlidersHorizontal, X } from "lucide-react";
 import { api } from "../api";
 import {
   applyLiveSegment,
@@ -24,6 +24,39 @@ export function looksLikeQuestion(text: string): boolean {
   if (!trimmed) return false;
   if (ACTION_MUTATION_RE.test(trimmed)) return false;
   return trimmed.endsWith("?") || QUESTION_PREFIX_RE.test(trimmed);
+}
+
+const ENV_KEY_RE = /^[A-Za-z_][A-Za-z0-9_]*$/;
+
+export function parseEphemeralEnvText(raw: string): {
+  env: Record<string, string>;
+  count: number;
+  error: string;
+} {
+  const env: Record<string, string> = {};
+  const lines = (raw || "").split(/\r?\n/);
+  for (let i = 0; i < lines.length; i += 1) {
+    const trimmed = lines[i].trim();
+    if (!trimmed || trimmed.startsWith("#")) continue;
+    const withoutExport = trimmed.startsWith("export ") ? trimmed.slice(7).trim() : trimmed;
+    const eqIdx = withoutExport.indexOf("=");
+    if (eqIdx <= 0) {
+      return { env: {}, count: 0, error: `Env line ${i + 1} must be KEY=VALUE` };
+    }
+    const key = withoutExport.slice(0, eqIdx).trim();
+    let val = withoutExport.slice(eqIdx + 1);
+    if (!ENV_KEY_RE.test(key)) {
+      return { env: {}, count: 0, error: `Invalid env variable name "${key}" on line ${i + 1}` };
+    }
+    if (
+      val.length >= 2 &&
+      ((val.startsWith('"') && val.endsWith('"')) || (val.startsWith("'") && val.endsWith("'")))
+    ) {
+      val = val.slice(1, -1);
+    }
+    env[key] = val;
+  }
+  return { env, count: Object.keys(env).length, error: "" };
 }
 
 interface Props {
@@ -51,6 +84,8 @@ export function TaskComposer({
   const [overrideBackend, setOverrideBackend] = useState<string | null>(null);
   const [overrideModel, setOverrideModel] = useState<string | null>(null);
   const [showModelPicker, setShowModelPicker] = useState(false);
+  const [showEnvPanel, setShowEnvPanel] = useState(false);
+  const [envText, setEnvText] = useState("");
   const [attachments, setAttachments] = useState<Attachment[]>([]);
   const [submitting, setSubmitting] = useState(false);
   const [error, setError] = useState("");
@@ -162,7 +197,8 @@ export function TaskComposer({
   const models = activeBackendObj?.models || [];
   const activeModelLabel = models.find((m) => m.id === model)?.label || model;
   const hasCustomOverride = overrideBackend !== null || overrideModel !== null;
-  const questionDetected = attachments.length === 0 && looksLikeQuestion(prompt);
+  const parsedEnv = parseEphemeralEnvText(envText);
+  const questionDetected = attachments.length === 0 && parsedEnv.count === 0 && looksLikeQuestion(prompt);
   const primaryAction = questionDetected ? "ask" : "sprint";
 
   async function handleFiles(files: FileList | File[]) {
@@ -186,20 +222,31 @@ export function TaskComposer({
 
   async function submit() {
     if (!prompt.trim() || !effectiveProjectId || submitting || dictationPhase !== "idle") return;
+    const envParsed = parseEphemeralEnvText(envText);
+    if (envParsed.error) {
+      showTransientError(envParsed.error);
+      return;
+    }
     setSubmitting(true);
     setError("");
     try {
-      const res = await api.createTask({
+      const payload: Record<string, unknown> = {
         project_id: effectiveProjectId,
         prompt: prompt.trim(),
         mode: "ship",
         backend,
         model,
         attachment_ids: attachments.map((a) => a.id),
-      });
+      };
+      if (envParsed.count > 0) {
+        payload.ephemeral_env = envParsed.env;
+      }
+      const res = await api.createTask(payload);
       promptRef.current = "";
       setPrompt("");
       setAttachments([]);
+      setEnvText("");
+      setShowEnvPanel(false);
       onCreated(res.task.id, "ship");
     } catch (e: unknown) {
       setError(e instanceof Error ? e.message : "Failed to start task");
@@ -329,6 +376,49 @@ export function TaskComposer({
           </div>
         )}
         {error && <p className="text-xs text-rose-400 mt-1.5">{error}</p>}
+
+        {showEnvPanel && (
+          <div className="mt-2.5 rounded-lg border border-zinc-800/90 bg-zinc-950/80 p-2.5 space-y-1.5">
+            <div className="flex items-center justify-between gap-2">
+              <div className="flex items-center gap-1.5 text-[11px] font-medium text-zinc-300">
+                <KeyRound className="w-3 h-3 text-amber-400/90 shrink-0" />
+                <span>Env / Secrets (memory-only)</span>
+              </div>
+              <div className="flex items-center gap-2">
+                <span className="text-[10px] text-zinc-500 hidden sm:inline">
+                  RAM-only for this run · never saved or logged
+                </span>
+                {envText && (
+                  <button
+                    type="button"
+                    onClick={() => setEnvText("")}
+                    className="text-[11px] text-zinc-500 hover:text-zinc-200 transition"
+                  >
+                    Clear
+                  </button>
+                )}
+                <button
+                  type="button"
+                  onClick={() => setShowEnvPanel(false)}
+                  className="rounded p-0.5 text-zinc-500 hover:text-zinc-200"
+                  title="Collapse env panel"
+                >
+                  <X className="w-3 h-3" />
+                </button>
+              </div>
+            </div>
+            <textarea
+              value={envText}
+              onChange={(e) => setEnvText(e.target.value)}
+              rows={3}
+              autoComplete="off"
+              spellCheck={false}
+              placeholder={"KEY=VALUE (one per line)\nAPI_TOKEN=..."}
+              className="w-full resize-y rounded-md border border-zinc-800/90 bg-[#0b0b0e] px-2.5 py-1.5 font-mono text-xs text-zinc-200 placeholder-zinc-600 focus:outline-none focus:border-zinc-700"
+            />
+            {parsedEnv.error && <p className="text-[11px] text-rose-400">{parsedEnv.error}</p>}
+          </div>
+        )}
       </div>
 
       <div
@@ -440,6 +530,20 @@ export function TaskComposer({
               </button>
             </div>
           )}
+
+          <button
+            type="button"
+            onClick={() => setShowEnvPanel((v) => !v)}
+            className={`inline-flex items-center gap-1.5 rounded-md border px-2 py-1 text-[11px] transition ${
+              showEnvPanel || parsedEnv.count > 0
+                ? "border-amber-500/40 bg-amber-500/10 text-amber-200 hover:border-amber-400/60"
+                : "border-zinc-800/80 bg-zinc-950/60 text-zinc-500 hover:text-zinc-300 hover:border-zinc-700"
+            }`}
+            title="Env / Secrets (memory-only)"
+          >
+            <KeyRound className="w-3 h-3" />
+            <span>{parsedEnv.count > 0 ? `Env (${parsedEnv.count})` : "Env"}</span>
+          </button>
         </div>
 
         <div className="flex items-center gap-1.5">

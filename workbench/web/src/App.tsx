@@ -616,7 +616,20 @@ export default function App() {
       delete n[q.id];
       return n;
     });
-    refresh();
+    await refresh();
+  }
+
+  async function quickAnswerBatch(taskId: string, answers: Record<string, string>) {
+    if (!Object.keys(answers).length) return;
+    await api.answerQuestions(taskId, answers);
+    setInlineAnswers((p) => {
+      const n = { ...p };
+      for (const qid of Object.keys(answers)) {
+        delete n[qid];
+      }
+      return n;
+    });
+    await refresh();
   }
 
   async function stopAgent(taskId: string) {
@@ -994,6 +1007,7 @@ export default function App() {
                 inlineAnswers={inlineAnswers}
                 onChangeAnswer={(qid, val) => setInlineAnswers((p) => ({ ...p, [qid]: val }))}
                 onAnswer={quickAnswer}
+                onAnswerBatch={quickAnswerBatch}
                 onOpenTask={openTask}
               />
 

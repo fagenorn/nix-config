@@ -79,6 +79,7 @@ export function TaskDetail({
   const [planTweak, setPlanTweak] = useState("");
   const [answers, setAnswers] = useState<Record<string, string>>({});
   const [busy, setBusy] = useState<string>("");
+  const submittingAnswerRef = useRef(false);
   const [actionError, setActionError] = useState("");
   const [expandedTools, setExpandedTools] = useState<Record<number, boolean>>({});
   const [showRequest, setShowRequest] = useState(false);
@@ -205,14 +206,20 @@ export function TaskDetail({
   }
 
   async function submitAllAnswers() {
+    if (submittingAnswerRef.current || busy === "answer") return;
     const payload: Record<string, string> = {};
     for (const q of openQuestions) {
       const val = (answers[q.id] || q.recommended || "").trim();
       if (val) payload[q.id] = val;
     }
     if (!Object.keys(payload).length) return;
-    await runAction("answer", () => api.answerQuestions(taskId, payload));
-    setAnswers({});
+    submittingAnswerRef.current = true;
+    try {
+      await runAction("answer", () => api.answerQuestions(taskId, payload));
+      setAnswers({});
+    } finally {
+      submittingAnswerRef.current = false;
+    }
   }
 
   async function sendSteering() {
@@ -231,8 +238,14 @@ export function TaskDetail({
   }
 
   async function answerSinglePill(questionId: string, option: string) {
-    await runAction("answer", () => api.answerQuestions(taskId, { [questionId]: option }));
-    setAnswers({});
+    if (submittingAnswerRef.current || busy === "answer" || !option.trim()) return;
+    submittingAnswerRef.current = true;
+    try {
+      await runAction("answer", () => api.answerQuestions(taskId, { [questionId]: option.trim() }));
+      setAnswers({});
+    } finally {
+      submittingAnswerRef.current = false;
+    }
   }
 
   function showReplyVoiceError(msg: string) {

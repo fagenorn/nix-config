@@ -16,6 +16,13 @@ from typing import Any
 
 
 _SECRET_PATTERNS: list[tuple[re.Pattern[str], str]] = [
+    (
+        re.compile(r"-----BEGIN [A-Z0-9 ]*PRIVATE KEY-----[\s\S]*?-----END [A-Z0-9 ]*PRIVATE KEY-----"),
+        "[REDACTED_PRIVATE_KEY]",
+    ),
+    (re.compile(r"\bAGE-SECRET-KEY-1[0-9A-Z]{20,}\b"), "[REDACTED_AGE_KEY]"),
+    (re.compile(r"\beyJ[A-Za-z0-9_-]{10,}\.eyJ[A-Za-z0-9_-]{10,}\.[A-Za-z0-9_-]{10,}\b"), "[REDACTED_JWT]"),
+    (re.compile(r"([a-zA-Z][a-zA-Z0-9+.-]*://)([^/\s:@]+):([^/\s@]+)@"), r"\1\2:[REDACTED]@"),
     (re.compile(r"\bsk-[A-Za-z0-9_-]{16,}\b"), "[REDACTED_API_KEY]"),
     (re.compile(r"\bgh[pousr]_[A-Za-z0-9_]{20,}\b"), "[REDACTED_GH_TOKEN]"),
     (re.compile(r"\bgithub_pat_[A-Za-z0-9_]{20,}\b"), "[REDACTED_GH_TOKEN]"),
@@ -24,7 +31,9 @@ _SECRET_PATTERNS: list[tuple[re.Pattern[str], str]] = [
     (re.compile(r"\bAKIA[0-9A-Z]{16}\b"), "[REDACTED_AWS_KEY]"),
     (re.compile(r"(?i)\b(Bearer\s+)[A-Za-z0-9._-]{16,}"), r"\1[REDACTED]"),
     (
-        re.compile(r"(?i)\b(api[_ -]?key|password|passwd|secret|access[_ -]?token)\s*[:=]\s*['\"]?[^\s'\",;]{6,}"),
+        re.compile(
+            r"(?i)([A-Za-z0-9_.-]*(?:api[_ -]?key|password|passwd|secret(?:[_ -]?[A-Za-z0-9_]+)*|(?:access[_ -]?)?token))\s*[:=]\s*['\"]?[^\s'\",;]{6,}['\"]?"
+        ),
         r"\1=[REDACTED]",
     ),
 ]
@@ -206,25 +215,25 @@ def slugify(text: str, max_len: int = 36) -> str:
     return (s[:max_len].strip("-") or "task")
 
 
-def detect_default_branch(repo: Path) -> str:
-    cur = _git(repo, "branch", "--show-current", check=False).stdout.strip()
+def detect_default_branch(repo: Path, *, timeout: int = 10) -> str:
+    cur = _git(repo, "branch", "--show-current", check=False, timeout=timeout).stdout.strip()
     if cur in ("dev", "main", "master"):
         return cur
     try:
-        r = _git(repo, "symbolic-ref", "refs/remotes/origin/HEAD", check=False)
+        r = _git(repo, "symbolic-ref", "refs/remotes/origin/HEAD", check=False, timeout=timeout)
         if r.returncode == 0 and r.stdout.strip():
             return r.stdout.strip().rsplit("/", 1)[-1]
     except Exception:
         pass
     for cand in ("main", "dev", "master"):
-        r = _git(repo, "rev-parse", "--verify", f"refs/heads/{cand}", check=False)
+        r = _git(repo, "rev-parse", "--verify", f"refs/heads/{cand}", check=False, timeout=timeout)
         if r.returncode == 0:
             return cand
     return cur or "main"
 
 
-def detect_repo_slug(repo: Path) -> str:
-    r = _git(repo, "remote", "get-url", "origin", check=False)
+def detect_repo_slug(repo: Path, *, timeout: int = 10) -> str:
+    r = _git(repo, "remote", "get-url", "origin", check=False, timeout=timeout)
     url = r.stdout.strip()
     if not url:
         return ""
@@ -626,7 +635,7 @@ def create_pull_request(
         except Exception:
             pass
 
-    safe_body = redact_secrets(body or "").strip()
+    safe_body = (body or "").strip()
     if not safe_body:
         # Build a clean public-safe fallback from commits & diffstat (never raw prompt)
         log = _git(wt_dir, "log", f"origin/{default_branch}..HEAD", "--pretty=format:- %s", check=False).stdout.strip()
@@ -637,6 +646,7 @@ def create_pull_request(
         if stat:
             parts.append(f"```\n{stat[-2000:]}\n```")
         safe_body = "\n\n".join(parts)
+    safe_body = redact_secrets(safe_body)
 
     cr = subprocess.run(
         [gh, "pr", "create", "--base", default_branch, "--head", branch, "--title", safe_title, "--body", safe_body[:8000]],

@@ -11,12 +11,12 @@ import time
 import urllib.error
 import urllib.request
 from concurrent.futures import ThreadPoolExecutor
-from datetime import datetime, timezone
+from datetime import datetime, timedelta, timezone
 from pathlib import Path
 from typing import Any
 
 from .backends import BackendRegistry, _clean_env
-from .db import Database
+from .db import ACTIVE_EXEC_STATUSES, Database
 
 
 # Published per-1M-token API pricing table (USD): (input, cache_read, output_and_thinking)
@@ -124,6 +124,19 @@ def _parse_iso(ts: str) -> float | None:
 
 
 def compute_duration_seconds(task: dict[str, Any], now_ts: float | None = None) -> float:
+    """Return active execution seconds (excluding waiting/idle gaps) with legacy wall-clock fallback."""
+    active_secs = float(task.get("active_seconds") or 0.0)
+    active_since = str(task.get("active_since") or "").strip()
+    if active_secs > 0.0 or active_since:
+        total = max(0.0, active_secs)
+        if active_since and task.get("status") in ACTIVE_EXEC_STATUSES:
+            since_ts = _parse_iso(active_since)
+            if since_ts is not None:
+                cur_ts = now_ts if now_ts is not None else time.time()
+                total += max(0.0, cur_ts - since_ts)
+        return round(total, 1)
+
+    # Legacy fallback for historical tasks/fixtures created before active_seconds tracking.
     start = _parse_iso(task.get("started_at") or task.get("created_at") or "")
     if start is None:
         return 0.0
@@ -441,8 +454,14 @@ class InsightsService:
 
     def get_analytics(self, *, days: int | None = None, project_id: str | None = None) -> dict[str, Any]:
         now_ts = time.time()
-        cutoff = (now_ts - days * 86400.0) if (days and days > 0) else None
-        tasks = self.db.list_tasks(project_id=project_id, include_archived=True, limit=500)
+        since_iso = (
+            (datetime.fromtimestamp(now_ts, tz=timezone.utc) - timedelta(days=days)).strftime("%Y-%m-%dT%H:%M:%S.%fZ")
+            if (days and days > 0)
+            else None
+        )
+        tasks = self.db.list_tasks_for_analytics(project_id=project_id, since_iso=since_iso)
+        swarm_parent_ids = self.db.list_swarm_parent_ids()
+        ask_threads = self.db.list_ask_threads_for_analytics(project_id=project_id, since_iso=since_iso)
 
         rows: list[dict[str, Any]] = []
         by_project: dict[str, dict[str, Any]] = {}
@@ -457,12 +476,10 @@ class InsightsService:
         completed_count = 0
         active_count = 0
         failed_count = 0
+        swarm_missions = 0
 
         for t in tasks:
-            created_ts = _parse_iso(t.get("created_at") or "")
-            if cutoff is not None and created_ts is not None and created_ts < cutoff:
-                continue
-
+            is_swarm_parent = t["id"] in swarm_parent_ids
             dur = compute_duration_seconds(t, now_ts=now_ts)
             inp = int(t.get("input_tokens") or 0)
             out = int(t.get("output_tokens") or 0)
@@ -486,21 +503,11 @@ class InsightsService:
                 reported_cost_usd=float(t.get("cost_usd") or 0.0),
             )
 
-            st = t.get("status", "")
-            if st in ("shipped", "ready"):
-                completed_count += 1
-            elif st in ("queued", "triaging", "planning", "swarming", "running", "verifying", "watching_ci", "shipping"):
-                active_count += 1
-            elif st == "failed":
-                failed_count += 1
-
             total_cost += est_cost
             total_in += total_prompt
             total_out += out
             total_cache += cache
             total_think += think
-            if dur > 0:
-                durations.append(dur)
 
             pname = t.get("project_name") or t.get("project_id") or "Unknown"
             p_agg = by_project.setdefault(
@@ -515,28 +522,50 @@ class InsightsService:
                     "estimated_cost_usd": 0.0,
                 },
             )
-            p_agg["runs"] += 1
-            if st in ("shipped", "ready"):
-                p_agg["completed"] += 1
-            p_agg["total_duration_seconds"] += dur
             p_agg["total_tokens"] += run_total_tokens
             p_agg["estimated_cost_usd"] += est_cost
 
             mkey = f"{backend_id}/{t.get('model') or 'default'}"
-            m_agg = by_model.setdefault(
-                mkey,
-                {
-                    "key": mkey,
-                    "backend": backend_id,
-                    "model": t.get("model") or "default",
-                    "runs": 0,
-                    "total_tokens": 0,
-                    "estimated_cost_usd": 0.0,
-                },
-            )
-            m_agg["runs"] += 1
-            m_agg["total_tokens"] += run_total_tokens
-            m_agg["estimated_cost_usd"] += est_cost
+            if not is_swarm_parent or run_total_tokens > 0 or est_cost > 0:
+                m_agg = by_model.setdefault(
+                    mkey,
+                    {
+                        "key": mkey,
+                        "backend": backend_id,
+                        "model": t.get("model") or "default",
+                        "runs": 0,
+                        "total_tokens": 0,
+                        "estimated_cost_usd": 0.0,
+                    },
+                )
+                m_agg["total_tokens"] += run_total_tokens
+                m_agg["estimated_cost_usd"] += est_cost
+            else:
+                m_agg = None
+
+            if is_swarm_parent:
+                # Swarm parent wrappers orchestrate child workers; exclude from run/duration double-counting.
+                swarm_missions += 1
+                continue
+
+            st = t.get("status", "")
+            if st in ("shipped", "ready"):
+                completed_count += 1
+            elif st in ("queued", "triaging", "planning", "swarming", "running", "verifying", "watching_ci", "shipping"):
+                active_count += 1
+            elif st == "failed":
+                failed_count += 1
+
+            if dur > 0:
+                durations.append(dur)
+
+            p_agg["runs"] += 1
+            if st in ("shipped", "ready"):
+                p_agg["completed"] += 1
+            p_agg["total_duration_seconds"] += dur
+
+            if m_agg is not None:
+                m_agg["runs"] += 1
 
             rows.append(
                 {
@@ -544,6 +573,7 @@ class InsightsService:
                     "title": t["title"],
                     "project_id": t["project_id"],
                     "project_name": pname,
+                    "parent_task_id": t.get("parent_task_id", ""),
                     "status": st,
                     "backend": backend_id,
                     "model": t.get("model", ""),
@@ -560,6 +590,42 @@ class InsightsService:
                     "finished_at": t.get("finished_at", ""),
                 }
             )
+
+        # Quick Ask token & cost accounting
+        qa_threads = len(ask_threads)
+        qa_in = 0
+        qa_out = 0
+        qa_cache = 0
+        qa_think = 0
+        qa_cost = 0.0
+        for a in ask_threads:
+            a_inp = int(a.get("input_tokens") or 0)
+            a_out = int(a.get("output_tokens") or 0)
+            a_cache = int(a.get("cache_read_tokens") or 0)
+            a_think = int(a.get("thinking_tokens") or 0)
+            a_backend = a.get("backend", "agy")
+            _, a_prompt, _, _ = _token_breakdown(
+                backend=a_backend,
+                input_tokens=a_inp,
+                output_tokens=a_out,
+                cache_read_tokens=a_cache,
+                thinking_tokens=a_think,
+            )
+            a_est = estimate_api_cost_usd(
+                backend=a_backend,
+                model=a.get("model", ""),
+                input_tokens=a_inp,
+                output_tokens=a_out,
+                cache_read_tokens=a_cache,
+                thinking_tokens=a_think,
+                reported_cost_usd=float(a.get("cost_usd") or 0.0),
+            )
+            qa_in += a_prompt
+            qa_out += a_out
+            qa_cache += a_cache
+            qa_think += a_think
+            qa_cost += a_est
+        qa_total_tokens = qa_in + qa_out + qa_think
 
         sorted_durs = sorted(durations)
         avg_dur = round(sum(durations) / len(durations), 1) if durations else 0.0
@@ -587,6 +653,7 @@ class InsightsService:
         return {
             "summary": {
                 "total_runs": total_runs,
+                "swarm_missions": swarm_missions,
                 "completed_runs": completed_count,
                 "active_runs": active_count,
                 "failed_runs": failed_count,
@@ -601,6 +668,18 @@ class InsightsService:
                 "avg_duration_seconds": avg_dur,
                 "median_duration_seconds": med_dur,
                 "total_duration_seconds": round(sum(durations), 1),
+                "quick_ask_threads": qa_threads,
+                "quick_ask_tokens": qa_total_tokens,
+                "quick_ask_cost_usd": round(qa_cost, 2),
+            },
+            "quick_ask": {
+                "threads": qa_threads,
+                "total_tokens": qa_total_tokens,
+                "input_tokens": qa_in,
+                "output_tokens": qa_out,
+                "cache_read_tokens": qa_cache,
+                "thinking_tokens": qa_think,
+                "estimated_cost_usd": round(qa_cost, 2),
             },
             "by_project": project_list,
             "by_model": model_list,

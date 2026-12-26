@@ -8,9 +8,29 @@ import sqlite3
 import threading
 import uuid
 from contextlib import contextmanager
-from datetime import datetime, timezone
+from datetime import datetime, timedelta, timezone
 from pathlib import Path
 from typing import Any, Iterator
+
+from .db_schema import (
+    ACTIVE_EXEC_STATUSES,
+    DEFAULT_SETTINGS,
+    SCHEMA_SQL,
+    EventQueue,
+    init_and_migrate_schema,
+)
+
+
+def _parse_iso_ts(raw: str) -> float | None:
+    if not raw:
+        return None
+    try:
+        clean = raw.strip()
+        if clean.endswith("Z"):
+            clean = clean[:-1] + "+00:00"
+        return datetime.fromisoformat(clean).timestamp()
+    except Exception:
+        return None
 
 
 def utcnow() -> str:
@@ -45,193 +65,6 @@ def parse_depends_on(raw: Any) -> list[str]:
     return out
 
 
-SCHEMA_SQL = """
-PRAGMA journal_mode = WAL;
-PRAGMA foreign_keys = ON;
-PRAGMA busy_timeout = 5000;
-
-CREATE TABLE IF NOT EXISTS projects (
-    id TEXT PRIMARY KEY,
-    name TEXT NOT NULL,
-    path TEXT NOT NULL UNIQUE,
-    repo_slug TEXT NOT NULL DEFAULT '',
-    default_branch TEXT NOT NULL DEFAULT 'main',
-    stack TEXT NOT NULL DEFAULT '',
-    verify_cmd TEXT NOT NULL DEFAULT '',
-    deploy_cmd TEXT NOT NULL DEFAULT '',
-    ship_mode TEXT NOT NULL DEFAULT 'auto_merge',
-    release_branch TEXT NOT NULL DEFAULT '',
-    release_mode TEXT NOT NULL DEFAULT 'none',
-    release_status TEXT NOT NULL DEFAULT '',
-    release_pr_url TEXT NOT NULL DEFAULT '',
-    release_pending_count INTEGER NOT NULL DEFAULT 0,
-    release_last_commit TEXT NOT NULL DEFAULT '',
-    release_last_at TEXT NOT NULL DEFAULT '',
-    release_error TEXT NOT NULL DEFAULT '',
-    release_detail TEXT NOT NULL DEFAULT '',
-    release_started_at TEXT NOT NULL DEFAULT '',
-    default_backend TEXT NOT NULL DEFAULT '',
-    default_model TEXT NOT NULL DEFAULT '',
-    default_effort TEXT NOT NULL DEFAULT '',
-    instructions TEXT NOT NULL DEFAULT '',
-    archived INTEGER NOT NULL DEFAULT 0,
-    created_at TEXT NOT NULL,
-    updated_at TEXT NOT NULL
-);
-
-CREATE TABLE IF NOT EXISTS tasks (
-    id TEXT PRIMARY KEY,
-    project_id TEXT NOT NULL REFERENCES projects(id) ON DELETE CASCADE,
-    parent_task_id TEXT NOT NULL DEFAULT '',
-    depends_on_json TEXT NOT NULL DEFAULT '[]',
-    title TEXT NOT NULL,
-    prompt TEXT NOT NULL,
-    mode TEXT NOT NULL DEFAULT 'ship',
-    status TEXT NOT NULL DEFAULT 'queued',
-    backend TEXT NOT NULL DEFAULT 'agy',
-    model TEXT NOT NULL DEFAULT '',
-    effort TEXT NOT NULL DEFAULT '',
-    session_id TEXT NOT NULL DEFAULT '',
-    branch TEXT NOT NULL DEFAULT '',
-    worktree_path TEXT NOT NULL DEFAULT '',
-    base_commit TEXT NOT NULL DEFAULT '',
-    head_commit TEXT NOT NULL DEFAULT '',
-    plan_text TEXT NOT NULL DEFAULT '',
-    plan_json TEXT NOT NULL DEFAULT '',
-    summary_json TEXT NOT NULL DEFAULT '',
-    diff_summary TEXT NOT NULL DEFAULT '',
-    pr_url TEXT NOT NULL DEFAULT '',
-    error TEXT NOT NULL DEFAULT '',
-    created_by TEXT NOT NULL DEFAULT 'owner',
-    created_at TEXT NOT NULL,
-    updated_at TEXT NOT NULL,
-    started_at TEXT NOT NULL DEFAULT '',
-    finished_at TEXT NOT NULL DEFAULT '',
-    input_tokens INTEGER NOT NULL DEFAULT 0,
-    output_tokens INTEGER NOT NULL DEFAULT 0,
-    cache_read_tokens INTEGER NOT NULL DEFAULT 0,
-    thinking_tokens INTEGER NOT NULL DEFAULT 0,
-    cost_usd REAL NOT NULL DEFAULT 0.0,
-    archived INTEGER NOT NULL DEFAULT 0
-);
-
-CREATE INDEX IF NOT EXISTS idx_tasks_project ON tasks(project_id, updated_at DESC);
-CREATE INDEX IF NOT EXISTS idx_tasks_status ON tasks(status, updated_at DESC);
-
-CREATE TABLE IF NOT EXISTS messages (
-    id TEXT PRIMARY KEY,
-    task_id TEXT NOT NULL REFERENCES tasks(id) ON DELETE CASCADE,
-    role TEXT NOT NULL,
-    author TEXT NOT NULL DEFAULT '',
-    content TEXT NOT NULL,
-    metadata_json TEXT NOT NULL DEFAULT '{}',
-    created_at TEXT NOT NULL
-);
-
-CREATE INDEX IF NOT EXISTS idx_messages_task ON messages(task_id, created_at ASC);
-
-CREATE TABLE IF NOT EXISTS questions (
-    id TEXT PRIMARY KEY,
-    task_id TEXT NOT NULL REFERENCES tasks(id) ON DELETE CASCADE,
-    prompt TEXT NOT NULL,
-    options_json TEXT NOT NULL DEFAULT '[]',
-    recommended TEXT NOT NULL DEFAULT '',
-    why TEXT NOT NULL DEFAULT '',
-    answer TEXT NOT NULL DEFAULT '',
-    answered_by TEXT NOT NULL DEFAULT '',
-    answered_at TEXT NOT NULL DEFAULT '',
-    created_at TEXT NOT NULL
-);
-
-CREATE INDEX IF NOT EXISTS idx_questions_task ON questions(task_id, created_at ASC);
-
-CREATE TABLE IF NOT EXISTS events (
-    seq INTEGER PRIMARY KEY AUTOINCREMENT,
-    task_id TEXT NOT NULL DEFAULT '',
-    project_id TEXT NOT NULL DEFAULT '',
-    kind TEXT NOT NULL,
-    payload_json TEXT NOT NULL DEFAULT '{}',
-    created_at TEXT NOT NULL
-);
-
-CREATE INDEX IF NOT EXISTS idx_events_task ON events(task_id, seq DESC);
-
-CREATE TABLE IF NOT EXISTS attachments (
-    id TEXT PRIMARY KEY,
-    task_id TEXT NOT NULL DEFAULT '',
-    filename TEXT NOT NULL,
-    mime TEXT NOT NULL,
-    path TEXT NOT NULL,
-    size_bytes INTEGER NOT NULL DEFAULT 0,
-    created_at TEXT NOT NULL
-);
-
-CREATE TABLE IF NOT EXISTS settings (
-    key TEXT PRIMARY KEY,
-    value_json TEXT NOT NULL,
-    updated_at TEXT NOT NULL
-);
-
-CREATE TABLE IF NOT EXISTS learnings (
-    id TEXT PRIMARY KEY,
-    project_id TEXT NOT NULL DEFAULT '',
-    rule TEXT NOT NULL,
-    commit_sha TEXT NOT NULL DEFAULT '',
-    source_task_id TEXT NOT NULL DEFAULT '',
-    created_at TEXT NOT NULL
-);
-
-CREATE INDEX IF NOT EXISTS idx_learnings_project ON learnings(project_id, created_at DESC);
-
-CREATE TABLE IF NOT EXISTS ask_threads (
-    id TEXT PRIMARY KEY,
-    project_id TEXT NOT NULL REFERENCES projects(id) ON DELETE CASCADE,
-    title TEXT NOT NULL,
-    status TEXT NOT NULL DEFAULT 'running',
-    backend TEXT NOT NULL DEFAULT 'agy',
-    model TEXT NOT NULL DEFAULT '',
-    session_id TEXT NOT NULL DEFAULT '',
-    error TEXT NOT NULL DEFAULT '',
-    created_by TEXT NOT NULL DEFAULT 'owner',
-    created_at TEXT NOT NULL,
-    updated_at TEXT NOT NULL
-);
-
-CREATE INDEX IF NOT EXISTS idx_ask_threads_project ON ask_threads(project_id, updated_at DESC);
-
-CREATE TABLE IF NOT EXISTS ask_messages (
-    id TEXT PRIMARY KEY,
-    thread_id TEXT NOT NULL REFERENCES ask_threads(id) ON DELETE CASCADE,
-    role TEXT NOT NULL,
-    content TEXT NOT NULL,
-    tools_json TEXT NOT NULL DEFAULT '[]',
-    duration_seconds REAL NOT NULL DEFAULT 0.0,
-    created_at TEXT NOT NULL
-);
-
-CREATE INDEX IF NOT EXISTS idx_ask_messages_thread ON ask_messages(thread_id, created_at ASC);
-
-CREATE TABLE IF NOT EXISTS verify_proofs (
-    project_id TEXT NOT NULL,
-    tree_sha TEXT NOT NULL,
-    verify_cmd TEXT NOT NULL,
-    verified_at TEXT NOT NULL,
-    PRIMARY KEY (project_id, tree_sha, verify_cmd)
-);
-"""
-
-
-DEFAULT_SETTINGS: dict[str, Any] = {
-    "default_backend": "agy",
-    "default_model": "",
-    "default_effort": "high",
-    "max_parallel_tasks": 6,
-    "auto_clarify": True,
-    "auto_decompose": True,
-    "event_retention_rows": 20000,
-}
-
-
 class Database:
     """Thread-safe SQLite WAL store with an in-process event bus for SSE."""
 
@@ -246,46 +79,7 @@ class Database:
         )
         self._conn.row_factory = sqlite3.Row
         with self._lock:
-            self._conn.executescript(SCHEMA_SQL)
-            # Lightweight forward migrations for existing DBs
-            tcols = {r[1] for r in self._conn.execute("PRAGMA table_info(tasks)").fetchall()}
-            if "parent_task_id" not in tcols:
-                self._conn.execute("ALTER TABLE tasks ADD COLUMN parent_task_id TEXT NOT NULL DEFAULT ''")
-            if "depends_on_json" not in tcols:
-                self._conn.execute("ALTER TABLE tasks ADD COLUMN depends_on_json TEXT NOT NULL DEFAULT '[]'")
-            if "plan_json" not in tcols:
-                self._conn.execute("ALTER TABLE tasks ADD COLUMN plan_json TEXT NOT NULL DEFAULT ''")
-            if "summary_json" not in tcols:
-                self._conn.execute("ALTER TABLE tasks ADD COLUMN summary_json TEXT NOT NULL DEFAULT ''")
-            if "archived" not in tcols:
-                self._conn.execute("ALTER TABLE tasks ADD COLUMN archived INTEGER NOT NULL DEFAULT 0")
-            qcols = {r[1] for r in self._conn.execute("PRAGMA table_info(questions)").fetchall()}
-            if "why" not in qcols:
-                self._conn.execute("ALTER TABLE questions ADD COLUMN why TEXT NOT NULL DEFAULT ''")
-            amcols = {r[1] for r in self._conn.execute("PRAGMA table_info(ask_messages)").fetchall()}
-            if "duration_seconds" not in amcols:
-                self._conn.execute("ALTER TABLE ask_messages ADD COLUMN duration_seconds REAL NOT NULL DEFAULT 0.0")
-            pcols = {r[1] for r in self._conn.execute("PRAGMA table_info(projects)").fetchall()}
-            for col, ddl in [
-                ("release_branch", "TEXT NOT NULL DEFAULT ''"),
-                ("release_mode", "TEXT NOT NULL DEFAULT 'none'"),
-                ("release_status", "TEXT NOT NULL DEFAULT ''"),
-                ("release_pr_url", "TEXT NOT NULL DEFAULT ''"),
-                ("release_pending_count", "INTEGER NOT NULL DEFAULT 0"),
-                ("release_last_commit", "TEXT NOT NULL DEFAULT ''"),
-                ("release_last_at", "TEXT NOT NULL DEFAULT ''"),
-                ("release_error", "TEXT NOT NULL DEFAULT ''"),
-                ("release_detail", "TEXT NOT NULL DEFAULT ''"),
-                ("release_started_at", "TEXT NOT NULL DEFAULT ''"),
-            ]:
-                if col not in pcols:
-                    self._conn.execute(f"ALTER TABLE projects ADD COLUMN {col} {ddl}")
-            now = utcnow()
-            for key, val in DEFAULT_SETTINGS.items():
-                self._conn.execute(
-                    "INSERT OR IGNORE INTO settings (key, value_json, updated_at) VALUES (?, ?, ?)",
-                    (key, json.dumps(val), now),
-                )
+            init_and_migrate_schema(self._conn, utcnow())
         self._subscribers_lock = threading.Lock()
         self._subscribers: list[Any] = []
 
@@ -341,6 +135,149 @@ class Database:
             except Exception:
                 pass
 
+    def _prune_events_locked(
+        self,
+        conn: sqlite3.Connection,
+        *,
+        max_total_rows: int | None = None,
+        max_tool_events_per_task: int | None = None,
+    ) -> int:
+        """Per-task & age-aware event retention: cap verbose tool streams per task and prune old archived tasks first."""
+        deleted = 0
+        if max_total_rows is None:
+            row = conn.execute("SELECT value_json FROM settings WHERE key = 'event_retention_rows'").fetchone()
+            try:
+                max_total_rows = int(json.loads(row["value_json"])) if row else 20000
+            except Exception:
+                max_total_rows = 20000
+        if max_tool_events_per_task is None:
+            row = conn.execute("SELECT value_json FROM settings WHERE key = 'event_max_tools_per_task'").fetchone()
+            try:
+                max_tool_events_per_task = int(json.loads(row["value_json"])) if row else 150
+            except Exception:
+                max_tool_events_per_task = 150
+        max_total_rows = max(50, int(max_total_rows))
+        max_tool_events_per_task = max(1, int(max_tool_events_per_task))
+
+        # 1. Cap verbose `stream.tool` rows per task so no single noisy task wipes fleet history.
+        noisy_tasks = conn.execute(
+            """
+            SELECT task_id FROM events
+            WHERE kind = 'stream.tool' AND task_id != ''
+            GROUP BY task_id
+            HAVING COUNT(*) > ?
+            """,
+            (max_tool_events_per_task,),
+        ).fetchall()
+        for r in noisy_tasks:
+            tid = r["task_id"]
+            cur = conn.execute(
+                """
+                DELETE FROM events
+                WHERE task_id = ? AND kind = 'stream.tool'
+                  AND seq NOT IN (
+                      SELECT seq FROM events
+                      WHERE task_id = ? AND kind = 'stream.tool'
+                      ORDER BY seq DESC
+                      LIMIT ?
+                  )
+                """,
+                (tid, tid, max_tool_events_per_task),
+            )
+            deleted += max(0, cur.rowcount)
+
+        # 2. If total rows still exceed the cap, prune verbose tool streams of archived/old completed tasks first.
+        total_row = conn.execute("SELECT COUNT(*) AS cnt FROM events").fetchone()
+        total = int(total_row["cnt"]) if total_row else 0
+        if total <= max_total_rows:
+            return deleted
+
+        excess = total - max_total_rows
+        recent_cutoff = (datetime.now(timezone.utc) - timedelta(days=7)).strftime("%Y-%m-%dT%H:%M:%S.%fZ")
+
+        # Pass 2a: stream.tool rows from archived or completed tasks older than 7 days (oldest first)
+        cur = conn.execute(
+            """
+            DELETE FROM events
+            WHERE seq IN (
+                SELECT e.seq FROM events e
+                LEFT JOIN tasks t ON t.id = e.task_id
+                WHERE e.kind = 'stream.tool'
+                  AND (
+                      t.id IS NULL
+                      OR t.archived = 1
+                      OR (t.status IN ('shipped', 'failed', 'stopped') AND t.updated_at < ?)
+                  )
+                ORDER BY COALESCE(t.archived, 1) DESC, COALESCE(t.updated_at, e.created_at) ASC, e.seq ASC
+                LIMIT ?
+            )
+            """,
+            (recent_cutoff, excess),
+        )
+        deleted += max(0, cur.rowcount)
+        total -= max(0, cur.rowcount)
+        if total <= max_total_rows:
+            return deleted
+
+        # Pass 2b: stream.tool rows from any archived or completed task (oldest tasks first)
+        excess = total - max_total_rows
+        cur = conn.execute(
+            """
+            DELETE FROM events
+            WHERE seq IN (
+                SELECT e.seq FROM events e
+                LEFT JOIN tasks t ON t.id = e.task_id
+                WHERE e.kind = 'stream.tool'
+                  AND (t.id IS NULL OR t.archived = 1 OR t.status IN ('shipped', 'failed', 'stopped'))
+                ORDER BY COALESCE(t.archived, 1) DESC, COALESCE(t.updated_at, e.created_at) ASC, e.seq ASC
+                LIMIT ?
+            )
+            """,
+            (excess,),
+        )
+        deleted += max(0, cur.rowcount)
+        total -= max(0, cur.rowcount)
+        if total <= max_total_rows:
+            return deleted
+
+        # Pass 2c: remaining oldest events from archived/old tasks first, then global oldest as safety ceiling
+        excess = total - max_total_rows
+        cur = conn.execute(
+            """
+            DELETE FROM events
+            WHERE seq IN (
+                SELECT e.seq FROM events e
+                LEFT JOIN tasks t ON t.id = e.task_id
+                ORDER BY
+                    CASE
+                        WHEN t.id IS NULL THEN 0
+                        WHEN t.archived = 1 THEN 1
+                        WHEN t.status IN ('shipped', 'failed', 'stopped') THEN 2
+                        ELSE 3
+                    END ASC,
+                    CASE WHEN e.kind = 'stream.tool' THEN 0 ELSE 1 END ASC,
+                    e.seq ASC
+                LIMIT ?
+            )
+            """,
+            (excess,),
+        )
+        deleted += max(0, cur.rowcount)
+        return deleted
+
+    def prune_events(
+        self,
+        *,
+        max_total_rows: int | None = None,
+        max_tool_events_per_task: int | None = None,
+    ) -> int:
+        with self.tx() as conn:
+            return self._prune_events_locked(
+                conn,
+                max_total_rows=max_total_rows,
+                max_tool_events_per_task=max_tool_events_per_task,
+            )
+
     def emit(
         self,
         kind: str,
@@ -359,12 +296,8 @@ class Database:
                     (task_id, project_id, kind, json.dumps(payload), now),
                 )
                 seq = int(cur.lastrowid or 0)
-                if seq % 500 == 0:
-                    limit = int(self.get_setting("event_retention_rows", 20000))
-                    conn.execute(
-                        "DELETE FROM events WHERE seq <= (SELECT COALESCE(MAX(seq), 0) - ? FROM events)",
-                        (limit,),
-                    )
+                if seq % 200 == 0:
+                    self._prune_events_locked(conn)
         ev = {
             "seq": seq,
             "kind": kind,
@@ -512,7 +445,7 @@ class Database:
             conn.execute(f"UPDATE projects SET {sets} WHERE id = ?", tuple(vals))
         proj = self.get_project(project_id)
         if proj:
-            self.emit("project.updated", {"project": proj}, project_id=project_id)
+            self.emit("project.updated", {"project": proj}, project_id=project_id, persist=False)
         return proj
 
     def delete_project(self, project_id: str) -> bool:
@@ -581,6 +514,63 @@ class Database:
             tuple(params),
         )
         return rows
+
+    def list_tasks_for_analytics(
+        self,
+        *,
+        project_id: str | None = None,
+        since_iso: str | None = None,
+    ) -> list[dict[str, Any]]:
+        """Return tasks ordered strictly by recency (`created_at DESC`) with optional SQL date/project filter."""
+        clauses: list[str] = []
+        params: list[Any] = []
+        if project_id:
+            clauses.append("t.project_id = ?")
+            params.append(project_id)
+        if since_iso:
+            clauses.append("t.created_at >= ?")
+            params.append(since_iso)
+        where = f"WHERE {' AND '.join(clauses)}" if clauses else ""
+        return self.query_all(
+            f"""
+            SELECT t.*, p.name AS project_name, p.repo_slug AS project_repo_slug
+            FROM tasks t
+            JOIN projects p ON p.id = t.project_id
+            {where}
+            ORDER BY t.created_at DESC
+            """,
+            tuple(params),
+        )
+
+    def list_swarm_parent_ids(self) -> set[str]:
+        rows = self.query_all("SELECT DISTINCT parent_task_id FROM tasks WHERE parent_task_id != ''")
+        return {str(r["parent_task_id"]) for r in rows if r.get("parent_task_id")}
+
+    def list_ask_threads_for_analytics(
+        self,
+        *,
+        project_id: str | None = None,
+        since_iso: str | None = None,
+    ) -> list[dict[str, Any]]:
+        clauses: list[str] = []
+        params: list[Any] = []
+        if project_id:
+            clauses.append("a.project_id = ?")
+            params.append(project_id)
+        if since_iso:
+            clauses.append("a.created_at >= ?")
+            params.append(since_iso)
+        where = f"WHERE {' AND '.join(clauses)}" if clauses else ""
+        return self.query_all(
+            f"""
+            SELECT a.*, p.name AS project_name
+            FROM ask_threads a
+            JOIN projects p ON p.id = a.project_id
+            {where}
+            ORDER BY a.created_at DESC
+            """,
+            tuple(params),
+        )
 
     def get_task(self, task_id: str) -> dict[str, Any] | None:
         return self.query_one(
@@ -753,6 +743,8 @@ class Database:
             "error",
             "started_at",
             "finished_at",
+            "active_seconds",
+            "active_since",
             "input_tokens",
             "output_tokens",
             "cache_read_tokens",
@@ -763,11 +755,36 @@ class Database:
         fields = {k: v for k, v in patch.items() if k in allowed}
         if not fields:
             return self.get_task(task_id)
+        now = utcnow()
         if touch_updated_at:
-            fields["updated_at"] = utcnow()
-        sets = ", ".join(f"{k} = ?" for k in fields)
-        vals = list(fields.values()) + [task_id]
+            fields["updated_at"] = now
         with self.tx() as conn:
+            if "status" in fields and "active_seconds" not in fields and "active_since" not in fields:
+                prev = conn.execute(
+                    "SELECT status, active_seconds, active_since FROM tasks WHERE id = ?",
+                    (task_id,),
+                ).fetchone()
+                if prev is not None:
+                    old_status = str(prev["status"] or "")
+                    new_status = str(fields["status"] or "")
+                    old_active = old_status in ACTIVE_EXEC_STATUSES
+                    new_active = new_status in ACTIVE_EXEC_STATUSES
+                    prev_since = str(prev["active_since"] or "")
+                    prev_secs = float(prev["active_seconds"] or 0.0)
+                    if old_active and not new_active:
+                        if prev_since:
+                            t0 = _parse_iso_ts(prev_since)
+                            t1 = _parse_iso_ts(now)
+                            if t0 is not None and t1 is not None and t1 > t0:
+                                prev_secs += t1 - t0
+                        fields["active_seconds"] = round(prev_secs, 3)
+                        fields["active_since"] = ""
+                    elif not old_active and new_active:
+                        fields["active_since"] = now
+                    elif old_active and new_active and not prev_since:
+                        fields["active_since"] = now
+            sets = ", ".join(f"{k} = ?" for k in fields)
+            vals = list(fields.values()) + [task_id]
             conn.execute(f"UPDATE tasks SET {sets} WHERE id = ?", tuple(vals))
         task = self.get_task(task_id)
         if task and emit_event:
@@ -884,11 +901,47 @@ class Database:
                 (input_tokens, output_tokens, cache_read_tokens, thinking_tokens, cost_usd, utcnow(), task_id),
             )
 
+    def flush_active_seconds(self, task_id: str) -> None:
+        """Persist elapsed active execution time and pause the active clock (used on clean shutdown)."""
+        now = utcnow()
+        with self.tx() as conn:
+            prev = conn.execute(
+                "SELECT active_seconds, active_since FROM tasks WHERE id = ?",
+                (task_id,),
+            ).fetchone()
+            if prev is None or not prev["active_since"]:
+                return
+            t0 = _parse_iso_ts(str(prev["active_since"]))
+            t1 = _parse_iso_ts(now)
+            secs = float(prev["active_seconds"] or 0.0)
+            if t0 is not None and t1 is not None and t1 > t0:
+                secs += t1 - t0
+            conn.execute(
+                "UPDATE tasks SET active_seconds = ?, active_since = '' WHERE id = ?",
+                (round(secs, 3), task_id),
+            )
+
     def delete_task(self, task_id: str) -> bool:
         task = self.get_task(task_id)
         if not task:
             return False
-        self.execute("DELETE FROM tasks WHERE id = ?", (task_id,))
+        candidate_paths: list[str] = []
+        with self.tx() as conn:
+            att_rows = conn.execute("SELECT path FROM attachments WHERE task_id = ?", (task_id,)).fetchall()
+            candidate_paths = [str(r["path"]) for r in att_rows if r["path"]]
+            conn.execute("DELETE FROM attachments WHERE task_id = ?", (task_id,))
+            conn.execute("DELETE FROM tasks WHERE id = ?", (task_id,))
+            # Unlink files only when no other attachment row still references the same path.
+            paths_to_unlink: list[str] = []
+            for p in dict.fromkeys(candidate_paths):
+                ref = conn.execute("SELECT COUNT(*) AS cnt FROM attachments WHERE path = ?", (p,)).fetchone()
+                if not ref or int(ref["cnt"]) == 0:
+                    paths_to_unlink.append(p)
+        for p in paths_to_unlink:
+            try:
+                Path(p).unlink(missing_ok=True)
+            except OSError:
+                pass
         self.emit("task.deleted", {"task_id": task_id}, task_id=task_id, project_id=task["project_id"])
         return True
 
@@ -1236,6 +1289,31 @@ class Database:
             conn.execute(f"UPDATE ask_threads SET {sets} WHERE id = ?", tuple(vals))
         return self.get_ask_thread(thread_id, include_messages=False)
 
+    def add_ask_usage(
+        self,
+        thread_id: str,
+        *,
+        input_tokens: int = 0,
+        output_tokens: int = 0,
+        cache_read_tokens: int = 0,
+        thinking_tokens: int = 0,
+        cost_usd: float = 0.0,
+    ) -> None:
+        with self.tx() as conn:
+            conn.execute(
+                """
+                UPDATE ask_threads SET
+                    input_tokens = input_tokens + ?,
+                    output_tokens = output_tokens + ?,
+                    cache_read_tokens = cache_read_tokens + ?,
+                    thinking_tokens = thinking_tokens + ?,
+                    cost_usd = cost_usd + ?,
+                    updated_at = ?
+                WHERE id = ?
+                """,
+                (input_tokens, output_tokens, cache_read_tokens, thinking_tokens, cost_usd, utcnow(), thread_id),
+            )
+
     def add_ask_message(
         self,
         thread_id: str,
@@ -1244,15 +1322,30 @@ class Database:
         *,
         tools: list[dict[str, Any]] | None = None,
         duration_seconds: float = 0.0,
+        input_tokens: int = 0,
+        output_tokens: int = 0,
+        cache_read_tokens: int = 0,
+        thinking_tokens: int = 0,
+        cost_usd: float = 0.0,
     ) -> dict[str, Any]:
         now = utcnow()
         mid = new_id("amsg_")
         clean_tools = tools or []
         dur = round(max(0.0, float(duration_seconds or 0.0)), 2)
+        in_tok = int(input_tokens or 0)
+        out_tok = int(output_tokens or 0)
+        cache_tok = int(cache_read_tokens or 0)
+        think_tok = int(thinking_tokens or 0)
+        cost = float(cost_usd or 0.0)
         with self.tx() as conn:
             conn.execute(
-                "INSERT INTO ask_messages (id, thread_id, role, content, tools_json, duration_seconds, created_at) VALUES (?, ?, ?, ?, ?, ?, ?)",
-                (mid, thread_id, role, content, json.dumps(clean_tools), dur, now),
+                """
+                INSERT INTO ask_messages (
+                    id, thread_id, role, content, tools_json, duration_seconds,
+                    input_tokens, output_tokens, cache_read_tokens, thinking_tokens, cost_usd, created_at
+                ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                """,
+                (mid, thread_id, role, content, json.dumps(clean_tools), dur, in_tok, out_tok, cache_tok, think_tok, cost, now),
             )
             conn.execute("UPDATE ask_threads SET updated_at = ? WHERE id = ?", (now, thread_id))
         return {
@@ -1262,6 +1355,11 @@ class Database:
             "content": content,
             "tools": clean_tools,
             "duration_seconds": dur,
+            "input_tokens": in_tok,
+            "output_tokens": out_tok,
+            "cache_read_tokens": cache_tok,
+            "thinking_tokens": think_tok,
+            "cost_usd": cost,
             "created_at": now,
         }
 
@@ -1285,6 +1383,21 @@ class Database:
         else:
             rows = self.query_all("SELECT * FROM events ORDER BY seq DESC LIMIT ?", (limit,))
         rows.reverse()
+        out = []
+        for r in rows:
+            item = dict(r)
+            try:
+                item["payload"] = json.loads(item.pop("payload_json", "{}"))
+            except Exception:
+                item["payload"] = {}
+            out.append(item)
+        return out
+
+    def list_events_since(self, last_seq: int, *, limit: int = 200) -> list[dict[str, Any]]:
+        rows = self.query_all(
+            "SELECT * FROM events WHERE seq > ? ORDER BY seq ASC LIMIT ?",
+            (int(last_seq), limit),
+        )
         out = []
         for r in rows:
             item = dict(r)

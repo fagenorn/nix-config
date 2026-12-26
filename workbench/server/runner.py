@@ -111,6 +111,7 @@ class TaskRunner(ReleaseMixin, ShippingMixin, QuickAskMixin):
         self._shipping_active: set[str] = set()
         self._shipping_inflight: set[str] = set()
         self._verify_proofs: set[tuple[str, str, str]] = set()
+        self._ephemeral_env: dict[str, dict[str, str]] = {}
         self._ask_lock = threading.Lock()
         self._ask_cancels: dict[str, threading.Event] = {}
         self._ask_procs: dict[str, dict[str, Any]] = {}
@@ -170,6 +171,26 @@ class TaskRunner(ReleaseMixin, ShippingMixin, QuickAskMixin):
         except Exception:
             return 6
 
+    def set_ephemeral_env(self, task_id: str, env_vars: dict[str, str]) -> None:
+        """Hold memory-only run env vars strictly in RAM keyed by task_id (never persisted or logged)."""
+        if not task_id or not env_vars:
+            return
+        with self._lock:
+            self._ephemeral_env[task_id] = dict(env_vars)
+
+    def _get_ephemeral_env(self, task_id: str) -> dict[str, str] | None:
+        with self._lock:
+            stored = self._ephemeral_env.get(task_id)
+            return dict(stored) if stored else None
+
+    def clear_ephemeral_env(self, task_id: str) -> None:
+        with self._lock:
+            stored = self._ephemeral_env.pop(task_id, None)
+            if stored is not None:
+                for k in list(stored.keys()):
+                    stored[k] = ""
+                stored.clear()
+
     def _record_shutdown_checkpoint(self, task_id: str) -> None:
         """Post a single quiet checkpoint note during graceful shutdown without altering task status."""
         with self._lock:
@@ -177,6 +198,7 @@ class TaskRunner(ReleaseMixin, ShippingMixin, QuickAskMixin):
                 return
             self._shutdown_notified.add(task_id)
         try:
+            self.db.flush_active_seconds(task_id)
             task = self.db.get_task(task_id)
             if task and task["status"] in ("queued", "triaging", "planning", "running", "verifying", "shipping"):
                 self.db.add_message(
@@ -196,6 +218,11 @@ class TaskRunner(ReleaseMixin, ShippingMixin, QuickAskMixin):
         with self._lock:
             self._pending.clear()
             self._pending_ids.clear()
+            for stored in self._ephemeral_env.values():
+                for k in list(stored.keys()):
+                    stored[k] = ""
+                stored.clear()
+            self._ephemeral_env.clear()
             active_task_ids = list(self._active | self._shipping_active)
             for ev in self._cancels.values():
                 ev.set()
@@ -534,6 +561,7 @@ class TaskRunner(ReleaseMixin, ShippingMixin, QuickAskMixin):
         threading.Thread(target=_sweep, name="wb-wt-sweep", daemon=True).start()
 
     def stop_task(self, task_id: str, *, _cascade: bool = False) -> bool:
+        self.clear_ephemeral_env(task_id)
         with self._lock:
             if task_id in self._pending_ids:
                 self._pending = deque(x for x in self._pending if x[0] != task_id)
@@ -631,6 +659,8 @@ class TaskRunner(ReleaseMixin, ShippingMixin, QuickAskMixin):
             if not self._shutting_down.is_set():
                 self._sync_parent_mission(task_id)
                 latest = self.db.get_task(task_id)
+                if latest is None or latest.get("status") in ("ready", "shipped", "failed", "stopped"):
+                    self.clear_ephemeral_env(task_id)
                 if latest and latest.get("status") in ("failed", "stopped"):
                     self._on_task_terminal_state(task_id, latest["status"])
 
@@ -716,9 +746,15 @@ class TaskRunner(ReleaseMixin, ShippingMixin, QuickAskMixin):
             elif etype == "subagent":
                 self.db.emit("stream.subagent", ev, task_id=task_id, project_id=project_id, persist=True)
             elif etype == "init" and save_session:
+                init_patch: dict[str, Any] = {}
                 sid = ev.get("session_id")
                 if sid:
-                    self.db.update_task(task_id, {"session_id": sid}, emit_event=False)
+                    init_patch["session_id"] = sid
+                init_model = str(ev.get("model") or "").strip()
+                if init_model:
+                    init_patch["model"] = init_model
+                if init_patch:
+                    self.db.update_task(task_id, init_patch, emit_event=False)
         return _on_event
 
     def _record_usage(self, task_id: str, res: TurnResult) -> None:
@@ -761,22 +797,26 @@ class TaskRunner(ReleaseMixin, ShippingMixin, QuickAskMixin):
         """
 
         def _invoke(turn_prompt: str, sid: str) -> TurnResult:
-            turn_res = backend.run_turn(
-                cwd=cwd,
-                prompt=turn_prompt,
-                session_id=sid,
-                model=model,
-                effort=effort,
-                timeout_seconds=timeout_seconds,
-                on_event=self._stream_handler(
+            turn_kwargs: dict[str, Any] = {
+                "cwd": cwd,
+                "prompt": turn_prompt,
+                "session_id": sid,
+                "model": model,
+                "effort": effort,
+                "timeout_seconds": timeout_seconds,
+                "on_event": self._stream_handler(
                     task_id,
                     project_id,
                     wt_dir=cwd if verify_cmd else None,
                     verify_cmd=verify_cmd,
                 ),
-                cancel_event=cancel_ev,
-                proc_holder=proc_holder,
-            )
+                "cancel_event": cancel_ev,
+                "proc_holder": proc_holder,
+            }
+            ephem_env = self._get_ephemeral_env(task_id)
+            if ephem_env:
+                turn_kwargs["extra_env"] = ephem_env
+            turn_res = backend.run_turn(**turn_kwargs)
             self._record_usage(task_id, turn_res)
             if turn_res.session_id:
                 try:
@@ -1006,8 +1046,16 @@ class TaskRunner(ReleaseMixin, ShippingMixin, QuickAskMixin):
         backend_id, model, effort = self._resolve_backend_model(project, task)
         backend = self.backends.get(backend_id)
 
+        start_patch: dict[str, Any] = {}
         if not task.get("started_at"):
-            self.db.update_task(task_id, {"started_at": utcnow()})
+            start_patch["started_at"] = utcnow()
+        resolved_model = model or (backend.default_model() if hasattr(backend, "default_model") else "")
+        if resolved_model and not (task.get("model") or "").strip():
+            start_patch["model"] = resolved_model
+        if backend_id and task.get("backend") != backend_id:
+            start_patch["backend"] = backend_id
+        if start_patch:
+            task = self.db.update_task(task_id, start_patch) or task
 
         # Fast read-only plan iteration: never spin up a worktree while awaiting approval
         if revise_plan:

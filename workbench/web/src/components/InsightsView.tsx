@@ -131,7 +131,7 @@ export function InsightsView({ projects, onSelectTask }: Props) {
   if (!data) return null;
 
   const { quotas, analytics } = data;
-  const { summary, by_project, sprints } = analytics;
+  const { summary, by_project, sprints, quick_ask } = analytics;
   const maxProjCost = Math.max(0.01, ...by_project.map((p) => p.estimated_cost_usd));
 
   return (
@@ -341,6 +341,7 @@ export function InsightsView({ projects, onSelectTask }: Props) {
             <div className="text-[11px] text-zinc-500">
               {summary.completed_runs} completed
               {summary.active_runs > 0 ? ` · ${summary.active_runs} active` : ""}
+              {summary.swarm_missions ? ` · ${summary.swarm_missions} swarm` : ""}
             </div>
           </div>
 
@@ -379,9 +380,29 @@ export function InsightsView({ projects, onSelectTask }: Props) {
               {summary.cache_hit_pct > 0
                 ? `${summary.cache_hit_pct}% cached input`
                 : `${formatTokens(summary.output_tokens)} output`}
+              {quick_ask && quick_ask.total_tokens > 0
+                ? ` · +${formatTokens(quick_ask.total_tokens)} Quick Ask`
+                : ""}
             </div>
           </div>
         </div>
+
+        {/* Quick Ask Usage Row (shown only when Quick Ask has recorded activity) */}
+        {quick_ask && (quick_ask.threads > 0 || quick_ask.total_tokens > 0) && (
+          <div className="rounded-xl border border-zinc-800/80 bg-[#111114]/80 px-4 py-3 flex items-center justify-between gap-3 flex-wrap text-xs">
+            <div className="flex items-center gap-2 text-zinc-300">
+              <span className="font-medium">Quick Ask</span>
+              <span className="text-zinc-500">
+                {quick_ask.threads} {quick_ask.threads === 1 ? "thread" : "threads"}
+              </span>
+            </div>
+            <div className="flex items-center gap-3 font-mono text-zinc-300 tabular-nums">
+              <span>{formatTokens(quick_ask.total_tokens)} tok</span>
+              <span className="text-zinc-500">·</span>
+              <span>${quick_ask.estimated_cost_usd.toFixed(2)} est.</span>
+            </div>
+          </div>
+        )}
 
         {/* Project Breakdown */}
         {by_project.length > 0 && (

@@ -121,7 +121,7 @@ class ShippingMixin:
         max_fix_attempts: int = 2,
         context_note: str = "",
         update_task_status: bool = False,
-        timeout_seconds: int = 600,
+        timeout_seconds: int = 1500,
     ) -> tuple[bool, str, bool]:
         """Run `verify_cmd` in `wt_dir` (skipping when a matching `(tree_sha, verify_cmd)` proof already exists).
 
@@ -260,7 +260,7 @@ class ShippingMixin:
                 session_id=task.get("session_id", ""),
                 model=model,
                 effort=effort,
-                timeout_seconds=900,
+                timeout_seconds=1800,
                 cancel_ev=cancel_ev,
                 proc_holder=proc_holder,
             )
@@ -384,6 +384,7 @@ class ShippingMixin:
             self.db.add_message(task_id, "system", f"Deployed via `{deploy_cmd}`.", project_id=project["id"])
 
         # Mark shipped FIRST so a post-merge or worktree cleanup hiccup can NEVER revert an already-pushed commit.
+        self.clear_ephemeral_env(task_id)
         self._ci_fix_attempts.pop(task_id, None)
         self._ci_rebase_attempts.pop(task_id, None)
         self._ci_handled_head.pop(task_id, None)
@@ -915,6 +916,50 @@ STRICT RULES (never violate):
         finally:
             with self._lock:
                 self._ci_remediating.discard(task_id)
+
+    def start_ship_async(
+        self,
+        task_id: str,
+        *,
+        push: bool = True,
+        run_deploy: bool = True,
+    ) -> dict[str, Any]:
+        """Validate and dispatch shipping on the worker pool so HTTP requests return immediately."""
+        if self._shutting_down.is_set():
+            return {"ok": False, "interrupted": True, "error": "Server is shutting down"}
+        task = self.db.get_task(task_id)
+        if not task:
+            return {"ok": False, "error": "Task not found"}
+        project = self.db.get_project(task["project_id"])
+        if not project:
+            return {"ok": False, "error": "Project not found"}
+        wt = Path(task["worktree_path"]) if task.get("worktree_path") else None
+        if not wt or not wt.is_dir():
+            return {"ok": False, "error": "Task has no active worktree to ship"}
+
+        with self._lock:
+            if task_id in self._shipping_inflight or task_id in self._shipping_active:
+                return {"ok": True, "shipping": True, "already_shipping": True, "task_id": task_id}
+            self._shipping_active.add(task_id)
+
+        self.db.update_task(task_id, {"status": "shipping", "error": ""})
+
+        def _bg_ship() -> None:
+            try:
+                self.ship_task_sync(task_id, push=push, run_deploy=run_deploy)
+            except Exception as exc:
+                if self._shutting_down.is_set():
+                    self._record_shutdown_checkpoint(task_id)
+                    return
+                self.db.update_task(task_id, {"status": "ready", "error": f"Ship error: {exc}", "finished_at": utcnow()})
+                self.db.add_message(task_id, "system", f"Ship failed: {exc}", project_id=project["id"])
+                self._sync_parent_mission(task_id)
+            finally:
+                with self._lock:
+                    self._shipping_active.discard(task_id)
+
+        self._pool.submit(_bg_ship)
+        return {"ok": True, "shipping": True, "task_id": task_id}
 
     def ship_task_sync(
         self,

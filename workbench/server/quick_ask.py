@@ -155,6 +155,10 @@ class QuickAskMixin:
             effort = clean_explicit if clean_explicit in _VALID_ASK_EFFORTS else "low"
             backend = self.backends.get(backend_id)
 
+            resolved_model = model or (backend.default_model() if hasattr(backend, "default_model") else "")
+            if resolved_model and not (thread.get("model") or "").strip():
+                self.db.update_ask_thread(thread_id, {"model": resolved_model})
+
             existing_sid = str(thread.get("session_id") or "")
             msgs = list(thread.get("messages") or [])
             # Prior turns (everything before the latest user message we just inserted)
@@ -190,9 +194,15 @@ class QuickAskMixin:
                 nonlocal current_phase
                 etype = ev.get("type")
                 if etype == "init":
+                    init_patch: dict[str, Any] = {}
                     sid = ev.get("session_id")
                     if sid:
-                        self.db.update_ask_thread(thread_id, {"session_id": sid})
+                        init_patch["session_id"] = sid
+                    init_model = str(ev.get("model") or "").strip()
+                    if init_model:
+                        init_patch["model"] = init_model
+                    if init_patch:
+                        self.db.update_ask_thread(thread_id, init_patch)
                 elif etype == "text_delta":
                     delta = str(ev.get("delta") or "")
                     if delta:
@@ -262,8 +272,23 @@ class QuickAskMixin:
                         persist=False,
                     )
 
+            def _record_ask_usage(turn_res: TurnResult) -> None:
+                u = turn_res.usage
+                if any((u.input_tokens, u.output_tokens, u.cache_read_tokens, u.thinking_tokens, u.cost_usd)):
+                    try:
+                        self.db.add_ask_usage(
+                            thread_id,
+                            input_tokens=u.input_tokens,
+                            output_tokens=u.output_tokens,
+                            cache_read_tokens=u.cache_read_tokens,
+                            thinking_tokens=u.thinking_tokens,
+                            cost_usd=u.cost_usd,
+                        )
+                    except Exception:
+                        pass
+
             def _invoke_ask(turn_prompt: str, sid: str) -> TurnResult:
-                return backend.run_turn(
+                turn_res = backend.run_turn(
                     cwd=cwd,
                     prompt=turn_prompt,
                     session_id=sid,
@@ -277,6 +302,8 @@ class QuickAskMixin:
                     cancel_event=cancel_ev,
                     proc_holder=proc_holder,
                 )
+                _record_ask_usage(turn_res)
+                return turn_res
 
             res = _invoke_ask(prompt, existing_sid)
             recovery_attempts = 0
@@ -368,12 +395,18 @@ class QuickAskMixin:
 
             if res.ok:
                 answer = redact_secrets((res.text or "").strip()) or "No answer returned."
+                u = res.usage
                 msg = self.db.add_ask_message(
                     thread_id,
                     "assistant",
                     answer,
                     tools=recorded_tools,
                     duration_seconds=duration_seconds,
+                    input_tokens=u.input_tokens,
+                    output_tokens=u.output_tokens,
+                    cache_read_tokens=u.cache_read_tokens,
+                    thinking_tokens=u.thinking_tokens,
+                    cost_usd=u.cost_usd,
                 )
                 self.db.update_ask_thread(thread_id, {"status": "done", "error": ""})
                 updated = self.db.get_ask_thread(thread_id, include_messages=True)

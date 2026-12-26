@@ -94,6 +94,10 @@ class AgentBackend:
     def list_models(self) -> list[dict[str, str]]:
         raise NotImplementedError
 
+    def default_model(self) -> str:
+        models = self.list_models()
+        return str(models[0].get("id") or "") if models else ""
+
     def run_turn(
         self,
         *,
@@ -111,6 +115,7 @@ class AgentBackend:
         on_event: StreamCallback | None = None,
         cancel_event: threading.Event | None = None,
         proc_holder: dict[str, Any] | None = None,
+        extra_env: dict[str, str] | None = None,
     ) -> TurnResult:
         raise NotImplementedError
 
@@ -457,8 +462,21 @@ class AgyBackend(AgentBackend):
         self._login_url: str = ""
         self._login_output: list[str] = []
 
-    def _env(self) -> dict[str, str]:
-        return _clean_env({"GEMINI_API_KEY": self._api_key} if self._api_key else None)
+    def _env(self, extra_env: dict[str, str] | None = None) -> dict[str, str]:
+        merged: dict[str, str] = {}
+        if self._api_key:
+            merged["GEMINI_API_KEY"] = self._api_key
+        if extra_env:
+            merged.update(extra_env)
+        return _clean_env(merged or None)
+
+    def default_model(self) -> str:
+        cfg = self._read_agy_settings()
+        for key in ("model", "defaultModel", "selectedModel"):
+            val = str(cfg.get(key) or "").strip()
+            if val:
+                return val
+        return DEFAULT_AGY_MODELS[0]["id"]
 
     def _resolve_model_and_effort(self, model: str, effort: str) -> tuple[str, str]:
         """Resolve `(model, effort)` flags cleanly without `agy` model/effort conflicts.
@@ -684,6 +702,7 @@ class AgyBackend(AgentBackend):
         on_event: StreamCallback | None = None,
         cancel_event: threading.Event | None = None,
         proc_holder: dict[str, Any] | None = None,
+        extra_env: dict[str, str] | None = None,
     ) -> TurnResult:
         bin_path = self.binary()
         if not bin_path:
@@ -734,8 +753,13 @@ class AgyBackend(AgentBackend):
                 cid = ev.get("conversation_id") or ""
                 if cid:
                     res_session_id = cid
+                init_obj = ev.get("init") or {}
+                init_model = str(init_obj.get("model") or ev.get("model") or "").strip()
                 if on_event:
-                    on_event({"type": "init", "session_id": res_session_id, "init": ev.get("init", {})})
+                    init_ev: dict[str, Any] = {"type": "init", "session_id": res_session_id, "init": init_obj}
+                    if init_model:
+                        init_ev["model"] = init_model
+                    on_event(init_ev)
             elif kind == "step_update":
                 su = ev.get("step_update") or {}
                 if su.get("conversation_id"):
@@ -790,7 +814,7 @@ class AgyBackend(AgentBackend):
             rc, stderr_text, dur = _spawn_and_stream(
                 cmd,
                 cwd=cwd,
-                env=self._env(),
+                env=self._env(extra_env),
                 timeout_seconds=timeout_seconds,
                 on_line=_handle_line,
                 cancel_event=cancel_event,
@@ -914,6 +938,9 @@ class ClaudeBackend(AgentBackend):
     def list_models(self) -> list[dict[str, str]]:
         return DEFAULT_CLAUDE_MODELS
 
+    def default_model(self) -> str:
+        return DEFAULT_CLAUDE_MODELS[0]["id"]
+
     def run_turn(
         self,
         *,
@@ -931,6 +958,7 @@ class ClaudeBackend(AgentBackend):
         on_event: StreamCallback | None = None,
         cancel_event: threading.Event | None = None,
         proc_holder: dict[str, Any] | None = None,
+        extra_env: dict[str, str] | None = None,
     ) -> TurnResult:
         bin_path = self.binary()
         if not bin_path:
@@ -965,6 +993,22 @@ class ClaudeBackend(AgentBackend):
         text_parts: list[str] = []
         final_result: dict[str, Any] | None = None
         active_tools: set[str] = set()
+        pending_tools: dict[str, dict[str, Any]] = {}
+
+        def _extract_tool_result_text(content: Any) -> str:
+            if isinstance(content, str):
+                return content
+            if isinstance(content, list):
+                parts: list[str] = []
+                for item in content:
+                    if isinstance(item, dict):
+                        txt = item.get("text")
+                        if txt is not None:
+                            parts.append(str(txt))
+                    elif isinstance(item, str):
+                        parts.append(item)
+                return "\n".join(parts)
+            return str(content) if content is not None else ""
 
         def _handle_line(line: str) -> None:
             nonlocal res_session_id, final_result
@@ -977,7 +1021,11 @@ class ClaudeBackend(AgentBackend):
                 res_session_id = ev["session_id"]
             if etype == "system" and ev.get("subtype") == "init":
                 if on_event:
-                    on_event({"type": "init", "session_id": res_session_id})
+                    init_ev: dict[str, Any] = {"type": "init", "session_id": res_session_id}
+                    init_model = str(ev.get("model") or "").strip()
+                    if init_model:
+                        init_ev["model"] = init_model
+                    on_event(init_ev)
             elif etype == "assistant":
                 msg = ev.get("message") or {}
                 for block in msg.get("content") or []:
@@ -992,14 +1040,21 @@ class ClaudeBackend(AgentBackend):
                                 on_event({"type": "text_delta", "delta": t, "state": "DONE"})
                     elif btype == "tool_use":
                         tool_key = str(block.get("id") or block.get("name") or "tool")
+                        tname = str(block.get("name") or "tool")
+                        tparams = block.get("input") if isinstance(block.get("input"), dict) else {}
                         active_tools.add(tool_key)
+                        pending_tools[tool_key] = {
+                            "name": tname,
+                            "parameters": tparams,
+                            "started_at": time.monotonic(),
+                        }
                         if on_event:
                             on_event(
                                 {
                                     "type": "tool",
                                     "state": "ACTIVE",
-                                    "name": block.get("name", "tool"),
-                                    "parameters": block.get("input", {}),
+                                    "name": tname,
+                                    "parameters": tparams,
                                     "output": "",
                                 }
                             )
@@ -1012,8 +1067,29 @@ class ClaudeBackend(AgentBackend):
                             tid = str(block.get("tool_use_id") or "")
                             if tid:
                                 active_tools.discard(tid)
+                                meta = pending_tools.pop(tid, None)
                             else:
                                 active_tools.clear()
+                                meta = pending_tools.pop(next(iter(pending_tools)), None) if pending_tools else None
+                            out_text = _extract_tool_result_text(block.get("content"))
+                            is_err = bool(block.get("is_error"))
+                            dur_s = (
+                                round(max(0.0, time.monotonic() - float(meta["started_at"])), 2)
+                                if meta and meta.get("started_at") is not None
+                                else None
+                            )
+                            if on_event:
+                                on_event(
+                                    {
+                                        "type": "tool",
+                                        "state": "DONE",
+                                        "name": (meta or {}).get("name", "tool"),
+                                        "parameters": (meta or {}).get("parameters", {}),
+                                        "output": out_text[:4000],
+                                        "error": {"message": out_text[:500] or "Tool error"} if is_err else None,
+                                        "duration_seconds": dur_s,
+                                    }
+                                )
             elif etype == "result":
                 active_tools.clear()
                 final_result = ev
@@ -1021,7 +1097,7 @@ class ClaudeBackend(AgentBackend):
         rc, stderr_text, dur = _spawn_and_stream(
             cmd,
             cwd=cwd,
-            env=_clean_env(),
+            env=_clean_env(extra_env),
             timeout_seconds=timeout_seconds,
             on_line=_handle_line,
             cancel_event=cancel_event,
@@ -1126,6 +1202,9 @@ class CodexBackend(AgentBackend):
     def list_models(self) -> list[dict[str, str]]:
         return DEFAULT_CODEX_MODELS
 
+    def default_model(self) -> str:
+        return DEFAULT_CODEX_MODELS[0]["id"]
+
     def run_turn(
         self,
         *,
@@ -1143,6 +1222,7 @@ class CodexBackend(AgentBackend):
         on_event: StreamCallback | None = None,
         cancel_event: threading.Event | None = None,
         proc_holder: dict[str, Any] | None = None,
+        extra_env: dict[str, str] | None = None,
     ) -> TurnResult:
         bin_path = self.binary()
         if not bin_path:
@@ -1168,12 +1248,14 @@ class CodexBackend(AgentBackend):
         cmd.append("-")
 
         res_session_id = session_id
-        text_parts: list[str] = []
+        seen_msg_text: dict[str, str] = {}
+        final_messages: dict[str, str] = {}
+        anon_msg_idx = 0
         usage = TokenUsage()
         active_tools: set[str] = set()
 
         def _handle_line(line: str) -> None:
-            nonlocal res_session_id
+            nonlocal res_session_id, anon_msg_idx
             try:
                 ev = json.loads(line)
             except Exception:
@@ -1187,9 +1269,28 @@ class CodexBackend(AgentBackend):
                 item = ev.get("item") or {}
                 itype = item.get("type", "")
                 if itype == "agent_message" and item.get("text") and etype in ("item.completed", "item.updated"):
-                    text_parts.append(item["text"])
-                    if on_event:
-                        on_event({"type": "text_delta", "delta": item["text"], "state": "DONE"})
+                    raw_id = item.get("id")
+                    item_key = str(raw_id) if raw_id else f"anon_{anon_msg_idx}"
+                    full_text = str(item["text"])
+                    prev_text = seen_msg_text.get(item_key, "")
+                    if full_text.startswith(prev_text):
+                        delta = full_text[len(prev_text) :]
+                    elif full_text != prev_text:
+                        delta = full_text
+                    else:
+                        delta = ""
+                    seen_msg_text[item_key] = full_text
+                    final_messages[item_key] = full_text
+                    if delta and on_event:
+                        on_event(
+                            {
+                                "type": "text_delta",
+                                "delta": delta,
+                                "state": "DONE" if etype == "item.completed" else "ACTIVE",
+                            }
+                        )
+                    if etype == "item.completed" and not raw_id:
+                        anon_msg_idx += 1
                 elif itype in ("command_execution", "mcp_tool_call", "file_change"):
                     item_id = str(item.get("id") or itype)
                     if etype == "item.completed":
@@ -1217,7 +1318,7 @@ class CodexBackend(AgentBackend):
             rc, stderr_text, dur = _spawn_and_stream(
                 cmd,
                 cwd=cwd,
-                env=_clean_env(),
+                env=_clean_env(extra_env),
                 timeout_seconds=timeout_seconds,
                 on_line=_handle_line,
                 cancel_event=cancel_event,
@@ -1235,7 +1336,7 @@ class CodexBackend(AgentBackend):
                 except Exception:
                     pass
 
-        text = "\n".join(text_parts).strip()
+        text = "\n".join(v for v in final_messages.values() if v).strip()
         structured = _extract_json_object(text) if (json_schema is not None and text) else None
         ok = rc == 0
         error = "" if ok else (stderr_text or f"codex exited with code {rc}")
