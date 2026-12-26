@@ -84,7 +84,7 @@ SUMMARY_SCHEMA: dict[str, Any] = {
 }
 
 _TECH_JARGON_RE = re.compile(
-    r"(?i)(\b[0-9a-f]{7,40}\b|wb/[a-z0-9-]+|file://|/users/|worktree|origin/|HEAD\b|rebase|cherry-pick|devenv|commit\s+[0-9a-f])"
+    r"(?i)(?:\b(?=[0-9a-f]{7,40}\b)(?=[0-9a-f]*[0-9])(?=[0-9a-f]*[a-f])[0-9a-f]{7,40}\b|wb/[a-z0-9-]+|file://|/users/|worktree|origin/|(?-i:\bHEAD\b)|rebase|cherry-pick|devenv|commit\s+[0-9a-f]{4,40}\b)"
 )
 
 
@@ -358,9 +358,9 @@ def _build_execute_prompt(
         qa_block = "\n".join(lines) + "\n\n"
 
     verify_hint = (
-        f"After making your changes, run the verification command `{project['verify_cmd']}` and make sure it passes."
+        f"Prefer fast, targeted tests for the files you touched while iterating — Stage 3 automatically runs `{project['verify_cmd']}` after your turn. Run `{project['verify_cmd']}` once you are ready if needed to confirm everything passes."
         if project.get("verify_cmd")
-        else "Run any relevant local tests or build checks to verify your changes work cleanly."
+        else "Prefer fast, targeted tests while iterating, and run relevant local build or test checks to verify your changes work cleanly."
     )
     rel_branch = (project.get("release_branch") or "").strip()
     def_branch = (project.get("default_branch") or "main").strip()
@@ -428,6 +428,7 @@ User request:
 {standards_hint}- Before creating duplicate work in an active area, quickly check `git branch -r` or `env -u GITHUB_TOKEN -u GH_TOKEN gh pr list --state open --limit 15` if relevant to see if overlapping work exists.
 - Do NOT create GitHub issues, milestones, or process paperwork. Focus 100% on shipping clean working code.
 - NEVER include API keys, passwords, tokens, credentials, or raw owner prompts in commits, diffs, logs, or your final summary.
+- Do not busy-poll long background commands (such as `manage_task`) in tight loops — wait cleanly for completion notifications or use generous intervals.
 - Write or update focused behavioral tests that verify real outcomes (not mocks) alongside your changes.
 - {verify_hint}
 {release_hygiene}- Commit your changes cleanly to the current branch with a clear commit message.
@@ -445,7 +446,7 @@ User request:
 ```
 - ALWAYS end your final response with a concise, layman-friendly `summary` JSON block (no file paths, no git hashes, no jargon — written so a non-technical colleague understands the outcome in 3 seconds):
 ```summary
-{{"headline": "One clear plain-English sentence describing what was accomplished.", "highlights": ["Short bullet 1 (under 16 words)", "Short bullet 2 (under 16 words)", "Short bullet 3 (under 16 words)"], "verified": "Short plain-English verification result (e.g. All automated build and test checks passed.)"}}
+{{"headline": "One clear plain-English sentence describing what was accomplished.", "what_changed": ["Short plain-English bullet 1 (under 16 words)", "Short plain-English bullet 2 (under 16 words)"], "why_it_matters": "One short plain-English sentence explaining why this helps users or the team.", "status_note": "Short plain-English verification result (e.g. All automated build and test checks passed.)"}}
 ```
 - Keep any additional technical notes brief and well-structured.
 """
@@ -805,30 +806,41 @@ def _strip_control_blocks(text: str) -> str:
     return redact_secrets(cleaned).strip()
 
 
+_AUTH_ERROR_RE = re.compile(
+    r"(?i)(?:verification\s+required|not\s+authenticated|authentication\s+required|unauthorized|invalid\s+api\s+key|login\s+required|(?:http(?:/[0-9.]+)?\s+|status(?:\s+code)?[\s:=]+|error[\s:]+|code[\s:=]+|response[\s:]+)401\b|\b401\s+unauthorized\b)"
+)
+_RATE_LIMIT_RE = re.compile(
+    r"(?i)(?:rate[\s-]*limit|too\s+many\s+requests|(?:http(?:/[0-9.]+)?\s+|status(?:\s+code)?[\s:=]+|error[\s:]+|code[\s:=]+|response[\s:]+)429\b|\b429\s+too\s+many\s+requests\b)"
+)
+_UNAVAILABLE_RE = re.compile(
+    r"(?i)(?:temporarily\s+unavailable|service\s+unavailable|bad\s+gateway|gateway\s+time(?:-|\s*)out|(?:http(?:/[0-9.]+)?\s+|status(?:\s+code)?[\s:=]+|error[\s:]+|code[\s:=]+|response[\s:]+)(?:502|503|504)\b|\b502\s+bad\s+gateway\b|\b503\s+service\s+unavailable\b|\b504\s+gateway\s+time(?:-|\s*)out\b)"
+)
+_CONN_DROP_RE = re.compile(
+    r"(?i)(?:reset\s+by\s+peer|connection\s+reset|econnreset|\bunexpected\s+eof\b|\beof\b|stream\s+(?:closed|ended|interrupted|dropped|reset|error|aborted)|broken\s+stream)"
+)
+
+
+def _is_auth_error(err: str) -> bool:
+    return bool(_AUTH_ERROR_RE.search(err or ""))
+
+
 def _is_transient_backend_error(err: str) -> bool:
-    low = (err or "").lower()
-    return any(
-        k in low
-        for k in (
-            "stalled",
-            "interrupted",
-            "timed out",
-            "stream",
-            "eof",
-            "reset by peer",
-            "rate limit",
-            "429",
-            "503",
-            "502",
-            "temporarily unavailable",
-            "econnreset",
-            "connection reset",
-            "verification required",
-        )
+    text = err or ""
+    if _is_auth_error(text):
+        return False
+    low = text.lower()
+    if any(k in low for k in ("stalled", "interrupted", "timed out")):
+        return True
+    return bool(
+        _RATE_LIMIT_RE.search(text)
+        or _UNAVAILABLE_RE.search(text)
+        or _CONN_DROP_RE.search(text)
     )
 
 
 def _is_session_error(err: str) -> bool:
+    if _is_auth_error(err):
+        return False
     low = (err or "").lower()
     return any(k in low for k in ("session", "conversation", "thread", "resume", "not found", "corrupt"))
 
@@ -843,20 +855,20 @@ def _format_friendly_execution_error(error: str, *, recovery_attempts: int = 0) 
         else ""
     )
 
+    if _is_auth_error(raw):
+        return "Your AI provider sign-in needs attention. Please reconnect in Settings and retry."
     if "stalled" in low:
-        return f"The agent stopped responding (connection stalled){retry_suffix}. Please retry."
-    if "interrupted" in low:
-        return f"The agent connection was interrupted before the task could finish{retry_suffix}. Please retry."
+        return f"The agent stopped responding (stalled with no activity){retry_suffix}. Please retry."
     if "timed out" in low:
         return f"The agent ran past its time limit{retry_suffix}. Please retry or split the task into smaller steps."
-    if "rate limit" in low or "429" in low:
+    if "interrupted" in low:
+        return f"The agent connection was interrupted before the task could finish{retry_suffix}. Please retry."
+    if _RATE_LIMIT_RE.search(raw):
         return f"The AI provider is temporarily rate-limiting requests{retry_suffix}. Please wait a moment and retry."
-    if any(k in low for k in ("502", "503", "temporarily unavailable")):
+    if _UNAVAILABLE_RE.search(raw):
         return f"The AI provider is temporarily unavailable{retry_suffix}. Please try again shortly."
-    if any(k in low for k in ("reset by peer", "connection reset", "econnreset", "eof", "stream")):
+    if _CONN_DROP_RE.search(raw):
         return f"The connection to the AI provider dropped unexpectedly{retry_suffix}. Please retry."
-    if any(k in low for k in ("verification required", "not authenticated", "unauthorized", "401")):
-        return "Your AI provider sign-in needs attention. Please reconnect in Settings and retry."
     if "not installed" in low:
         return raw
     if raw:
@@ -874,20 +886,20 @@ def _format_friendly_ask_error(error: str, *, recovery_attempts: int = 0) -> str
         else ""
     )
 
+    if _is_auth_error(raw):
+        return "Your AI provider sign-in needs attention. Please reconnect in Settings and try again."
     if "stalled" in low:
-        return f"Quick Ask stopped responding (connection stalled){retry_suffix}. Please try asking again."
-    if "interrupted" in low:
-        return f"Quick Ask was interrupted before it could finish{retry_suffix}. Please try asking again."
+        return f"Quick Ask stopped responding (stalled with no activity){retry_suffix}. Please try asking again."
     if "timed out" in low:
         return f"Quick Ask ran past its time limit{retry_suffix}. Please try again or narrow the question."
-    if "rate limit" in low or "429" in low:
+    if "interrupted" in low:
+        return f"Quick Ask was interrupted before it could finish{retry_suffix}. Please try asking again."
+    if _RATE_LIMIT_RE.search(raw):
         return f"The AI provider is temporarily rate-limiting requests{retry_suffix}. Please wait a moment and try again."
-    if any(k in low for k in ("502", "503", "temporarily unavailable")):
+    if _UNAVAILABLE_RE.search(raw):
         return f"The AI provider is temporarily unavailable{retry_suffix}. Please try again shortly."
-    if any(k in low for k in ("reset by peer", "connection reset", "econnreset", "eof", "stream")):
+    if _CONN_DROP_RE.search(raw):
         return f"The connection to the AI provider dropped unexpectedly{retry_suffix}. Please try asking again."
-    if any(k in low for k in ("verification required", "not authenticated", "unauthorized", "401")):
-        return "Your AI provider sign-in needs attention. Please reconnect in Settings and try again."
     if "not installed" in low:
         return raw
     if raw:
@@ -911,20 +923,20 @@ def _format_friendly_conflict_error(
     )
     files_note = f" ({', '.join(conflicts[:4])})" if conflicts else ""
 
+    if _is_auth_error(raw):
+        return "Your AI provider sign-in needs attention before merge conflicts can be resolved. Please reconnect in Settings and retry."
     if "stalled" in low:
-        return f"Conflict resolution stopped responding (connection stalled){files_note}{retry_suffix}. Please retry shipping."
-    if "interrupted" in low:
-        return f"The agent connection was interrupted while resolving merge conflicts{files_note}{retry_suffix}. Please retry shipping."
+        return f"Conflict resolution stopped responding (stalled with no activity){files_note}{retry_suffix}. Please retry shipping."
     if "timed out" in low:
         return f"Conflict resolution ran past its time limit{files_note}{retry_suffix}. Please retry shipping."
-    if "rate limit" in low or "429" in low:
+    if "interrupted" in low:
+        return f"The agent connection was interrupted while resolving merge conflicts{files_note}{retry_suffix}. Please retry shipping."
+    if _RATE_LIMIT_RE.search(raw):
         return f"The AI provider is temporarily rate-limiting requests while resolving merge conflicts{retry_suffix}. Please wait a moment and retry shipping."
-    if any(k in low for k in ("502", "503", "temporarily unavailable")):
+    if _UNAVAILABLE_RE.search(raw):
         return f"The AI provider is temporarily unavailable while resolving merge conflicts{retry_suffix}. Please try shipping again shortly."
-    if any(k in low for k in ("reset by peer", "connection reset", "econnreset", "eof", "stream")):
+    if _CONN_DROP_RE.search(raw):
         return f"The connection to the AI provider dropped while resolving merge conflicts{retry_suffix}. Please retry shipping."
-    if any(k in low for k in ("verification required", "not authenticated", "unauthorized", "401")):
-        return "Your AI provider sign-in needs attention before merge conflicts can be resolved. Please reconnect in Settings and retry."
     if "not installed" in low:
         return raw
     if raw:

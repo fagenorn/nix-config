@@ -27,6 +27,27 @@ from .prompts import (
 
 
 class QuickAskMixin:
+    def reconcile_interrupted_asks(self) -> list[str]:
+        """Mark orphaned `running` Quick Ask threads after a restart so the UI never spins forever."""
+        rows = self.db.query_all("SELECT id FROM ask_threads WHERE status = 'running'")
+        reconciled: list[str] = []
+        for row in rows:
+            tid = str(row.get("id") or "")
+            if not tid:
+                continue
+            with self._ask_lock:
+                if tid in self._ask_active:
+                    continue
+            self.db.update_ask_thread(
+                tid,
+                {
+                    "status": "error",
+                    "error": "Quick Ask was interrupted by a server restart. Click Retry to ask again.",
+                },
+            )
+            reconciled.append(tid)
+        return reconciled
+
     def stop_ask(self, thread_id: str) -> bool:
         with self._ask_lock:
             ev = self._ask_cancels.get(thread_id)

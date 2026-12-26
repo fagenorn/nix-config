@@ -38,6 +38,7 @@ from .prompts import (
     _extract_needs_input,
     _format_friendly_execution_error,
     _format_plan_text,
+    _is_auth_error,
     _is_session_error,
     _is_transient_backend_error,
     _normalize_plan,
@@ -110,7 +111,7 @@ class TaskRunner(ReleaseMixin, ShippingMixin, QuickAskMixin):
         self._ask_cancels: dict[str, threading.Event] = {}
         self._ask_procs: dict[str, dict[str, Any]] = {}
         self._ask_active: set[str] = set()
-        self._pending: deque[tuple[str, bool, str, bool]] = deque()
+        self._pending: deque[tuple[str, bool, str, bool, bool]] = deque()
         self._pending_ids: set[str] = set()
         self._merge_locks: dict[str, threading.Lock] = {}
         # Autonomous CI watcher & ReleaseManager state
@@ -230,21 +231,21 @@ class TaskRunner(ReleaseMixin, ShippingMixin, QuickAskMixin):
         self._ask_pool.shutdown(wait=False)
 
     def _clear_active_and_dispatch(self, task_id: str) -> None:
-        next_job: tuple[str, bool, str, bool, threading.Event, dict[str, Any]] | None = None
+        next_job: tuple[str, bool, str, bool, bool, threading.Event, dict[str, Any]] | None = None
         with self._lock:
             self._active.discard(task_id)
             self._cancels.pop(task_id, None)
             self._procs.pop(task_id, None)
             next_job = self._pop_next_locked()
         if next_job is not None:
-            nid, sc, fu, rp, ev, holder = next_job
-            self._pool.submit(self._run_safe, nid, ev, holder, sc, fu, rp)
+            nid, sc, fu, rp, vo, ev, holder = next_job
+            self._pool.submit(self._run_safe, nid, ev, holder, sc, fu, rp, vo)
 
-    def _pop_next_locked(self) -> tuple[str, bool, str, bool, threading.Event, dict[str, Any]] | None:
+    def _pop_next_locked(self) -> tuple[str, bool, str, bool, bool, threading.Event, dict[str, Any]] | None:
         if self._shutting_down.is_set() or len(self._active) >= self._max_parallel():
             return None
         while self._pending:
-            tid, sc, fu, rp = self._pending.popleft()
+            tid, sc, fu, rp, vo = self._pending.popleft()
             self._pending_ids.discard(tid)
             if tid in self._active:
                 continue
@@ -253,7 +254,7 @@ class TaskRunner(ReleaseMixin, ShippingMixin, QuickAskMixin):
             holder: dict[str, Any] = {}
             self._cancels[tid] = ev
             self._procs[tid] = holder
-            return tid, sc, fu, rp, ev, holder
+            return tid, sc, fu, rp, vo, ev, holder
         return None
 
     def is_running(self, task_id: str) -> bool:
@@ -294,10 +295,14 @@ class TaskRunner(ReleaseMixin, ShippingMixin, QuickAskMixin):
             self.reconcile_deploying_releases()
         except Exception:
             pass
+        try:
+            self.reconcile_interrupted_asks()
+        except Exception:
+            pass
         resumed: list[str] = []
         seen: set[str] = set()
 
-        for status in ("shipping", "running", "verifying", "triaging", "queued"):
+        for status in ("shipping", "verifying", "running", "planning", "triaging", "queued"):
             for t in self.db.list_tasks(status=status, limit=500):
                 tid = t["id"]
                 if tid in seen:
@@ -339,7 +344,15 @@ class TaskRunner(ReleaseMixin, ShippingMixin, QuickAskMixin):
                             },
                         )
                         self._sync_parent_mission(tid)
-                elif status in ("running", "verifying"):
+                elif status == "verifying":
+                    if has_worktree and wt_path is not None:
+                        cleanup_interrupted_git_state(wt_path)
+                        if self.enqueue(tid, skip_clarify=True, verify_only=True):
+                            resumed.append(tid)
+                    else:
+                        if self.enqueue(tid, skip_clarify=has_session):
+                            resumed.append(tid)
+                elif status == "running":
                     if has_worktree and wt_path is not None:
                         cleanup_interrupted_git_state(wt_path)
                     if has_session and has_worktree:
@@ -347,6 +360,20 @@ class TaskRunner(ReleaseMixin, ShippingMixin, QuickAskMixin):
                             resumed.append(tid)
                     else:
                         if self.enqueue(tid, skip_clarify=has_session):
+                            resumed.append(tid)
+                elif status == "planning":
+                    has_plan = bool((t.get("plan_text") or "").strip() or (t.get("plan_json") or "").strip())
+                    if has_plan:
+                        user_msgs = [m for m in self.db.list_messages(tid) if m.get("role") == "user" and (m.get("content") or "").strip()]
+                        latest_feedback = user_msgs[-1]["content"].strip() if len(user_msgs) > 1 else ""
+                        if latest_feedback:
+                            if self.enqueue(tid, skip_clarify=True, follow_up_prompt=latest_feedback, revise_plan=True):
+                                resumed.append(tid)
+                        else:
+                            self.db.update_task(tid, {"status": "awaiting_approval", "error": ""})
+                            resumed.append(tid)
+                    else:
+                        if self.enqueue(tid, skip_clarify=False):
                             resumed.append(tid)
                 else:
                     # queued / triaging
@@ -390,20 +417,21 @@ class TaskRunner(ReleaseMixin, ShippingMixin, QuickAskMixin):
         skip_clarify: bool = False,
         follow_up_prompt: str = "",
         revise_plan: bool = False,
+        verify_only: bool = False,
     ) -> bool:
         """Schedule a task on the bounded concurrent pool; excess tasks wait cleanly in FIFO order."""
-        job: tuple[str, bool, str, bool, threading.Event, dict[str, Any]] | None = None
+        job: tuple[str, bool, str, bool, bool, threading.Event, dict[str, Any]] | None = None
         with self._lock:
             if self._shutting_down.is_set():
                 return False
             if task_id in self._active or task_id in self._pending_ids:
                 return False
-            self._pending.append((task_id, skip_clarify, follow_up_prompt, revise_plan))
+            self._pending.append((task_id, skip_clarify, follow_up_prompt, revise_plan, verify_only))
             self._pending_ids.add(task_id)
             job = self._pop_next_locked()
         if job is not None:
-            tid, sc, fu, rp, ev, holder = job
-            self._pool.submit(self._run_safe, tid, ev, holder, sc, fu, rp)
+            tid, sc, fu, rp, vo, ev, holder = job
+            self._pool.submit(self._run_safe, tid, ev, holder, sc, fu, rp, vo)
         return True
 
     def _run_safe(
@@ -414,9 +442,10 @@ class TaskRunner(ReleaseMixin, ShippingMixin, QuickAskMixin):
         skip_clarify: bool,
         follow_up_prompt: str,
         revise_plan: bool = False,
+        verify_only: bool = False,
     ) -> None:
         try:
-            self._execute_pipeline(task_id, cancel_ev, proc_holder, skip_clarify, follow_up_prompt, revise_plan)
+            self._execute_pipeline(task_id, cancel_ev, proc_holder, skip_clarify, follow_up_prompt, revise_plan, verify_only)
         except Exception as exc:
             if self._shutting_down.is_set():
                 self._record_shutdown_checkpoint(task_id)
@@ -552,12 +581,69 @@ class TaskRunner(ReleaseMixin, ShippingMixin, QuickAskMixin):
                     pass
             return turn_res
 
+        def _fresh_session_prompt() -> str:
+            if preserve_rebase:
+                return (
+                    f"{prompt}\n\n"
+                    "The previous session was interrupted mid-rebase, so you are continuing in a fresh session "
+                    "inside the same worktree. Inspect `git status`, finish resolving any remaining conflict markers, "
+                    "and complete `GIT_EDITOR=true git rebase --continue` without running full test suites."
+                )
+            return (
+                f"{prompt}\n\n"
+                "The previous session could not be resumed, so you are continuing "
+                "in a fresh session inside the same worktree. Inspect git status and continue cleanly "
+                "from where it left off without redoing completed work."
+            )
+
         res = _invoke(prompt, session_id)
         if self._shutting_down.is_set() or cancel_ev.is_set():
             return res, 0
-        if res.ok or not _is_transient_backend_error(res.error):
+        if res.ok:
             return res, 0
         if early_done_check is not None and early_done_check():
+            return res, 0
+
+        # Attempt 0 stale/expired session fallback (matching Quick Ask): switch immediately to a fresh session.
+        if bool(session_id) and _is_session_error(res.error):
+            self.db.add_message(
+                task_id,
+                "system",
+                "Previous session expired or unavailable — starting a fresh session in the same workspace…",
+                project_id=project_id,
+            )
+            if self._recovery_backoff_seconds > 0 and cancel_ev.wait(self._recovery_backoff_seconds):
+                return res, 1
+            if self._shutting_down.is_set() or cancel_ev.is_set():
+                return res, 1
+            cleanup_interrupted_git_state(cwd, abort_in_progress=not preserve_rebase)
+            try:
+                self.db.update_task(task_id, {"session_id": ""}, emit_event=False)
+            except Exception:
+                pass
+            res = _invoke(_fresh_session_prompt(), "")
+            if self._shutting_down.is_set() or cancel_ev.is_set() or res.ok:
+                return res, 1
+            if early_done_check is not None and early_done_check():
+                return res, 1
+            if not _is_transient_backend_error(res.error):
+                return res, 1
+            # One additional transient retry in the same fresh-session worktree
+            self.db.add_message(
+                task_id,
+                "system",
+                "Temporary connection hiccup — retrying automatically in the same workspace…",
+                project_id=project_id,
+            )
+            if self._recovery_backoff_seconds > 0 and cancel_ev.wait(self._recovery_backoff_seconds):
+                return res, 2
+            if self._shutting_down.is_set() or cancel_ev.is_set():
+                return res, 2
+            cleanup_interrupted_git_state(cwd, abort_in_progress=not preserve_rebase)
+            res = _invoke(_fresh_session_prompt(), "")
+            return res, 2
+
+        if not _is_transient_backend_error(res.error):
             return res, 0
 
         # Recovery Attempt 1: keep task running, resume same session_id in existing worktree
@@ -615,21 +701,7 @@ class TaskRunner(ReleaseMixin, ShippingMixin, QuickAskMixin):
             self.db.update_task(task_id, {"session_id": ""}, emit_event=False)
         except Exception:
             pass
-        if preserve_rebase:
-            fresh_prompt = (
-                f"{prompt}\n\n"
-                "The previous session was interrupted mid-rebase, so you are continuing in a fresh session "
-                "inside the same worktree. Inspect `git status`, finish resolving any remaining conflict markers, "
-                "and complete `GIT_EDITOR=true git rebase --continue` without running full test suites."
-            )
-        else:
-            fresh_prompt = (
-                f"{prompt}\n\n"
-                "The previous session stalled due to a transient connection hang, so you are continuing "
-                "in a fresh session inside the same worktree. Inspect git status and continue cleanly "
-                "from where it left off without redoing completed work."
-            )
-        res = _invoke(fresh_prompt, "")
+        res = _invoke(_fresh_session_prompt(), "")
         return res, 2
 
     def _revise_plan_readonly(
@@ -718,6 +790,7 @@ class TaskRunner(ReleaseMixin, ShippingMixin, QuickAskMixin):
         skip_clarify: bool,
         follow_up_prompt: str,
         revise_plan: bool = False,
+        verify_only: bool = False,
     ) -> None:
         task = self.db.get_task(task_id)
         if not task:
@@ -744,7 +817,8 @@ class TaskRunner(ReleaseMixin, ShippingMixin, QuickAskMixin):
         auto_decompose = bool(self.db.get_setting("auto_decompose", True))
         is_child = bool(task.get("parent_task_id"))
         should_triage = (
-            not skip_clarify
+            not verify_only
+            and not skip_clarify
             and not follow_up_prompt
             and not task.get("session_id")
             and not is_child
@@ -755,15 +829,16 @@ class TaskRunner(ReleaseMixin, ShippingMixin, QuickAskMixin):
             self.db.update_task(task_id, {"status": "triaging", "error": ""})
             allow_swarm = auto_decompose or task["mode"] == "swarm"
             triage_prompt = _build_clarify_prompt(project, task, self.db, allow_swarm=allow_swarm)
+            triage_effort = "medium" if effort in ("high", "xhigh", "max", "") else effort
             triage_res = backend.run_turn(
                 cwd=repo,
                 prompt=triage_prompt,
                 model=model,
-                effort="medium" if effort in ("high", "xhigh", "max") else effort,
+                effort=triage_effort,
                 json_schema=CLARIFY_SCHEMA,
                 read_only=True,
                 timeout_seconds=180,
-                on_event=self._stream_handler(task_id, project["id"]),
+                on_event=self._stream_handler(task_id, project["id"], save_session=False),
                 cancel_event=cancel_ev,
                 proc_holder=proc_holder,
             )
@@ -794,11 +869,11 @@ class TaskRunner(ReleaseMixin, ShippingMixin, QuickAskMixin):
                     cwd=repo,
                     prompt=triage_prompt,
                     model=model,
-                    effort="medium" if effort in ("high", "xhigh", "max") else effort,
+                    effort=triage_effort,
                     json_schema=CLARIFY_SCHEMA,
                     read_only=True,
                     timeout_seconds=180,
-                    on_event=self._stream_handler(task_id, project["id"]),
+                    on_event=self._stream_handler(task_id, project["id"], save_session=False),
                     cancel_event=cancel_ev,
                     proc_holder=proc_holder,
                 )
@@ -879,14 +954,23 @@ class TaskRunner(ReleaseMixin, ShippingMixin, QuickAskMixin):
                         self.enqueue(child["id"], skip_clarify=True)
                     return
             elif not triage_res.ok:
-                # If backend failed on triage (e.g. auth error), surface it clearly in plain English!
-                friendly_err = _format_friendly_execution_error(triage_res.error, recovery_attempts=triage_recovered)
-                self.db.update_task(
+                if _is_auth_error(triage_res.error):
+                    friendly_err = _format_friendly_execution_error(triage_res.error, recovery_attempts=triage_recovered)
+                    self.db.update_task(
+                        task_id,
+                        {"status": "failed", "error": friendly_err, "finished_at": utcnow()},
+                    )
+                    self.db.add_message(task_id, "system", friendly_err, project_id=project["id"])
+                    return
+                # Graceful degradation: if triage timed out or hit a backend error after retry,
+                # continue directly into single-agent Stage 2 execution instead of failing the task.
+                triage_reason = "timed out" if "timed out" in (triage_res.error or "").lower() else "hit a backend error"
+                self.db.add_message(
                     task_id,
-                    {"status": "failed", "error": friendly_err, "finished_at": utcnow()},
+                    "system",
+                    f"Initial request review {triage_reason} — proceeding directly to implementation.",
+                    project_id=project["id"],
                 )
-                self.db.add_message(task_id, "system", friendly_err, project_id=project["id"])
-                return
 
         if self._shutting_down.is_set():
             self._record_shutdown_checkpoint(task_id)
@@ -895,8 +979,12 @@ class TaskRunner(ReleaseMixin, ShippingMixin, QuickAskMixin):
             return
 
         # --- Stage 2: Isolated Worktree Execution ---
-        self.db.update_task(task_id, {"status": "running", "error": ""})
         task = self.db.get_task(task_id) or task
+        existing_wt = Path(task["worktree_path"]) if task.get("worktree_path") else None
+        can_skip_to_verify = verify_only and bool(existing_wt and existing_wt.is_dir() and (existing_wt / ".git").exists())
+
+        if not can_skip_to_verify:
+            self.db.update_task(task_id, {"status": "running", "error": ""})
 
         with self._merge_lock_for(project["id"]):
             existing_wt = Path(task["worktree_path"]) if task.get("worktree_path") else None
@@ -930,53 +1018,58 @@ class TaskRunner(ReleaseMixin, ShippingMixin, QuickAskMixin):
             or task
         )
 
-        answered_qa = [q for q in self.db.list_questions(task_id) if q.get("answer")]
-        if follow_up_prompt:
-            exec_prompt = follow_up_prompt
+        res_text = ""
+        if can_skip_to_verify:
+            res_text = self._latest_public_summary(task_id)
         else:
-            exec_prompt = _build_execute_prompt(project, task, self.db, answered_qa=answered_qa)
+            answered_qa = [q for q in self.db.list_questions(task_id) if q.get("answer")]
+            if follow_up_prompt:
+                exec_prompt = follow_up_prompt
+            else:
+                exec_prompt = _build_execute_prompt(project, task, self.db, answered_qa=answered_qa)
 
-        res, recovery_attempts = self._run_turn_with_recovery(
-            task_id=task_id,
-            project_id=project["id"],
-            backend=backend,
-            cwd=wt_dir,
-            prompt=exec_prompt,
-            session_id=task.get("session_id", ""),
-            model=model,
-            effort=effort,
-            timeout_seconds=1800,
-            cancel_ev=cancel_ev,
-            proc_holder=proc_holder,
-        )
-        if self._shutting_down.is_set():
-            self._record_shutdown_checkpoint(task_id)
-            return
-        if cancel_ev.is_set():
-            return
-
-        if not res.ok:
-            friendly_err = _format_friendly_execution_error(res.error, recovery_attempts=recovery_attempts)
-            self.db.update_task(task_id, {"status": "failed", "error": friendly_err, "finished_at": utcnow()})
-            self.db.add_message(task_id, "system", friendly_err, project_id=project["id"])
-            return
-
-        if res.text:
-            self.db.add_message(
-                task_id,
-                "assistant",
-                res.text,
-                metadata={"duration_seconds": round(res.duration_seconds, 1), "backend": backend_id},
+            res, recovery_attempts = self._run_turn_with_recovery(
+                task_id=task_id,
                 project_id=project["id"],
+                backend=backend,
+                cwd=wt_dir,
+                prompt=exec_prompt,
+                session_id=task.get("session_id", ""),
+                model=model,
+                effort=effort,
+                timeout_seconds=3600,
+                cancel_ev=cancel_ev,
+                proc_holder=proc_holder,
             )
-            self._capture_learnings(res.text, project_id=project["id"], task_id=task_id, wt_dir=wt_dir)
+            if self._shutting_down.is_set():
+                self._record_shutdown_checkpoint(task_id)
+                return
+            if cancel_ev.is_set():
+                return
 
-        # Did the agent ask for human input mid-run?
-        mid_questions = _extract_needs_input(res.text)
-        if mid_questions:
-            self.db.add_questions(task_id, mid_questions, project_id=project["id"])
-            self.db.update_task(task_id, {"status": "needs_input"})
-            return
+            if not res.ok:
+                friendly_err = _format_friendly_execution_error(res.error, recovery_attempts=recovery_attempts)
+                self.db.update_task(task_id, {"status": "failed", "error": friendly_err, "finished_at": utcnow()})
+                self.db.add_message(task_id, "system", friendly_err, project_id=project["id"])
+                return
+
+            res_text = res.text
+            if res.text:
+                self.db.add_message(
+                    task_id,
+                    "assistant",
+                    res.text,
+                    metadata={"duration_seconds": round(res.duration_seconds, 1), "backend": backend_id},
+                    project_id=project["id"],
+                )
+                self._capture_learnings(res.text, project_id=project["id"], task_id=task_id, wt_dir=wt_dir)
+
+            # Did the agent ask for human input mid-run?
+            mid_questions = _extract_needs_input(res.text)
+            if mid_questions:
+                self.db.add_questions(task_id, mid_questions, project_id=project["id"])
+                self.db.update_task(task_id, {"status": "needs_input"})
+                return
 
         # --- Stage 3: Fast Local Verification Sensor (devenv-aware, up to 2 auto-fix retries) ---
         verify_cmd = (project.get("verify_cmd") or "").strip()
@@ -1024,7 +1117,7 @@ class TaskRunner(ReleaseMixin, ShippingMixin, QuickAskMixin):
         self.db.update_task(task_id, {"head_commit": head, "diff_summary": diff_summary})
 
         ship_mode = project.get("ship_mode", "auto_merge")
-        pr_body = _strip_control_blocks(res.text)
+        pr_body = _strip_control_blocks(res_text)
         if ship_mode == "auto_merge" and diff["files"]:
             self.ship_task_sync(task_id, push=True, run_deploy=True, pr_body=pr_body)
         elif ship_mode == "auto_pr" and diff["files"]:
@@ -1051,7 +1144,7 @@ class TaskRunner(ReleaseMixin, ShippingMixin, QuickAskMixin):
                 )
         else:
             self.db.update_task(task_id, {"status": "ready", "finished_at": utcnow()})
-            self._schedule_layman_summary(task_id, res.text)
+            self._schedule_layman_summary(task_id, res_text)
 
     def _verify_worktree_with_autofix(
         self,
@@ -1212,6 +1305,7 @@ class TaskRunner(ReleaseMixin, ShippingMixin, QuickAskMixin):
         cancel_ev: threading.Event,
         proc_holder: dict[str, Any],
         timeout_seconds: int = 300,
+        max_output_chars: int = 65536,
     ) -> tuple[bool, str, int]:
         self.db.emit(
             "stream.tool",
@@ -1224,6 +1318,7 @@ class TaskRunner(ReleaseMixin, ShippingMixin, QuickAskMixin):
         proc = subprocess.Popen(
             ["/bin/sh", "-lc", command],
             cwd=str(cwd),
+            stdin=subprocess.DEVNULL,
             stdout=subprocess.PIPE,
             stderr=subprocess.STDOUT,
             text=True,
@@ -1231,24 +1326,63 @@ class TaskRunner(ReleaseMixin, ShippingMixin, QuickAskMixin):
             start_new_session=True,
         )
         proc_holder["proc"] = proc
-        lines: list[str] = []
+
+        timed_out = False
+        cancelled = False
+
+        def _kill_shell_group() -> None:
+            try:
+                os.killpg(proc.pid, signal.SIGTERM)
+            except Exception:
+                try:
+                    proc.terminate()
+                except Exception:
+                    pass
+            try:
+                proc.wait(timeout=3)
+            except Exception:
+                try:
+                    os.killpg(proc.pid, signal.SIGKILL)
+                except Exception:
+                    try:
+                        proc.kill()
+                    except Exception:
+                        pass
+
+        def _shell_watchdog() -> None:
+            nonlocal timed_out, cancelled
+            deadline = t0 + timeout_seconds
+            while proc.poll() is None:
+                if cancel_ev.is_set() or self._shutting_down.is_set():
+                    cancelled = True
+                    _kill_shell_group()
+                    return
+                if time.monotonic() > deadline:
+                    timed_out = True
+                    _kill_shell_group()
+                    return
+                time.sleep(0.1)
+
+        wd = threading.Thread(target=_shell_watchdog, daemon=True)
+        wd.start()
+
+        tail_chunks: deque[str] = deque()
+        buffered_chars = 0
+        cap = max(4096, int(max_output_chars))
         assert proc.stdout is not None
         try:
             for line in proc.stdout:
-                lines.append(line)
-                if cancel_ev.is_set() or (time.monotonic() - t0) > timeout_seconds:
-                    try:
-                        os.killpg(proc.pid, 15)
-                    except Exception:
-                        pass
-                    break
+                if len(line) > cap:
+                    line = line[-cap:]
+                tail_chunks.append(line)
+                buffered_chars += len(line)
+                while buffered_chars > cap and len(tail_chunks) > 1:
+                    buffered_chars -= len(tail_chunks.popleft())
             proc.wait(timeout=5)
         except Exception:
-            try:
-                os.killpg(proc.pid, 9)
-            except Exception:
-                pass
+            _kill_shell_group()
         finally:
+            wd.join(timeout=2)
             try:
                 if proc.stdout:
                     proc.stdout.close()
@@ -1256,10 +1390,17 @@ class TaskRunner(ReleaseMixin, ShippingMixin, QuickAskMixin):
                 pass
             proc_holder.pop("proc", None)
 
-        rc = proc.returncode if proc.returncode is not None else -1
-        out = "".join(lines)
-        ok = rc == 0 and not cancel_ev.is_set() and not self._shutting_down.is_set()
+        out = "".join(tail_chunks)
+        if timed_out:
+            rc = -9
+            out = (out + f"\n[timed out after {timeout_seconds}s]").strip()
+        elif cancelled:
+            rc = -15
+        else:
+            rc = proc.returncode if proc.returncode is not None else -1
+        ok = rc == 0 and not timed_out and not cancelled and not cancel_ev.is_set() and not self._shutting_down.is_set()
         if not self._shutting_down.is_set():
+            err_msg = f"timed out after {timeout_seconds}s" if timed_out else f"exit code {rc}"
             self.db.emit(
                 "stream.tool",
                 {
@@ -1269,7 +1410,7 @@ class TaskRunner(ReleaseMixin, ShippingMixin, QuickAskMixin):
                     "parameters": {"command": command},
                     "output": out[-4000:],
                     "duration_seconds": round(time.monotonic() - t0, 1),
-                    "error": None if ok else {"message": f"exit code {rc}"},
+                    "error": None if ok else {"message": err_msg},
                 },
                 task_id=task_id,
                 project_id=project_id,

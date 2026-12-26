@@ -107,11 +107,122 @@ class AgentBackend:
         timeout_seconds: int = 1800,
         idle_timeout_seconds: int = 300,
         tool_idle_timeout_seconds: int = 720,
+        active_tool_idle_timeout_seconds: int = 1500,
         on_event: StreamCallback | None = None,
         cancel_event: threading.Event | None = None,
         proc_holder: dict[str, Any] | None = None,
     ) -> TurnResult:
         raise NotImplementedError
+
+
+@dataclass(frozen=True)
+class _DescendantSnapshot:
+    pids: frozenset[int]
+    cpu_seconds: float
+    has_active_state: bool
+
+
+def _parse_ps_time(raw: str) -> float:
+    """Parse BSD/POSIX `ps` CPU time (`MM:SS.cc`, `HH:MM:SS`, `D-HH:MM:SS`) into seconds."""
+    text = (raw or "").strip()
+    if not text:
+        return 0.0
+    days = 0
+    if "-" in text:
+        d_part, text = text.split("-", 1)
+        try:
+            days = int(d_part)
+        except ValueError:
+            return 0.0
+    parts = text.split(":")
+    try:
+        if len(parts) == 2:
+            return days * 86400.0 + int(parts[0]) * 60.0 + float(parts[1])
+        if len(parts) == 3:
+            return days * 86400.0 + int(parts[0]) * 3600.0 + int(parts[1]) * 60.0 + float(parts[2])
+        return float(text)
+    except ValueError:
+        return 0.0
+
+
+def _inspect_descendant_activity(root_pid: int) -> _DescendantSnapshot | None:
+    """Return a lightweight snapshot of live descendant processes under `root_pid` (by PGID or PPID)."""
+    try:
+        r = subprocess.run(
+            ["ps", "-ax", "-o", "pid=,ppid=,pgid=,stat=,time="],
+            capture_output=True,
+            text=True,
+            timeout=2.0,
+        )
+    except Exception:
+        return None
+    if r.returncode != 0:
+        return None
+
+    rows: list[tuple[int, int, int, str, float]] = []
+    children_by_ppid: dict[int, list[int]] = {}
+    by_pid: dict[int, tuple[int, int, str, float]] = {}
+    for line in r.stdout.splitlines():
+        parts = line.split()
+        if len(parts) < 5:
+            continue
+        try:
+            pid = int(parts[0])
+            ppid = int(parts[1])
+            pgid = int(parts[2])
+        except ValueError:
+            continue
+        stat = parts[3]
+        cpu = _parse_ps_time(parts[4])
+        rows.append((pid, ppid, pgid, stat, cpu))
+        children_by_ppid.setdefault(ppid, []).append(pid)
+        by_pid[pid] = (ppid, pgid, stat, cpu)
+
+    # Walk both the process group (pgid == root_pid) and the PPID tree rooted at root_pid.
+    seen: set[int] = {root_pid}
+    queue: list[int] = [root_pid]
+    for pid, _ppid, pgid, _stat, _cpu in rows:
+        if pgid == root_pid and pid not in seen:
+            seen.add(pid)
+            queue.append(pid)
+    while queue:
+        cur = queue.pop()
+        for child in children_by_ppid.get(cur, ()):
+            if child not in seen:
+                seen.add(child)
+                queue.append(child)
+    seen.discard(root_pid)
+
+    live_pids: set[int] = set()
+    total_cpu = 0.0
+    has_active = False
+    for pid in seen:
+        info = by_pid.get(pid)
+        if not info:
+            continue
+        _ppid, _pgid, stat, cpu = info
+        lead = stat[:1].upper()
+        if lead in ("Z", "T"):
+            continue
+        live_pids.add(pid)
+        total_cpu += cpu
+        if lead in ("R", "U", "D"):
+            has_active = True
+
+    return _DescendantSnapshot(
+        pids=frozenset(live_pids),
+        cpu_seconds=total_cpu,
+        has_active_state=has_active,
+    )
+
+
+def _is_watchdog_termination(rc: int, stderr_text: str) -> bool:
+    """True when `_spawn_and_stream` itself terminated the subprocess due to cancel, stall, or timeout."""
+    if rc == -15 and stderr_text == "Stopped by user":
+        return True
+    if rc == -9 and (stderr_text.startswith("Stalled (") or stderr_text.startswith("Timed out after ")):
+        return True
+    return False
 
 
 def _spawn_and_stream(
@@ -126,7 +237,9 @@ def _spawn_and_stream(
     stdin_text: str | None = None,
     idle_timeout_seconds: int | float = 300,
     tool_idle_timeout_seconds: int | float = 720,
+    active_tool_idle_timeout_seconds: int | float = 1500,
     is_tool_active: Callable[[], bool] | None = None,
+    descendant_probe_interval: float | None = None,
 ) -> tuple[int, str, float]:
     t0 = time.monotonic()
     last_activity = t0
@@ -156,12 +269,23 @@ def _spawn_and_stream(
     err_thread = threading.Thread(target=_read_stderr, daemon=True)
     err_thread.start()
 
+    stdin_thread: threading.Thread | None = None
     if stdin_text is not None and proc.stdin is not None:
-        try:
-            proc.stdin.write(stdin_text)
-            proc.stdin.close()
-        except Exception:
-            pass
+        def _write_stdin() -> None:
+            assert proc.stdin is not None
+            try:
+                proc.stdin.write(stdin_text)
+                proc.stdin.flush()
+            except Exception:
+                pass
+            finally:
+                try:
+                    proc.stdin.close()
+                except Exception:
+                    pass
+
+        stdin_thread = threading.Thread(target=_write_stdin, daemon=True)
+        stdin_thread.start()
 
     def _kill_proc_group() -> None:
         try:
@@ -189,6 +313,9 @@ def _spawn_and_stream(
     def _watchdog() -> None:
         nonlocal timed_out, stalled_seconds, cancelled
         deadline = t0 + timeout_seconds
+        seen_activity = last_activity
+        last_snap: _DescendantSnapshot | None = None
+        last_probe_ts = 0.0
         while proc.poll() is None:
             if cancel_event is not None and cancel_event.is_set():
                 cancelled = True
@@ -199,6 +326,10 @@ def _spawn_and_stream(
                 timed_out = True
                 _kill_proc_group()
                 return
+            if last_activity != seen_activity:
+                seen_activity = last_activity
+                last_snap = None
+                last_probe_ts = 0.0
             tool_active = False
             if is_tool_active is not None:
                 try:
@@ -206,11 +337,48 @@ def _spawn_and_stream(
                 except Exception:
                     tool_active = False
             idle_limit = tool_idle_timeout_seconds if tool_active else idle_timeout_seconds
-            if idle_limit > 0 and (now - last_activity) >= idle_limit:
-                if proc.poll() is None:
-                    stalled_seconds = max(1, int(now - last_activity))
-                    _kill_proc_group()
-                return
+            idle_elapsed = now - last_activity
+            if idle_limit > 0 and idle_elapsed >= idle_limit:
+                active_ceiling = max(idle_limit, active_tool_idle_timeout_seconds)
+                if idle_elapsed >= active_ceiling:
+                    if proc.poll() is None:
+                        stalled_seconds = max(1, int(idle_elapsed))
+                        _kill_proc_group()
+                    return
+                probe_interval = (
+                    descendant_probe_interval
+                    if descendant_probe_interval is not None
+                    else max(0.4, min(5.0, idle_limit * 0.25))
+                )
+                if last_snap is None:
+                    snap = _inspect_descendant_activity(proc.pid)
+                    if snap is None or not snap.pids:
+                        if proc.poll() is None:
+                            stalled_seconds = max(1, int(idle_elapsed))
+                            _kill_proc_group()
+                        return
+                    last_snap = snap
+                    last_probe_ts = now
+                elif (now - last_probe_ts) >= probe_interval:
+                    snap = _inspect_descendant_activity(proc.pid)
+                    if snap is None or not snap.pids:
+                        if proc.poll() is None:
+                            stalled_seconds = max(1, int(idle_elapsed))
+                            _kill_proc_group()
+                        return
+                    making_progress = (
+                        snap.has_active_state
+                        or (snap.cpu_seconds > last_snap.cpu_seconds + 1e-6)
+                        or (snap.pids != last_snap.pids)
+                    )
+                    if making_progress:
+                        last_snap = snap
+                        last_probe_ts = now
+                    else:
+                        if proc.poll() is None:
+                            stalled_seconds = max(1, int(idle_elapsed))
+                            _kill_proc_group()
+                        return
             time.sleep(0.25)
 
     wd_thread = threading.Thread(target=_watchdog, daemon=True)
@@ -226,6 +394,8 @@ def _spawn_and_stream(
     finally:
         proc.wait()
         err_thread.join(timeout=2)
+        if stdin_thread is not None:
+            stdin_thread.join(timeout=2)
         for pipe in (proc.stdout, proc.stderr):
             try:
                 if pipe:
@@ -254,13 +424,25 @@ DEFAULT_AGY_MODELS: list[dict[str, str]] = [
     {"id": "gemini-4-neon-high", "label": "Gemini Neon (High)"},
     {"id": "gemini-4-neon-xhigh", "label": "Gemini Neon (XHigh)"},
     {"id": "gemini-4-neon-medium", "label": "Gemini Neon (Medium)"},
+    {"id": "gemini-4-neon-low", "label": "Gemini Neon (Low)"},
     {"id": "gemini-4-carbon-high", "label": "Gemini Carbon (High)"},
     {"id": "gemini-4-carbon-medium", "label": "Gemini Carbon (Medium)"},
+    {"id": "gemini-4-carbon-low", "label": "Gemini Carbon (Low)"},
     {"id": "gemini-helium-high", "label": "Gemini Helium (High)"},
     {"id": "gemini-4-hydrogen-medium", "label": "Gemini Hydrogen (Medium)"},
     {"id": "gemini-pro-orchestrator-neon", "label": "Orchestrator (Neon)"},
     {"id": "gemini-pro-orchestrator", "label": "Orchestrator (Carbon)"},
 ]
+
+_AGY_EFFORT_RANK: dict[str, int] = {
+    "none": 0,
+    "low": 1,
+    "medium": 2,
+    "high": 3,
+    "xhigh": 4,
+    "max": 5,
+}
+_AGY_EFFORT_SUFFIX_RE = re.compile(r"^(.+)-(low|medium|high|xhigh)$")
 
 
 class AgyBackend(AgentBackend):
@@ -269,10 +451,54 @@ class AgyBackend(AgentBackend):
 
     def __init__(self) -> None:
         self._models_cache: tuple[float, list[dict[str, str]]] | None = None
+        self._api_key: str = ""
         self._login_lock = threading.Lock()
         self._login_proc: subprocess.Popen[str] | None = None
         self._login_url: str = ""
         self._login_output: list[str] = []
+
+    def _env(self) -> dict[str, str]:
+        return _clean_env({"GEMINI_API_KEY": self._api_key} if self._api_key else None)
+
+    def _resolve_model_and_effort(self, model: str, effort: str) -> tuple[str, str]:
+        """Resolve `(model, effort)` flags cleanly without `agy` model/effort conflicts.
+
+        When a caller requests a lower explicit effort (`low` or `medium`) and `model` ends in a
+        higher effort suffix (e.g. `gemini-4-neon-high` or `gemini-4-neon-xhigh`), rewrite the
+        model variant cleanly so lightweight internal turns genuinely run at lower effort/cost.
+        """
+        clean_model = (model or "").strip()
+        req_effort = (effort or "").strip().lower()
+        if not clean_model:
+            return "", req_effort
+
+        match = _AGY_EFFORT_SUFFIX_RE.match(clean_model)
+        if not match:
+            return clean_model, req_effort
+
+        base, model_effort = match.group(1), match.group(2)
+        if not req_effort or req_effort == model_effort:
+            return clean_model, ""
+
+        req_rank = _AGY_EFFORT_RANK.get(req_effort)
+        model_rank = _AGY_EFFORT_RANK.get(model_effort)
+        if req_rank is None or model_rank is None:
+            return clean_model, ""
+
+        # Never silently upgrade a user's explicit lower-effort model choice (e.g. -medium + default_effort=high).
+        if req_rank >= model_rank:
+            return clean_model, ""
+
+        # Downgrade to the requested lower effort variant when valid (or fall back to base + --effort).
+        candidate = f"{base}-{req_effort}"
+        known_ids = {m["id"] for m in self._models_cache[1]} if self._models_cache else None
+        if req_effort in ("low", "medium"):
+            if known_ids is None or candidate in known_ids:
+                return candidate, ""
+            if req_effort == "low" and f"{base}-medium" in known_ids:
+                return f"{base}-medium", ""
+            return base, req_effort
+        return base, req_effort
 
     def binary(self) -> str | None:
         return find_binary("agy")
@@ -305,19 +531,19 @@ class AgyBackend(AgentBackend):
 
         version = ""
         try:
-            v = subprocess.run([bin_path, "--version"], capture_output=True, text=True, timeout=5, env=_clean_env())
+            v = subprocess.run([bin_path, "--version"], capture_output=True, text=True, timeout=5, env=self._env())
             version = (v.stdout or v.stderr).strip().splitlines()[-1] if (v.stdout or v.stderr).strip() else ""
         except Exception:
             pass
 
         agy_cfg = self._read_agy_settings()
-        has_api_key = agy_cfg.get("modelProvider") == "gemini" and bool(os.environ.get("GEMINI_API_KEY"))
+        has_api_key = agy_cfg.get("modelProvider") == "gemini" and bool(self._api_key or os.environ.get("GEMINI_API_KEY"))
         authenticated = has_api_key
         auth_detail = "Authenticated via GEMINI_API_KEY" if has_api_key else ""
 
         if not authenticated:
             try:
-                r = subprocess.run([bin_path, "login", "--status"], capture_output=True, text=True, timeout=8, env=_clean_env())
+                r = subprocess.run([bin_path, "login", "--status"], capture_output=True, text=True, timeout=8, env=self._env())
                 authenticated = r.returncode == 0
                 auth_detail = (r.stdout or r.stderr).strip()
             except Exception as exc:
@@ -343,7 +569,7 @@ class AgyBackend(AgentBackend):
         if not bin_path:
             return DEFAULT_AGY_MODELS
         try:
-            r = subprocess.run([bin_path, "models"], capture_output=True, text=True, timeout=10, env=_clean_env())
+            r = subprocess.run([bin_path, "models"], capture_output=True, text=True, timeout=10, env=self._env())
             if r.returncode == 0 and r.stdout.strip():
                 parsed: list[dict[str, str]] = []
                 for line in r.stdout.splitlines():
@@ -380,7 +606,7 @@ class AgyBackend(AgentBackend):
                 stderr=subprocess.STDOUT,
                 text=True,
                 bufsize=1,
-                env=_clean_env(),
+                env=self._env(),
             )
             self._login_proc = proc
 
@@ -426,16 +652,17 @@ class AgyBackend(AgentBackend):
             }
 
     def configure_api_key(self, api_key: str) -> dict[str, Any]:
-        """Configure GEMINI_API_KEY mode in ~/.gemini/antigravity-cli/settings.json."""
+        """Configure GEMINI_API_KEY mode in ~/.gemini/antigravity-cli/settings.json without polluting os.environ."""
         p = self._settings_path()
         p.parent.mkdir(parents=True, exist_ok=True)
         cfg = self._read_agy_settings()
-        if api_key.strip():
+        cleaned = api_key.strip()
+        if cleaned:
             cfg["modelProvider"] = "gemini"
-            os.environ["GEMINI_API_KEY"] = api_key.strip()
+            self._api_key = cleaned
         else:
             cfg.pop("modelProvider", None)
-            os.environ.pop("GEMINI_API_KEY", None)
+            self._api_key = ""
         p.write_text(json.dumps(cfg, indent=2) + "\n")
         self._models_cache = None
         return {"ok": True}
@@ -453,6 +680,7 @@ class AgyBackend(AgentBackend):
         timeout_seconds: int = 1800,
         idle_timeout_seconds: int = 300,
         tool_idle_timeout_seconds: int = 720,
+        active_tool_idle_timeout_seconds: int = 1500,
         on_event: StreamCallback | None = None,
         cancel_event: threading.Event | None = None,
         proc_holder: dict[str, Any] | None = None,
@@ -461,15 +689,25 @@ class AgyBackend(AgentBackend):
         if not bin_path:
             return TurnResult(ok=False, error="Antigravity CLI (agy) is not installed")
 
-        cmd = [bin_path, "-p", prompt, "--output-format", "stream-json", "--dangerously-skip-permissions"]
-        if model:
-            cmd += ["--model", model]
-        if effort and (not model or not any(model.endswith(f"-{lvl}") for lvl in ("low", "medium", "high", "xhigh"))):
-            cmd += ["--effort", effort]
+        eff_model, eff_flag = self._resolve_model_and_effort(model, effort)
+        cmd = [
+            bin_path,
+            "--input-format",
+            "stream-json",
+            "--output-format",
+            "stream-json",
+            "--dangerously-skip-permissions",
+        ]
+        if eff_model:
+            cmd += ["--model", eff_model]
+        if eff_flag:
+            cmd += ["--effort", eff_flag]
         if session_id:
             cmd += ["--conversation", session_id]
         if read_only:
             cmd += ["--mode", "plan"]
+
+        stdin_payload = json.dumps({"event": "user", "message": {"content": prompt}}) + "\n"
 
         schema_tmp: Path | None = None
         if json_schema is not None:
@@ -552,13 +790,15 @@ class AgyBackend(AgentBackend):
             rc, stderr_text, dur = _spawn_and_stream(
                 cmd,
                 cwd=cwd,
-                env=_clean_env(),
+                env=self._env(),
                 timeout_seconds=timeout_seconds,
                 on_line=_handle_line,
                 cancel_event=cancel_event,
                 proc_holder=proc_holder,
+                stdin_text=stdin_payload,
                 idle_timeout_seconds=idle_timeout_seconds,
                 tool_idle_timeout_seconds=tool_idle_timeout_seconds,
+                active_tool_idle_timeout_seconds=active_tool_idle_timeout_seconds,
                 is_tool_active=lambda: bool(active_tools),
             )
         finally:
@@ -571,8 +811,9 @@ class AgyBackend(AgentBackend):
         usage = TokenUsage()
         structured = None
         text = "".join(res_text_parts).strip()
-        error = ""
-        ok = rc == 0
+        watchdog_kill = _is_watchdog_termination(rc, stderr_text)
+        error = stderr_text if watchdog_kill else ""
+        ok = (rc == 0) and not watchdog_kill
 
         if final_result:
             if final_result.get("response"):
@@ -587,7 +828,7 @@ class AgyBackend(AgentBackend):
                 thinking_tokens=int(u.get("thinking_tokens") or 0),
             )
             st = str(final_result.get("status") or "")
-            if st and st != "SUCCESS":
+            if not watchdog_kill and st and st != "SUCCESS":
                 ok = False
                 error = str(final_result.get("error") or f"agy status: {st}")
 
@@ -686,6 +927,7 @@ class ClaudeBackend(AgentBackend):
         timeout_seconds: int = 1800,
         idle_timeout_seconds: int = 300,
         tool_idle_timeout_seconds: int = 720,
+        active_tool_idle_timeout_seconds: int = 1500,
         on_event: StreamCallback | None = None,
         cancel_event: threading.Event | None = None,
         proc_holder: dict[str, Any] | None = None,
@@ -701,7 +943,6 @@ class ClaudeBackend(AgentBackend):
         cmd = [
             bin_path,
             "-p",
-            prompt,
             "--output-format",
             "stream-json",
             "--verbose",
@@ -785,16 +1026,19 @@ class ClaudeBackend(AgentBackend):
             on_line=_handle_line,
             cancel_event=cancel_event,
             proc_holder=proc_holder,
+            stdin_text=prompt,
             idle_timeout_seconds=idle_timeout_seconds,
             tool_idle_timeout_seconds=tool_idle_timeout_seconds,
+            active_tool_idle_timeout_seconds=active_tool_idle_timeout_seconds,
             is_tool_active=lambda: bool(active_tools),
         )
 
         usage = TokenUsage()
         structured = None
         text = "\n".join(text_parts).strip()
-        error = ""
-        ok = rc == 0
+        watchdog_kill = _is_watchdog_termination(rc, stderr_text)
+        error = stderr_text if watchdog_kill else ""
+        ok = (rc == 0) and not watchdog_kill
 
         if final_result:
             if final_result.get("result"):
@@ -808,7 +1052,7 @@ class ClaudeBackend(AgentBackend):
                 cache_read_tokens=int(u.get("cache_read_input_tokens") or 0),
                 cost_usd=float(final_result.get("total_cost_usd") or 0.0),
             )
-            if final_result.get("is_error"):
+            if not watchdog_kill and final_result.get("is_error"):
                 ok = False
                 error = str(final_result.get("result") or "Claude returned error")
 
@@ -895,6 +1139,7 @@ class CodexBackend(AgentBackend):
         timeout_seconds: int = 1800,
         idle_timeout_seconds: int = 300,
         tool_idle_timeout_seconds: int = 720,
+        active_tool_idle_timeout_seconds: int = 1500,
         on_event: StreamCallback | None = None,
         cancel_event: threading.Event | None = None,
         proc_holder: dict[str, Any] | None = None,
@@ -920,7 +1165,7 @@ class CodexBackend(AgentBackend):
             schema_tmp = Path(name)
             schema_tmp.write_text(json.dumps(json_schema))
             cmd += ["--output-schema", str(schema_tmp)]
-        cmd.append(prompt)
+        cmd.append("-")
 
         res_session_id = session_id
         text_parts: list[str] = []
@@ -977,8 +1222,10 @@ class CodexBackend(AgentBackend):
                 on_line=_handle_line,
                 cancel_event=cancel_event,
                 proc_holder=proc_holder,
+                stdin_text=prompt,
                 idle_timeout_seconds=idle_timeout_seconds,
                 tool_idle_timeout_seconds=tool_idle_timeout_seconds,
+                active_tool_idle_timeout_seconds=active_tool_idle_timeout_seconds,
                 is_tool_active=lambda: bool(active_tools),
             )
         finally:

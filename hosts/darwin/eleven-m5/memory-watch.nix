@@ -22,6 +22,7 @@ let
   # Matched against process cwds only; quoted because nix-darwin runs `command` through /bin/sh -c.
   agentRoots = [
     "${home}/Projects/*/.worktrees/*"
+    "${home}/.workbench/worktrees/*/*"
     "/private/tmp/verify-pending-*"
     "/private/var/folders/*/*/T/verify-pending-*"
   ];
@@ -31,6 +32,8 @@ let
   agentSessions = [
     "claude"
     ".claude-unwrapped"
+    "agy"
+    "codex"
   ];
   # A runner's user is null for the shared account.
   runnerUsers = lib.unique (

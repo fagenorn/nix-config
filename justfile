@@ -483,7 +483,7 @@ swarm-build:
 
 # Run Swarm unit and end-to-end tests
 swarm-test:
-  python3 -W default -m unittest -v workbench/tests/test_workbench.py
+  python3 -W default -m unittest discover -s workbench/tests -p 'test_*.py' -v
 
 # Run Swarm locally from source on port 27184
 swarm port="27184":

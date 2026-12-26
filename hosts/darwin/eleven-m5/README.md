@@ -251,9 +251,10 @@ it is in its `verify_run` event and its alert only.
 `memory-floor` is a root daemon (`KeepAlive`) that ends agent and CI workloads
 when memory stays under `floorGiB`. It only ends a workload with a declared
 owner: the agent user (`--agent-user`), whose processes count when their working
-directory is under a worktree (`~/Projects/*/.worktrees/*`) or a verification
+directory is under a worktree (`~/Projects/*/.worktrees/*`,
+`~/.workbench/worktrees/*/*`) or a verification
 run's temporary directory, or when it runs below a declared session program
-(`claude`, `.claude-unwrapped`; `--agent-session`): the processes below the
+(`claude`, `.claude-unwrapped`, `agy`, `codex`; `--agent-session`): the processes below the
 session's child (the shell a tool call starts) are grouped as `agent:session:<pid>`
 whatever their working directory, and a session's own processes are never
 members of that session grouping (one inside a declared root still joins that

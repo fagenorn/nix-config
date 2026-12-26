@@ -285,7 +285,9 @@ class FloorDaemonTest(unittest.TestCase):
     def test_the_floor_daemon_declares_the_agent_roots_and_every_runner_user(self):
         command, owner = self.floor["command"], self.got["owner"]
         for root in (
-            f"'/Users/{owner}/Projects/*/.worktrees/*'", "'/private/tmp/verify-pending-*'",
+            f"'/Users/{owner}/Projects/*/.worktrees/*'",
+            f"'/Users/{owner}/.workbench/worktrees/*/*'",
+            "'/private/tmp/verify-pending-*'",
             "'/private/var/folders/*/*/T/verify-pending-*'",
         ):
             with self.subTest(root=root):
@@ -296,8 +298,9 @@ class FloorDaemonTest(unittest.TestCase):
             with self.subTest(user=user):
                 self.assertEqual(command.count(f"--runner-user {user} "), 1)
         self.assertEqual(command.count("--runner-user "), len(users))
-        self.assertEqual(command.count("--agent-session claude "), 1)
-        self.assertEqual(command.count("--agent-session .claude-unwrapped "), 1)
+        for session in ("claude", ".claude-unwrapped", "agy", "codex"):
+            with self.subTest(session=session):
+                self.assertEqual(command.count(f"--agent-session {session} "), 1)
         self.assertGreater(command.index("--agent-session "), command.rindex("--agent-root "))
 
 
