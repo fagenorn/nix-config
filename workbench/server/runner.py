@@ -581,15 +581,25 @@ class TaskRunner(ReleaseMixin, ShippingMixin, QuickAskMixin):
         task = self.db.get_task(task_id)
         if not task:
             return False
-        stoppable = ("queued", "triaging", "planning", "swarming", "running", "verifying", "watching_ci", "shipping")
-        cascade_stoppable = stoppable + ("needs_input", "awaiting_approval")
-        allowed_states = cascade_stoppable if _cascade else stoppable
-        if task["status"] not in allowed_states:
+        stoppable = (
+            "queued",
+            "triaging",
+            "planning",
+            "swarming",
+            "running",
+            "verifying",
+            "watching_ci",
+            "shipping",
+            "needs_input",
+            "awaiting_approval",
+        )
+        if task["status"] not in stoppable:
             return False
 
         was_swarming = task["status"] == "swarming"
         # Mark parent stopped FIRST so concurrent child exit rollups never overwrite user stop.
         self.db.update_task(task_id, {"status": "stopped", "error": "Stopped by user", "finished_at": utcnow()})
+        self.db.dismiss_open_questions(task_id, "Dismissed: task stopped by user.", answered_by="system")
         self.db.add_message(task_id, "system", "Task stopped by user.", project_id=task["project_id"])
         if was_swarming and not _cascade:
             children = self.db.list_child_tasks(task_id)
@@ -599,7 +609,7 @@ class TaskRunner(ReleaseMixin, ShippingMixin, QuickAskMixin):
                 if child.get("status") == "queued":
                     self.stop_task(child["id"], _cascade=True)
             for child in children:
-                if child.get("status") in cascade_stoppable and child.get("status") != "queued":
+                if child.get("status") in stoppable and child.get("status") != "queued":
                     self.stop_task(child["id"], _cascade=True)
         if not _cascade:
             self._sync_parent_mission(task_id)
@@ -1297,7 +1307,11 @@ class TaskRunner(ReleaseMixin, ShippingMixin, QuickAskMixin):
         if can_skip_to_verify:
             res_text = self._latest_public_summary(task_id)
         else:
-            answered_qa = [q for q in self.db.list_questions(task_id) if q.get("answer")]
+            answered_qa = [
+                q
+                for q in self.db.list_questions(task_id)
+                if q.get("answer") and q.get("answered_by") != "system"
+            ]
             if follow_up_prompt:
                 exec_prompt = follow_up_prompt
             else:

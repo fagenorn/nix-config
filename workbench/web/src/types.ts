@@ -151,6 +151,8 @@ export interface Question {
   id: string;
   task_id: string;
   task_title?: string;
+  task_status?: TaskStatus;
+  task_archived?: number;
   project_id?: string;
   project_name?: string;
   prompt: string;

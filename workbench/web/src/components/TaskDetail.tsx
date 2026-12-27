@@ -35,7 +35,7 @@ import {
 import type { DiffInfo, Task, TaskDetailData, ToolEvent } from "../types";
 import { DictationButton, type DictationHandle } from "./DictationButton";
 import { ProposedPlanCard } from "./ProposedPlanCard";
-import { ACTIVE_STATUSES, formatTokens, StatusBadge, StatusDot, timeAgo } from "./StatusBadge";
+import { ACTIVE_STATUSES, formatTokens, NEEDS_YOU_STATUSES, StatusBadge, StatusDot, timeAgo } from "./StatusBadge";
 import {
   extractExecutiveSummary,
   extractStructuredPlan,
@@ -154,11 +154,14 @@ export function TaskDetail({
 
   const { task, messages, questions, attachments, events } = detail;
   const isActive = ACTIVE_STATUSES.includes(task.status);
+  const canStop = isActive || NEEDS_YOU_STATUSES.includes(task.status);
+  const isTerminalOrArchived =
+    Boolean(task.archived) || ["stopped", "failed", "cancelled", "shipped"].includes(task.status);
   const parentMission = task.parent_task_id
     ? allTasks.find((t) => t.id === task.parent_task_id) || null
     : null;
   const childWorkers = allTasks.filter((t) => t.parent_task_id === task.id);
-  const openQuestions = questions.filter((q) => !q.answer);
+  const openQuestions = isTerminalOrArchived ? [] : questions.filter((q) => !q.answer);
   const persistedTools: ToolEvent[] = events
     .filter((e) => e.kind === "stream.tool")
     .map((e) => e.payload as unknown as ToolEvent);
@@ -389,7 +392,7 @@ export function TaskDetail({
 
           {/* Plain-English Actions */}
           <div className="flex items-center gap-1.5 flex-wrap">
-            {isActive && (
+            {canStop && (
               <button
                 onClick={() => runAction("stop", () => api.stopTask(taskId))}
                 disabled={busy === "stop"}

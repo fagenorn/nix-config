@@ -836,6 +836,242 @@ class Wave2BHardeningTest(unittest.TestCase):
         finally:
             self.db.unsubscribe(sse_q)
 
+    # ------------------------------------------------------------------
+    # 5. Release Auto-Supersede, Stop in Wait States, & Stale Question Hygiene
+    # ------------------------------------------------------------------
+
+    def test_auto_supersede_swarm_release_tasks_on_release_and_green_checks(self) -> None:
+        """Releasing cleanly or turning PR/branch checks green auto-closes stale swarm-release tasks (including archived)."""
+        # Scenario A: Branch release PR turns green and deploys cleanly
+        repo = _init_repo(self.tmp / "supersede-branch-repo")
+        subprocess.run(["git", "-C", str(repo), "checkout", "-b", "dev"], check=True, capture_output=True)
+        (repo / "app.txt").write_text("v2\n")
+        subprocess.run(["git", "-C", str(repo), "add", "app.txt"], check=True)
+        subprocess.run(["git", "-C", str(repo), "commit", "-m", "Add v2", "--no-gpg-sign"], check=True, capture_output=True)
+        head_sha = subprocess.run(["git", "-C", str(repo), "rev-parse", "HEAD"], check=True, capture_output=True, text=True).stdout.strip()
+        subprocess.run(["git", "-C", str(repo), "update-ref", "refs/remotes/origin/dev", head_sha], check=True)
+        subprocess.run(["git", "-C", str(repo), "update-ref", "refs/remotes/origin/main", head_sha], check=True)
+
+        proj = onboard_local_project(self.db, path=str(repo), name="jarbird-sim", verify_cmd="", ship_mode="auto_merge")
+        self.db.update_project(
+            proj["id"],
+            {
+                "default_branch": "dev",
+                "release_branch": "main",
+                "release_mode": "auto",
+                "release_status": "watching_ci",
+                "release_pr_url": "https://github.com/org/jarbird-sim/pull/42",
+            },
+        )
+
+        # Stale swarm-release tasks across all 4 supersedable statuses (including archived needs_input)
+        t_queued = self.db.create_task(project_id=proj["id"], title="Queued release fix", prompt="Fix CI", created_by="swarm-release")
+        t_arch_input = self.db.create_task(project_id=proj["id"], title="Archived release fix", prompt="Fix CI", created_by="swarm-release")
+        self.db.update_task(t_arch_input["id"], {"status": "needs_input", "archived": 1})
+        self.db.add_questions(
+            t_arch_input["id"],
+            [{"question": "Which env var should be set?", "options": ["A", "B"], "recommended": "A"}],
+            project_id=proj["id"],
+        )
+        t_approval = self.db.create_task(project_id=proj["id"], title="Plan release fix", prompt="Fix CI", created_by="swarm-release")
+        self.db.update_task(t_approval["id"], {"status": "awaiting_approval"})
+        t_ready = self.db.create_task(project_id=proj["id"], title="Ready release fix", prompt="Fix CI", created_by="swarm-release")
+        self.db.update_task(t_ready["id"], {"status": "ready"})
+
+        # Non-supersedable tasks: owner needs_input + actively running swarm-release task
+        t_owner = self.db.create_task(project_id=proj["id"], title="Owner feature", prompt="Build feature", created_by="owner")
+        self.db.update_task(t_owner["id"], {"status": "needs_input"})
+        self.db.add_questions(
+            t_owner["id"],
+            [{"question": "Keep dark mode default?", "options": ["Yes", "No"], "recommended": "Yes"}],
+            project_id=proj["id"],
+        )
+        t_running = self.db.create_task(project_id=proj["id"], title="Active release fix", prompt="Still working", created_by="swarm-release")
+        self.db.update_task(t_running["id"], {"status": "running"})
+
+        green_pr = {
+            "ok": True,
+            "state": "OPEN",
+            "is_draft": False,
+            "merge_state": "CLEAN",
+            "checks_pending": [],
+            "checks_failed": [],
+            "checks_passed": [{"name": "CI"}],
+        }
+        with (
+            mock.patch.object(git_ops_mod, "count_unreleased_commits", return_value=(1, ["Add v2"])),
+            mock.patch.object(git_ops_mod, "inspect_pull_request", return_value=green_pr),
+            mock.patch.object(git_ops_mod, "merge_pull_request", return_value={"ok": True}),
+        ):
+            self.runner.poll_releases_once()
+
+        for tid in (t_queued["id"], t_arch_input["id"], t_approval["id"], t_ready["id"]):
+            fresh = self.db.get_task(tid)
+            assert fresh is not None
+            self.assertEqual(fresh["status"], "stopped", f"Expected {tid} stopped")
+            self.assertTrue(fresh["finished_at"], f"Expected finished_at set on {tid}")
+            self.assertEqual(fresh["error"], "")
+            sys_msgs = [m["content"] for m in self.db.list_messages(tid) if m["role"] == "system"]
+            self.assertTrue(any("superseded" in m.lower() for m in sys_msgs), f"Missing superseded note on {tid}: {sys_msgs}")
+
+        # Open question on archived swarm-release task was cleanly resolved by system
+        qs_arch = self.db.list_questions(task_id=t_arch_input["id"])
+        self.assertEqual(len(qs_arch), 1)
+        self.assertTrue(qs_arch[0]["answer"])
+        self.assertEqual(qs_arch[0]["answered_by"], "system")
+        self.assertEqual(self.db.list_questions(task_id=t_arch_input["id"], only_open=True), [])
+
+        # Owner task and actively running swarm-release task remain untouched
+        self.assertEqual(self.db.get_task(t_owner["id"])["status"], "needs_input")
+        self.assertEqual(len(self.db.list_questions(task_id=t_owner["id"], only_open=True)), 1)
+        self.assertEqual(self.db.get_task(t_running["id"])["status"], "running")
+
+        # Scenario B: Command release succeeds -> supersedes stale swarm-release task
+        cmd_repo = _init_repo(self.tmp / "supersede-cmd-repo")
+        cmd_head = subprocess.run(["git", "-C", str(cmd_repo), "rev-parse", "HEAD"], check=True, capture_output=True, text=True).stdout.strip()
+        cmd_proj = onboard_local_project(
+            self.db,
+            path=str(cmd_repo),
+            name="cmd-release-sim",
+            verify_cmd="",
+            deploy_cmd="echo ok",
+            ship_mode="auto_merge",
+        )
+        self.db.update_project(cmd_proj["id"], {"release_mode": "auto", "release_status": "releasing"})
+        t_cmd_stale = self.db.create_task(project_id=cmd_proj["id"], title="Fix cmd release", prompt="Fix deploy", created_by="swarm-release")
+        self.db.update_task(t_cmd_stale["id"], {"status": "needs_input"})
+        self.db.add_questions(t_cmd_stale["id"], [{"question": "Retry deploy?"}], project_id=cmd_proj["id"])
+
+        res_dir = self.data_dir / "release-results"
+        res_dir.mkdir(parents=True, exist_ok=True)
+        (res_dir / f"{cmd_proj['id']}.json").write_text(
+            json.dumps({"ok": True, "commit": cmd_head, "finished_at": "2026-12-26T12:00:00.000000Z"}),
+            encoding="utf-8",
+        )
+        self.runner.reconcile_command_releases()
+
+        self.assertEqual(self.db.get_project(cmd_proj["id"])["release_status"], "released")
+        self.assertEqual(self.db.get_task(t_cmd_stale["id"])["status"], "stopped")
+        self.assertEqual(self.db.list_questions(task_id=t_cmd_stale["id"], only_open=True), [])
+
+        # Scenario C: Integration branch checks turn green before opening release PR
+        br_repo = _init_repo(self.tmp / "supersede-def-green-repo")
+        br_proj = onboard_local_project(self.db, path=str(br_repo), name="def-green-sim", verify_cmd="", ship_mode="auto_merge")
+        self.db.update_project(
+            br_proj["id"],
+            {"default_branch": "dev", "release_branch": "main", "release_mode": "auto", "release_status": "batching"},
+        )
+        t_def_stale = self.db.create_task(project_id=br_proj["id"], title="Fix dev checks", prompt="Fix dev", created_by="swarm-release")
+        self.db.update_task(t_def_stale["id"], {"status": "needs_input"})
+        self.db.add_questions(t_def_stale["id"], [{"question": "Skip flaky test?"}], project_id=br_proj["id"])
+
+        with (
+            mock.patch.object(git_ops_mod, "count_unreleased_commits", return_value=(1, ["Fix"])),
+            mock.patch.object(git_ops_mod, "inspect_branch_checks", return_value={"ok": True, "state": "success"}),
+            mock.patch.object(self.runner._pool, "submit"),
+        ):
+            self.runner.poll_releases_once()
+
+        self.assertEqual(self.db.get_task(t_def_stale["id"])["status"], "stopped")
+        self.assertEqual(self.db.list_questions(task_id=t_def_stale["id"], only_open=True), [])
+
+    def test_stop_task_handles_needs_input_and_awaiting_approval(self) -> None:
+        """Stopping tasks in needs_input or awaiting_approval transitions to stopped, sets finished_at, and clears open questions."""
+        repo = _init_repo(self.tmp / "stop-wait-repo")
+        proj = onboard_local_project(self.db, path=str(repo), name="stop-wait-demo", verify_cmd="", ship_mode="manual")
+
+        t_input = self.db.create_task(project_id=proj["id"], title="Waiting for answer", prompt="Need info")
+        self.db.update_task(t_input["id"], {"status": "needs_input"})
+        self.db.add_questions(
+            t_input["id"],
+            [{"question": "Which region?", "options": ["US", "EU"], "recommended": "US"}],
+            project_id=proj["id"],
+        )
+
+        t_plan = self.db.create_task(project_id=proj["id"], title="Waiting for plan review", prompt="Make plan", mode="plan")
+        self.db.update_task(t_plan["id"], {"status": "awaiting_approval", "plan_text": "1. Do X"})
+
+        st1, _, b1 = self._req("POST", f"/api/tasks/{t_input['id']}/stop", {})
+        self.assertEqual(st1, 200)
+        self.assertTrue(json.loads(b1)["stopped"])
+        fresh_input = self.db.get_task(t_input["id"])
+        assert fresh_input is not None
+        self.assertEqual(fresh_input["status"], "stopped")
+        self.assertTrue(fresh_input["finished_at"])
+
+        st2, _, b2 = self._req("POST", f"/api/tasks/{t_plan['id']}/stop", {})
+        self.assertEqual(st2, 200)
+        self.assertTrue(json.loads(b2)["stopped"])
+        fresh_plan = self.db.get_task(t_plan["id"])
+        assert fresh_plan is not None
+        self.assertEqual(fresh_plan["status"], "stopped")
+        self.assertTrue(fresh_plan["finished_at"])
+
+        # Neither task surfaces open questions or needs_you_count anymore
+        st_boot, _, raw_boot = self._req("GET", "/api/bootstrap")
+        self.assertEqual(st_boot, 200)
+        boot = json.loads(raw_boot)
+        self.assertEqual(boot["open_questions"], [])
+        proj_row = next(p for p in boot["projects"] if p["id"] == proj["id"])
+        self.assertEqual(proj_row["needs_you_count"], 0)
+
+    def test_archived_and_terminal_tasks_never_surface_open_questions(self) -> None:
+        """Archived and terminal tasks never surface open questions and are excluded from default GET /api/tasks."""
+        repo = _init_repo(self.tmp / "stale-q-repo")
+        proj = onboard_local_project(self.db, path=str(repo), name="stale-q-demo", verify_cmd="", ship_mode="manual")
+
+        # 1. Live active needs_input task (should surface)
+        t_live = self.db.create_task(project_id=proj["id"], title="Live question task", prompt="Ask me")
+        self.db.update_task(t_live["id"], {"status": "needs_input"})
+        self.db.add_questions(t_live["id"], [{"question": "Live question?"}], project_id=proj["id"])
+
+        # 2. Archived needs_input task (must NOT surface anywhere)
+        t_arch = self.db.create_task(project_id=proj["id"], title="Archived question task", prompt="Old ask")
+        self.db.update_task(t_arch["id"], {"status": "needs_input", "archived": 1})
+        self.db.add_questions(t_arch["id"], [{"question": "Archived stale question?"}], project_id=proj["id"])
+
+        # 3. Terminal tasks with raw unanswered question rows (must NOT surface)
+        terminal_ids: list[str] = []
+        for term_status in ("stopped", "failed", "cancelled", "shipped"):
+            t_term = self.db.create_task(project_id=proj["id"], title=f"Terminal {term_status}", prompt="Done")
+            self.db.update_task(t_term["id"], {"status": term_status})
+            self.db.add_questions(t_term["id"], [{"question": f"Stale {term_status} question?"}], project_id=proj["id"])
+            terminal_ids.append(t_term["id"])
+
+        # db.list_questions(only_open=True) returns ONLY the live non-archived task's question
+        open_qs = self.db.list_questions(only_open=True)
+        self.assertEqual([q["task_id"] for q in open_qs], [t_live["id"]])
+
+        # db.list_tasks() defaults to include_archived=False
+        default_tasks = self.db.list_tasks(project_id=proj["id"])
+        default_ids = {t["id"] for t in default_tasks}
+        self.assertIn(t_live["id"], default_ids)
+        self.assertNotIn(t_arch["id"], default_ids)
+
+        # GET /api/tasks excludes archived by default, and includes them when ?include_archived=1
+        st_def, _, raw_def = self._req("GET", f"/api/tasks?project_id={proj['id']}")
+        self.assertEqual(st_def, 200)
+        api_default_ids = {t["id"] for t in json.loads(raw_def)["tasks"]}
+        self.assertNotIn(t_arch["id"], api_default_ids)
+        self.assertIn(t_live["id"], api_default_ids)
+
+        st_inc, _, raw_inc = self._req("GET", f"/api/tasks?project_id={proj['id']}&include_archived=1")
+        self.assertEqual(st_inc, 200)
+        by_id = {t["id"]: t for t in json.loads(raw_inc)["tasks"]}
+        self.assertIn(t_arch["id"], by_id)
+        self.assertEqual(by_id[t_live["id"]]["open_questions"], 1)
+        self.assertEqual(by_id[t_arch["id"]]["open_questions"], 0)
+        for tid in terminal_ids:
+            self.assertEqual(by_id[tid]["open_questions"], 0)
+
+        # /api/bootstrap open_questions only contains t_live, and needs_you_count excludes archived
+        st_boot, _, raw_boot = self._req("GET", "/api/bootstrap")
+        self.assertEqual(st_boot, 200)
+        boot = json.loads(raw_boot)
+        self.assertEqual([q["task_id"] for q in boot["open_questions"]], [t_live["id"]])
+        proj_row = next(p for p in boot["projects"] if p["id"] == proj["id"])
+        self.assertEqual(proj_row["needs_you_count"], 1)
+
 
 if __name__ == "__main__":
     unittest.main()

@@ -349,8 +349,8 @@ class Database:
         rows = self.query_all(
             f"""
             SELECT p.*,
-                (SELECT COUNT(*) FROM tasks t WHERE t.project_id = p.id AND t.status IN ('queued','triaging','planning','swarming','running','verifying','watching_ci','shipping')) AS active_count,
-                (SELECT COUNT(*) FROM tasks t WHERE t.project_id = p.id AND t.status IN ('needs_input','awaiting_approval')) AS needs_you_count,
+                (SELECT COUNT(*) FROM tasks t WHERE t.project_id = p.id AND t.archived = 0 AND t.status IN ('queued','triaging','planning','swarming','running','verifying','watching_ci','shipping')) AS active_count,
+                (SELECT COUNT(*) FROM tasks t WHERE t.project_id = p.id AND t.archived = 0 AND t.status IN ('needs_input','awaiting_approval')) AS needs_you_count,
                 (SELECT COUNT(*) FROM tasks t WHERE t.project_id = p.id AND t.status = 'ready' AND t.archived = 0) AS ready_count,
                 (SELECT COUNT(*) FROM tasks t WHERE t.project_id = p.id) AS total_tasks
             FROM projects p
@@ -471,7 +471,7 @@ class Database:
         *,
         project_id: str | None = None,
         status: str | None = None,
-        include_archived: bool = True,
+        include_archived: bool = False,
         limit: int = 200,
     ) -> list[dict[str, Any]]:
         clauses = []
@@ -489,7 +489,10 @@ class Database:
         rows = self.query_all(
             f"""
             SELECT t.*, p.name AS project_name, p.repo_slug AS project_repo_slug,
-                (SELECT COUNT(*) FROM questions q WHERE q.task_id = t.id AND q.answer = '') AS open_questions
+                CASE
+                    WHEN t.archived = 1 OR t.status IN ('stopped', 'failed', 'cancelled', 'shipped') THEN 0
+                    ELSE (SELECT COUNT(*) FROM questions q WHERE q.task_id = t.id AND q.answer = '')
+                END AS open_questions
             FROM tasks t
             JOIN projects p ON p.id = t.project_id
             {where}
@@ -661,6 +664,19 @@ class Database:
         task = self.get_task(tid) or row
         self.emit("task.created", {"task": task}, task_id=tid, project_id=project_id)
         return task
+
+    def list_supersedable_release_tasks(self, project_id: str) -> list[dict[str, Any]]:
+        """Return open swarm-release tasks (including archived) that can be superseded on release/green checks."""
+        return self.query_all(
+            """
+            SELECT * FROM tasks
+            WHERE project_id = ?
+              AND created_by = 'swarm-release'
+              AND status IN ('queued', 'needs_input', 'awaiting_approval', 'ready')
+            ORDER BY created_at ASC
+            """,
+            (project_id,),
+        )
 
     def list_child_tasks(self, parent_task_id: str) -> list[dict[str, Any]]:
         return self.query_all(
@@ -1039,10 +1055,14 @@ class Database:
             params.append(task_id)
         if only_open:
             clauses.append("q.answer = ''")
+            clauses.append("t.archived = 0")
+            clauses.append("p.archived = 0")
+            clauses.append("t.status NOT IN ('stopped', 'failed', 'cancelled', 'shipped')")
         where = f"WHERE {' AND '.join(clauses)}" if clauses else ""
         rows = self.query_all(
             f"""
-            SELECT q.*, t.title AS task_title, t.project_id, p.name AS project_name
+            SELECT q.*, t.title AS task_title, t.project_id, t.status AS task_status,
+                   t.archived AS task_archived, p.name AS project_name
             FROM questions q
             JOIN tasks t ON t.id = q.task_id
             JOIN projects p ON p.id = t.project_id
@@ -1060,6 +1080,51 @@ class Database:
                 item["options"] = []
             out.append(item)
         return out
+
+    def dismiss_open_questions(
+        self,
+        task_id: str,
+        reason: str = "Dismissed",
+        *,
+        answered_by: str = "system",
+    ) -> list[dict[str, Any]]:
+        """Close all unanswered questions on a task with a system reason so they no longer surface."""
+        now = utcnow()
+        clean_reason = (reason or "Dismissed").strip()
+        with self.tx() as conn:
+            open_rows = conn.execute(
+                """
+                SELECT q.*, t.project_id FROM questions q
+                JOIN tasks t ON t.id = q.task_id
+                WHERE q.task_id = ? AND q.answer = ''
+                ORDER BY q.created_at ASC
+                """,
+                (task_id,),
+            ).fetchall()
+            if not open_rows:
+                return []
+            conn.execute(
+                "UPDATE questions SET answer = ?, answered_by = ?, answered_at = ? WHERE task_id = ? AND answer = ''",
+                (clean_reason, answered_by, now, task_id),
+            )
+        dismissed: list[dict[str, Any]] = []
+        for r in open_rows:
+            item = dict(r)
+            item["answer"] = clean_reason
+            item["answered_by"] = answered_by
+            item["answered_at"] = now
+            try:
+                item["options"] = json.loads(item.pop("options_json", "[]"))
+            except Exception:
+                item["options"] = []
+            dismissed.append(item)
+            self.emit(
+                "question.answered",
+                {"question": item},
+                task_id=item["task_id"],
+                project_id=item["project_id"],
+            )
+        return dismissed
 
     def answer_question(self, question_id: str, answer: str, *, answered_by: str = "owner") -> dict[str, Any] | None:
         now = utcnow()

@@ -1,6 +1,95 @@
-"""Detached release-execution helper script (survives host/daemon restarts)."""
+"""Detached release-execution helper script and pure release utility functions."""
 
 from __future__ import annotations
+
+import os
+import signal
+import subprocess
+import time
+from pathlib import Path
+from typing import Any
+
+from . import git_ops
+
+
+def terminate_release_process(proc: subprocess.Popen[Any] | None, pid: str, res_dir: Path) -> None:
+    """Terminate any wedged detached release process group cleanly."""
+    pids_to_kill: list[int] = []
+    if proc is not None and proc.poll() is None:
+        pids_to_kill.append(proc.pid)
+    pid_file = res_dir / f"{pid}.pid"
+    if pid_file.is_file():
+        try:
+            raw_pid = int(pid_file.read_text(encoding="utf-8").strip())
+            if raw_pid > 1 and raw_pid != os.getpid() and raw_pid not in pids_to_kill:
+                pids_to_kill.append(raw_pid)
+        except Exception:
+            pass
+        pid_file.unlink(missing_ok=True)
+    for target_pid in pids_to_kill:
+        for sig in (signal.SIGTERM, signal.SIGKILL):
+            try:
+                os.killpg(target_pid, sig)
+            except ProcessLookupError:
+                break
+            except Exception:
+                try:
+                    os.kill(target_pid, sig)
+                except Exception:
+                    break
+            if sig == signal.SIGTERM:
+                time.sleep(0.1)
+
+
+def fetch_prioritized_failure_logs(repo: Path, failed: list[dict[str, str]]) -> str:
+    """Fetch failed run logs from up to 2 distinct root-cause checks (concrete jobs first)."""
+    prioritized = git_ops.prioritize_failed_checks(failed)
+    seen_runs: set[str] = set()
+    parts: list[str] = []
+    for chk in prioritized:
+        run_id = (chk.get("run_id") or "").strip()
+        if not run_id or run_id in seen_runs:
+            continue
+        seen_runs.add(run_id)
+        log_txt = git_ops.fetch_failed_run_logs(repo, run_id)
+        if log_txt:
+            parts.append(f"### Check `{chk['name']}` (run {run_id})\n{log_txt}")
+        if len(seen_runs) >= 2:
+            break
+    return "\n\n".join(parts)
+
+
+def format_branch_release_detail(
+    info: dict[str, Any],
+    *,
+    rel_branch: str,
+    fallback: str = "",
+) -> str:
+    """Format a concise human-readable status line for a branch-promotion release PR."""
+    pending = info.get("checks_pending") or []
+    passed = info.get("checks_passed") or []
+    failed = info.get("checks_failed") or []
+    merge_state = info.get("merge_state", "UNKNOWN")
+
+    if pending:
+        return f"Running checks ({len(pending)} remaining)"
+    if failed:
+        names = ", ".join(f["name"] for f in failed[:2])
+        return f"Checks failed: {names}"
+    if merge_state == "BEHIND":
+        return f"Syncing branch with {rel_branch}…"
+    if merge_state == "DIRTY":
+        return f"Merge conflict with {rel_branch}"
+    if info.get("is_draft"):
+        return "Release PR is a draft"
+    if merge_state in ("CLEAN", "HAS_HOOKS"):
+        return "Merging to production…"
+    if not passed:
+        return fallback or "Waiting for checks to start…"
+    if merge_state == "BLOCKED":
+        return "Waiting on branch protection…"
+    return fallback or "Checking release status…"
+
 
 _DETACHED_RELEASE_HELPER = r"""
 import datetime

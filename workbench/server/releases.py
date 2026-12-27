@@ -3,11 +3,10 @@
 from __future__ import annotations
 
 import json
-import os
-import signal
 import subprocess
 import sys
 import time
+from collections import deque
 from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any
@@ -27,7 +26,12 @@ from .prompts import (
     _release_mechanism,
     _shell_env,
 )
-from .release_helper import _DETACHED_RELEASE_HELPER
+from .release_helper import (
+    _DETACHED_RELEASE_HELPER,
+    fetch_prioritized_failure_logs,
+    format_branch_release_detail,
+    terminate_release_process,
+)
 
 
 
@@ -167,48 +171,11 @@ class ReleaseMixin:
         """Terminate any wedged detached release process group cleanly."""
         with self._lock:
             proc = self._release_procs.pop(pid, None)
-        pids_to_kill: list[int] = []
-        if proc is not None and proc.poll() is None:
-            pids_to_kill.append(proc.pid)
-        pid_file = res_dir / f"{pid}.pid"
-        if pid_file.is_file():
-            try:
-                raw_pid = int(pid_file.read_text(encoding="utf-8").strip())
-                if raw_pid > 1 and raw_pid != os.getpid() and raw_pid not in pids_to_kill:
-                    pids_to_kill.append(raw_pid)
-            except Exception:
-                pass
-            pid_file.unlink(missing_ok=True)
-        for target_pid in pids_to_kill:
-            for sig in (signal.SIGTERM, signal.SIGKILL):
-                try:
-                    os.killpg(target_pid, sig)
-                except ProcessLookupError:
-                    break
-                except Exception:
-                    try:
-                        os.kill(target_pid, sig)
-                    except Exception:
-                        break
-                if sig == signal.SIGTERM:
-                    time.sleep(0.1)
+        terminate_release_process(proc, pid, res_dir)
 
     def _fetch_prioritized_failure_logs(self, repo: Path, failed: list[dict[str, str]]) -> str:
         """Fetch failed run logs from up to 2 distinct root-cause checks (concrete jobs first)."""
-        prioritized = git_ops.prioritize_failed_checks(failed)
-        seen_runs: set[str] = set()
-        parts: list[str] = []
-        for chk in prioritized:
-            run_id = (chk.get("run_id") or "").strip()
-            if not run_id or run_id in seen_runs:
-                continue
-            seen_runs.add(run_id)
-            log_txt = git_ops.fetch_failed_run_logs(repo, run_id)
-            if log_txt:
-                parts.append(f"### Check `{chk['name']}` (run {run_id})\n{log_txt}")
-            if len(seen_runs) >= 2:
-                break
-        return "\n\n".join(parts)
+        return fetch_prioritized_failure_logs(repo, failed)
 
 
     def _acquire_release_slot(self, project_id: str) -> tuple[dict[str, Any] | None, str, dict[str, Any] | None]:
@@ -398,6 +365,7 @@ class ReleaseMixin:
                         "release_started_at": "",
                     },
                 )
+                self._supersede_stale_release_tasks(project_id, reason=f"successful release to {rel_branch}")
                 return {"ok": True, "released": True, "count": cnt}
             if not dr.get("protected"):
                 err = dr.get("error", "Release push failed")
@@ -439,6 +407,36 @@ class ReleaseMixin:
         )
         self._ci_wake.set()
         return {"ok": True, "watching_ci": True, "pr_url": pr["pr_url"], "count": cnt}
+
+    def _supersede_stale_release_tasks(self, project_id: str, *, reason: str) -> list[str]:
+        """Auto-close stale open swarm-release tasks (including archived) once a project releases or checks turn green."""
+        stale = self.db.list_supersedable_release_tasks(project_id)
+        if not stale:
+            return []
+        closed_ids: list[str] = []
+        dismiss_reason = f"Superseded by {reason}."
+        sys_msg = f"Automatically closed — superseded by {reason}."
+        for t in stale:
+            tid = t["id"]
+            self.clear_ephemeral_env(tid)
+            with self._lock:
+                if tid in self._pending_ids:
+                    self._pending = deque(x for x in self._pending if x[0] != tid)
+                    self._pending_ids.discard(tid)
+            self.db.update_task(
+                tid,
+                {
+                    "status": "stopped",
+                    "error": "",
+                    "finished_at": utcnow(),
+                },
+            )
+            self.db.dismiss_open_questions(tid, dismiss_reason, answered_by="system")
+            self.db.add_message(tid, "system", sys_msg, project_id=project_id)
+            self._sync_parent_mission(tid)
+            self._on_task_terminal_state(tid, "stopped")
+            closed_ids.append(tid)
+        return closed_ids
 
     def _has_active_release_fix(self, project_id: str) -> bool:
         """Return True if an autonomous swarm-release fix task is already queued or running for this project."""
@@ -579,6 +577,7 @@ class ReleaseMixin:
                         if commit:
                             patch["release_last_commit"] = commit
                         self.db.update_project(pid, patch)
+                        self._supersede_stale_release_tasks(pid, reason="successful production release")
                 else:
                     self._handle_command_release_failure(
                         proj,
@@ -625,6 +624,7 @@ class ReleaseMixin:
                 "release_started_at": "",
             },
         )
+        self._supersede_stale_release_tasks(pid, reason="successful production release")
 
     def _enter_branch_deploying(
         self,
@@ -656,6 +656,7 @@ class ReleaseMixin:
                 "release_started_at": eff_started,
             },
         )
+        self._supersede_stale_release_tasks(pid, reason=f"release PR merge to {rel_branch}")
 
     def _poll_branch_deploying(
         self,
@@ -841,30 +842,7 @@ class ReleaseMixin:
         rel_branch: str,
         fallback: str = "",
     ) -> str:
-        pending = info.get("checks_pending") or []
-        passed = info.get("checks_passed") or []
-        failed = info.get("checks_failed") or []
-        merge_state = info.get("merge_state", "UNKNOWN")
-
-        if pending:
-            rem = len(pending)
-            return f"Running checks ({rem} remaining)"
-        if failed:
-            names = ", ".join(f["name"] for f in failed[:2])
-            return f"Checks failed: {names}"
-        if merge_state == "BEHIND":
-            return f"Syncing branch with {rel_branch}…"
-        if merge_state == "DIRTY":
-            return f"Merge conflict with {rel_branch}"
-        if info.get("is_draft"):
-            return "Release PR is a draft"
-        if merge_state in ("CLEAN", "HAS_HOOKS"):
-            return "Merging to production…"
-        if not passed:
-            return fallback or "Waiting for checks to start…"
-        if merge_state == "BLOCKED":
-            return "Waiting on branch protection…"
-        return fallback or "Checking release status…"
+        return format_branch_release_detail(info, rel_branch=rel_branch, fallback=fallback)
 
     def poll_releases_once(self) -> None:
         """Poll all release-enabled projects (Branch Promotion OR Command Activation): reconcile results, batch, drain, self-heal, and release."""
@@ -920,6 +898,9 @@ class ReleaseMixin:
                 if cnt != int(proj.get("release_pending_count") or 0):
                     patch["release_pending_count"] = cnt
 
+                if cur_status == "released":
+                    self._supersede_stale_release_tasks(pid, reason="successful production release")
+
                 if cnt == 0:
                     if cur_status in ("batching", "healing", "needs_attention"):
                         patch.update(
@@ -934,6 +915,8 @@ class ReleaseMixin:
                     self._release_wait_since.pop(pid, None)
                     if patch:
                         self.db.update_project(pid, patch)
+                    if cur_status in ("batching", "healing", "needs_attention", "released"):
+                        self._supersede_stale_release_tasks(pid, reason="successful production release")
                     continue
 
                 if patch:
@@ -1159,7 +1142,12 @@ class ReleaseMixin:
                 self._clear_release_heal(pid)
                 if patch:
                     self.db.update_project(pid, patch)
+                if cur_status in ("watching_ci", "healing", "released") or patch.get("release_status") == "released":
+                    self._supersede_stale_release_tasks(pid, reason="successful production release")
                 continue
+
+            if cur_status == "released":
+                self._supersede_stale_release_tasks(pid, reason="successful production release")
 
             if patch:
                 self.db.update_project(pid, patch)
@@ -1202,6 +1190,9 @@ class ReleaseMixin:
                     or (info.get("created_at") or "").strip()
                     or utcnow()
                 )
+
+                if not pending and not failed and (info.get("checks_passed") or merge_state in ("CLEAN", "HAS_HOOKS")):
+                    self._supersede_stale_release_tasks(pid, reason="green checks on release PR")
 
                 if not pending and not failed and not info.get("is_draft") and merge_state in ("CLEAN", "HAS_HOOKS"):
                     mres = git_ops.merge_pull_request(repo, pr_url, delete_branch=False)
@@ -1434,6 +1425,8 @@ class ReleaseMixin:
                     # - success/none -> open/promote the release PR immediately!
                     bchk = git_ops.inspect_branch_checks(repo, def_branch)
                     bstate = bchk.get("state", "none") if bchk.get("ok") else "none"
+                    if bstate == "success":
+                        self._supersede_stale_release_tasks(pid, reason=f"green checks on {def_branch}")
                     if bstate == "pending":
                         wait_msg = f"Waiting for `{def_branch}` checks to pass before releasing."
                         if cur_status != "batching" or (proj.get("release_error") or "") != wait_msg:

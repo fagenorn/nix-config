@@ -429,7 +429,7 @@ def _make_handler(app: WorkbenchApp) -> type[BaseHTTPRequestHandler]:
                             "ui_version": app.ui_version,
                             "settings": app.db.get_settings(),
                             "projects": app.db.list_projects(),
-                            "tasks": app.db.list_tasks(limit=200),
+                            "tasks": app.db.list_tasks(include_archived=True, limit=200),
                             "open_questions": app.db.list_questions(only_open=True),
                             "backends": app.backends.all_statuses(),
                             "templates": STACK_TEMPLATES,
@@ -491,7 +491,8 @@ def _make_handler(app: WorkbenchApp) -> type[BaseHTTPRequestHandler]:
                 if path == "/api/tasks":
                     pid = qs.get("project_id", [None])[0]
                     st = qs.get("status", [None])[0]
-                    self._send_json({"tasks": app.db.list_tasks(project_id=pid, status=st)})
+                    inc_arch = qs.get("include_archived", ["0"])[0].lower() in ("1", "true", "yes")
+                    self._send_json({"tasks": app.db.list_tasks(project_id=pid, status=st, include_archived=inc_arch)})
                     return
 
                 if path == "/api/ask":

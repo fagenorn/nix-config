@@ -458,7 +458,13 @@ export default function App() {
   }
 
   const projects = data.projects;
-  const openQuestions = data.open_questions;
+  const openQuestions = data.open_questions.filter((q) => {
+    if (q.answer || q.task_archived) return false;
+    if (q.task_status && ["stopped", "failed", "cancelled", "shipped"].includes(q.task_status)) return false;
+    const t = taskById.get(q.task_id);
+    if (t && (t.archived || ["stopped", "failed", "cancelled", "shipped"].includes(t.status))) return false;
+    return true;
+  });
   const needsYouTasks = tasks.filter((t) => NEEDS_YOU_STATUSES.includes(t.status) && !t.archived);
   const activeProject = selectedProjectId ? projects.find((p) => p.id === selectedProjectId) || null : null;
 

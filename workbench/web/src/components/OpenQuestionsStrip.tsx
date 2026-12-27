@@ -19,6 +19,8 @@ interface TaskQuestionGroup {
   questions: Question[];
 }
 
+const TERMINAL_TASK_STATUSES = new Set(["stopped", "failed", "cancelled", "shipped"]);
+
 export function OpenQuestionsStrip({
   questions,
   inlineAnswers,
@@ -30,12 +32,19 @@ export function OpenQuestionsStrip({
   const [submittingKeys, setSubmittingKeys] = useState<Record<string, boolean>>({});
   const submittingRef = useRef<Set<string>>(new Set());
 
-  if (questions.length === 0) return null;
+  const visibleQuestions = questions.filter(
+    (q) =>
+      !q.answer &&
+      !q.task_archived &&
+      (!q.task_status || !TERMINAL_TASK_STATUSES.has(q.task_status))
+  );
+
+  if (visibleQuestions.length === 0) return null;
 
   // Group open questions by task so multi-question tasks let users select all answers before submitting.
   const groups: TaskQuestionGroup[] = [];
   const byTask = new Map<string, TaskQuestionGroup>();
-  for (const q of questions) {
+  for (const q of visibleQuestions) {
     let g = byTask.get(q.task_id);
     if (!g) {
       g = {
@@ -105,7 +114,7 @@ export function OpenQuestionsStrip({
       <div className="flex items-center justify-between gap-2">
         <div className="flex items-center gap-2 text-xs font-semibold text-amber-300 uppercase tracking-wider">
           <HelpCircle className="w-3.5 h-3.5" />
-          Waiting on your answer ({questions.length})
+          Waiting on your answer ({visibleQuestions.length})
         </div>
         <span className="text-[11px] text-zinc-500">
           {hasMultiTask ? "Select options and submit" : "Click an option to reply immediately"}
