@@ -22,7 +22,7 @@ _SECRET_PATTERNS: list[tuple[re.Pattern[str], str]] = [
     ),
     (re.compile(r"\bAGE-SECRET-KEY-1[0-9A-Z]{20,}\b"), "[REDACTED_AGE_KEY]"),
     (re.compile(r"\beyJ[A-Za-z0-9_-]{10,}\.eyJ[A-Za-z0-9_-]{10,}\.[A-Za-z0-9_-]{10,}\b"), "[REDACTED_JWT]"),
-    (re.compile(r"([a-zA-Z][a-zA-Z0-9+.-]*://)([^/\s:@]+):([^/\s@]+)@"), r"\1\2:[REDACTED]@"),
+    (re.compile(r"([a-zA-Z][a-zA-Z0-9+.-]{0,31}://)([^/\s:@]+):([^/\s@]+)@"), r"\1\2:[REDACTED]@"),
     (re.compile(r"\bsk-[A-Za-z0-9_-]{16,}\b"), "[REDACTED_API_KEY]"),
     (re.compile(r"\bgh[pousr]_[A-Za-z0-9_]{20,}\b"), "[REDACTED_GH_TOKEN]"),
     (re.compile(r"\bgithub_pat_[A-Za-z0-9_]{20,}\b"), "[REDACTED_GH_TOKEN]"),
@@ -32,7 +32,10 @@ _SECRET_PATTERNS: list[tuple[re.Pattern[str], str]] = [
     (re.compile(r"(?i)\b(Bearer\s+)[A-Za-z0-9._-]{16,}"), r"\1[REDACTED]"),
     (
         re.compile(
-            r"(?i)([A-Za-z0-9_.-]*(?:api[_ -]?key|password|passwd|secret(?:[_ -]?[A-Za-z0-9_]+)*|(?:access[_ -]?)?token))\s*[:=]\s*['\"]?[^\s'\",;]{6,}['\"]?"
+            r"(?i)(?<![A-Za-z0-9_.-])"
+            r"(?=[A-Za-z0-9_.-]++(?: [A-Za-z0-9_-]++)?+\s*+[:=]\s*+['\"]?+[^\s'\",;]{6,})"
+            r"([A-Za-z0-9_.-]*(?:api[_ -]?key|password|passwd|secret[A-Za-z0-9_-]*+(?: [A-Za-z0-9_-]++)?+|(?:access[_ -]?)?token))"
+            r"\s*[:=]\s*['\"]?[^\s'\",;]{6,}['\"]?"
         ),
         r"\1=[REDACTED]",
     ),
@@ -907,7 +910,7 @@ _INFRA_LOG_SIGNATURE_RE = re.compile(
     r"|self-hosted\s+runner.*(?:lost|offline|disconnected|shutdown)"
     r"|the\s+runner\s+was\s+shut\s+down"
     r"|process\s+completed\s+with\s+exit\s+code\s+137"
-    r"|(?:exit(?:ed)?\s+(?:with\s+)?code|status)\s*[:=]?\s*137\b"
+    r"|(?:exit(?:ed)?\s+(?:with\s+)?code|status)\s*+(?:[:=]\s*+)?137\b"
     r"|\bsigkill\b"
     r"|signal:\s*killed"
     r"|oom[- ]?kill(?:ed|er)?"

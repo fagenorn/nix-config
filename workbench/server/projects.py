@@ -38,7 +38,7 @@ def _justfile_has_target(repo: Path, target: str) -> bool:
                 text = jf.read_text(encoding="utf-8", errors="replace")
             except Exception:
                 return False
-            pat = rf"(?m)^@?{re.escape(target)}(?:\s+[^:\n]*)?:(?!=)"
+            pat = rf"(?m)^@?{re.escape(target)}(?:[ \t][^:\n]*)?:(?!=)"
             return bool(re.search(pat, text))
     return False
 
