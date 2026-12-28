@@ -15,6 +15,7 @@
     "discord" # Chat and VoIP platform
     "whatsapp"
     "slack" # Team communication platform
+    "proton-mail-bridge" # Local IMAP/SMTP bridge for Proton Mail (127.0.0.1:1143)
     # The menu-bar app: one user's session controls it, which suits a single-user laptop.
     # eleven-m5 runs services.tailscale (the system daemon) instead.
     "tailscale-app" # Mesh VPN client
