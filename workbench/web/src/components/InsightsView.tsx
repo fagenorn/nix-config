@@ -3,9 +3,11 @@ import { ArrowUpRight, Clock, Coins, Gauge, Layers, Loader2, RefreshCw } from "l
 import { api } from "../api";
 import type { InsightsData, Project, QuotaBucket } from "../types";
 import { formatTokens, StatusBadge, timeAgo } from "./StatusBadge";
+import { StarterBadge } from "./StarterBadge";
 
 interface Props {
   projects: Project[];
+  currentActor: string;
   onSelectTask: (taskId: string) => void;
 }
 
@@ -90,7 +92,7 @@ function QuotaBar({ bucket }: { bucket: QuotaBucket }) {
   );
 }
 
-export function InsightsView({ projects, onSelectTask }: Props) {
+export function InsightsView({ projects, currentActor, onSelectTask }: Props) {
   const [days, setDays] = useState<number | null>(30);
   const [projectId, setProjectId] = useState<string>("");
   const [data, setData] = useState<InsightsData | null>(null);
@@ -459,7 +461,13 @@ export function InsightsView({ projects, onSelectTask }: Props) {
                         {s.project_name}
                       </span>
                     </div>
-                    <div className="flex items-center gap-2.5 text-[11px] text-zinc-500">
+                    <div className="flex items-center gap-x-2.5 gap-y-1 text-[11px] text-zinc-500 flex-wrap">
+                      <StarterBadge
+                        createdBy={s.created_by}
+                        currentActor={currentActor}
+                        variant="inline"
+                      />
+                      <span>·</span>
                       <span>{timeAgo(s.created_at)}</span>
                       <span>·</span>
                       <span className="font-mono">{formatTokens(s.total_tokens)} tok</span>

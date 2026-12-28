@@ -1,11 +1,14 @@
 import { useEffect, useState } from "react";
 import { FolderGit2, MessageSquare, Plus, Search, Settings as SettingsIcon, Terminal } from "lucide-react";
 import type { Project, Task } from "../types";
+import { StarterBadge } from "./StarterBadge";
 import { StatusDot } from "./StatusBadge";
+import { matchesStarterSearch } from "./starter";
 
 interface Props {
   projects: Project[];
   tasks: Task[];
+  currentActor: string;
   onClose: () => void;
   onSelectProject: (id: string) => void;
   onSelectTask: (id: string) => void;
@@ -17,6 +20,7 @@ interface Props {
 export function CommandPalette({
   projects,
   tasks,
+  currentActor,
   onClose,
   onSelectProject,
   onSelectTask,
@@ -43,7 +47,8 @@ export function CommandPalette({
       (t) =>
         !needle ||
         t.title.toLowerCase().includes(needle) ||
-        (t.project_name || "").toLowerCase().includes(needle)
+        (t.project_name || "").toLowerCase().includes(needle) ||
+        matchesStarterSearch(needle, t.created_by, currentActor)
     )
     .slice(0, 8);
 
@@ -152,7 +157,14 @@ export function CommandPalette({
                     <StatusDot status={t.status} />
                     <span className="truncate">{t.title}</span>
                   </span>
-                  <span className="text-[11px] text-zinc-500 shrink-0">{t.project_name}</span>
+                  <span className="inline-flex items-center gap-2 shrink-0">
+                    <StarterBadge
+                      createdBy={t.created_by}
+                      currentActor={currentActor}
+                      variant="compact"
+                    />
+                    <span className="text-[11px] text-zinc-500">{t.project_name}</span>
+                  </span>
                 </button>
               ))}
             </div>

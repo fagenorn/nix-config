@@ -4728,6 +4728,77 @@ class WorkbenchEndToEndTest(unittest.TestCase):
         self.assertEqual(p_manual2["release_status"], "needs_attention")
         self.assertEqual(p_manual2["release_pr_url"], fail_run_url)
 
+    def test_sprint_starter_attribution_api_and_ui_bundle(self) -> None:
+        """Starter identity flows through bootstrap, task detail, and insights APIs, and the UI bundle ships starter badges."""
+        import shutil
+
+        repo = _init_repo(self.tmp / "starter-repo")
+        proj = onboard_local_project(self.db, path=str(repo), name="starter-proj", verify_cmd="")
+        t_owner = self.db.create_task(
+            project_id=proj["id"],
+            title="Local owner sprint",
+            prompt="Run locally",
+            created_by="owner",
+        )
+        t_teammate = self.db.create_task(
+            project_id=proj["id"],
+            title="Teammate sprint",
+            prompt="Started via Tailscale",
+            created_by="alice.smith@example.com",
+        )
+        t_release = self.db.create_task(
+            project_id=proj["id"],
+            title="Release self-heal sprint",
+            prompt="Fix release failure",
+            created_by="swarm-release",
+        )
+
+        # 1. Bootstrap reports caller actor and each sprint's created_by
+        req = urllib.request.Request(
+            f"{self.base}/api/bootstrap",
+            headers={"Tailscale-User-Login": "anis@example.com"},
+        )
+        with urllib.request.urlopen(req, timeout=5) as r:
+            boot = json.loads(r.read().decode("utf-8"))
+        self.assertEqual(boot["actor"], "anis@example.com")
+        by_id = {t["id"]: t for t in boot["tasks"]}
+        self.assertEqual(by_id[t_owner["id"]]["created_by"], "owner")
+        self.assertEqual(by_id[t_teammate["id"]]["created_by"], "alice.smith@example.com")
+        self.assertEqual(by_id[t_release["id"]]["created_by"], "swarm-release")
+
+        # 2. Task detail reports created_by
+        detail = self._get(f"/api/tasks/{t_teammate['id']}")
+        self.assertEqual(detail["task"]["created_by"], "alice.smith@example.com")
+
+        # 3. Insights recent sprints ledger includes created_by
+        insights = self._get("/api/insights")
+        ledger_by_id = {s["id"]: s for s in insights["analytics"]["sprints"]}
+        self.assertEqual(ledger_by_id[t_owner["id"]]["created_by"], "owner")
+        self.assertEqual(ledger_by_id[t_teammate["id"]]["created_by"], "alice.smith@example.com")
+        self.assertEqual(ledger_by_id[t_release["id"]]["created_by"], "swarm-release")
+
+        # 4. Built UI bundle includes starter badge markup and labels
+        assets_dir = self.static_dir / "assets"
+        js_files = list(assets_dir.glob("*.js")) if assets_dir.is_dir() else []
+        self.assertTrue(js_files, f"Expected built JS bundle under {assets_dir}")
+        js_bundle = "\n".join(p.read_text(encoding="utf-8") for p in js_files)
+        for token in ("data-starter-badge", "data-starter-kind", "Automated release", "Started by"):
+            self.assertIn(token, js_bundle, f"Expected starter UI marker {token!r} in built JS bundle")
+
+        # 5. Run real TypeScript starter formatting tests when Node >= 22 is available
+        node_bin = shutil.which("node")
+        if node_bin:
+            ver = subprocess.run([node_bin, "-p", "process.versions.node.split('.')[0]"], capture_output=True, text=True)
+            if ver.returncode == 0 and int(ver.stdout.strip() or "0") >= 22:
+                web_dir = self.static_dir.parent
+                res = subprocess.run(
+                    [node_bin, "--test", "tests/starter.test.mjs"],
+                    cwd=str(web_dir),
+                    capture_output=True,
+                    text=True,
+                )
+                self.assertEqual(res.returncode, 0, f"starter.test.mjs failed:\n{res.stdout}\n{res.stderr}")
+
     def test_workbench_source_files_stay_under_b17_line_budget(self) -> None:
         """All non-test Workbench server and web source files stay under B17's 1,500-line ceiling."""
         wb_root = Path(__file__).resolve().parents[1]

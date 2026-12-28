@@ -2,6 +2,7 @@ import { useEffect, useState } from "react";
 import { ArrowUpRight, Loader2, Square } from "lucide-react";
 import type { Task, ToolEvent } from "../types";
 import { ACTIVE_STATUSES, StatusDot } from "./StatusBadge";
+import { StarterBadge } from "./StarterBadge";
 import { humanizePhase, humanizeTool } from "./humanize";
 
 interface ActiveMissionGroup {
@@ -13,6 +14,7 @@ interface Props {
   activeAgents: Task[];
   activeMissions: ActiveMissionGroup[];
   taskById: Map<string, Task>;
+  currentActor: string;
   showProjectBadge: boolean;
   liveTextByTask: Record<string, string>;
   liveToolsByTask: Record<string, ToolEvent[]>;
@@ -38,6 +40,7 @@ export function LiveSwarmDeck({
   activeAgents,
   activeMissions,
   taskById,
+  currentActor,
   showProjectBadge,
   liveToolsByTask,
   lastToolByTask,
@@ -116,7 +119,12 @@ export function LiveSwarmDeck({
                   )}
                 </div>
 
-                <div className="flex items-center gap-3 shrink-0">
+                <div className="flex items-center gap-2.5 sm:gap-3 shrink-0">
+                  <StarterBadge
+                    createdBy={mission.created_by}
+                    currentActor={currentActor}
+                    variant="compact"
+                  />
                   <div className="w-20 h-1 rounded-full bg-zinc-900 overflow-hidden flex">
                     {donePct > 0 && (
                       <div
@@ -194,6 +202,11 @@ export function LiveSwarmDeck({
                 </div>
 
                 <div className="flex items-center gap-2 shrink-0">
+                  <StarterBadge
+                    createdBy={t.created_by}
+                    currentActor={currentActor}
+                    variant="compact"
+                  />
                   {elapsed && (
                     <span className="text-[11px] font-mono text-zinc-500 tabular-nums">
                       {elapsed}

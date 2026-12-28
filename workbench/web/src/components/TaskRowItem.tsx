@@ -1,5 +1,6 @@
 import { Archive, ArchiveRestore, ChevronDown, ChevronRight, Loader2 } from "lucide-react";
 import { ACTIVE_STATUSES, StatusBadge, StatusDot, timeAgo } from "./StatusBadge";
+import { StarterBadge } from "./StarterBadge";
 import { humanizeDiffSummary } from "./humanize";
 import type { Task } from "../types";
 
@@ -11,6 +12,7 @@ export interface TaskRowGroup {
 
 interface Props {
   group: TaskRowGroup;
+  currentActor: string;
   muted?: boolean;
   showProjectBadge: boolean;
   isCollapsed: boolean;
@@ -22,6 +24,7 @@ interface Props {
 
 export function TaskRowItem({
   group: { task: t, children, allChildren },
+  currentActor,
   muted,
   showProjectBadge,
   isCollapsed,
@@ -87,7 +90,8 @@ export function TaskRowItem({
               )}
             </div>
 
-            <div className="flex items-center gap-2.5 mt-0.5 text-[11px] text-zinc-500 flex-wrap">
+            <div className="flex items-center gap-x-2.5 gap-y-1 mt-0.5 text-[11px] text-zinc-500 flex-wrap">
+              <StarterBadge createdBy={t.created_by} currentActor={currentActor} variant="inline" />
               {isMission ? (
                 <>
                   <span className="font-mono text-zinc-400 tabular-nums">
@@ -169,7 +173,14 @@ export function TaskRowItem({
                     <div className="text-xs font-medium text-zinc-200 truncate group-hover:text-white">
                       {w.title}
                     </div>
-                    <div className="flex items-center gap-2 mt-0.5 text-[10px] text-zinc-500">
+                    <div className="flex items-center gap-2 mt-0.5 text-[10px] text-zinc-500 flex-wrap">
+                      {(w.created_by || "") !== (t.created_by || "") && (
+                        <StarterBadge
+                          createdBy={w.created_by}
+                          currentActor={currentActor}
+                          variant="inline"
+                        />
+                      )}
                       {w.diff_summary && (
                         <span className="text-zinc-400">{humanizeDiffSummary(w.diff_summary)}</span>
                       )}

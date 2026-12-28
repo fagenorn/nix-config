@@ -32,6 +32,7 @@ import {
 import { TaskComposer } from "./components/TaskComposer";
 import { TaskDetail } from "./components/TaskDetail";
 import { TaskRowItem, type TaskRowGroup } from "./components/TaskRowItem";
+import { matchesStarterSearch } from "./components/starter";
 import {
   canGoBackInApp,
   commitHistory,
@@ -549,7 +550,13 @@ export default function App() {
     }
     if (search.trim()) {
       const s = search.toLowerCase();
-      if (!t.title.toLowerCase().includes(s) && !(t.project_name || "").toLowerCase().includes(s)) return false;
+      if (
+        !t.title.toLowerCase().includes(s) &&
+        !(t.project_name || "").toLowerCase().includes(s) &&
+        !matchesStarterSearch(s, t.created_by, data.actor)
+      ) {
+        return false;
+      }
     }
     return true;
   };
@@ -677,6 +684,7 @@ export default function App() {
       <TaskRowItem
         key={group.task.id}
         group={group}
+        currentActor={data?.actor || "owner"}
         muted={opts?.muted}
         showProjectBadge={!activeProject}
         isCollapsed={Boolean(collapsedMissions[group.task.id])}
@@ -922,6 +930,7 @@ export default function App() {
           <TaskDetail
             taskId={selectedTaskId}
             allTasks={tasks}
+            currentActor={data.actor}
             liveText={liveTextByTask[selectedTaskId] || ""}
             liveTools={liveToolsByTask[selectedTaskId] || []}
             refreshTick={refreshTick}
@@ -941,7 +950,7 @@ export default function App() {
           />
         ) : nav === "insights" ? (
           <div className="flex-1 overflow-y-auto">
-            <InsightsView projects={projects} onSelectTask={openTask} />
+            <InsightsView projects={projects} currentActor={data.actor} onSelectTask={openTask} />
           </div>
         ) : nav === "settings" ? (
           <div className="flex-1 overflow-y-auto">
@@ -1039,6 +1048,7 @@ export default function App() {
                   activeAgents={deckAgents}
                   activeMissions={deckMissions}
                   taskById={taskById}
+                  currentActor={data.actor}
                   showProjectBadge={!activeProject}
                   liveTextByTask={liveTextByTask}
                   liveToolsByTask={liveToolsByTask}
@@ -1233,6 +1243,7 @@ export default function App() {
         <CommandPalette
           projects={projects}
           tasks={tasks}
+          currentActor={data.actor}
           onClose={() => setShowPalette(false)}
           onSelectProject={openProject}
           onSelectTask={openTask}

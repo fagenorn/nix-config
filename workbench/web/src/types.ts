@@ -388,6 +388,7 @@ export interface SprintAnalyticsRow {
   project_id: string;
   project_name: string;
   status: TaskStatus;
+  created_by?: string;
   backend: string;
   model: string;
   duration_seconds: number;

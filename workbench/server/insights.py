@@ -575,6 +575,7 @@ class InsightsService:
                     "project_name": pname,
                     "parent_task_id": t.get("parent_task_id", ""),
                     "status": st,
+                    "created_by": t.get("created_by", ""),
                     "backend": backend_id,
                     "model": t.get("model", ""),
                     "duration_seconds": dur,

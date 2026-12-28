@@ -35,7 +35,9 @@ import {
 import type { DiffInfo, Task, TaskDetailData, ToolEvent } from "../types";
 import { DictationButton, type DictationHandle } from "./DictationButton";
 import { ProposedPlanCard } from "./ProposedPlanCard";
+import { StarterBadge } from "./StarterBadge";
 import { ACTIVE_STATUSES, formatTokens, NEEDS_YOU_STATUSES, StatusBadge, StatusDot, timeAgo } from "./StatusBadge";
+import { formatStarter } from "./starter";
 import {
   extractExecutiveSummary,
   extractStructuredPlan,
@@ -50,6 +52,7 @@ import { MarkdownView } from "./MarkdownView";
 interface Props {
   taskId: string;
   allTasks: Task[];
+  currentActor: string;
   liveText: string;
   liveTools: ToolEvent[];
   refreshTick: number;
@@ -63,6 +66,7 @@ interface Props {
 export function TaskDetail({
   taskId,
   allTasks,
+  currentActor,
   liveText,
   liveTools,
   refreshTick,
@@ -374,8 +378,18 @@ export function TaskDetail({
                 <h1 className="text-base font-semibold text-zinc-100 truncate">{task.title}</h1>
                 <StatusBadge status={task.status} />
               </div>
-              <div className="flex items-center gap-2.5 mt-1 text-xs text-zinc-500 flex-wrap">
-                <span className="text-zinc-300 font-medium">{task.project_name}</span>
+              <div className="flex items-center gap-x-2 gap-y-1 mt-1 text-xs text-zinc-500 flex-wrap">
+                {task.project_name && (
+                  <>
+                    <span className="text-zinc-300 font-medium">{task.project_name}</span>
+                    <span>·</span>
+                  </>
+                )}
+                <StarterBadge
+                  createdBy={task.created_by}
+                  currentActor={currentActor}
+                  variant="detail"
+                />
                 {humanizedDiff && <span>· {humanizedDiff}</span>}
                 {task.duration_seconds !== undefined && task.duration_seconds > 0 && (
                   <span>· {formatDuration(task.duration_seconds)}</span>
@@ -935,9 +949,20 @@ export function TaskDetail({
                         }`}
                       >
                         <div className="flex items-center justify-between text-[11px] text-zinc-500 mb-2">
-                          <span className="font-medium text-zinc-400">
-                            {m.role === "user" ? m.author || "You" : "Swarm Update"}
-                          </span>
+                          {(() => {
+                            if (m.role !== "user") {
+                              return <span className="font-medium text-zinc-400">Swarm Update</span>;
+                            }
+                            const authorInfo = formatStarter(m.author || task.created_by, currentActor);
+                            return (
+                              <span
+                                className="font-medium text-zinc-400"
+                                title={authorInfo.tooltip}
+                              >
+                                {authorInfo.detailLabel}
+                              </span>
+                            );
+                          })()}
                           <span>{timeAgo(m.created_at)}</span>
                         </div>
                         {m.role === "assistant" ? (
@@ -974,6 +999,7 @@ export function TaskDetail({
           <div className="space-y-4">
             {/* Developer Metadata Bar */}
             <div className="rounded-xl border border-zinc-800 bg-[#111114] p-3.5 flex flex-wrap items-center gap-x-4 gap-y-1.5 text-xs text-zinc-400 font-mono">
+              <span>Started by: {task.created_by || "owner"}</span>
               <span>Backend: {task.backend}{task.model ? `/${task.model}` : ""}</span>
               {task.branch && (
                 <span className="inline-flex items-center gap-1">
