@@ -66,6 +66,14 @@ class ShippingMixin(VerifySummaryMixin):
         task = self.db.get_task(task_id)
         if not task:
             return
+        self.db.add_message(
+            task_id,
+            "system",
+            f"Running post-merge completion steps:\n{inst}",
+            project_id=project["id"],
+        )
+        backend_id, model, effort = self._resolve_backend_model(project, task)
+        backend = self.backends.get(backend_id)
         created_cancel = False
         created_proc = False
         with self._lock:
@@ -81,37 +89,23 @@ class ShippingMixin(VerifySummaryMixin):
                 pm_proc = {}
                 self._procs[task_id] = pm_proc
                 created_proc = True
-        if pm_cancel.is_set() or self._shutting_down.is_set():
-            with self._lock:
-                if created_cancel:
-                    self._cancels.pop(task_id, None)
-                if created_proc:
-                    self._procs.pop(task_id, None)
-            return
-        self.db.add_message(
-            task_id,
-            "system",
-            f"Running post-merge completion steps:\n{inst}",
-            project_id=project["id"],
-        )
-        backend_id, model, effort = self._resolve_backend_model(project, task)
-        backend = self.backends.get(backend_id)
         try:
-            with repo_git_lock(repo):
-                res = backend.run_turn(
-                    cwd=repo,
-                    prompt=(
-                        f"Your code changes for '{task['title']}' are now merged into `{project['default_branch']}`.\n\n"
-                        f"Complete these post-merge steps cleanly and report concise verification results:\n{inst}"
-                    ),
-                    session_id=task.get("session_id", ""),
-                    model=model,
-                    effort=effort,
-                    timeout_seconds=600,
-                    on_event=self._stream_handler(task_id, project["id"]),
-                    cancel_event=pm_cancel,
-                    proc_holder=pm_proc,
-                )
+            if pm_cancel.is_set() or self._shutting_down.is_set():
+                return
+            res = backend.run_turn(
+                cwd=repo,
+                prompt=(
+                    f"Your code changes for '{task['title']}' are now merged into `{project['default_branch']}`.\n\n"
+                    f"Complete these post-merge steps cleanly and report concise verification results:\n{inst}"
+                ),
+                session_id=task.get("session_id", ""),
+                model=model,
+                effort=effort,
+                timeout_seconds=600,
+                on_event=self._stream_handler(task_id, project["id"]),
+                cancel_event=pm_cancel,
+                proc_holder=pm_proc,
+            )
         finally:
             with self._lock:
                 if created_cancel:
@@ -293,7 +287,7 @@ class ShippingMixin(VerifySummaryMixin):
         except Exception:
             pass
 
-    def _enter_auto_pr_mode(self, task_id: str, *, pr_body: str = "") -> dict[str, Any]:
+    def _enter_auto_pr_mode(self, task_id: str, *, pr_body: str = "", commit_dirty: bool = True) -> dict[str, Any]:
         """Push branch, create/update secret-safe PR, and hand off to zero-slot-cost CIWatcher."""
         task = self.db.get_task(task_id)
         if not task:
@@ -314,6 +308,7 @@ class ShippingMixin(VerifySummaryMixin):
             default_branch=project["default_branch"],
             title=task["title"],
             body=body_text,
+            commit_dirty=commit_dirty,
         )
         if not pr_res.get("ok"):
             err = pr_res.get("error", "PR creation failed")
@@ -323,7 +318,7 @@ class ShippingMixin(VerifySummaryMixin):
             self._on_task_terminal_state(task_id, "ready")
             return {"ok": False, "error": err}
 
-        head = commit_wip_if_dirty(wt, task["title"])
+        head = git_ops._git(wt, "rev-parse", "HEAD", check=False).stdout.strip()
         self.db.update_task(
             task_id,
             {
@@ -615,6 +610,9 @@ class ShippingMixin(VerifySummaryMixin):
                             )
                     else:
                         abort_rebase(wt)
+                        cur_t = self.db.get_task(task_id)
+                        if pr_cancel.is_set() or self._shutting_down.is_set() or not cur_t or cur_t.get("status") == "stopped":
+                            return
                         err = _format_friendly_conflict_error(
                             res_fix.error if not res_fix.ok else "",
                             conflicts=conflicts,
@@ -627,6 +625,9 @@ class ShippingMixin(VerifySummaryMixin):
                         return
                 else:
                     abort_rebase(wt)
+                    cur_t = self.db.get_task(task_id)
+                    if pr_cancel.is_set() or self._shutting_down.is_set() or not cur_t or cur_t.get("status") == "stopped":
+                        return
                     err = f"Automatic PR rebase onto `{rb['target_ref']}` failed: {rb.get('error') or 'rebase failed'}"
                     self.db.update_task(task_id, {"status": "ready", "error": err, "finished_at": utcnow()})
                     self.db.add_message(task_id, "system", err, project_id=project["id"])
@@ -634,10 +635,11 @@ class ShippingMixin(VerifySummaryMixin):
                     self._on_task_terminal_state(task_id, "ready")
                     return
 
-            if pr_cancel.is_set() or self._shutting_down.is_set():
+            cur_t = self.db.get_task(task_id)
+            if pr_cancel.is_set() or self._shutting_down.is_set() or not cur_t or cur_t.get("status") == "stopped":
                 return
 
-            # Push updated branch back to the open PR
+            # Push updated branch back to the open PR without committing untracked artifacts
             pr_res = git_ops.create_pull_request(
                 repo=repo,
                 wt_dir=wt,
@@ -645,9 +647,13 @@ class ShippingMixin(VerifySummaryMixin):
                 default_branch=project["default_branch"],
                 title=task["title"],
                 body=self._latest_public_summary(task_id),
+                commit_dirty=False,
             )
+            cur_t = self.db.get_task(task_id)
+            if pr_cancel.is_set() or self._shutting_down.is_set() or not cur_t or cur_t.get("status") == "stopped":
+                return
             if pr_res.get("ok"):
-                head = commit_wip_if_dirty(wt, task["title"])
+                head = git_ops._git(wt, "rev-parse", "HEAD", check=False).stdout.strip()
                 self.db.update_task(task_id, {"head_commit": head, "status": "watching_ci", "error": ""})
                 self.db.add_message(
                     task_id,
@@ -663,7 +669,8 @@ class ShippingMixin(VerifySummaryMixin):
                 self._on_task_terminal_state(task_id, "ready")
         except Exception as exc:
             logger.exception("_remediate_pr_rebase failed for task %s", task_id)
-            if not self._shutting_down.is_set():
+            cur_t = self.db.get_task(task_id)
+            if not self._shutting_down.is_set() and not pr_cancel.is_set() and cur_t and cur_t.get("status") != "stopped":
                 err = f"Automatic PR rebase error: {exc}"
                 self.db.update_task(task_id, {"status": "ready", "error": err, "finished_at": utcnow()})
                 self.db.add_message(task_id, "system", err, project_id=project["id"])
@@ -685,9 +692,15 @@ class ShippingMixin(VerifySummaryMixin):
             if task_id not in self._shipping_active:
                 self._shipping_active.add(task_id)
                 added_shipping = True
+            merge_cancel = self._cancels.get(task_id)
         try:
             merge_lock = self._merge_lock_for(project["id"])
+            merged_head: str | None = None
             with merge_lock:
+                with self._lock:
+                    merge_cancel = self._cancels.get(task_id) or merge_cancel
+                if (merge_cancel and merge_cancel.is_set()) or self._shutting_down.is_set():
+                    return
                 task = self.db.get_task(task_id)
                 if not task or task.get("status") != "watching_ci":
                     return
@@ -701,29 +714,42 @@ class ShippingMixin(VerifySummaryMixin):
                     return
                 if recheck.get("state") == "MERGED":
                     sync_local_default_branch(repo, project["default_branch"])
-                    self._finalize_shipped(task_id, project, task.get("head_commit", ""), run_deploy=True, via_pr=pr_ref)
+                    merged_head = task.get("head_commit", "")
+                elif recheck.get("merge_state") in ("BEHIND", "DIRTY") or recheck.get("checks_pending") or recheck.get("checks_failed"):
                     return
-                if recheck.get("merge_state") in ("BEHIND", "DIRTY") or recheck.get("checks_pending") or recheck.get("checks_failed"):
-                    return
+                else:
+                    cur_t = self.db.get_task(task_id)
+                    if not cur_t or cur_t.get("status") != "watching_ci" or (merge_cancel and merge_cancel.is_set()):
+                        return
+                    self.db.update_task(task_id, {"status": "shipping", "error": ""})
+                    mres = git_ops.merge_pull_request(cwd, pr_ref)
+                    if self._shutting_down.is_set():
+                        self._record_shutdown_checkpoint(task_id)
+                        return
+                    if not mres.get("ok"):
+                        # Might have raced with another merge; return to watching_ci unless user stopped the task.
+                        cur_after = self.db.get_task(task_id)
+                        with self._lock:
+                            merge_cancel = self._cancels.get(task_id) or merge_cancel
+                        if (
+                            cur_after
+                            and cur_after.get("status") != "stopped"
+                            and not (merge_cancel and merge_cancel.is_set())
+                        ):
+                            self.db.update_task(task_id, {"status": "watching_ci"})
+                            self.db.add_message(
+                                task_id,
+                                "system",
+                                f"Auto-merge deferred ({mres.get('error', 'retry next tick')}) — continuing to watch PR.",
+                                project_id=project["id"],
+                            )
+                        return
 
-                self.db.update_task(task_id, {"status": "shipping", "error": ""})
-                mres = git_ops.merge_pull_request(cwd, pr_ref)
-                if self._shutting_down.is_set():
-                    self._record_shutdown_checkpoint(task_id)
-                    return
-                if not mres.get("ok"):
-                    # Might have raced with another merge; return to watching_ci so next tick rebases cleanly
-                    self.db.update_task(task_id, {"status": "watching_ci"})
-                    self.db.add_message(
-                        task_id,
-                        "system",
-                        f"Auto-merge deferred ({mres.get('error', 'retry next tick')}) — continuing to watch PR.",
-                        project_id=project["id"],
-                    )
-                    return
-
-                sync_local_default_branch(repo, project["default_branch"])
-                self._finalize_shipped(task_id, project, task.get("head_commit", ""), run_deploy=True, via_pr=pr_ref)
+                    sync_local_default_branch(repo, project["default_branch"])
+                    merged_head = task.get("head_commit", "")
+            # Release merge_lock BEFORE _finalize_shipped so deploy/summary/post-merge/cleanup never stall other ships.
+            if merged_head is not None:
+                self._finalize_shipped(task_id, project, merged_head, run_deploy=True, via_pr=pr_ref)
         except Exception as exc:
             logger.exception("_merge_green_pr failed for task %s", task_id)
             if self._shutting_down.is_set():
@@ -731,14 +757,16 @@ class ShippingMixin(VerifySummaryMixin):
             else:
                 try:
                     cur = self.db.get_task(task_id)
-                    if cur and cur.get("status") == "shipping":
+                    with self._lock:
+                        merge_cancel = self._cancels.get(task_id) or merge_cancel
+                    if cur and cur.get("status") == "shipping" and not (merge_cancel and merge_cancel.is_set()):
                         self.db.update_task(task_id, {"status": "watching_ci"})
-                    self.db.add_message(
-                        task_id,
-                        "system",
-                        f"Auto-merge hit an unexpected error ({exc}) — returning to watch PR.",
-                        project_id=project["id"],
-                    )
+                        self.db.add_message(
+                            task_id,
+                            "system",
+                            f"Auto-merge hit an unexpected error ({exc}) — returning to watch PR.",
+                            project_id=project["id"],
+                        )
                 except Exception:
                     pass
         finally:
@@ -760,6 +788,8 @@ class ShippingMixin(VerifySummaryMixin):
         task = self.db.get_task(task_id)
         if not task:
             return {"ok": False, "error": "Task not found"}
+        if task.get("status") in ("stopped", "failed", "shipped"):
+            return {"ok": False, "error": f"Task is already {task.get('status')}"}
         project = self.db.get_project(task["project_id"])
         if not project:
             return {"ok": False, "error": "Project not found"}
@@ -769,7 +799,16 @@ class ShippingMixin(VerifySummaryMixin):
 
         created_cancel = False
         created_proc = False
+        prev_status = task.get("status") or "ready"
         with self._lock:
+            if self._shutting_down.is_set():
+                return {"ok": False, "interrupted": True, "error": "Server is shutting down"}
+            fresh = self.db.get_task(task_id)
+            if not fresh:
+                return {"ok": False, "error": "Task not found"}
+            if fresh.get("status") in ("stopped", "failed", "shipped"):
+                return {"ok": False, "error": f"Task is already {fresh.get('status')}"}
+            prev_status = fresh.get("status") or prev_status
             if (
                 task_id in self._active
                 or task_id in self._pending_ids
@@ -778,8 +817,10 @@ class ShippingMixin(VerifySummaryMixin):
                 return {"ok": False, "error": "Task is currently active or queued"}
             if task_id in self._shipping_inflight or task_id in self._shipping_active:
                 return {"ok": True, "shipping": True, "already_shipping": True, "task_id": task_id}
-            self._shipping_active.add(task_id)
             ship_cancel = self._cancels.get(task_id)
+            if ship_cancel is not None and ship_cancel.is_set():
+                return {"ok": False, "error": "Stopped by user"}
+            self._shipping_active.add(task_id)
             if ship_cancel is None:
                 ship_cancel = threading.Event()
                 self._cancels[task_id] = ship_cancel
@@ -789,8 +830,8 @@ class ShippingMixin(VerifySummaryMixin):
                 ship_proc = {}
                 self._procs[task_id] = ship_proc
                 created_proc = True
-
-        self.db.update_task(task_id, {"status": "shipping", "error": ""})
+            # Write status="shipping" under _lock so a concurrent stop_task can never be overwritten back to "shipping".
+            self.db.update_task(task_id, {"status": "shipping", "error": ""})
 
         def _bg_ship() -> None:
             try:
@@ -815,6 +856,11 @@ class ShippingMixin(VerifySummaryMixin):
                 if self._shutting_down.is_set():
                     self._record_shutdown_checkpoint(task_id)
                     return
+                if ship_cancel.is_set():
+                    return
+                cur = self.db.get_task(task_id)
+                if cur and cur.get("status") in ("stopped", "shipped"):
+                    return
                 self.db.update_task(task_id, {"status": "ready", "error": f"Ship error: {exc}", "finished_at": utcnow()})
                 self.db.add_message(task_id, "system", f"Ship failed: {exc}", project_id=project["id"])
                 self._sync_parent_mission(task_id)
@@ -827,7 +873,19 @@ class ShippingMixin(VerifySummaryMixin):
                     if created_proc and task_id not in self._shipping_inflight and task_id not in self._active:
                         self._procs.pop(task_id, None)
 
-        self._ops_pool.submit(_bg_ship)
+        try:
+            self._ops_pool.submit(_bg_ship)
+        except Exception as exc:
+            with self._lock:
+                self._shipping_active.discard(task_id)
+                if created_cancel and task_id not in self._shipping_inflight and task_id not in self._active:
+                    self._cancels.pop(task_id, None)
+                if created_proc and task_id not in self._shipping_inflight and task_id not in self._active:
+                    self._procs.pop(task_id, None)
+            cur = self.db.get_task(task_id)
+            if cur and cur.get("status") == "shipping" and not ship_cancel.is_set():
+                self.db.update_task(task_id, {"status": prev_status})
+            return {"ok": False, "interrupted": self._shutting_down.is_set(), "error": f"Failed to queue ship: {exc}"}
         return {"ok": True, "shipping": True, "task_id": task_id}
 
     def ship_task_sync(
@@ -837,6 +895,7 @@ class ShippingMixin(VerifySummaryMixin):
         push: bool = True,
         run_deploy: bool = True,
         pr_body: str = "",
+        commit_dirty: bool = True,
     ) -> dict[str, Any]:
         """Serialize per-project landing via MergeQueue, with AI conflict resolution and protected-branch PR fallback."""
         if self._shutting_down.is_set():
@@ -921,6 +980,7 @@ class ShippingMixin(VerifySummaryMixin):
                         wt_dir=wt,
                         default_branch=project["default_branch"],
                         title=task["title"],
+                        commit_dirty=commit_dirty and attempt == 1,
                     )
                     if self._shutting_down.is_set():
                         self._record_shutdown_checkpoint(task_id)
@@ -1106,7 +1166,7 @@ class ShippingMixin(VerifySummaryMixin):
                                         f"`{project['default_branch']}` is branch-protected on GitHub — automatically switching to PR → CI → Auto-Merge.",
                                         project_id=project["id"],
                                     )
-                                    return self._enter_auto_pr_mode(task_id, pr_body=pr_body)
+                                    return self._enter_auto_pr_mode(task_id, pr_body=pr_body, commit_dirty=False)
                                 err_low = (res.get("error") or "").lower()
                                 if attempt < max_land_attempts and any(
                                     tok in err_low for tok in ("non-fast-forward", "fetch first", "rejected", "stale info")

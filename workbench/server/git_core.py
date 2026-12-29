@@ -20,7 +20,7 @@ _REPO_LOCK_LOCAL = threading.local()
 
 
 def _repo_lock_file_path(repo: Path) -> Path | None:
-    """Resolve `<common-git-dir>/wb-repo.lock` for a main repo or worktree without spawning git."""
+    """Resolve `<common-git-dir>/wb-repo.lock` for a main repo, worktree, or bare repo without spawning git."""
     try:
         resolved = repo.resolve()
     except OSError:
@@ -45,6 +45,8 @@ def _repo_lock_file_path(repo: Path) -> Path | None:
                     return gdir / "wb-repo.lock"
         except OSError:
             pass
+    if (resolved / "HEAD").is_file() and (resolved / "objects").is_dir():
+        return resolved / "wb-repo.lock"
     return None
 
 

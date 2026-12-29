@@ -659,23 +659,14 @@ class WorkbenchEndToEndTest(unittest.TestCase):
         self.assertEqual(parsed["headline"], "Added customer invoice downloads to the billing page.")
         self.assertNotIn("worktree", summary_json.lower())
 
-        # Trigger release poll -> promotes local dev -> main via deploying -> released cleanly!
-        self.runner._deploy_detect_grace_seconds = 0.0
+        # Trigger release poll -> local-only repo (no origin) promotes dev -> main straight to released without hanging in deploying!
         self.runner.poll_releases_once()
         deadline = time.time() + 5.0
         while time.time() < deadline:
             p = self.db.get_project(proj["id"])
-            if p and p["release_status"] in ("deploying", "released"):
+            if p and p["release_status"] == "released":
                 break
             time.sleep(0.1)
-        p = self.db.get_project(proj["id"])
-        assert p is not None
-        self.assertEqual(p["release_status"], "deploying")
-        self.assertEqual(p["release_pending_count"], 0)
-        # Second poll settles deploying -> released once grace window elapses with no deploy workflow.
-        from unittest import mock as _mock
-        with _mock.patch("workbench.server.git_ops.inspect_deploy_runs", return_value={"ok": True, "state": "none", "run_id": "", "run_url": "", "workflow_name": ""}):
-            self.runner.poll_releases_once()
         p = self.db.get_project(proj["id"])
         assert p is not None
         self.assertEqual(p["release_status"], "released")
@@ -4397,6 +4388,7 @@ class WorkbenchEndToEndTest(unittest.TestCase):
 
         def _run_with_payload(payload: list[dict[str, Any]]) -> dict[str, Any]:
             with (
+                mock.patch.object(git_ops_mod, "detect_repo_slug", return_value="org/repo"),
                 mock.patch.object(git_ops_mod.shutil, "which", return_value="/usr/bin/gh"),
                 mock.patch.object(
                     git_ops_mod.subprocess,
@@ -4442,7 +4434,7 @@ class WorkbenchEndToEndTest(unittest.TestCase):
         r_cancelled_only = _run_with_payload([
             {"databaseId": 32, "workflowName": "Deploy App", "status": "completed", "conclusion": "cancelled", "url": "https://github.com/org/repo/actions/runs/32"},
         ])
-        self.assertEqual(r_cancelled_only["state"], "none")
+        self.assertEqual(r_cancelled_only["state"], "cancelled")
 
         # 4. Newer successful rerun of the same deploy workflow supersedes older failed run -> state == "success"
         r_rerun = _run_with_payload([

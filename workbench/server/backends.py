@@ -51,13 +51,18 @@ StreamCallback = Callable[[dict[str, Any]], None]
 
 def _truncate_head_tail(text: str, limit: int = 4000) -> str:
     """Truncate long tool output while preserving BOTH head and tail (so exit-code footers survive)."""
+    if limit <= 0:
+        return ""
     if len(text) <= limit:
         return text
     sep = "\n... [truncated] ...\n"
-    avail = max(0, limit - len(sep))
+    if limit <= len(sep):
+        return text[-limit:]
+    avail = limit - len(sep)
     head_len = avail // 2
     tail_len = avail - head_len
-    return text[:head_len] + sep + text[-tail_len:]
+    tail = text[-tail_len:] if tail_len > 0 else ""
+    return text[:head_len] + sep + tail
 
 
 def find_binary(name: str, extra_dirs: list[str] | None = None) -> str | None:
@@ -1089,11 +1094,17 @@ class CodexBackend(AgentBackend):
                         elif item_status == "failed":
                             tool_err = {"message": "command execution failed"}
                     if on_event:
+                        tool_params: dict[str, Any] = {"command": item.get("command", ""), "changes": item.get("changes")}
+                        for cwd_key in ("cwd", "workdir", "working_directory"):
+                            cwd_val = item.get(cwd_key)
+                            if cwd_val:
+                                tool_params["cwd"] = str(cwd_val)
+                                break
                         tool_ev: dict[str, Any] = {
                             "type": "tool",
                             "state": "DONE" if etype == "item.completed" else "ACTIVE",
                             "name": itype,
-                            "parameters": {"command": item.get("command", ""), "changes": item.get("changes")},
+                            "parameters": tool_params,
                             "output": _truncate_head_tail(str(item.get("aggregated_output", "")), 4000),
                             "error": tool_err,
                         }

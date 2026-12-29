@@ -17,6 +17,7 @@ from typing import Any
 
 from .git_ops import (
     commit_wip_if_dirty,
+    commit_wip_if_dirty_result,
     get_head_tree_sha,
     is_worktree_clean,
     redact_secrets,
@@ -33,12 +34,22 @@ from .prompts import (
 
 
 _NONZERO_EXIT_RE = re.compile(
-    r"(?i)(?:command\s+exited\s+with\s+(?:code|status)|exit(?:ed)?\s+(?:with\s+)?(?:code|status))\s*[:=]?\s*([1-9]\d*)\b"
+    r"(?i)(?:command\s+exited\s+with\s+(?:code|status)|exit(?:ed)?\s+(?:with\s+)?(?:code|status))\s*[:=]?\s*(-?[1-9]\d*)\b"
 )
 _ZERO_EXIT_RE = re.compile(
-    r"(?i)(?:command\s+exited\s+with\s+(?:code|status)|exit(?:ed)?\s+(?:with\s+)?(?:code|status))\s*[:=]?\s*0\b"
+    r"(?im)^\s*(?:command\s+exited\s+with\s+(?:code|status)|process\s+completed\s+with\s+exit\s+code|exit\s+(?:code|status))\s*[:=]?\s*0\.?\s*$"
 )
 _DONE_TOOL_STATES = frozenset({"DONE", "COMPLETED", "SUCCESS", "FINISHED"})
+_SHELL_TOOL_NAMES = frozenset({
+    "run_command",
+    "bash",
+    "sh",
+    "shell",
+    "command_execution",
+    "execute_command",
+    "exec_command",
+    "terminal",
+})
 
 
 class VerifySummaryMixin:
@@ -116,6 +127,9 @@ class VerifySummaryMixin:
         state_up = str(ev.get("state") or "").strip().upper()
         if state_up not in _DONE_TOOL_STATES:
             return False
+        tool_name = str(ev.get("name") or "").strip().lower()
+        if tool_name not in _SHELL_TOOL_NAMES:
+            return False
         params = ev.get("parameters") or {}
         if not isinstance(params, dict):
             return False
@@ -180,7 +194,11 @@ class VerifySummaryMixin:
         if is_worktree_clean(wt_dir):
             cur_tree = get_head_tree_sha(wt_dir)
         else:
-            commit_wip_if_dirty(wt_dir, task["title"])
+            cm = commit_wip_if_dirty_result(wt_dir, task["title"])
+            if not cm["ok"]:
+                err_msg = f"Failed to commit changes before verification: {cm['error']}"
+                self.db.add_message(task_id, "system", err_msg, project_id=project["id"])
+                return False, err_msg, False
             cur_tree = get_head_tree_sha(wt_dir) if is_worktree_clean(wt_dir) else ""
         if cur_tree and self._has_verify_proof(project["id"], cur_tree, verify_cmd):
             skip_prefix = "Post-rebase verification" if label == "verify-after-rebase" else "Verification"
@@ -340,7 +358,11 @@ class VerifySummaryMixin:
                     project_id=project["id"],
                 )
                 return False, f"{retry_prefix}: auto-fix failed ({fix_err})", False
-            commit_wip_if_dirty(wt_dir, task["title"])
+            cm_fix = commit_wip_if_dirty_result(wt_dir, task["title"])
+            if not cm_fix["ok"]:
+                err_msg = f"{retry_prefix}: failed to commit auto-fix changes ({cm_fix['error']})"
+                self.db.add_message(task_id, "system", err_msg, project_id=project["id"])
+                return False, err_msg, False
             if update_task_status:
                 self.db.update_task(task_id, {"status": "verifying"})
         return False, f"Verification command failed: {effective_verify}", False
@@ -352,7 +374,12 @@ class VerifySummaryMixin:
         if _is_clean_layman_summary(raw):
             self.db.update_task(task_id, {"summary_json": json.dumps(raw)})
             return
-        self._ops_pool.submit(self.summarize_task_sync, task_id, False)
+        if self._shutting_down.is_set():
+            return
+        try:
+            self._ops_pool.submit(self.summarize_task_sync, task_id, False)
+        except RuntimeError:
+            pass
 
     def summarize_task_sync(self, task_id: str, force: bool = False) -> dict[str, Any]:
         """Generate a crystal-clear, zero-jargon Executive Summary for non-technical readers."""

@@ -193,7 +193,7 @@ class Wave3A2HardeningTest(unittest.TestCase):
         subprocess.run(["git", "-C", str(repo), "update-ref", "refs/remotes/origin/main", head_sha], check=True)
 
         self.assertEqual(get_branch_head(repo, "main", fetch=True), "", "Failed fetch must return empty instead of stale origin/main")
-        self.assertEqual(count_unreleased_commits(repo, "dev", "main"), (0, []))
+        self.assertEqual(count_unreleased_commits(repo, "dev", "main"), (None, []))
         r_push = release_direct_push(repo, "main", "prod")
         self.assertFalse(r_push["ok"])
         self.assertIn("fetch", r_push["error"].lower())
@@ -361,14 +361,14 @@ class Wave3A2HardeningTest(unittest.TestCase):
         # 3. Mismatched Cwd -> REJECTED; matching Cwd -> ACCEPTED
         self.assertFalse(
             self.runner._tool_event_passed_verify_cmd(
-                {"state": "DONE", "parameters": {"CommandLine": vcmd, "Cwd": str(other)}, "exit_code": 0, "error": None},
+                {"state": "DONE", "name": "run_command", "parameters": {"CommandLine": vcmd, "Cwd": str(other)}, "exit_code": 0, "error": None},
                 vcmd,
                 wt_dir=wt,
             )
         )
         self.assertTrue(
             self.runner._tool_event_passed_verify_cmd(
-                {"state": "DONE", "parameters": {"CommandLine": vcmd, "Cwd": str(wt)}, "exit_code": 0, "error": None},
+                {"state": "DONE", "name": "run_command", "parameters": {"CommandLine": vcmd, "Cwd": str(wt)}, "exit_code": 0, "error": None},
                 vcmd,
                 wt_dir=wt,
             )
@@ -376,7 +376,7 @@ class Wave3A2HardeningTest(unittest.TestCase):
         # 4. Non-zero exit footer in output overrides even missing error -> REJECTED
         self.assertFalse(
             self.runner._tool_event_passed_verify_cmd(
-                {"state": "DONE", "parameters": {"CommandLine": vcmd}, "output": "ok\nCommand exited with code 1", "is_error": False, "error": None},
+                {"state": "DONE", "name": "run_command", "parameters": {"CommandLine": vcmd}, "output": "ok\nCommand exited with code 1", "is_error": False, "error": None},
                 vcmd,
                 wt_dir=wt,
             )
@@ -386,6 +386,7 @@ class Wave3A2HardeningTest(unittest.TestCase):
             self.runner._tool_event_passed_verify_cmd(
                 {
                     "state": "DONE",
+                    "name": "run_command",
                     "parameters": {"CommandLine": f"devenv shell -- /bin/sh -lc '{vcmd}'"},
                     "output": "Command exited with code 0",
                     "error": None,
@@ -850,6 +851,7 @@ class Wave3A2HardeningTest(unittest.TestCase):
 
         def _runs(payload: list[dict[str, Any]]) -> dict[str, Any]:
             with (
+                mock.patch.object(git_ops_mod, "detect_repo_slug", return_value="org/repo"),
                 mock.patch.object(git_ops_mod.shutil, "which", return_value="/usr/bin/gh"),
                 mock.patch.object(
                     git_ops_mod.subprocess,
@@ -859,12 +861,12 @@ class Wave3A2HardeningTest(unittest.TestCase):
             ):
                 return inspect_deploy_runs(self.tmp, "main", "a" * 40)
 
-        # Partial success + cancelled -> must NOT report "success"
+        # Partial success + cancelled -> must report "cancelled" (never "success" or "none")
         r_partial = _runs([
             {"databaseId": 1, "workflowName": "Deploy API", "status": "completed", "conclusion": "success", "url": "u1"},
             {"databaseId": 2, "workflowName": "Deploy Web", "status": "completed", "conclusion": "cancelled", "url": "u2"},
         ])
-        self.assertEqual(r_partial["state"], "none")
+        self.assertEqual(r_partial["state"], "cancelled")
 
         # All success / skipped / neutral -> "success"
         r_all_ok = _runs([
@@ -874,16 +876,21 @@ class Wave3A2HardeningTest(unittest.TestCase):
         self.assertEqual(r_all_ok["state"], "success")
 
         # Deploy timeout (45m) in _poll_branch_deploying transitions to needs_attention
+        bare = self.tmp / "deploy-to-origin.git"
+        subprocess.run(["git", "init", "--bare", "-b", "main", str(bare)], check=True, capture_output=True)
         repo = _init_repo(self.tmp / "deploy-to-repo")
+        subprocess.run(["git", "-C", str(repo), "remote", "add", "origin", str(bare)], check=True)
+        subprocess.run(["git", "-C", str(repo), "push", "-u", "origin", "main"], check=True, capture_output=True)
         subprocess.run(["git", "-C", str(repo), "checkout", "-b", "dev"], check=True, capture_output=True)
         (repo / "x.txt").write_text("1\n")
         subprocess.run(["git", "-C", str(repo), "add", "x.txt"], check=True)
         subprocess.run(["git", "-C", str(repo), "commit", "-m", "v1", "--no-gpg-sign"], check=True, capture_output=True)
+        subprocess.run(["git", "-C", str(repo), "push", "-u", "origin", "dev"], check=True, capture_output=True)
 
         proj = onboard_local_project(self.db, path=str(repo), name="deploy-to", verify_cmd="", ship_mode="auto_merge")
         self.db.update_project(proj["id"], {"release_branch": "main", "release_mode": "auto"})
 
-        # Unprotected direct push routes through _enter_branch_deploying (status == "deploying")
+        # Remote unprotected direct push routes through _enter_branch_deploying (status == "deploying")
         with mock.patch.object(git_ops_mod, "is_branch_protected", return_value=False):
             res = self.runner.trigger_release_sync(proj["id"])
         self.assertTrue(res.get("ok"), res)
@@ -1134,6 +1141,630 @@ class Wave3A2HardeningTest(unittest.TestCase):
         self.assertFalse(git_ops_mod.is_rebase_in_progress(h_repo), "Failed pull --rebase MUST run git rebase --abort")
         self.assertTrue(h_res.is_file())
         self.assertFalse(json.loads(h_res.read_text())["ok"])
+
+    # ------------------------------------------------------------------
+    # Wave 3A-2b adversarial review regression tests
+    # ------------------------------------------------------------------
+
+    def test_w3a2b_fetch_failure_never_marks_active_release_released(self) -> None:
+        """Fix 1: Transient git fetch failure in branch & command releases bails out without mutating status, PR URL, heal, or superseding tasks."""
+        # A. Branch promotion project with active watching_ci + PR URL + release_heal + open release fix task
+        br_repo = _init_repo(self.tmp / "fetch-fail-branch")
+        subprocess.run(["git", "-C", str(br_repo), "checkout", "-b", "dev"], check=True, capture_output=True)
+        subprocess.run(["git", "-C", str(br_repo), "remote", "add", "origin", str(self.tmp / "missing-remote.git")], check=True)
+        br_proj = onboard_local_project(self.db, path=str(br_repo), name="ff-branch", verify_cmd="", ship_mode="auto_merge")
+        pr_url = "https://github.com/org/ff-branch/pull/77"
+        self.db.update_project(
+            br_proj["id"],
+            {
+                "default_branch": "dev",
+                "release_branch": "main",
+                "release_mode": "auto",
+                "release_status": "watching_ci",
+                "release_pr_url": pr_url,
+                "release_pending_count": 3,
+            },
+        )
+        self.runner._record_release_fix_attempt(br_proj["id"], "deadbeef")
+        br_fix = self.db.create_task(project_id=br_proj["id"], title="Fix dev check failure", prompt="fix", created_by="swarm-release")
+        self.db.update_task(br_fix["id"], {"status": "ready"})
+
+        # B. Command release project with active healing + release_heal + open release fix task
+        cmd_repo = _init_repo(self.tmp / "fetch-fail-cmd")
+        c1 = subprocess.run(["git", "-C", str(cmd_repo), "rev-parse", "HEAD"], check=True, capture_output=True, text=True).stdout.strip()
+        subprocess.run(["git", "-C", str(cmd_repo), "remote", "add", "origin", str(self.tmp / "missing-cmd-remote.git")], check=True)
+        cmd_proj = onboard_local_project(self.db, path=str(cmd_repo), name="ff-cmd", verify_cmd="", deploy_cmd="echo ok", ship_mode="manual")
+        self.db.update_project(
+            cmd_proj["id"],
+            {
+                "release_mode": "auto",
+                "release_status": "healing",
+                "release_last_commit": c1,
+                "release_pending_count": 2,
+                "release_error": "Auto-fixing release",
+            },
+        )
+        self.runner._record_release_fix_attempt(cmd_proj["id"], "cafebabe")
+        cmd_fix = self.db.create_task(project_id=cmd_proj["id"], title="Fix release failure", prompt="fix", created_by="swarm-release")
+        self.db.update_task(cmd_fix["id"], {"status": "ready"})
+
+        # Poll under real git fetch failure
+        self.runner.poll_releases_once()
+
+        br_after = self.db.get_project(br_proj["id"])
+        assert br_after is not None
+        self.assertEqual(br_after["release_status"], "watching_ci")
+        self.assertEqual(br_after["release_pr_url"], pr_url)
+        self.assertEqual(br_after["release_pending_count"], 3)
+        self.assertEqual(self.runner._get_release_fix_state(br_proj["id"]), (1, "deadbeef"))
+        self.assertEqual(self.db.get_task(br_fix["id"])["status"], "ready")
+
+        cmd_after = self.db.get_project(cmd_proj["id"])
+        assert cmd_after is not None
+        self.assertEqual(cmd_after["release_status"], "healing")
+        self.assertEqual(cmd_after["release_pending_count"], 2)
+        self.assertEqual(self.runner._get_release_fix_state(cmd_proj["id"]), (1, "cafebabe"))
+        self.assertEqual(self.db.get_task(cmd_fix["id"])["status"], "ready")
+
+        # Manual trigger_release_sync under fetch failure returns ok=False and leaves DB untouched
+        r_br = self.runner.trigger_release_sync(br_proj["id"])
+        self.assertFalse(r_br["ok"])
+        self.assertEqual(self.db.get_project(br_proj["id"])["release_status"], "watching_ci")
+        self.assertEqual(self.db.get_project(br_proj["id"])["release_pr_url"], pr_url)
+
+        r_cmd = self.runner.trigger_release_sync(cmd_proj["id"])
+        self.assertFalse(r_cmd["ok"])
+        self.assertEqual(self.db.get_project(cmd_proj["id"])["release_status"], "healing")
+
+    def test_w3a2b_rebase_whitespace_post_verify_artifacts_and_commit_wip_errors(self) -> None:
+        """Fixes 2 & 4: Trailing Markdown whitespace passes is_rebase_cleanly_completed; post-verify untracked artifacts aren't committed on ship; commit_wip_if_dirty_result surfaces errors."""
+        repo = _init_repo(self.tmp / "ws-art-repo")
+        wt, br, base = ensure_worktree(
+            repo=repo, worktrees_root=self.runner.worktrees_root, project_id="p_ws", task_id="t_ws", title="ws", default_branch="main"
+        )
+        # Markdown 2-space hard line breaks, trailing blank lines, and space-before-tab
+        (wt / "DOC.md").write_text("Line one  \nLine two  \n \tindented\n\n\n")
+        subprocess.run(["git", "-C", str(wt), "add", "DOC.md"], check=True)
+        subprocess.run(["git", "-C", str(wt), "commit", "-m", "markdown breaks", "--no-gpg-sign"], check=True, capture_output=True)
+        self.assertTrue(
+            is_rebase_cleanly_completed(wt, "main", conflict_files=["DOC.md"]),
+            "Trailing Markdown spaces / blank lines must NOT fail is_rebase_cleanly_completed",
+        )
+        # Actual conflict markers MUST still fail even with whitespace checks disabled
+        (wt / "DOC.md").write_text("<<<<<<< HEAD\nours\n=======\ntheirs\n>>>>>>> topic\n")
+        subprocess.run(["git", "-C", str(wt), "add", "DOC.md"], check=True)
+        subprocess.run(["git", "-C", str(wt), "commit", "-m", "leftover conflict", "--no-gpg-sign"], check=True, capture_output=True)
+        self.assertFalse(is_rebase_cleanly_completed(wt, "main", conflict_files=["DOC.md"]))
+
+        # Fix 4a: commit_wip_if_dirty_result surfaces git add / git commit failures instead of silently returning stale HEAD
+        (wt / "new.txt").write_text("dirty\n")
+        real_git = git_ops_mod._git
+
+        def _fail_commit(r: Path, *args: str, **kw: Any) -> subprocess.CompletedProcess[str]:
+            if "commit" in args:
+                return subprocess.CompletedProcess(["git", *args], 1, stdout="", stderr="fatal: disk full")
+            return real_git(r, *args, **kw)
+
+        with mock.patch.object(git_ops_mod, "_git", side_effect=_fail_commit):
+            cm_res = git_ops_mod.commit_wip_if_dirty_result(wt, "msg")
+        self.assertFalse(cm_res["ok"])
+        self.assertIn("disk full", cm_res["error"])
+
+        with mock.patch.object(git_ops_mod, "_git", side_effect=_fail_commit):
+            rb_fail = start_rebase_onto_target(repo=repo, wt_dir=wt, default_branch="main", title="msg", commit_dirty=True)
+        self.assertFalse(rb_fail["ok"])
+        self.assertIn("disk full", rb_fail["error"])
+
+        # Fix 4b: Stage 3 verify creates untracked artifact -> Stage 4 auto_merge ships with commit_dirty=False so artifact is NEVER committed
+        repo2 = _init_repo(self.tmp / "art-ship-repo")
+        proj2 = onboard_local_project(
+            self.db, path=str(repo2), name="art-ship", verify_cmd="echo artifact > coverage.xml", ship_mode="auto_merge"
+        )
+
+        class EditBackend(_BaseFakeBackend):
+            def run_turn(self, **kwargs: Any) -> TurnResult:
+                cwd = Path(kwargs["cwd"])
+                (cwd / "feature.py").write_text("x = 1\n")
+                return TurnResult(ok=True, session_id="s-art", text="Implemented feature.")
+
+        self.backends._map["agy"] = EditBackend()
+        t_art = self.db.create_task(project_id=proj2["id"], title="Ship clean without verify artifact", prompt="add feature")
+        self.runner._execute_pipeline(t_art["id"], threading.Event(), {}, True, "", False, False)
+        t_done = self.db.get_task(t_art["id"])
+        assert t_done is not None
+        self.assertEqual(t_done["status"], "shipped", t_done.get("error"))
+        tracked_files = subprocess.run(
+            ["git", "-C", str(repo2), "ls-tree", "-r", "--name-only", "HEAD"], check=True, capture_output=True, text=True
+        ).stdout.splitlines()
+        self.assertIn("feature.py", tracked_files)
+        self.assertNotIn("coverage.xml", tracked_files, "Untracked artifact from verify_cmd must NOT be committed during shipping")
+
+    def test_w3a2b_start_ship_async_terminal_guard_stop_race_and_submit_rollback(self) -> None:
+        """Fix 3: start_ship_async rejects terminal statuses & shutdown, resists concurrent stop_task, rolls back on submit failure, and _bg_ship respects stop."""
+        repo = _init_repo(self.tmp / "ship-race-repo")
+        proj = onboard_local_project(self.db, path=str(repo), name="ship-race", verify_cmd="", ship_mode="manual")
+        t = self.db.create_task(project_id=proj["id"], title="Race ship", prompt="p")
+        wt, br, base = ensure_worktree(
+            repo=repo, worktrees_root=self.runner.worktrees_root, project_id=proj["id"], task_id=t["id"], title="race", default_branch="main"
+        )
+        self.db.update_task(t["id"], {"worktree_path": str(wt), "branch": br, "base_commit": base})
+
+        # 1. Terminal statuses rejected immediately
+        for term in ("stopped", "failed", "shipped"):
+            self.db.update_task(t["id"], {"status": term})
+            r_term = self.runner.start_ship_async(t["id"], push=False, run_deploy=False)
+            self.assertFalse(r_term["ok"])
+            self.assertEqual(self.db.get_task(t["id"])["status"], term)
+
+        # 2. _ops_pool.submit failure rolls back _shipping_active, _cancels, _procs, and DB status
+        self.db.update_task(t["id"], {"status": "ready"})
+        with mock.patch.object(self.runner._ops_pool, "submit", side_effect=RuntimeError("pool shutdown")):
+            r_sub = self.runner.start_ship_async(t["id"], push=False, run_deploy=False)
+        self.assertFalse(r_sub["ok"])
+        self.assertEqual(self.db.get_task(t["id"])["status"], "ready")
+        with self.runner._lock:
+            self.assertNotIn(t["id"], self.runner._shipping_active)
+            self.assertNotIn(t["id"], self.runner._cancels)
+            self.assertNotIn(t["id"], self.runner._procs)
+
+        # 3. Concurrent stop_task during _bg_ship exception must NOT overwrite "stopped" with "ready"
+        entered = threading.Event()
+        release = threading.Event()
+
+        def _exploding_ship(tid: str, **_kw: Any) -> dict[str, Any]:
+            entered.set()
+            release.wait(timeout=5.0)
+            raise RuntimeError("boom during ship")
+
+        with mock.patch.object(self.runner, "ship_task_sync", side_effect=_exploding_ship):
+            r_ok = self.runner.start_ship_async(t["id"], push=False, run_deploy=False)
+            self.assertTrue(r_ok["ok"])
+            self.assertTrue(entered.wait(timeout=5.0))
+            self.assertTrue(self.runner.stop_task(t["id"]))
+            release.set()
+            deadline = time.monotonic() + 5.0
+            while time.monotonic() < deadline:
+                with self.runner._lock:
+                    if t["id"] not in self.runner._shipping_active:
+                        break
+                time.sleep(0.02)
+        self.assertEqual(self.db.get_task(t["id"])["status"], "stopped", "_bg_ship exception must NOT overwrite stopped with ready")
+
+    def test_w3a2b_verify_proofs_negative_exit_anchored_zero_tool_name_codex_cwd_and_truncate(self) -> None:
+        """Fix 5: Reject negative exit codes, unanchored zero substrings, non-shell tools; forward Codex cwd; persist all done states; fix _truncate_head_tail."""
+        from workbench.server.backends import CodexBackend, _truncate_head_tail
+
+        wt = self.tmp / "wt-vp5"
+        wt.mkdir()
+        other = self.tmp / "other-vp5"
+        other.mkdir()
+        vcmd = "pytest -q"
+
+        # 1. Negative / signal exit codes rejected
+        for sig_out in ("Command exited with code -9", "exited with status -15", "exit code: -1"):
+            self.assertFalse(
+                self.runner._tool_event_passed_verify_cmd(
+                    {"state": "DONE", "name": "run_command", "parameters": {"CommandLine": vcmd}, "output": sig_out, "is_error": False, "error": None},
+                    vcmd,
+                    wt_dir=wt,
+                ),
+                f"Negative exit output must be rejected: {sig_out}",
+            )
+
+        # 2. Unanchored "child exited with code 0" in test output must NOT satisfy _ZERO_EXIT_RE
+        self.assertFalse(
+            self.runner._tool_event_passed_verify_cmd(
+                {"state": "DONE", "name": "run_command", "parameters": {"CommandLine": vcmd}, "output": "test log: child exited with code 0\nstill running", "error": None},
+                vcmd,
+                wt_dir=wt,
+            )
+        )
+        # Properly anchored exit-code footer DOES pass
+        self.assertTrue(
+            self.runner._tool_event_passed_verify_cmd(
+                {"state": "DONE", "name": "run_command", "parameters": {"CommandLine": vcmd}, "output": "12 passed\nCommand exited with code 0\n", "error": None},
+                vcmd,
+                wt_dir=wt,
+            )
+        )
+
+        # 3. Non-shell tool names (read_file, mcp_tool_call, tool) rejected even with exit_code=0
+        for bad_name in ("read_file", "mcp_tool_call", "file_change", "tool", ""):
+            self.assertFalse(
+                self.runner._tool_event_passed_verify_cmd(
+                    {"state": "DONE", "name": bad_name, "parameters": {"CommandLine": vcmd}, "exit_code": 0, "error": None},
+                    vcmd,
+                    wt_dir=wt,
+                ),
+                f"Non-shell tool {bad_name!r} must be rejected",
+            )
+
+        # 4. _stream_handler recognizes COMPLETED / SUCCESS / FINISHED (not only DONE) and records verify proof
+        repo = _init_repo(self.tmp / "stream-states-repo")
+        proj = onboard_local_project(self.db, path=str(repo), name="stream-st", verify_cmd=vcmd, ship_mode="manual")
+        t_st = self.db.create_task(project_id=proj["id"], title="States", prompt="p")
+        handler = self.runner._stream_handler(t_st["id"], proj["id"], wt_dir=repo, verify_cmd=vcmd)
+        handler({"type": "tool", "state": "COMPLETED", "name": "bash", "parameters": {"command": vcmd}, "exit_code": 0, "error": None})
+        tree_sha = git_ops_mod.get_head_tree_sha(repo)
+        self.assertTrue(self.runner._has_verify_proof(proj["id"], tree_sha, vcmd))
+
+        # 5. CodexBackend forwards cwd / workdir in command_execution tool events
+        fake_codex = self.tmp / "fake_codex_cwd.py"
+        ev_json = json.dumps({
+            "type": "item.completed",
+            "item": {
+                "id": "cmd1",
+                "type": "command_execution",
+                "command": vcmd,
+                "cwd": str(other),
+                "exit_code": 0,
+                "status": "completed",
+                "aggregated_output": "ok",
+            },
+        })
+        fake_codex.write_text(f"#!/usr/bin/env python3\nimport sys\n_ = sys.stdin.read()\nprint({ev_json!r}, flush=True)\n")
+        fake_codex.chmod(0o755)
+        codex = CodexBackend()
+        codex.binary = lambda: str(fake_codex)  # type: ignore[method-assign]
+        codex_evs: list[dict[str, Any]] = []
+        codex.run_turn(cwd=wt, prompt="go", on_event=codex_evs.append)
+        cmd_evs = [e for e in codex_evs if e.get("type") == "tool" and e.get("name") == "command_execution"]
+        self.assertEqual(len(cmd_evs), 1)
+        self.assertEqual(cmd_evs[0]["parameters"].get("cwd"), str(other))
+        # Because cwd was forwarded and != wt, verify_proofs rejects it!
+        self.assertFalse(self.runner._tool_event_passed_verify_cmd(cmd_evs[0], vcmd, wt_dir=wt))
+
+        # 6. _truncate_head_tail never returns untruncated string when limit <= len(sep) or limit <= 0
+        big = "A" * 200 + "TAIL_END"
+        self.assertEqual(_truncate_head_tail(big, 0), "")
+        self.assertEqual(_truncate_head_tail(big, -5), "")
+        small = _truncate_head_tail(big, 10)
+        self.assertLessEqual(len(small), 10)
+        self.assertTrue(small.endswith("TAIL_END"))
+        eq_sep = _truncate_head_tail(big, len("\n... [truncated] ...\n"))
+        self.assertLessEqual(len(eq_sep), len("\n... [truncated] ...\n"))
+
+    def test_w3a2b_self_release_fleet_drain_deploy_reset_cancelled_local_and_merge_cap(self) -> None:
+        """Fixes 6, 7, 8, 9, 10: Fleet-wide watching_ci/blocked queued drain; deploy_started_at reset on rerun/re-entry; cancelled deploy -> needs_attention; local direct push -> released; merge fail cap."""
+        # --- Fix 6: Self-release drain ignores fleet-wide watching_ci, blocked queued, and non-blocking swarming parents ---
+        self_repo = _init_repo(self.tmp / "self-drain-repo")
+        c1 = subprocess.run(["git", "-C", str(self_repo), "rev-parse", "HEAD"], check=True, capture_output=True, text=True).stdout.strip()
+        (self_repo / "a.txt").write_text("v2\n")
+        subprocess.run(["git", "-C", str(self_repo), "add", "a.txt"], check=True)
+        subprocess.run(["git", "-C", str(self_repo), "commit", "-m", "v2", "--no-gpg-sign"], check=True, capture_output=True)
+        self_proj = onboard_local_project(self.db, path=str(self_repo), name="nix-config", verify_cmd="", deploy_cmd="just switch", ship_mode="manual")
+        self.db.update_project(self_proj["id"], {"release_mode": "auto", "release_last_commit": c1})
+        self.runner._release_debounce_seconds = 0.0
+        self.runner._self_release_max_wait_seconds = 600.0
+
+        other_repo = _init_repo(self.tmp / "other-fleet-repo")
+        other_proj = onboard_local_project(self.db, path=str(other_repo), name="other-app", verify_cmd="", ship_mode="auto_pr")
+        # Create a swarming parent on other_proj with child1=watching_ci and child2=queued(depends_on=[child1])
+        parent = self.db.create_task(project_id=other_proj["id"], title="Parent mission", prompt="p")
+        self.db.update_task(parent["id"], {"status": "swarming"})
+        c_watch = self.db.create_task(project_id=other_proj["id"], title="Wave 1 PR", prompt="p", parent_task_id=parent["id"])
+        self.db.update_task(c_watch["id"], {"status": "watching_ci"})
+        c_blocked = self.db.create_task(
+            project_id=other_proj["id"], title="Wave 2 blocked", prompt="p", parent_task_id=parent["id"], depends_on=[c_watch["id"]]
+        )
+        with self.runner._lock:
+            self.runner._pending_ids.add(c_blocked["id"])
+        try:
+            self.assertEqual(self.runner._count_release_blocking_tasks(None), 0)
+            with mock.patch.object(self.runner, "_submit_auto_release", return_value=True) as mock_sub:
+                self.runner.poll_releases_once()
+                mock_sub.assert_called_once_with(self_proj["id"])
+        finally:
+            with self.runner._lock:
+                self.runner._pending_ids.discard(c_blocked["id"])
+
+        # --- Fix 7: deploy_started_at persisted timestamp resets on infra rerun AND re-entry from needs_attention ---
+        dep_repo = _init_repo(self.tmp / "dep-reset-repo")
+        subprocess.run(["git", "-C", str(dep_repo), "checkout", "-b", "dev"], check=True, capture_output=True)
+        head_sha = subprocess.run(["git", "-C", str(dep_repo), "rev-parse", "HEAD"], check=True, capture_output=True, text=True).stdout.strip()
+        dep_proj = onboard_local_project(self.db, path=str(dep_repo), name="dep-reset", verify_cmd="", ship_mode="auto_merge")
+        self.db.update_project(
+            dep_proj["id"],
+            {
+                "default_branch": "dev",
+                "release_branch": "main",
+                "release_mode": "auto",
+                "release_status": "deploying",
+                "release_last_commit": head_sha,
+            },
+        )
+        old_iso = (datetime.now(timezone.utc) - timedelta(minutes=55)).strftime("%Y-%m-%dT%H:%M:%S.%fZ")
+        st = self.runner._load_release_heal(dep_proj["id"])
+        st["deploy_started_at"] = old_iso
+        self.runner._save_release_heal(dep_proj["id"], st)
+        self.runner._release_deploy_started[dep_proj["id"]] = time.monotonic()
+
+        # Infra rerun resets BOTH in-memory timer and persisted deploy_started_at so next running poll does NOT immediately time out!
+        failed_to = {"ok": True, "state": "failure", "run_id": "901", "run_url": "https://gh/901", "workflow_name": "Deploy", "conclusion": "timed_out"}
+        with (
+            mock.patch.object(git_ops_mod, "count_unreleased_commits", return_value=(0, [])),
+            mock.patch.object(git_ops_mod, "inspect_deploy_runs", return_value=failed_to),
+            mock.patch.object(git_ops_mod, "fetch_failed_run_logs", return_value=""),
+            mock.patch.object(git_ops_mod, "rerun_failed_workflow_run", return_value={"ok": True}),
+        ):
+            self.runner.poll_releases_once()
+        st_after = self.runner._load_release_heal(dep_proj["id"])
+        self.assertNotEqual(st_after["deploy_started_at"], old_iso)
+        with (
+            mock.patch.object(git_ops_mod, "count_unreleased_commits", return_value=(0, [])),
+            mock.patch.object(git_ops_mod, "inspect_deploy_runs", return_value={"ok": True, "state": "running", "run_id": "901", "run_url": "https://gh/901", "workflow_name": "Deploy"}),
+        ):
+            self.runner.poll_releases_once()
+        self.assertEqual(self.db.get_project(dep_proj["id"])["release_status"], "deploying", "Rerun deploy must NOT fire immediate 45m timeout")
+
+        # Re-entry from needs_attention (deploy context) also resets deploy_started_at
+        st_after["deploy_started_at"] = old_iso
+        self.runner._save_release_heal(dep_proj["id"], st_after)
+        self.db.update_project(dep_proj["id"], {"release_status": "needs_attention", "release_pr_url": "https://gh/actions/runs/901", "release_error": "Deploy failed"})
+        with (
+            mock.patch.object(git_ops_mod, "count_unreleased_commits", return_value=(0, [])),
+            mock.patch.object(git_ops_mod, "inspect_deploy_runs", return_value={"ok": True, "state": "running", "run_id": "902", "run_url": "https://gh/actions/runs/902", "workflow_name": "Deploy"}),
+        ):
+            self.runner.poll_releases_once()
+        self.assertEqual(self.db.get_project(dep_proj["id"])["release_status"], "deploying")
+        self.assertNotEqual(self.runner._load_release_heal(dep_proj["id"])["deploy_started_at"], old_iso)
+
+        # --- Fix 8: Partial multi-workflow deploy (success + cancelled) -> needs_attention (NEVER released) ---
+        self.runner._deploy_detect_grace_seconds = 0.0
+        cancelled_dinfo = {"ok": True, "state": "cancelled", "run_id": "903", "run_url": "https://gh/actions/runs/903", "workflow_name": "Deploy Web", "conclusion": "cancelled"}
+        with (
+            mock.patch.object(git_ops_mod, "count_unreleased_commits", return_value=(0, [])),
+            mock.patch.object(git_ops_mod, "inspect_deploy_runs", return_value=cancelled_dinfo),
+        ):
+            self.runner.poll_releases_once()
+        p_canc = self.db.get_project(dep_proj["id"])
+        assert p_canc is not None
+        self.assertEqual(p_canc["release_status"], "needs_attention")
+        self.assertIn("cancelled", p_canc["release_error"].lower())
+
+        # --- Fix 9: Local-only release_direct_push skips deploying -> released; inspect_deploy_runs returns ok=True/none without slug or gh ---
+        local_repo = _init_repo(self.tmp / "local-direct-repo")
+        subprocess.run(["git", "-C", str(local_repo), "checkout", "-b", "dev"], check=True, capture_output=True)
+        (local_repo / "loc.txt").write_text("hi\n")
+        subprocess.run(["git", "-C", str(local_repo), "add", "loc.txt"], check=True)
+        subprocess.run(["git", "-C", str(local_repo), "commit", "-m", "local commit", "--no-gpg-sign"], check=True, capture_output=True)
+        loc_proj = onboard_local_project(self.db, path=str(local_repo), name="local-direct", verify_cmd="", ship_mode="auto_merge")
+        self.db.update_project(loc_proj["id"], {"default_branch": "dev", "release_branch": "main", "release_mode": "auto"})
+        r_loc = self.runner.trigger_release_sync(loc_proj["id"])
+        self.assertTrue(r_loc.get("ok"), r_loc)
+        self.assertTrue(r_loc.get("released"))
+        self.assertEqual(self.db.get_project(loc_proj["id"])["release_status"], "released")
+        # inspect_deploy_runs on local repo (no slug) or missing gh -> ok=True, state="none"
+        self.assertEqual(inspect_deploy_runs(local_repo, "main", head_sha)["state"], "none")
+        self.assertTrue(inspect_deploy_runs(local_repo, "main", head_sha)["ok"])
+        with mock.patch.object(git_ops_mod, "detect_repo_slug", return_value="org/repo"), mock.patch.object(git_ops_mod.shutil, "which", return_value=None):
+            r_nogh = inspect_deploy_runs(local_repo, "main", head_sha)
+            self.assertTrue(r_nogh["ok"])
+            self.assertEqual(r_nogh["state"], "none")
+
+        # --- Fix 10: Poll #4 after 3 merge_pull_request failures does NOT spam gh pr merge; new head_sha resets ---
+        m_repo = _init_repo(self.tmp / "merge-cap-repo")
+        subprocess.run(["git", "-C", str(m_repo), "checkout", "-b", "dev"], check=True, capture_output=True)
+        m_proj = onboard_local_project(self.db, path=str(m_repo), name="merge-cap", verify_cmd="", ship_mode="auto_merge")
+        self.db.update_project(
+            m_proj["id"],
+            {
+                "default_branch": "dev",
+                "release_branch": "main",
+                "release_mode": "auto",
+                "release_status": "watching_ci",
+                "release_pr_url": "https://github.com/o/r/pull/404",
+            },
+        )
+        clean_sha1 = {"ok": True, "state": "OPEN", "is_draft": False, "merge_state": "CLEAN", "head_sha": "sha-m1", "checks_pending": [], "checks_failed": [], "checks_passed": ["CI"]}
+        with (
+            mock.patch.object(git_ops_mod, "count_unreleased_commits", return_value=(1, ["c"])),
+            mock.patch.object(git_ops_mod, "inspect_pull_request", return_value=clean_sha1),
+            mock.patch.object(git_ops_mod, "merge_pull_request", return_value={"ok": False, "error": "blocked"}) as mock_merge,
+        ):
+            for _ in range(5):
+                self.runner.poll_releases_once()
+            self.assertEqual(mock_merge.call_count, 3, "Must stop calling merge_pull_request after 3 failures on same head_sha")
+        # New head_sha resets counter and tries again
+        clean_sha2 = dict(clean_sha1, head_sha="sha-m2")
+        with (
+            mock.patch.object(git_ops_mod, "count_unreleased_commits", return_value=(1, ["c"])),
+            mock.patch.object(git_ops_mod, "inspect_pull_request", return_value=clean_sha2),
+            mock.patch.object(git_ops_mod, "merge_pull_request", return_value={"ok": False, "error": "blocked"}) as mock_merge2,
+        ):
+            self.runner.poll_releases_once()
+            self.assertEqual(mock_merge2.call_count, 1)
+
+    def test_w3a2b_medium_fixes_dedup_helper_locks_rebase_stop_post_merge_and_shutdown(self) -> None:
+        """Fixes 11-17: _release_busy ownership, PR dedup by (workflowName, name) + active zero-ts, helper detached/wrong-branch/worktree flock, TOCTOU supersede, stopped-task guard, post-merge lock scope, summary shutdown."""
+        from workbench.server.git_core import _repo_lock_file_path
+        from workbench.server.release_helper import _DETACHED_RELEASE_HELPER
+
+        # --- Fix 12: inspect_pull_request keys by (workflowName, name) and active zero-ts supersedes older COMPLETED ---
+        rollup = json.dumps({
+            "number": 88,
+            "url": "https://github.com/o/r/pull/88",
+            "state": "OPEN",
+            "isDraft": False,
+            "mergeStateStatus": "BLOCKED",
+            "statusCheckRollup": [
+                {"__typename": "CheckRun", "workflowName": "CI", "name": "Test", "status": "COMPLETED", "conclusion": "FAILURE", "completedAt": "2026-12-29T01:00:00Z", "detailsUrl": "https://github.com/o/r/actions/runs/1/job/1"},
+                {"__typename": "CheckRun", "workflowName": "CI", "name": "Test", "status": "QUEUED", "conclusion": "", "startedAt": "0001-01-01T00:00:00Z", "completedAt": "0001-01-01T00:00:00Z", "detailsUrl": "https://github.com/o/r/actions/runs/2/job/1"},
+                {"__typename": "CheckRun", "workflowName": "Nightly", "name": "Test", "status": "COMPLETED", "conclusion": "SUCCESS", "completedAt": "2026-12-29T01:00:00Z", "detailsUrl": "https://github.com/o/r/actions/runs/3/job/1"},
+            ],
+        })
+        with (
+            mock.patch.object(git_ops_mod.shutil, "which", return_value="/usr/bin/gh"),
+            mock.patch.object(git_ops_mod.subprocess, "run", return_value=subprocess.CompletedProcess(["gh"], 0, stdout=rollup, stderr="")),
+        ):
+            pr_info = inspect_pull_request(self.tmp, "88")
+        self.assertEqual(pr_info["checks_failed"], [], "Queued rerun with 0001-01-01 timestamp must supersede older COMPLETED failure")
+        self.assertEqual(pr_info["checks_pending"], ["Test"])
+        self.assertEqual(pr_info["checks_passed"], ["Test"], "Same check name in another workflow must NOT collide")
+
+        # --- Fix 13: Bare repo + worktree lock resolution & DETACHED_RELEASE_HELPER detached HEAD / wrong branch / cross-process flock ---
+        bare = self.tmp / "helper-bare2.git"
+        subprocess.run(["git", "init", "--bare", "-b", "main", str(bare)], check=True, capture_output=True)
+        self.assertEqual(_repo_lock_file_path(bare), bare.resolve() / "wb-repo.lock")
+
+        h_repo = _init_repo(self.tmp / "helper-repo2")
+        subprocess.run(["git", "-C", str(h_repo), "remote", "add", "origin", str(bare)], check=True)
+        subprocess.run(["git", "-C", str(h_repo), "push", "-u", "origin", "main"], check=True, capture_output=True)
+        wt_h, _br_h, _ = ensure_worktree(
+            repo=h_repo, worktrees_root=self.runner.worktrees_root, project_id="p_hlp", task_id="t_hlp", title="hlp", default_branch="main"
+        )
+        self.assertEqual(_repo_lock_file_path(wt_h), h_repo.resolve() / ".git" / "wb-repo.lock")
+
+        # 13a. Detached HEAD with dirty file refuses switching branch cleanly
+        subprocess.run(["git", "-C", str(h_repo), "checkout", "--detach", "HEAD"], check=True, capture_output=True)
+        (h_repo / "README.md").write_text("dirty-detached\n")
+        res_det = self.tmp / "det_res.json"
+        log_det = self.tmp / "det.log"
+        cp_det = subprocess.run(
+            [sys.executable, "-c", _DETACHED_RELEASE_HELPER, str(h_repo), "main", "echo ok", str(res_det), str(log_det), "30"],
+            capture_output=True,
+            text=True,
+        )
+        self.assertNotEqual(cp_det.returncode, 0)
+        det_payload = json.loads(res_det.read_text())
+        self.assertFalse(det_payload["ok"])
+        self.assertIn("detached head", det_payload["error"].lower())
+
+        # 13b. Clean wrong branch switches back to default_branch and coordinates via cross-process flock
+        subprocess.run(["git", "-C", str(h_repo), "checkout", "--", "README.md"], check=True)
+        subprocess.run(["git", "-C", str(h_repo), "checkout", "-b", "feature-other"], check=True, capture_output=True)
+        res_wb = self.tmp / "wb_res.json"
+        log_wb = self.tmp / "wb.log"
+        t_hold_start = time.monotonic()
+        with repo_git_lock(h_repo):
+            proc_h = subprocess.Popen(
+                [sys.executable, "-c", _DETACHED_RELEASE_HELPER, str(h_repo), "main", "echo ok", str(res_wb), str(log_wb), "30"],
+                stdout=subprocess.DEVNULL,
+                stderr=subprocess.DEVNULL,
+            )
+            time.sleep(0.35)
+            self.assertFalse(res_wb.exists(), "Detached helper must block on wb-repo.lock while parent holds repo_git_lock")
+        proc_h.wait(timeout=15.0)
+        self.assertGreaterEqual(time.monotonic() - t_hold_start, 0.3)
+        self.assertEqual(proc_h.returncode, 0)
+        self.assertTrue(json.loads(res_wb.read_text())["ok"])
+        cur_br = subprocess.run(["git", "-C", str(h_repo), "branch", "--show-current"], check=True, capture_output=True, text=True).stdout.strip()
+        self.assertEqual(cur_br, "main")
+
+        # --- Fix 11: _bg_auto_release finally does NOT clear _release_busy owned by a concurrent release ---
+        p_own = onboard_local_project(self.db, path=str(h_repo), name="busy-owner", verify_cmd="", deploy_cmd="echo ok", ship_mode="manual")
+        busy_released_mid = threading.Event()
+        let_bg_finish = threading.Event()
+
+        def _fake_trigger_sync(pid: str, **_kw: Any) -> dict[str, Any]:
+            # Simulate trigger_release_sync releasing the slot and another thread immediately claiming _release_busy
+            with self.runner._lock:
+                self.runner._release_slot_owner.pop(pid, None)
+                self.runner._release_busy.discard(pid)
+                self.runner._release_busy.add(pid)
+                self.runner._release_slot_owner[pid] = -999
+            busy_released_mid.set()
+            let_bg_finish.wait(timeout=5.0)
+            return {"ok": True}
+
+        with mock.patch.object(self.runner, "trigger_release_sync", side_effect=_fake_trigger_sync):
+            self.assertTrue(self.runner._submit_auto_release(p_own["id"]))
+            self.assertTrue(busy_released_mid.wait(timeout=5.0))
+            let_bg_finish.set()
+            time.sleep(0.15)
+        with self.runner._lock:
+            self.assertIn(p_own["id"], self.runner._release_busy, "_bg_auto_release must NOT discard another owner's _release_busy")
+            self.runner._release_busy.discard(p_own["id"])
+            self.runner._release_slot_owner.pop(p_own["id"], None)
+
+        # --- Fix 13c: _trigger_command_release_locked checks _release_procs and writes pid_path synchronously ---
+        cmd_proj2 = onboard_local_project(self.db, path=str(h_repo), name="cmd-sync-pid", verify_cmd="", deploy_cmd="sleep 2", ship_mode="manual")
+        r_launch = self.runner.trigger_release_sync(cmd_proj2["id"], force=True)
+        self.assertTrue(r_launch.get("ok"), r_launch)
+        pid_file = self.data_dir / "release-results" / f"{cmd_proj2['id']}.pid"
+        self.assertTrue(pid_file.is_file(), "pid_path must be written synchronously right after Popen")
+        # Immediate second trigger while _release_procs is live must be rejected even if pid_file were unlinked
+        pid_file.unlink(missing_ok=True)
+        r_dup_live = self.runner.trigger_release_sync(cmd_proj2["id"], force=True)
+        self.assertFalse(r_dup_live["ok"])
+        self.assertIn("already running", r_dup_live["error"].lower())
+        self.runner._terminate_release_proc(cmd_proj2["id"], self.data_dir / "release-results")
+
+        # --- Fix 15: _remediate_pr_rebase & _merge_green_pr never resurrect stopped tasks ---
+        proj_s = onboard_local_project(self.db, path=str(h_repo), name="stop-guard", verify_cmd="", ship_mode="auto_pr")
+        t_rb = self.db.create_task(project_id=proj_s["id"], title="Stopped during rebase", prompt="p")
+        wt_rb, br_rb, _ = ensure_worktree(
+            repo=h_repo, worktrees_root=self.runner.worktrees_root, project_id=proj_s["id"], task_id=t_rb["id"], title="rb", default_branch="main"
+        )
+        self.db.update_task(t_rb["id"], {"status": "watching_ci", "worktree_path": str(wt_rb), "branch": br_rb, "pr_url": "https://gh/pr/1"})
+
+        def _stop_mid_push(**_kw: Any) -> dict[str, Any]:
+            self.runner.stop_task(t_rb["id"])
+            return {"ok": True, "pr_url": "https://gh/pr/1"}
+
+        with (
+            mock.patch.object(git_ops_mod, "start_rebase_onto_target", return_value={"ok": True, "target_ref": "main", "has_origin": False, "conflicts": []}),
+            mock.patch.object(git_ops_mod, "create_pull_request", side_effect=_stop_mid_push),
+        ):
+            self.runner._remediate_pr_rebase(t_rb["id"], proj_s)
+        self.assertEqual(self.db.get_task(t_rb["id"])["status"], "stopped")
+
+        # --- Fix 16: _run_post_merge_if_needed does NOT hold repo_git_lock across LLM turn; _merge_green_pr releases merge_lock before _finalize_shipped ---
+        t_pm = self.db.create_task(project_id=proj_s["id"], title="Post-merge lock check", prompt="p")
+        self.db.add_message(t_pm["id"], "assistant", 'Done.\n```post_merge\n{"instructions": "run verify"}\n```', project_id=proj_s["id"])
+        lock_free_in_turn = {"ok": False}
+
+        class LockCheckBackend(_BaseFakeBackend):
+            def run_turn(self, **kwargs: Any) -> TurnResult:
+                # Verify another thread can acquire repo_git_lock non-blockingly while post-merge LLM turn runs!
+                acquired = threading.Event()
+
+                def _try_lock() -> None:
+                    with repo_git_lock(h_repo):
+                        acquired.set()
+
+                th = threading.Thread(target=_try_lock)
+                th.start()
+                th.join(timeout=2.0)
+                lock_free_in_turn["ok"] = acquired.is_set()
+                return TurnResult(ok=True, text="post-merge ok")
+
+        self.backends._map["agy"] = LockCheckBackend()
+        self.runner._run_post_merge_if_needed(t_pm["id"], proj_s, h_repo)
+        self.assertTrue(lock_free_in_turn["ok"], "repo_git_lock must NOT be held across backend.run_turn()")
+
+        # _merge_green_pr releases merge_lock BEFORE _finalize_shipped
+        t_mg = self.db.create_task(project_id=proj_s["id"], title="Merge lock release", prompt="p")
+        self.db.update_task(t_mg["id"], {"status": "watching_ci", "pr_url": "https://gh/pr/2"})
+        merge_lock_unlocked = {"ok": False}
+
+        def _check_unlocked(*_a: Any, **_kw: Any) -> dict[str, Any]:
+            lk = self.runner._merge_lock_for(proj_s["id"])
+            got = lk.acquire(blocking=False)
+            if got:
+                lk.release()
+            merge_lock_unlocked["ok"] = got
+            return {"ok": True}
+
+        with (
+            mock.patch.object(git_ops_mod, "inspect_pull_request", return_value={"ok": True, "state": "OPEN", "merge_state": "CLEAN", "checks_pending": [], "checks_failed": []}),
+            mock.patch.object(git_ops_mod, "merge_pull_request", return_value={"ok": True}),
+            mock.patch.object(git_ops_mod, "sync_local_default_branch"),
+            mock.patch.object(self.runner, "_finalize_shipped", side_effect=_check_unlocked),
+        ):
+            self.runner._merge_green_pr(t_mg["id"], proj_s, "https://gh/pr/2")
+        self.assertTrue(merge_lock_unlocked["ok"], "_merge_green_pr must release merge_lock before _finalize_shipped")
+
+        # --- Fix 17: _schedule_layman_summary under shutdown never aborts _finalize_shipped before remove_worktree ---
+        t_sd = self.db.create_task(project_id=proj_s["id"], title="Shutdown summary safe", prompt="p")
+        wt_sd, br_sd, _ = ensure_worktree(
+            repo=h_repo, worktrees_root=self.runner.worktrees_root, project_id=proj_s["id"], task_id=t_sd["id"], title="sd", default_branch="main"
+        )
+        self.db.update_task(t_sd["id"], {"status": "shipping", "worktree_path": str(wt_sd), "branch": br_sd})
+        with mock.patch.object(self.runner._ops_pool, "submit", side_effect=RuntimeError("cannot schedule new futures after shutdown")):
+            res_sd = self.runner._finalize_shipped(t_sd["id"], proj_s, "abc12345", run_deploy=False)
+        self.assertTrue(res_sd["ok"])
+        self.assertFalse(wt_sd.exists(), "Worktree must still be removed even if _ops_pool is shutting down")
 
 
 if __name__ == "__main__":

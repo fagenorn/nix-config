@@ -21,6 +21,7 @@ from .db import Database, parse_depends_on, utcnow
 from .git_ops import (
     cleanup_interrupted_git_state,
     commit_wip_if_dirty,
+    commit_wip_if_dirty_result,
     ensure_worktree,
     get_branch_head,
     get_diff_info,
@@ -57,6 +58,7 @@ from .dag_recovery import DagRecoveryMixin, _RESUME_CONTINUATION_PROMPT
 from .quick_ask import QuickAskMixin
 from .releases import ReleaseMixin
 from .shipping import ShippingMixin
+from .verify_summary import _DONE_TOOL_STATES
 
 __all__ = [
     "CLARIFY_SCHEMA",
@@ -150,6 +152,7 @@ class TaskRunner(DagRecoveryMixin, ReleaseMixin, ShippingMixin, QuickAskMixin):
         self._release_updated_heads: dict[str, str] = {}
         self._release_rerun_grace_ts: dict[str, float] = {}
         self._release_merge_fail_counts: dict[str, int] = {}
+        self._release_merge_fail_heads: dict[str, str] = {}
         self._release_last_poll_ts: float = 0.0
         self._ci_thread = threading.Thread(target=self._ci_watch_loop, name="wb-ci-watch", daemon=True)
         self._ci_thread.start()
@@ -640,7 +643,7 @@ class TaskRunner(DagRecoveryMixin, ReleaseMixin, ShippingMixin, QuickAskMixin):
                 self.db.emit("stream.delta", ev, task_id=task_id, project_id=project_id, persist=False)
             elif etype == "tool":
                 # Persist completed tool calls for replay; stream active ones live
-                persist = ev.get("state") == "DONE"
+                persist = str(ev.get("state") or "").strip().upper() in _DONE_TOOL_STATES
                 self.db.emit("stream.tool", ev, task_id=task_id, project_id=project_id, persist=persist)
                 if persist and wt_dir is not None and verify_cmd and self._tool_event_passed_verify_cmd(ev, verify_cmd, wt_dir=wt_dir):
                     tree_sha = snapshot_worktree_tree_sha(wt_dir)
@@ -1337,7 +1340,7 @@ class TaskRunner(DagRecoveryMixin, ReleaseMixin, ShippingMixin, QuickAskMixin):
             if v_interrupted:
                 return
             if not ok_v:
-                head = commit_wip_if_dirty(wt_dir, task["title"])
+                head = git_ops._git(wt_dir, "rev-parse", "HEAD", check=False).stdout.strip()
                 diff = get_diff_info(wt_dir, task.get("base_commit") or base_commit)
                 self.db.update_task(
                     task_id,
@@ -1363,7 +1366,13 @@ class TaskRunner(DagRecoveryMixin, ReleaseMixin, ShippingMixin, QuickAskMixin):
         if verify_cmd:
             head = git_ops._git(wt_dir, "rev-parse", "HEAD", check=False).stdout.strip()
         else:
-            head = commit_wip_if_dirty(wt_dir, task["title"])
+            cm = commit_wip_if_dirty_result(wt_dir, task["title"])
+            if not cm["ok"]:
+                err_msg = f"Failed to commit changes: {cm['error']}"
+                self.db.update_task(task_id, {"status": "ready", "error": err_msg, "finished_at": utcnow()})
+                self.db.add_message(task_id, "system", err_msg, project_id=project["id"])
+                return
+            head = cm["head"]
         task = self.db.get_task(task_id) or task
         diff = get_diff_info(wt_dir, task.get("base_commit") or base_commit)
         diff_summary = f"+{diff['additions']} -{diff['deletions']} ({len(diff['files'])} files)"
@@ -1372,6 +1381,7 @@ class TaskRunner(DagRecoveryMixin, ReleaseMixin, ShippingMixin, QuickAskMixin):
         ship_mode = project.get("ship_mode", "auto_merge")
         pr_body = _strip_control_blocks(res_text)
         has_repo_changes = bool(diff["files"] or diff.get("commits") or diff.get("commit_count"))
+        already_committed = bool(verify_cmd)
         if ship_mode in ("auto_merge", "auto_pr") and not has_repo_changes:
             # Clean 0-file completion (e.g. read-only audit/research worker): transition to shipped
             # so downstream DAG `depends_on` workers unblock immediately instead of deadlocking in `ready`.
@@ -1401,11 +1411,17 @@ class TaskRunner(DagRecoveryMixin, ReleaseMixin, ShippingMixin, QuickAskMixin):
             self._dispatch_pending()
         elif ship_mode == "auto_merge" and has_repo_changes:
             if (task.get("pr_url") or "").strip():
-                self._enter_auto_pr_mode(task_id, pr_body=pr_body)
+                self._enter_auto_pr_mode(task_id, pr_body=pr_body, commit_dirty=not already_committed)
             else:
-                self.ship_task_sync(task_id, push=True, run_deploy=True, pr_body=pr_body)
+                self.ship_task_sync(
+                    task_id,
+                    push=True,
+                    run_deploy=True,
+                    pr_body=pr_body,
+                    commit_dirty=not already_committed,
+                )
         elif ship_mode == "auto_pr" and has_repo_changes:
-            self._enter_auto_pr_mode(task_id, pr_body=pr_body)
+            self._enter_auto_pr_mode(task_id, pr_body=pr_body, commit_dirty=not already_committed)
         elif ship_mode == "pr" and has_repo_changes:
             pr_res = git_ops.create_pull_request(
                 repo=repo,
@@ -1414,6 +1430,7 @@ class TaskRunner(DagRecoveryMixin, ReleaseMixin, ShippingMixin, QuickAskMixin):
                 default_branch=project["default_branch"],
                 title=task["title"],
                 body=pr_body,
+                commit_dirty=not already_committed,
             )
             if pr_res.get("ok"):
                 self.db.update_task(

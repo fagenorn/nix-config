@@ -105,33 +105,63 @@ def ensure_worktree(
     return wt_dir, branch, base_commit
 
 
+def commit_wip_if_dirty_result(wt_dir: Path, message: str) -> dict[str, Any]:
+    """Commit any uncommitted agent changes in `wt_dir` and return structured `{"ok", "head", "committed", "error"}`."""
+    st = _git(wt_dir, "status", "--porcelain", check=False)
+    if st.returncode != 0:
+        head = _git(wt_dir, "rev-parse", "HEAD", check=False).stdout.strip()
+        return {
+            "ok": False,
+            "head": head,
+            "committed": False,
+            "error": (st.stderr or st.stdout).strip() or "git status failed",
+        }
+    committed = False
+    if st.stdout.strip():
+        add_r = _git(wt_dir, "add", "-A", check=False)
+        if add_r.returncode != 0:
+            head = _git(wt_dir, "rev-parse", "HEAD", check=False).stdout.strip()
+            return {
+                "ok": False,
+                "head": head,
+                "committed": False,
+                "error": f"git add -A failed: {(add_r.stderr or add_r.stdout).strip()}",
+            }
+        identity_args: list[str] = []
+        uname = _git(wt_dir, "config", "user.name", check=False).stdout.strip()
+        uemail = _git(wt_dir, "config", "user.email", check=False).stdout.strip()
+        if not uname:
+            identity_args += ["-c", "user.name=Workbench"]
+        if not uemail:
+            identity_args += ["-c", "user.email=workbench@local"]
+        cm_r = _git(
+            wt_dir,
+            *identity_args,
+            "commit",
+            "-m",
+            message,
+            "--no-gpg-sign",
+            "--no-verify",
+            check=False,
+        )
+        if cm_r.returncode != 0:
+            # Never leave staged dirty files behind if commit failed (e.g. lock/disk error).
+            _git(wt_dir, "reset", "--mixed", "HEAD", check=False)
+            head = _git(wt_dir, "rev-parse", "HEAD", check=False).stdout.strip()
+            return {
+                "ok": False,
+                "head": head,
+                "committed": False,
+                "error": f"git commit failed: {(cm_r.stderr or cm_r.stdout).strip()}",
+            }
+        committed = True
+    head = _git(wt_dir, "rev-parse", "HEAD", check=False).stdout.strip()
+    return {"ok": True, "head": head, "committed": committed, "error": ""}
+
+
 def commit_wip_if_dirty(wt_dir: Path, message: str) -> str:
     """Ensure any uncommitted agent changes in the worktree are cleanly committed."""
-    st = _git(wt_dir, "status", "--porcelain", check=False)
-    if st.returncode == 0 and st.stdout.strip():
-        add_r = _git(wt_dir, "add", "-A", check=False)
-        if add_r.returncode == 0:
-            identity_args: list[str] = []
-            uname = _git(wt_dir, "config", "user.name", check=False).stdout.strip()
-            uemail = _git(wt_dir, "config", "user.email", check=False).stdout.strip()
-            if not uname:
-                identity_args += ["-c", "user.name=Workbench"]
-            if not uemail:
-                identity_args += ["-c", "user.email=workbench@local"]
-            cm_r = _git(
-                wt_dir,
-                *identity_args,
-                "commit",
-                "-m",
-                message,
-                "--no-gpg-sign",
-                "--no-verify",
-                check=False,
-            )
-            if cm_r.returncode != 0:
-                # Never leave staged dirty files behind if commit failed (e.g. lock/disk error).
-                _git(wt_dir, "reset", "--mixed", "HEAD", check=False)
-    return _git(wt_dir, "rev-parse", "HEAD", check=False).stdout.strip()
+    return commit_wip_if_dirty_result(wt_dir, message)["head"]
 
 
 def get_diff_info(wt_dir: Path, base_commit: str) -> dict[str, Any]:
@@ -210,15 +240,30 @@ def start_rebase_onto_target(
     wt_dir: Path,
     default_branch: str,
     title: str,
+    commit_dirty: bool = True,
 ) -> dict[str, Any]:
-    """Commit any dirty work and attempt a clean rebase onto latest default_branch.
+    """Optionally commit dirty work and attempt a clean rebase onto latest default_branch.
 
     If conflicts occur, leaves the rebase in progress so the task's agent can
     resolve them cleanly, returning `conflicts: [paths...]`.
     Returns `rebased: True` whenever the branch actually moved onto a newer target commit
     (even when git rebase succeeded with zero text conflicts).
     """
-    commit_wip_if_dirty(wt_dir, title)
+    if commit_dirty:
+        cm = commit_wip_if_dirty_result(wt_dir, title)
+        if not cm["ok"]:
+            return {
+                "ok": False,
+                "target_ref": default_branch,
+                "target_sha": "",
+                "has_origin": False,
+                "conflicts": [],
+                "rebased": False,
+                "merge_base_known": False,
+                "branch_files": [],
+                "upstream_files": [],
+                "error": cm["error"],
+            }
     has_origin = _git(repo, "remote", "get-url", "origin", check=False).returncode == 0
     if has_origin:
         with repo_git_lock(repo):
@@ -337,12 +382,27 @@ def is_rebase_cleanly_completed(
     status = _git(wt_dir, "status", "--porcelain", check=False)
     if status.returncode != 0 or status.stdout.strip():
         return False
-    diff_chk = _git(wt_dir, "diff", "--check", check=False)
+    diff_chk = _git(
+        wt_dir,
+        "-c",
+        "core.whitespace=-blank-at-eol,-blank-at-eof,-space-before-tab",
+        "diff",
+        "--check",
+        check=False,
+    )
     if diff_chk.returncode != 0:
         return False
     files_to_scan: set[str] = {rel.strip() for rel in (conflict_files or []) if rel and rel.strip()}
     if target_ref:
-        range_chk = _git(wt_dir, "diff", "--check", f"{target_ref}..HEAD", check=False)
+        range_chk = _git(
+            wt_dir,
+            "-c",
+            "core.whitespace=-blank-at-eol,-blank-at-eof,-space-before-tab",
+            "diff",
+            "--check",
+            f"{target_ref}..HEAD",
+            check=False,
+        )
         if range_chk.returncode != 0:
             return False
         changed_r = _git(wt_dir, "diff", "--name-only", f"{target_ref}..HEAD", check=False)
@@ -527,10 +587,14 @@ def create_pull_request(
     default_branch: str,
     title: str,
     body: str,
+    commit_dirty: bool = True,
 ) -> dict[str, Any]:
     """Push task branch and create (or return existing) secret-safe GitHub PR via `gh`."""
     safe_title = redact_secrets(title).strip()[:120] or f"Update on {branch}"
-    commit_wip_if_dirty(wt_dir, safe_title)
+    if commit_dirty:
+        cm = commit_wip_if_dirty_result(wt_dir, safe_title)
+        if not cm["ok"]:
+            return {"ok": False, "error": cm["error"]}
     # Refresh origin/<branch> before --force-with-lease so stale remote-tracking info does not spuriously fail.
     with repo_git_lock(repo):
         _git(wt_dir, "fetch", "origin", branch, check=False, timeout=45)
@@ -771,27 +835,42 @@ def inspect_pull_request(repo_or_wt: Path, pr_ref: str) -> dict[str, Any]:
     except Exception as exc:
         return {"ok": False, "error": f"Failed to parse gh pr view: {exc}"}
 
-    # Deduplicate statusCheckRollup by check name, keeping the latest completion/start/creation time
-    # so reruns cleanly supersede older failed attempts.
-    latest_by_name: dict[str, tuple[str, int, dict[str, Any]]] = {}
+    # Deduplicate statusCheckRollup by (workflowName, name) when workflowName is present,
+    # keeping active (non-COMPLETED / PENDING) runs ahead of older completed runs and
+    # filtering Go zero timestamps ("0001-01-01...") so queued/in-progress reruns supersede stale failures.
+    def _clean_ts(val: Any) -> str:
+        s = str(val or "").strip()
+        if not s or s.startswith("0001-01-01"):
+            return ""
+        return s
+
+    latest_by_key: dict[tuple[str, str], tuple[int, str, int, str, dict[str, Any]]] = {}
     for idx, c in enumerate(data.get("statusCheckRollup") or []):
         if not isinstance(c, dict):
             continue
         name = str(c.get("name") or c.get("context") or "check").strip()
+        wf_name = str(c.get("workflowName") or "").strip()
+        dedup_key = (wf_name, name)
+        tname = c.get("__typename", "")
+        if tname == "StatusContext":
+            is_active = (c.get("state") or "").upper() == "PENDING"
+        else:
+            is_active = (c.get("status") or "").upper() != "COMPLETED"
         ts_cands = [
-            str(c.get("completedAt") or "").strip(),
-            str(c.get("startedAt") or "").strip(),
-            str(c.get("createdAt") or "").strip(),
+            _clean_ts(c.get("completedAt")),
+            _clean_ts(c.get("startedAt")),
+            _clean_ts(c.get("createdAt")),
         ]
         ts = max(ts_cands) if any(ts_cands) else ""
-        prev = latest_by_name.get(name)
-        if prev is None or (ts, idx) >= (prev[0], prev[1]):
-            latest_by_name[name] = (ts, idx, c)
+        rank = (1 if is_active else 0, ts, idx)
+        prev = latest_by_key.get(dedup_key)
+        if prev is None or rank >= (prev[0], prev[1], prev[2]):
+            latest_by_key[dedup_key] = (rank[0], rank[1], rank[2], name, c)
 
     pending: list[str] = []
     failed: list[dict[str, str]] = []
     passed: list[str] = []
-    for name, (_ts, _idx, c) in latest_by_name.items():
+    for _key, (_act, _ts, _idx, name, c) in latest_by_key.items():
         tname = c.get("__typename", "")
         details_url = str(c.get("detailsUrl") or c.get("targetUrl") or "")
         if tname == "StatusContext":
@@ -940,9 +1019,10 @@ def inspect_deploy_runs(repo: Path, branch: str, commit_sha: str) -> dict[str, A
     sha = (commit_sha or "").strip()
     if not repo.is_dir() or not br or not sha:
         return empty
+    slug = detect_repo_slug(repo)
     gh = shutil.which("gh")
-    if not gh:
-        return {**empty, "ok": False, "error": "gh CLI not installed"}
+    if not slug or not gh:
+        return empty
     try:
         r = subprocess.run(
             [
@@ -1031,6 +1111,14 @@ def inspect_deploy_runs(repo: Path, branch: str, commit_sha: str) -> dict[str, A
         for run in matched:
             if str(run.get("conclusion") or "").strip().lower() == "success":
                 return _pack("success", run)
+        return empty
+
+    # At least one matched deploy workflow finished with a non-success / non-failure conclusion
+    # (e.g. cancelled or stale): report explicitly so callers never auto-finalize a partial deploy as released.
+    for run in matched:
+        conc = str(run.get("conclusion") or "").strip().lower()
+        if conc not in _DEPLOY_SUCCESS_CONCLUSIONS:
+            return _pack("cancelled", run)
 
     return empty
 
@@ -1141,8 +1229,11 @@ def sync_release_back_to_default(repo: Path, default_branch: str, release_branch
     return {"ok": True, "synced": True, "commit": rel_sha}
 
 
-def count_unreleased_commits(repo: Path, default_branch: str, release_branch: str) -> tuple[int, list[str]]:
-    """Return (count, recent_subjects) of commits on default_branch not yet in release_branch."""
+def count_unreleased_commits(repo: Path, default_branch: str, release_branch: str) -> tuple[int | None, list[str]]:
+    """Return (count, recent_subjects) of commits on default_branch not yet in release_branch.
+
+    Returns `(None, [])` when `git fetch` fails so callers never confuse transient network errors with 0 commits.
+    """
     if not repo.is_dir() or not release_branch or release_branch == default_branch:
         return 0, []
     has_origin = _git(repo, "remote", "get-url", "origin", check=False).returncode == 0
@@ -1150,7 +1241,7 @@ def count_unreleased_commits(repo: Path, default_branch: str, release_branch: st
         with repo_git_lock(repo):
             fr = _git(repo, "fetch", "origin", default_branch, release_branch, check=False, timeout=45)
         if fr.returncode != 0:
-            return 0, []
+            return None, []
         src = f"origin/{default_branch}"
         dst = f"origin/{release_branch}"
     else:
@@ -1229,13 +1320,16 @@ def count_commits_since(
     since_commit: str,
     *,
     fetch: bool = True,
-) -> tuple[int, list[str], str]:
-    """Return (count, recent_subjects, head_sha) on origin/<default_branch> (or local) since `since_commit`."""
+) -> tuple[int | None, list[str], str]:
+    """Return (count, recent_subjects, head_sha) on origin/<default_branch> (or local) since `since_commit`.
+
+    Returns `(None, [], "")` when `git fetch` fails or `head_sha` cannot be resolved.
+    """
     if not repo.is_dir():
-        return 0, [], ""
+        return None, [], ""
     head_sha = get_branch_head(repo, default_branch, fetch=fetch)
     if not head_sha:
-        return 0, [], ""
+        return None, [], ""
     since = (since_commit or "").strip()
     if not since or since == head_sha:
         return 0, [], head_sha
@@ -1324,18 +1418,18 @@ def release_direct_push(repo: Path, default_branch: str, release_branch: str) ->
         if not has_origin:
             r = _git(repo, "branch", "-f", release_branch, default_branch, check=False)
             if r.returncode != 0:
-                return {"ok": False, "error": (r.stderr or r.stdout).strip()}
-            return {"ok": True}
+                return {"ok": False, "has_origin": False, "error": (r.stderr or r.stdout).strip()}
+            return {"ok": True, "has_origin": False}
         fr = _git(repo, "fetch", "origin", default_branch, release_branch, check=False, timeout=45)
         if fr.returncode != 0:
-            return {"ok": False, "protected": False, "error": f"git fetch failed: {(fr.stderr or fr.stdout).strip()}"}
+            return {"ok": False, "has_origin": True, "protected": False, "error": f"git fetch failed: {(fr.stderr or fr.stdout).strip()}"}
         ps = _git(repo, "push", "origin", f"origin/{default_branch}:refs/heads/{release_branch}", check=False, timeout=90)
         if ps.returncode != 0:
             err = (ps.stderr or ps.stdout).strip()
             low = err.lower()
             protected = any(k in low for k in ("gh006", "protected branch", "required status check", "hook declined"))
-            return {"ok": False, "protected": protected, "error": err}
-    return {"ok": True}
+            return {"ok": False, "has_origin": True, "protected": protected, "error": err}
+    return {"ok": True, "has_origin": True}
 
 
 def remove_worktree(repo: Path, wt_dir: Path, branch: str = "") -> None:

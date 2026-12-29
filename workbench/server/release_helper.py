@@ -39,6 +39,11 @@ def terminate_release_process(proc: subprocess.Popen[Any] | None, pid: str, res_
                     break
             if sig == signal.SIGTERM:
                 time.sleep(0.1)
+    if proc is not None:
+        try:
+            proc.wait(timeout=2.0)
+        except Exception:
+            pass
 
 
 def fetch_prioritized_failure_logs(repo: Path, failed: list[dict[str, str]]) -> str:
@@ -133,13 +138,42 @@ def _tail_log(limit: int = 4000) -> str:
     except Exception:
         return ""
 
+def _resolve_repo_lock_file(repo_dir: Path):
+    try:
+        resolved = repo_dir.resolve()
+    except OSError:
+        return None
+    dot_git = resolved / ".git"
+    if dot_git.is_dir():
+        return dot_git / "wb-repo.lock"
+    if dot_git.is_file():
+        try:
+            raw = dot_git.read_text(encoding="utf-8", errors="replace").strip()
+            if raw.startswith("gitdir:"):
+                gdir = Path(raw.split(":", 1)[1].strip())
+                if not gdir.is_absolute():
+                    gdir = (resolved / gdir).resolve()
+                commondir_file = gdir / "commondir"
+                if commondir_file.is_file():
+                    rel = commondir_file.read_text(encoding="utf-8", errors="replace").strip()
+                    cdir = (gdir / rel).resolve()
+                    if cdir.is_dir():
+                        return cdir / "wb-repo.lock"
+                if gdir.is_dir():
+                    return gdir / "wb-repo.lock"
+        except OSError:
+            pass
+    if (resolved / "HEAD").is_file() and (resolved / "objects").is_dir():
+        return resolved / "wb-repo.lock"
+    return None
+
 @contextlib.contextmanager
 def _repo_lock(repo_dir: Path):
-    dot_git = repo_dir.resolve() / ".git"
-    lock_file = dot_git / "wb-repo.lock" if dot_git.is_dir() else None
+    lock_file = _resolve_repo_lock_file(repo_dir)
     if lock_file is None:
         yield
         return
+    lock_file.parent.mkdir(parents=True, exist_ok=True)
     fh = open(lock_file, "a+", encoding="utf-8")
     try:
         fcntl.flock(fh.fileno(), fcntl.LOCK_EX)
@@ -192,11 +226,20 @@ try:
                 )
                 if co_r.returncode != 0:
                     raise RuntimeError(f"git checkout {def_branch} failed: {(co_r.stderr or co_r.stdout).strip()}")
-            p_rc = subprocess.run(
-                ["git", "-C", str(repo), "pull", "--rebase", "--autostash", "origin", def_branch],
-                text=True,
-                timeout=120,
-            ).returncode
+            try:
+                p_rc = subprocess.run(
+                    ["git", "-C", str(repo), "pull", "--rebase", "--autostash", "origin", def_branch],
+                    text=True,
+                    timeout=120,
+                ).returncode
+            except subprocess.TimeoutExpired:
+                subprocess.run(
+                    ["git", "-C", str(repo), "rebase", "--abort"],
+                    stdout=subprocess.DEVNULL,
+                    stderr=subprocess.DEVNULL,
+                    timeout=30,
+                )
+                raise RuntimeError(f"git pull --rebase --autostash origin {def_branch} timed out after 120s")
             if p_rc != 0:
                 subprocess.run(
                     ["git", "-C", str(repo), "rebase", "--abort"],

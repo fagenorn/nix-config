@@ -79,16 +79,18 @@ class ReleaseMixin(ReleaseDeployMixin):
             self._release_busy.add(project_id)
 
         def _bg_auto_release() -> None:
+            my_tid = threading.get_ident()
             with self._lock:
-                self._release_slot_owner[project_id] = threading.get_ident()
+                self._release_slot_owner[project_id] = my_tid
             try:
                 self.trigger_release_sync(project_id)
             except Exception:
                 logger.exception("Auto release failed for project %s", project_id)
             finally:
                 with self._lock:
-                    self._release_slot_owner.pop(project_id, None)
-                    self._release_busy.discard(project_id)
+                    if self._release_slot_owner.get(project_id) == my_tid:
+                        self._release_slot_owner.pop(project_id, None)
+                        self._release_busy.discard(project_id)
 
         try:
             self._ops_pool.submit(_bg_auto_release)
@@ -119,7 +121,12 @@ class ReleaseMixin(ReleaseDeployMixin):
                 with self._lock:
                     self._release_busy.discard(project_id)
 
-        self._ops_pool.submit(_bg_release)
+        try:
+            self._ops_pool.submit(_bg_release)
+        except Exception as exc:
+            with self._lock:
+                self._release_busy.discard(project_id)
+            return {"ok": False, "error": f"Failed to queue release: {exc}"}
         return {"ok": True, "releasing": True, "queued": True, "project_id": project_id, "mechanism": kind}
 
     def trigger_release_sync(self, project_id: str, *, force: bool = False) -> dict[str, Any]:
@@ -147,6 +154,8 @@ class ReleaseMixin(ReleaseDeployMixin):
 
         last_commit = (project.get("release_last_commit") or "").strip()
         cnt, _, head_sha = count_commits_since(repo, def_branch, last_commit, fetch=True)
+        if cnt is None or not head_sha:
+            return {"ok": False, "error": f"Failed to fetch or resolve `{def_branch}` from origin"}
         if not force and last_commit and cnt == 0:
             self.db.update_project(
                 project_id,
@@ -164,6 +173,10 @@ class ReleaseMixin(ReleaseDeployMixin):
         res_dir = self.data_dir / "release-results"
         log_dir.mkdir(parents=True, exist_ok=True)
         res_dir.mkdir(parents=True, exist_ok=True)
+        with self._lock:
+            existing_proc = self._release_procs.get(project_id)
+        if existing_proc is not None and existing_proc.poll() is None:
+            return {"ok": False, "error": f"Release command is already running (pid {existing_proc.pid})"}
         pid_path = res_dir / f"{project_id}.pid"
         if pid_path.is_file():
             try:
@@ -212,6 +225,10 @@ class ReleaseMixin(ReleaseDeployMixin):
                 )
             with self._lock:
                 self._release_procs[project_id] = proc
+            try:
+                pid_path.write_text(str(proc.pid), encoding="utf-8")
+            except OSError:
+                pass
         except Exception as exc:
             err = f"Failed to launch release command: {exc}"
             self.db.update_project(
@@ -238,6 +255,8 @@ class ReleaseMixin(ReleaseDeployMixin):
         repo = Path(project["path"])
 
         cnt, subjects = git_ops.count_unreleased_commits(repo, def_branch, rel_branch)
+        if cnt is None:
+            return {"ok": False, "error": f"Failed to fetch `{def_branch}` / `{rel_branch}` from origin"}
         if cnt == 0:
             self.db.update_project(
                 project_id,
@@ -267,6 +286,12 @@ class ReleaseMixin(ReleaseDeployMixin):
         if not protected:
             dr = git_ops.release_direct_push(repo, def_branch, rel_branch)
             if dr.get("ok"):
+                if dr.get("has_origin") is False:
+                    merge_sha = git_ops.get_branch_head(repo, rel_branch, fetch=False)
+                    if merge_sha:
+                        self.db.update_project(project_id, {"release_last_commit": merge_sha})
+                    self._finalize_branch_released(project_id, pending_count=0)
+                    return {"ok": True, "released": True, "count": cnt}
                 self._enter_branch_deploying(
                     project,
                     repo=repo,
@@ -516,12 +541,19 @@ class ReleaseMixin(ReleaseDeployMixin):
         except Exception:
             logger.exception("reconcile_command_releases failed")
         projects = self.db.list_projects()
-        total_active = self.db.count_active_tasks()
+        total_active = self._count_release_blocking_tasks(None)
         shipping_active = self.db.count_shipping_tasks()
         with self._lock:
-            in_mem_active = len(self._active | self._pending_ids | self._shipping_active)
-            total_active = max(total_active, in_mem_active)
-            shipping_active = max(shipping_active, len(self._shipping_active))
+            in_mem_ids = set(self._active | self._shipping_active)
+            pending_snapshot = set(self._pending_ids)
+            in_mem_shipping = len(self._shipping_active)
+        for pending_tid in pending_snapshot:
+            t_row = self.db.get_task(pending_tid)
+            if t_row and not self._is_task_release_blocking(t_row):
+                continue
+            in_mem_ids.add(pending_tid)
+        total_active = max(total_active, len(in_mem_ids))
+        shipping_active = max(shipping_active, in_mem_shipping)
         now_m = time.monotonic()
 
         for proj in projects:
@@ -571,6 +603,9 @@ class ReleaseMixin(ReleaseDeployMixin):
 
             last_commit = (proj.get("release_last_commit") or "").strip()
             cnt, _, head_sha = count_commits_since(repo, def_branch, last_commit, fetch=True)
+            if cnt is None or not head_sha:
+                # Transient fetch/ref error — bail out without mutating release state or superseding tasks.
+                return
 
             # First initialization on an untouched repo: anchor baseline to current HEAD so no surprise deploy runs
             if not last_commit:
@@ -689,6 +724,9 @@ class ReleaseMixin(ReleaseDeployMixin):
         # --- Mechanism A: Branch Promotion (default_branch -> release_branch) ---
         rel_branch = (proj.get("release_branch") or "").strip()
         cnt, _ = git_ops.count_unreleased_commits(repo, def_branch, rel_branch)
+        if cnt is None:
+            # Transient git fetch failure — bail out without mutating release state, wiping PR URL, or superseding tasks.
+            return
         patch = {}
         if cnt != int(proj.get("release_pending_count") or 0):
             patch["release_pending_count"] = cnt
@@ -756,7 +794,7 @@ class ReleaseMixin(ReleaseDeployMixin):
                                 self._finalize_branch_released(pid, pending_count=0)
                                 return
                             if dinfo.get("state") == "running":
-                                self._release_deploy_started[pid] = now_m
+                                self._reset_deploy_started(pid, now_m)
                                 wf_name = str(dinfo.get("workflow_name") or "").strip()
                                 self.db.update_project(
                                     pid,
@@ -795,7 +833,7 @@ class ReleaseMixin(ReleaseDeployMixin):
                             self._finalize_branch_released(pid, pending_count=0)
                             return
                         if dinfo.get("state") == "running":
-                            self._release_deploy_started[pid] = now_m
+                            self._reset_deploy_started(pid, now_m)
                             wf_name = str(dinfo.get("workflow_name") or "").strip()
                             self.db.update_project(
                                 pid,
@@ -880,13 +918,20 @@ class ReleaseMixin(ReleaseDeployMixin):
                 or utcnow()
             )
 
+            if head_sha and self._release_merge_fail_heads.get(pid) not in ("", None, head_sha):
+                self._release_merge_fail_counts.pop(pid, None)
+                self._release_merge_fail_heads.pop(pid, None)
+
             if not pending and not failed and (info.get("checks_passed") or merge_state in ("CLEAN", "HAS_HOOKS")):
                 self._supersede_stale_release_tasks(pid, reason="green checks on release PR", before_ts=check_ts)
 
             if not pending and not failed and not info.get("is_draft") and merge_state in ("CLEAN", "HAS_HOOKS"):
+                if self._release_merge_fail_counts.get(pid, 0) >= 3:
+                    return
                 mres = git_ops.merge_pull_request(repo, pr_url, delete_branch=False)
                 if mres.get("ok"):
                     self._release_merge_fail_counts.pop(pid, None)
+                    self._release_merge_fail_heads.pop(pid, None)
                     self._enter_branch_deploying(
                         proj,
                         repo=repo,
@@ -897,6 +942,8 @@ class ReleaseMixin(ReleaseDeployMixin):
                 else:
                     fails = self._release_merge_fail_counts.get(pid, 0) + 1
                     self._release_merge_fail_counts[pid] = fails
+                    if head_sha:
+                        self._release_merge_fail_heads[pid] = head_sha
                     m_err = redact_secrets(str(mres.get("error") or "Release PR merge failed"))[:300]
                     if fails >= 3:
                         self._update_release_fields_if_changed(

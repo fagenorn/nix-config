@@ -49,6 +49,7 @@ class ReleaseDeployMixin:
         self._release_fixed_heads.pop(pid, None)
         self._release_updated_heads.pop(pid, None)
         self._release_merge_fail_counts.pop(pid, None)
+        self._release_merge_fail_heads.pop(pid, None)
         self._release_rerun_grace_ts.pop(pid, None)
         if include_deploy:
             self._release_deploy_started.pop(pid, None)
@@ -168,16 +169,12 @@ class ReleaseDeployMixin:
         cutoff_epoch = _parse_iso_ts(cutoff_raw)
         proj = self.db.get_project(project_id)
         proj_repo = Path(proj["path"]) if proj and proj.get("path") else None
-        with self._lock:
-            live_ids = set(self._active | self._shipping_active | self._shipping_inflight | self._ci_remediating)
 
         closed_ids: list[str] = []
         dismiss_reason = f"Superseded by {reason}."
         sys_msg = f"Automatically closed — superseded by {reason}."
         for t in stale:
             tid = t["id"]
-            if tid in live_ids:
-                continue
             if not include_deploy_fixes and "fix production deploy failure" in (t.get("title") or "").lower():
                 continue
             created_raw = (t.get("created_at") or "").strip()
@@ -188,22 +185,29 @@ class ReleaseDeployMixin:
                         continue
                 elif created_raw > cutoff_raw:
                     continue
-            self.clear_ephemeral_env(tid)
             with self._lock:
+                if (
+                    tid in self._active
+                    or tid in self._shipping_active
+                    or tid in self._shipping_inflight
+                    or tid in self._ci_remediating
+                ):
+                    continue
                 if tid in self._pending_ids:
                     self._pending = deque(x for x in self._pending if x[0] != tid)
                     self._pending_ids.discard(tid)
+                self.db.update_task(
+                    tid,
+                    {
+                        "status": "stopped",
+                        "archived": 1,
+                        "worktree_path": "",
+                        "error": "",
+                        "finished_at": utcnow(),
+                    },
+                )
+            self.clear_ephemeral_env(tid)
             wt_str = (t.get("worktree_path") or "").strip()
-            self.db.update_task(
-                tid,
-                {
-                    "status": "stopped",
-                    "archived": 1,
-                    "worktree_path": "",
-                    "error": "",
-                    "finished_at": utcnow(),
-                },
-            )
             if wt_str and proj_repo and proj_repo.is_dir():
                 try:
                     remove_worktree(proj_repo, Path(wt_str), t.get("branch") or "")
@@ -220,25 +224,56 @@ class ReleaseDeployMixin:
         """Return True if an unarchived autonomous swarm-release fix task is already queued or running."""
         return self.db.has_active_release_fix(project_id)
 
-    def _count_release_blocking_tasks(self, project_id: str) -> int:
-        """Count tasks on `project_id` that should defer a release (excludes `watching_ci` and dependency-blocked `queued`)."""
-        rows = self.db.query_all(
-            """
-            SELECT id, status, depends_on_json FROM tasks
-            WHERE project_id = ?
-              AND archived = 0
-              AND status IN ('queued', 'triaging', 'planning', 'swarming', 'running', 'verifying', 'shipping')
-            """,
-            (project_id,),
-        )
-        blocking = 0
-        for row in rows:
-            if row.get("status") == "queued":
-                dep_state, _ = self._dependency_state(row)
-                if dep_state in ("waiting", "blocked"):
-                    continue
-            blocking += 1
-        return blocking
+    def _is_task_release_blocking(self, row: dict[str, Any]) -> bool:
+        """Return True iff `row` actively blocks a release (excludes `watching_ci`, dependency-blocked `queued`, and non-blocking `swarming` parents)."""
+        st = row.get("status") or ""
+        if st not in ("queued", "triaging", "planning", "swarming", "running", "verifying", "shipping"):
+            return False
+        if st == "queued":
+            dep_state, _ = self._dependency_state(row)
+            return dep_state not in ("waiting", "blocked")
+        if st == "swarming":
+            children = [c for c in self.db.list_child_tasks(row["id"]) if not c.get("archived")]
+            if not children:
+                return True
+            return any(self._is_task_release_blocking(c) for c in children)
+        return True
+
+    def _count_release_blocking_tasks(self, project_id: str | None = None) -> int:
+        """Count release-blocking tasks on `project_id` (or fleet-wide when `project_id` is None).
+
+        Excludes `watching_ci`, dependency-blocked `queued`, and `swarming` parents whose only active
+        children are `watching_ci` or dependency-blocked `queued`.
+        """
+        if project_id is not None:
+            rows = self.db.query_all(
+                """
+                SELECT id, status, depends_on_json FROM tasks
+                WHERE project_id = ?
+                  AND archived = 0
+                  AND status IN ('queued', 'triaging', 'planning', 'swarming', 'running', 'verifying', 'shipping')
+                """,
+                (project_id,),
+            )
+        else:
+            rows = self.db.query_all(
+                """
+                SELECT t.id, t.status, t.depends_on_json
+                FROM tasks t
+                JOIN projects p ON p.id = t.project_id
+                WHERE t.archived = 0
+                  AND p.archived = 0
+                  AND t.status IN ('queued', 'triaging', 'planning', 'swarming', 'running', 'verifying', 'shipping')
+                """
+            )
+        return sum(1 for row in rows if self._is_task_release_blocking(row))
+
+    def _reset_deploy_started(self, pid: str, now_m: float | None = None) -> None:
+        """Reset both in-memory monotonic timer and persisted `deploy_started_at` ISO timestamp."""
+        self._release_deploy_started[pid] = time.monotonic() if now_m is None else now_m
+        st = self._load_release_heal(pid)
+        st["deploy_started_at"] = utcnow()
+        self._save_release_heal(pid, st)
 
     def _finalize_branch_released(self, pid: str, *, pending_count: int = 0) -> None:
         self._clear_release_heal(pid, include_deploy=True)
@@ -277,10 +312,7 @@ class ReleaseDeployMixin:
         self._clear_release_heal(pid, include_deploy=is_new_merge)
         # Persist the actual deploy-phase start timestamp separately from PR `created_at`
         # so the 45m deploy timeout measures deploy duration (surviving restarts accurately).
-        st = self._load_release_heal(pid)
-        st["deploy_started_at"] = utcnow()
-        self._save_release_heal(pid, st)
-        self._release_deploy_started[pid] = time.monotonic()
+        self._reset_deploy_started(pid)
         eff_started = (started_at or proj.get("release_started_at") or "").strip() or utcnow()
         self.db.update_project(
             pid,
@@ -388,6 +420,21 @@ class ReleaseDeployMixin:
             self._finalize_branch_released(pid, pending_count=pending_count)
             return
 
+        if dstate == "cancelled":
+            label = wf_name or "Deploy"
+            self._release_deploy_started.pop(pid, None)
+            self.db.update_project(
+                pid,
+                {
+                    "release_status": "needs_attention",
+                    "release_pr_url": run_url,
+                    "release_error": f"Production deploy `{label}` was cancelled before completing.",
+                    "release_detail": f"Deploy cancelled: {label}",
+                    "release_started_at": "",
+                },
+            )
+            return
+
         if dstate == "failure":
             label = wf_name or "Deploy"
             self._release_deploy_started.pop(pid, None)
@@ -406,7 +453,7 @@ class ReleaseDeployMixin:
                     return
                 last_rerun = self._release_rerun_grace_ts.get(pid, 0.0)
                 if last_rerun > 0 and (now_m - last_rerun) < self._release_rerun_grace_seconds:
-                    self._release_deploy_started[pid] = now_m
+                    self._reset_deploy_started(pid, now_m)
                     self._update_release_fields_if_changed(
                         proj,
                         {
@@ -431,7 +478,7 @@ class ReleaseDeployMixin:
                     target_status="deploying",
                     started_at=started_at,
                 ):
-                    self._release_deploy_started[pid] = now_m
+                    self._reset_deploy_started(pid, now_m)
                     return
                 if attempts < 3 and fixed_key != fail_key:
                     new_attempt = self._record_deploy_fix_attempt(pid, fail_key)
