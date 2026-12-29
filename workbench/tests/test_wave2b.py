@@ -404,8 +404,12 @@ class Wave2BHardeningTest(unittest.TestCase):
         )
         self.assertEqual(st_local, 200)
 
-        # 2. Non-owner Tailscale guest blocked on host-command-mutating admin endpoints
-        guest_hdr = {"Tailscale-User-Login": "guest@example.com", "Origin": "https://box.tail1234.ts.net"}
+        # 2. Non-owner Tailscale guest blocked on admin/privileged endpoints
+        guest_hdr = {
+            "Host": "box.tail1234.ts.net",
+            "Tailscale-User-Login": "guest@example.com",
+            "Origin": "https://box.tail1234.ts.net",
+        }
         self.assertEqual(self._req("POST", "/api/settings", {"auto_clarify": False}, headers=guest_hdr)[0], 403)
         self.assertEqual(self._req("POST", "/api/backends/agy/api-key", {"api_key": "x"}, headers=guest_hdr)[0], 403)
         self.assertEqual(self._req("POST", "/api/projects/onboard", {"path": str(repo)}, headers=guest_hdr)[0], 403)
@@ -413,13 +417,18 @@ class Wave2BHardeningTest(unittest.TestCase):
         self.assertEqual(self._req("PATCH", f"/api/projects/{proj['id']}", {"verify_cmd": "rm -rf /"}, headers=guest_hdr)[0], 403)
         self.assertEqual(self._req("PATCH", f"/api/projects/{proj['id']}", {"deploy_cmd": "bad"}, headers=guest_hdr)[0], 403)
         self.assertEqual(self._req("PATCH", f"/api/projects/{proj['id']}", {"path": "/tmp"}, headers=guest_hdr)[0], 403)
+        self.assertEqual(self._req("PATCH", f"/api/projects/{proj['id']}", {"instructions": "Be concise"}, headers=guest_hdr)[0], 403)
         self.assertEqual(self._req("DELETE", f"/api/projects/{proj['id']}", headers=guest_hdr)[0], 403)
 
-        # Guest CAN update non-command project fields (e.g. instructions)
-        self.assertEqual(self._req("PATCH", f"/api/projects/{proj['id']}", {"instructions": "Be concise"}, headers=guest_hdr)[0], 200)
+        # Guest CAN update non-privileged project fields (e.g. default_effort)
+        self.assertEqual(self._req("PATCH", f"/api/projects/{proj['id']}", {"default_effort": "medium"}, headers=guest_hdr)[0], 200)
 
         # Configured owner over Tailscale keeps full access!
-        owner_hdr = {"Tailscale-User-Login": "owner@example.com", "Origin": "https://box.tail1234.ts.net"}
+        owner_hdr = {
+            "Host": "box.tail1234.ts.net",
+            "Tailscale-User-Login": "owner@example.com",
+            "Origin": "https://box.tail1234.ts.net",
+        }
         self.assertEqual(self._req("PATCH", f"/api/projects/{proj['id']}", {"verify_cmd": "echo safe"}, headers=owner_hdr)[0], 200)
         self.assertEqual(self._req("POST", "/api/settings", {"auto_clarify": True}, headers=owner_hdr)[0], 200)
 

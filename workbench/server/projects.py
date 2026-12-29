@@ -5,13 +5,80 @@ from __future__ import annotations
 import json
 import os
 import re
+import shlex
 import shutil
 import subprocess
 from pathlib import Path
 from typing import Any
+from urllib.parse import urlparse
 
 from .db import Database
 from .git_ops import detect_default_branch, detect_repo_slug, get_branch_head, is_branch_protected
+
+_GITHUB_ORG_RE = re.compile(r"^[A-Za-z0-9](?:[A-Za-z0-9-]{0,38})$")
+_CLONE_SLUG_RE = re.compile(r"^[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+$")
+_SCP_GIT_URL_RE = re.compile(r"^git@[A-Za-z0-9._-]+:[A-Za-z0-9._/@~+-]+$")
+
+
+def _is_safe_project_filename(name: str) -> bool:
+    return bool(name) and not any(ord(ch) < 32 or ord(ch) == 127 for ch in name)
+
+
+def _git_commit_env(repo: Path) -> dict[str, str]:
+    """Build git subprocess env with safe fallback author/committer identity if unset in git config."""
+    env = dict(os.environ)
+    env["GIT_TERMINAL_PROMPT"] = "0"
+    has_name = bool(env.get("GIT_AUTHOR_NAME") or env.get("GIT_COMMITTER_NAME"))
+    has_email = bool(env.get("GIT_AUTHOR_EMAIL") or env.get("GIT_COMMITTER_EMAIL"))
+    if not has_name:
+        try:
+            r = subprocess.run(
+                ["git", "-C", str(repo), "config", "user.name"],
+                capture_output=True,
+                text=True,
+                timeout=5,
+                env=env,
+            )
+            has_name = r.returncode == 0 and bool(r.stdout.strip())
+        except Exception:
+            has_name = False
+    if not has_email:
+        try:
+            r = subprocess.run(
+                ["git", "-C", str(repo), "config", "user.email"],
+                capture_output=True,
+                text=True,
+                timeout=5,
+                env=env,
+            )
+            has_email = r.returncode == 0 and bool(r.stdout.strip())
+        except Exception:
+            has_email = False
+    if not has_name:
+        env.setdefault("GIT_AUTHOR_NAME", "Workbench")
+        env.setdefault("GIT_COMMITTER_NAME", "Workbench")
+    if not has_email:
+        env.setdefault("GIT_AUTHOR_EMAIL", "workbench@localhost")
+        env.setdefault("GIT_COMMITTER_EMAIL", "workbench@localhost")
+    return env
+
+
+def _canonical_remote_id(raw_url: str) -> str:
+    """Normalize a git remote URL to a canonical 'host/path' identifier for mismatch detection."""
+    u = (raw_url or "").strip()
+    if not u:
+        return ""
+    if u.startswith("git@") and ":" in u and "://" not in u:
+        host_part, path_part = u[4:].split(":", 1)
+        host = host_part.strip().lower()
+        path = path_part.strip().strip("/").removesuffix(".git").lower()
+        return f"{host}/{path}" if host and path else ""
+    parsed = urlparse(u)
+    host = (parsed.hostname or "").strip().lower()
+    path = (parsed.path or "").strip().strip("/").removesuffix(".git").lower()
+    if host and path:
+        return f"{host}/{path}"
+    return u.rstrip("/").removesuffix(".git").lower()
 
 
 def _has_git_branch(repo: Path, branch: str, *, timeout: int = 5) -> bool:
@@ -201,16 +268,17 @@ def detect_stack_and_commands(repo: Path) -> dict[str, str]:
     verify_cmd = devenv_verify
     deploy_cmd = ""
 
-    slnx = sorted(f for f in files if f.endswith(".slnx"))
-    sln = sorted(f for f in files if f.endswith(".sln"))
+    slnx = sorted(f for f in files if f.endswith(".slnx") and _is_safe_project_filename(f))
+    sln = sorted(f for f in files if f.endswith(".sln") and _is_safe_project_filename(f))
     if slnx or sln or any(f.endswith(".csproj") for f in files):
         stacks.append(".NET")
         if not verify_cmd:
             target = slnx[0] if slnx else (sln[0] if sln else "")
+            quoted_target = f" {shlex.quote(target)}" if target else ""
             if has_devenv:
-                verify_cmd = f"devenv shell -- dotnet build {target} --nologo --verbosity minimal".replace("  ", " ")
+                verify_cmd = f"devenv shell -- dotnet build{quoted_target} --nologo --verbosity minimal"
             else:
-                verify_cmd = f"dotnet test {target} --nologo --verbosity minimal".replace("  ", " ")
+                verify_cmd = f"dotnet test{quoted_target} --nologo --verbosity minimal"
     if "package.json" in files:
         stacks.append("Node/TS")
         try:
@@ -305,14 +373,29 @@ def onboard_local_project(
     default_model: str = "",
     instructions: str = "",
 ) -> dict[str, Any]:
-    p = Path(path).expanduser().resolve()
+    raw_path = (path or "").strip()
+    if not raw_path:
+        raise ValueError("Directory path is required")
+    p = Path(raw_path).expanduser().resolve()
+    home_resolved = Path.home().expanduser().resolve()
+    if p == Path("/") or p == p.parent or p == home_resolved:
+        raise ValueError(f"Refusing to onboard protected directory: {p}")
     if not p.is_dir():
         raise ValueError(f"Directory does not exist: {p}")
     if not (p / ".git").exists():
-        # Auto-init git so even plain folders work seamlessly
+        # Auto-init git with an initial commit so HEAD is valid for worktrees and diffs
         subprocess.run(["git", "-C", str(p), "init", "-b", "main"], check=True, capture_output=True)
+        subprocess.run(["git", "-C", str(p), "add", "-A"], check=True, capture_output=True)
+        subprocess.run(
+            ["git", "-C", str(p), "commit", "--allow-empty", "-m", "Initial commit", "--no-gpg-sign"],
+            check=True,
+            capture_output=True,
+            env=_git_commit_env(p),
+        )
     existing = db.get_project_by_path(str(p))
     if existing:
+        if int(existing.get("archived") or 0):
+            return db.update_project(existing["id"], {"archived": 0}) or existing
         return existing
     info = detect_project_info(p)
     repo_slug = info["repo_slug"]
@@ -350,15 +433,16 @@ def onboard_local_project(
 
 
 def _validate_clone_target(parent: Path, raw_name: str) -> Path:
-    """Validate clone destination stays strictly a direct child of `parent` (no traversal or separators)."""
+    """Validate clone/bootstrap destination stays strictly a direct non-hidden child of `parent`."""
     target_name = (raw_name or "").strip()
     if (
         not target_name
+        or target_name.startswith(".")
         or target_name in (".", "..")
         or ".." in target_name
         or "/" in target_name
         or "\\" in target_name
-        or "\x00" in target_name
+        or any(ord(ch) < 32 or ord(ch) == 127 for ch in target_name)
     ):
         raise ValueError(f"Invalid destination project name: {raw_name!r}")
     parent_resolved = parent.expanduser().resolve()
@@ -378,34 +462,78 @@ def clone_and_onboard_github(
     default_backend: str = "",
     default_model: str = "",
 ) -> dict[str, Any]:
-    raw = repo_url_or_slug.strip()
+    raw = (repo_url_or_slug or "").strip()
     if not raw:
         raise ValueError("Repository slug or URL is required")
-    if raw.startswith("-") or "\x00" in raw or "\n" in raw or "\r" in raw:
+    if (
+        raw.startswith("-")
+        or any(ch.isspace() or ord(ch) < 32 or ord(ch) == 127 for ch in raw)
+    ):
         raise ValueError("Invalid repository slug or URL")
-    if re.match(r"^[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+$", raw):
+
+    if _CLONE_SLUG_RE.fullmatch(raw):
+        owner_part, repo_part = raw.split("/", 1)
+        if (
+            owner_part in (".", "..")
+            or repo_part in (".", "..")
+            or owner_part.startswith((".", "-"))
+            or repo_part.startswith((".", "-"))
+        ):
+            raise ValueError("Invalid repository slug")
         clone_url = f"git@github.com:{raw}.git"
-        repo_name = raw.split("/")[-1]
-    else:
+        repo_name = repo_part
+    elif _SCP_GIT_URL_RE.fullmatch(raw):
+        path_after_colon = raw.split(":", 1)[1]
+        if ".." in path_after_colon.split("/"):
+            raise ValueError("Invalid repository URL")
         clone_url = raw
-        repo_name = raw.rstrip("/").rsplit("/", 1)[-1].removesuffix(".git")
+        repo_name = path_after_colon.rstrip("/").rsplit("/", 1)[-1].removesuffix(".git")
+    else:
+        low = raw.lower()
+        if not low.startswith(("https://", "http://", "ssh://")):
+            raise ValueError("Unsupported repository URL scheme (use https://, http://, ssh://, git@, or owner/repo)")
+        parsed = urlparse(raw)
+        if (parsed.scheme or "").lower() not in ("https", "http", "ssh") or not parsed.hostname:
+            raise ValueError("Invalid repository URL")
+        url_path = (parsed.path or "").strip("/")
+        if not url_path or ".." in url_path.split("/"):
+            raise ValueError("Invalid repository URL")
+        clone_url = raw
+        repo_name = url_path.rsplit("/", 1)[-1].removesuffix(".git")
 
     parent = (dest_parent or (Path.home() / "Projects")).expanduser().resolve()
     parent.mkdir(parents=True, exist_ok=True)
     target_name = name.strip() or repo_name
     dest = _validate_clone_target(parent, target_name)
 
-    if not dest.exists():
+    if dest.exists():
+        if not (dest / ".git").exists():
+            raise ValueError(f"Destination directory already exists and is not a git repository: {dest}")
+        r_orig = subprocess.run(
+            ["git", "-C", str(dest), "remote", "get-url", "origin"],
+            capture_output=True,
+            text=True,
+            timeout=10,
+        )
+        existing_origin = r_orig.stdout.strip() if r_orig.returncode == 0 else ""
+        if not existing_origin or _canonical_remote_id(existing_origin) != _canonical_remote_id(clone_url):
+            raise ValueError(f"Destination directory already exists with a different origin remote: {dest}")
+    else:
         env = dict(os.environ)
         env["GIT_TERMINAL_PROMPT"] = "0"
         r = subprocess.run(["git", "clone", "--", clone_url, str(dest)], capture_output=True, text=True, timeout=180, env=env)
         if r.returncode != 0:
+            if dest.exists():
+                shutil.rmtree(dest, ignore_errors=True)
             # Fallback to `gh repo clone` if SSH key isn't set for this remote
             gh = shutil.which("gh")
             if gh:
                 env.pop("GITHUB_TOKEN", None)
+                env.pop("GH_TOKEN", None)
                 r2 = subprocess.run([gh, "repo", "clone", raw, str(dest)], capture_output=True, text=True, timeout=180, env=env)
                 if r2.returncode != 0:
+                    if dest.exists():
+                        shutil.rmtree(dest, ignore_errors=True)
                     raise ValueError(f"Clone failed: {(r2.stderr or r.stderr).strip()}")
             else:
                 raise ValueError(f"Clone failed: {r.stderr.strip()}")
@@ -468,24 +596,30 @@ def bootstrap_new_project(
     if not clean_name:
         raise ValueError("Project name is required")
 
-    parent = dest_parent or (Path.home() / "Projects")
+    clean_org = (github_org or "").strip()
+    if clean_org and not _GITHUB_ORG_RE.fullmatch(clean_org):
+        raise ValueError(f"Invalid GitHub organization or owner name: {github_org!r}")
+
+    parent = (dest_parent or (Path.home() / "Projects")).expanduser().resolve()
     parent.mkdir(parents=True, exist_ok=True)
-    dest = parent / clean_name
-    if dest.exists() and any(dest.iterdir()):
+    dest = _validate_clone_target(parent, clean_name)
+    existed_before = dest.exists()
+    if existed_before and any(dest.iterdir()):
         raise ValueError(f"Target directory already exists and is not empty: {dest}")
-    dest.mkdir(parents=True, exist_ok=True)
 
-    tmpl = STACK_TEMPLATES.get(template, STACK_TEMPLATES["blank"])
-    subprocess.run(["git", "-C", str(dest), "init", "-b", "main"], check=True, capture_output=True)
+    try:
+        dest.mkdir(parents=True, exist_ok=True)
+        tmpl = STACK_TEMPLATES.get(template, STACK_TEMPLATES["blank"])
+        subprocess.run(["git", "-C", str(dest), "init", "-b", "main"], check=True, capture_output=True)
 
-    (dest / "README.md").write_text(
-        f"# {clean_name}\n\n{description.strip() or 'New project bootstrapped with Workbench.'}\n"
-    )
-    (dest / ".gitignore").write_text(
-        "node_modules/\n.venv/\n__pycache__/\ndist/\nbuild/\n.env\n.DS_Store\n*.log\n"
-    )
-    (dest / "AGENTS.md").write_text(
-        f"""# {clean_name}
+        (dest / "README.md").write_text(
+            f"# {clean_name}\n\n{description.strip() or 'New project bootstrapped with Workbench.'}\n"
+        )
+        (dest / ".gitignore").write_text(
+            "node_modules/\n.venv/\n__pycache__/\ndist/\nbuild/\n.env\n.DS_Store\n*.log\n"
+        )
+        (dest / "AGENTS.md").write_text(
+            f"""# {clean_name}
 
 {description.strip() or 'Bootstrapped project.'}
 
@@ -502,45 +636,56 @@ def bootstrap_new_project(
 - Always: keep this file concise (< 100 lines); place detailed guides in `docs/` and project-specific gotchas in `docs/learnings.md`.
 - Never: add legacy `.claude/`, `.superpowers/`, or `CLAUDE.md` duplicates (`AGENTS.md` is the single universal entry point).
 """
-    )
-    subprocess.run(["git", "-C", str(dest), "add", "-A"], check=True, capture_output=True)
-    subprocess.run(
-        ["git", "-C", str(dest), "commit", "-m", f"Initial scaffold for {clean_name}", "--no-gpg-sign"],
-        check=True,
-        capture_output=True,
-    )
-
-    repo_slug = ""
-    if create_github_repo and shutil.which("gh"):
-        slug = f"{github_org}/{clean_name}" if github_org.strip() else clean_name
-        vis = "--private" if private else "--public"
-        env = dict(os.environ)
-        env.pop("GITHUB_TOKEN", None)
-        r = subprocess.run(
-            ["gh", "repo", "create", slug, vis, "--source", str(dest), "--remote", "origin", "--push"],
-            capture_output=True,
-            text=True,
-            env=env,
-            timeout=60,
         )
-        if r.returncode == 0:
+        subprocess.run(["git", "-C", str(dest), "add", "-A"], check=True, capture_output=True)
+        subprocess.run(
+            ["git", "-C", str(dest), "commit", "-m", f"Initial scaffold for {clean_name}", "--no-gpg-sign"],
+            check=True,
+            capture_output=True,
+            env=_git_commit_env(dest),
+        )
+
+        repo_slug = ""
+        if create_github_repo:
+            gh = shutil.which("gh")
+            if not gh:
+                raise ValueError("GitHub CLI (gh) is not installed")
+            slug = f"{clean_org}/{clean_name}" if clean_org else clean_name
+            vis = "--private" if private else "--public"
+            env = dict(os.environ)
+            env.pop("GITHUB_TOKEN", None)
+            env.pop("GH_TOKEN", None)
+            r = subprocess.run(
+                [gh, "repo", "create", vis, "--source", str(dest), "--remote", "origin", "--push", "--", slug],
+                capture_output=True,
+                text=True,
+                env=env,
+                timeout=60,
+            )
+            if r.returncode != 0:
+                err_detail = (r.stderr or r.stdout or "").strip() or f"exit code {r.returncode}"
+                raise ValueError(f"GitHub repository creation failed: {err_detail}")
             repo_slug = detect_repo_slug(dest)
 
-    return db.create_project(
-        {
-            "name": clean_name,
-            "path": str(dest.resolve()),
-            "repo_slug": repo_slug,
-            "default_branch": "main",
-            "stack": tmpl["stack"],
-            "verify_cmd": tmpl["verify_cmd"],
-            "deploy_cmd": "",
-            "ship_mode": ship_mode,
-            "default_backend": default_backend,
-            "default_model": default_model,
-            "instructions": description.strip(),
-        }
-    )
+        return db.create_project(
+            {
+                "name": clean_name,
+                "path": str(dest.resolve()),
+                "repo_slug": repo_slug,
+                "default_branch": "main",
+                "stack": tmpl["stack"],
+                "verify_cmd": tmpl["verify_cmd"],
+                "deploy_cmd": "",
+                "ship_mode": ship_mode,
+                "default_backend": default_backend,
+                "default_model": default_model,
+                "instructions": description.strip(),
+            }
+        )
+    except Exception:
+        if not existed_before and dest.exists():
+            shutil.rmtree(dest, ignore_errors=True)
+        raise
 
 
 def seed_from_legacy_fleet(db: Database) -> list[dict[str, Any]]:

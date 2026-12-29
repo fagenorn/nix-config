@@ -1771,8 +1771,8 @@ class Wave3A2HardeningTest(unittest.TestCase):
         repo = _init_repo(self.tmp / "w3a2b-rev-repo")
         proj = onboard_local_project(self.db, path=str(repo), name="w3a2b-rev", verify_cmd="true", ship_mode="auto_merge")
 
-        # 1. _verify_worktree_with_autofix(commit_dirty=False) does NOT commit untracked Stage 3 artifacts
-        #    and skips verification when HEAD tree already has a verify proof.
+        # 1. _verify_worktree_with_autofix(commit_dirty=False) does NOT commit untracked Stage 3 artifacts,
+        #    never matches a stale HEAD verify proof while dirty, and DOES skip when clean.
         t1 = self.db.create_task(project_id=proj["id"], title="No dirty commit", prompt="p")
         wt1, br1, base1 = ensure_worktree(
             repo=repo, worktrees_root=self.runner.worktrees_root, project_id=proj["id"], task_id=t1["id"], title="ndc", default_branch="main"
@@ -1782,7 +1782,13 @@ class Wave3A2HardeningTest(unittest.TestCase):
         head_tree = subprocess.run(["git", "-C", str(wt1), "rev-parse", "HEAD^{tree}"], check=True, capture_output=True, text=True).stdout.strip()
         self.runner._record_verify_proof(proj["id"], head_tree, "true")
 
-        with mock.patch.object(self.runner, "_run_shell_step", side_effect=AssertionError("Should skip via HEAD tree proof")):
+        dirty_runs = {"n": 0}
+
+        def _count_verify(*args: Any, **kwargs: Any) -> tuple[bool, str, int]:
+            dirty_runs["n"] += 1
+            return True, "ok", 0
+
+        with mock.patch.object(self.runner, "_run_shell_step", side_effect=_count_verify):
             ok, err, interrupted = self.runner._verify_worktree_with_autofix(
                 task_id=t1["id"],
                 project=proj,
@@ -1795,10 +1801,27 @@ class Wave3A2HardeningTest(unittest.TestCase):
             )
         self.assertTrue(ok, err)
         self.assertFalse(interrupted)
+        self.assertEqual(dirty_runs["n"], 1, "Dirty worktree must NOT skip via stale HEAD tree proof")
         head_after = subprocess.run(["git", "-C", str(wt1), "rev-parse", "HEAD"], check=True, capture_output=True, text=True).stdout.strip()
         self.assertEqual(head_before, head_after, "commit_dirty=False must NOT commit untracked Stage 3 artifacts")
         tracked = subprocess.run(["git", "-C", str(wt1), "ls-files", "stage3_artifact.tmp"], check=True, capture_output=True, text=True).stdout.strip()
         self.assertEqual(tracked, "")
+
+        # Once the worktree is clean, commit_dirty=False skips via the HEAD tree proof
+        (wt1 / "stage3_artifact.tmp").unlink()
+        with mock.patch.object(self.runner, "_run_shell_step", side_effect=AssertionError("Clean worktree should skip via HEAD tree proof")):
+            ok_clean, err_clean, int_clean = self.runner._verify_worktree_with_autofix(
+                task_id=t1["id"],
+                project=proj,
+                task=t1,
+                wt_dir=wt1,
+                verify_cmd="true",
+                cancel_ev=threading.Event(),
+                proc_holder={},
+                commit_dirty=False,
+            )
+        self.assertTrue(ok_clean, err_clean)
+        self.assertFalse(int_clean)
 
         # Verify shipping post-rebase verify passes commit_dirty=False
         (repo / "README.md").write_text("# Upstream\n")

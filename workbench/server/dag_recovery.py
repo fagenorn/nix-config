@@ -333,6 +333,7 @@ class DagRecoveryMixin:
                         "finished_at": utcnow(),
                     },
                 )
+                self.clear_ephemeral_env(parent_id)
             return
         statuses = [c["status"] for c in children]
         total = len(children)
@@ -406,5 +407,7 @@ class DagRecoveryMixin:
         if new_status in ("shipped", "ready", "failed", "stopped"):
             patch["finished_at"] = utcnow()
         self.db.update_task(parent_id, patch)
+        if new_status in ("shipped", "ready", "failed", "stopped"):
+            self.clear_ephemeral_env(parent_id)
         if new_status == "failed":
             self.db.dismiss_open_questions(parent_id, "Dismissed: task failed.", answered_by="system")

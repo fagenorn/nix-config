@@ -636,6 +636,7 @@ def ensure_stt_model_loaded(
 
     lock = _get_model_lock(url, effective_model)
     with lock:
+        load_deadline = time.monotonic() + max(0.2, float(timeout))
         if _is_model_downloading_on_disk(candidates, home_dir):
             return {
                 "ok": False,
@@ -647,12 +648,13 @@ def ensure_stt_model_loaded(
                 "message": DOWNLOADING_MESSAGE,
             }
 
+        rem_init = load_deadline - time.monotonic()
         info = discover_stt_model(
             omlx_url=url,
             model=effective_model,
             api_key=secret,
             omlx_home=home_dir,
-            timeout=min(timeout, 3.0),
+            timeout=max(0.1, min(rem_init, 3.0)),
         )
 
         if info["found"] and info["loaded"] and not force:
@@ -670,33 +672,36 @@ def ensure_stt_model_loaded(
 
         # If model isn't listed by oMLX yet (e.g. freshly downloaded to ~/.omlx/models/),
         # trigger a safe hot-reload without restarting oMLX or dropping active LLMs.
-        if not info["found"] and (info["on_disk_id"] or force):
+        if not info["found"] and (info["on_disk_id"] or force) and time.monotonic() < load_deadline:
+            rem_reload = load_deadline - time.monotonic()
             r_code, _r_data, _r_err = _omlx_json_request(
                 f"{url}/admin/api/reload",
                 method="POST",
                 api_key=secret,
                 body=b"{}",
-                timeout=min(timeout, 15.0),
+                timeout=max(0.1, min(rem_reload, 15.0)),
             )
             if r_code in (200, 201, 202, 204):
                 reloaded = True
-            info = discover_stt_model(
-                omlx_url=url,
-                model=effective_model,
-                api_key=secret,
-                omlx_home=home_dir,
-                timeout=min(timeout, 3.0),
-            )
-            if info["found"] and info["loaded"] and not force:
-                return {
-                    "ok": True,
-                    "state": "ready",
-                    "loaded": True,
-                    "model": effective_model,
-                    "resolved_id": info["resolved_id"],
-                    "reloaded": reloaded,
-                    "message": "",
-                }
+            rem_disc = load_deadline - time.monotonic()
+            if rem_disc > 0:
+                info = discover_stt_model(
+                    omlx_url=url,
+                    model=effective_model,
+                    api_key=secret,
+                    omlx_home=home_dir,
+                    timeout=max(0.1, min(rem_disc, 3.0)),
+                )
+                if info["found"] and info["loaded"] and not force:
+                    return {
+                        "ok": True,
+                        "state": "ready",
+                        "loaded": True,
+                        "model": effective_model,
+                        "resolved_id": info["resolved_id"],
+                        "reloaded": reloaded,
+                        "message": "",
+                    }
 
         def _ordered_load_ids(cur_info: dict[str, Any]) -> list[str]:
             ids: list[str] = []
@@ -712,8 +717,25 @@ def ensure_stt_model_loaded(
                     ids.append(clean)
             return ids
 
-        def _finalize_load_result(target_id: str, code: int, did_reload: bool, deadline_ts: float) -> dict[str, Any]:
+        def _finalize_load_result(
+            target_id: str,
+            code: int,
+            did_reload: bool,
+            deadline_ts: float,
+            cur_info: dict[str, Any],
+        ) -> dict[str, Any]:
             if code not in (202, 409):
+                return {
+                    "ok": True,
+                    "state": "ready",
+                    "loaded": True,
+                    "model": effective_model,
+                    "resolved_id": target_id,
+                    "reloaded": did_reload,
+                    "message": "",
+                }
+            if cur_info.get("status_endpoint_missing"):
+                # Minimal server has no status endpoint to poll; avoid spinning until timeout.
                 return {
                     "ok": True,
                     "state": "ready",
@@ -741,7 +763,7 @@ def ensure_stt_model_loaded(
                     model=effective_model,
                     api_key=secret,
                     omlx_home=home_dir,
-                    timeout=min(remaining, 2.0),
+                    timeout=max(0.1, min(remaining, 2.0)),
                 )
                 if polled["found"] and polled["loaded"]:
                     return {
@@ -753,42 +775,60 @@ def ensure_stt_model_loaded(
                         "reloaded": did_reload,
                         "message": "",
                     }
+                if polled.get("status_endpoint_missing"):
+                    return {
+                        "ok": True,
+                        "state": "ready",
+                        "loaded": True,
+                        "model": effective_model,
+                        "resolved_id": target_id,
+                        "reloaded": did_reload,
+                        "message": "",
+                    }
                 sleep_for = min(_LOAD_POLL_INTERVAL_SECONDS, max(0.0, deadline_ts - time.monotonic()))
                 if sleep_for > 0:
                     time.sleep(sleep_for)
 
-        load_deadline = time.monotonic() + max(0.2, float(timeout))
         last_err = ""
         for target_id in _ordered_load_ids(info):
-            remaining = max(0.2, load_deadline - time.monotonic())
-            ok, code, err = _try_load_model(url, target_id, secret, remaining)
+            remaining = load_deadline - time.monotonic()
+            if remaining <= 0:
+                last_err = last_err or "Timed out waiting for local voice model to load"
+                break
+            ok, code, err = _try_load_model(url, target_id, secret, max(0.1, remaining))
             if ok:
-                return _finalize_load_result(target_id, code, reloaded, load_deadline)
+                return _finalize_load_result(target_id, code, reloaded, load_deadline, info)
             last_err = err or (f"HTTP {code}" if code else "load failed")
 
         # Last-resort reload if we didn't reload yet and load returned 404/failure.
         if not reloaded and time.monotonic() < load_deadline:
+            rem_lr = load_deadline - time.monotonic()
             r_code, _r_data, _r_err = _omlx_json_request(
                 f"{url}/admin/api/reload",
                 method="POST",
                 api_key=secret,
                 body=b"{}",
-                timeout=min(max(0.2, load_deadline - time.monotonic()), 15.0),
+                timeout=max(0.1, min(rem_lr, 15.0)),
             )
             if r_code in (200, 201, 202, 204):
                 reloaded = True
-                info = discover_stt_model(
-                    omlx_url=url,
-                    model=effective_model,
-                    api_key=secret,
-                    omlx_home=home_dir,
-                    timeout=min(max(0.2, load_deadline - time.monotonic()), 3.0),
-                )
+                rem_disc2 = load_deadline - time.monotonic()
+                if rem_disc2 > 0:
+                    info = discover_stt_model(
+                        omlx_url=url,
+                        model=effective_model,
+                        api_key=secret,
+                        omlx_home=home_dir,
+                        timeout=max(0.1, min(rem_disc2, 3.0)),
+                    )
                 for target_id in _ordered_load_ids(info):
-                    remaining = max(0.2, load_deadline - time.monotonic())
-                    ok, code, err = _try_load_model(url, target_id, secret, remaining)
+                    remaining = load_deadline - time.monotonic()
+                    if remaining <= 0:
+                        last_err = last_err or "Timed out waiting for local voice model to load"
+                        break
+                    ok, code, err = _try_load_model(url, target_id, secret, max(0.1, remaining))
                     if ok:
-                        return _finalize_load_result(target_id, code, reloaded, load_deadline)
+                        return _finalize_load_result(target_id, code, reloaded, load_deadline, info)
                     last_err = err or (f"HTTP {code}" if code else "load failed")
 
         return {
@@ -905,6 +945,23 @@ def check_transcribe_status(
             "message": "",
         }
 
+    if not disc["status_endpoint_ok"] and not disc.get("status_endpoint_missing"):
+        codes = disc.get("status_codes") or (0, 0)
+        auth_rejected = any(c in (401, 403) for c in codes)
+        msg = (
+            "Local voice server rejected authentication."
+            if auth_rejected
+            else (disc.get("status_error") or "Local voice server model status check failed.")
+        )
+        return {
+            "available": False,
+            "state": "unavailable",
+            "loaded": False,
+            "provider": "omlx",
+            "model": effective_model,
+            "message": msg,
+        }
+
     if disc["on_disk_id"]:
         return {
             "available": True,
@@ -926,31 +983,14 @@ def check_transcribe_status(
             "message": "Voice model is not installed yet.",
         }
 
-    if disc.get("status_endpoint_missing"):
-        # Minimal oMLX server where /health succeeded and /v1/models/status + /v1/models returned 404/405/501.
-        return {
-            "available": True,
-            "state": "ready",
-            "loaded": True,
-            "provider": "omlx",
-            "model": effective_model,
-            "message": "",
-        }
-
-    codes = disc.get("status_codes") or (0, 0)
-    auth_rejected = any(c in (401, 403) for c in codes)
-    msg = (
-        "Local voice server rejected authentication."
-        if auth_rejected
-        else (disc.get("status_error") or "Local voice server model status check failed.")
-    )
+    # Minimal oMLX server where /health succeeded and /v1/models/status + /v1/models returned 404/405/501.
     return {
-        "available": False,
-        "state": "unavailable",
-        "loaded": False,
+        "available": True,
+        "state": "ready",
+        "loaded": True,
         "provider": "omlx",
         "model": effective_model,
-        "message": msg,
+        "message": "",
     }
 
 
@@ -1021,7 +1061,10 @@ def _post_transcription_once(
         detail = ""
         try:
             err_body = exc.read().decode("utf-8", errors="replace")
-            parsed_err = json.loads(err_body)
+            try:
+                parsed_err = json.loads(err_body)
+            except ValueError:
+                parsed_err = None
             if isinstance(parsed_err, dict):
                 detail = str(parsed_err.get("detail") or parsed_err.get("error") or "").strip()
             if not detail:

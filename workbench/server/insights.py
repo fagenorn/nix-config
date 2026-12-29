@@ -501,6 +501,7 @@ class InsightsService:
         do_fetch = False
         stale_payload: dict[str, Any] | None = None
         spawn_bg_ev: threading.Event | None = None
+        prior_ts: float | None = None
 
         with self._lock:
             cached = self._quota_cache
@@ -514,6 +515,7 @@ class InsightsService:
                     spawn_bg_ev = threading.Event()
                     self._quota_inflight = spawn_bg_ev
             else:
+                prior_ts = cached[0] if cached is not None else None
                 if self._quota_inflight is not None:
                     wait_ev = self._quota_inflight
                 else:
@@ -536,17 +538,26 @@ class InsightsService:
                                 self._quota_inflight = None
                         ev.set()
 
-                threading.Thread(target=_bg_refresh, args=(spawn_bg_ev,), name="wb-quota-swr", daemon=True).start()
+                try:
+                    threading.Thread(target=_bg_refresh, args=(spawn_bg_ev,), name="wb-quota-swr", daemon=True).start()
+                except Exception:
+                    with self._lock:
+                        if self._quota_inflight is spawn_bg_ev:
+                            self._quota_inflight = None
+                    spawn_bg_ev.set()
             return stale_payload
 
         if not do_fetch:
             assert wait_ev is not None
             wait_ev.wait(timeout=30.0)
             with self._lock:
-                if self._quota_cache is not None:
+                if self._quota_cache is not None and (not force_refresh or self._quota_cache[0] != prior_ts):
                     return self._quota_cache[1]
-            # Fallback if leader failed without populating cache
-            return self._fetch_all_quotas()
+            # Fallback if leader failed without populating cache or force_refresh saw unchanged prior_ts
+            payload = self._fetch_all_quotas()
+            with self._lock:
+                self._quota_cache = (time.monotonic(), payload)
+            return payload
 
         assert wait_ev is not None
         try:

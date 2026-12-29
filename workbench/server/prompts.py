@@ -98,12 +98,23 @@ _TECH_JARGON_RE = re.compile(
 )
 
 
+def _iter_fenced_control_blocks(text: str, tag: str) -> list[str]:
+    """Return bodies of line-anchored fenced control blocks (` ```<tag> ... ``` `)."""
+    if not text:
+        return []
+    pat = re.compile(
+        rf"(?m)^[ \t]*```{re.escape(tag)}[ \t]*(?:\r?\n(.*?)^[ \t]*|[ \t]+(\{{[^\n]*\}})[ \t]*)```[ \t]*$",
+        re.DOTALL,
+    )
+    return [(m.group(1) if m.group(1) is not None else m.group(2) or "").strip() for m in pat.finditer(text)]
+
+
 def _extract_raw_summary_block(text: str) -> dict[str, Any] | None:
-    m = re.search(r"```summary\s*(\{[\s\S]*?\})\s*```", text or "")
-    if not m:
-        return None
-    try:
-        data = json.loads(m.group(1))
+    for block in reversed(_iter_fenced_control_blocks(text or "", "summary")):
+        try:
+            data = json.loads(block)
+        except Exception:
+            continue
         if isinstance(data, dict) and data.get("headline"):
             what = data.get("what_changed") or data.get("highlights") or []
             return {
@@ -112,8 +123,6 @@ def _extract_raw_summary_block(text: str) -> dict[str, Any] | None:
                 "why_it_matters": str(data.get("why_it_matters") or "").strip(),
                 "status_note": str(data.get("status_note") or data.get("verified") or "").strip(),
             }
-    except Exception:
-        pass
     return None
 
 
@@ -729,8 +738,9 @@ def _clean_title_candidate(raw: str) -> str:
 
 def derive_sprint_title_from_ask(thread: dict[str, Any], instructions: str = "") -> str:
     """Derive a clean, imperative sprint title from optional instructions or a Quick Ask thread."""
-    if (instructions or "").strip():
-        cleaned = _clean_title_candidate(instructions)
+    safe_instructions = redact_secrets(instructions or "").strip()
+    if safe_instructions:
+        cleaned = _clean_title_candidate(safe_instructions)
         if cleaned:
             return _truncate_sprint_title(cleaned[:1].upper() + cleaned[1:])
 
@@ -741,7 +751,8 @@ def derive_sprint_title_from_ask(thread: dict[str, Any], instructions: str = "")
                 raw_source = str(msg["content"]).strip()
                 break
 
-    cleaned = _clean_title_candidate(raw_source)
+    safe_source = redact_secrets(raw_source).strip()
+    cleaned = _clean_title_candidate(safe_source)
     if not cleaned or cleaned.lower() == "quick ask":
         return "Implement Quick Ask findings"
 
@@ -815,34 +826,41 @@ def build_sprint_from_ask_thread(
 
 
 def _extract_needs_input(text: str) -> list[dict[str, Any]]:
-    m = re.search(r"```needs_input\s*(\{.*?\})\s*```", text, re.DOTALL)
-    if not m:
-        return []
-    try:
-        data = json.loads(m.group(1))
-        qs = data.get("questions") or []
-        return [q for q in qs if isinstance(q, dict) and q.get("question")]
-    except Exception:
-        return []
+    for block in reversed(_iter_fenced_control_blocks(text or "", "needs_input")):
+        try:
+            data = json.loads(block)
+        except Exception:
+            continue
+        if isinstance(data, dict):
+            qs = data.get("questions") or []
+            if isinstance(qs, list):
+                valid = [q for q in qs if isinstance(q, dict) and q.get("question")]
+                if valid:
+                    return valid
+    return []
 
 
 def _extract_post_merge(text: str) -> str:
-    m = re.search(r"```post_merge\s*(\{.*?\})\s*```", text, re.DOTALL)
-    if not m:
-        return ""
-    try:
-        data = json.loads(m.group(1))
-        return str(data.get("instructions") or "").strip()
-    except Exception:
-        return ""
+    for block in reversed(_iter_fenced_control_blocks(text or "", "post_merge")):
+        try:
+            data = json.loads(block)
+        except Exception:
+            continue
+        if isinstance(data, dict):
+            instr = str(data.get("instructions") or "").strip()
+            if instr:
+                return instr
+    return ""
 
 
 def _extract_learnings(text: str) -> list[dict[str, str]]:
     out: list[dict[str, str]] = []
-    for m in re.finditer(r"```learning\s*(\{.*?\})\s*```", text or "", re.DOTALL):
+    for block in _iter_fenced_control_blocks(text or "", "learning"):
         try:
-            data = json.loads(m.group(1))
+            data = json.loads(block)
         except Exception:
+            continue
+        if not isinstance(data, dict):
             continue
         items = data.get("learnings")
         if isinstance(items, list):
@@ -855,7 +873,12 @@ def _extract_learnings(text: str) -> list[dict[str, str]]:
 
 
 def _strip_control_blocks(text: str) -> str:
-    cleaned = re.sub(r"```(?:needs_input|post_merge|learning|summary)\s*\{.*?\}\s*```", "", text or "", flags=re.DOTALL)
+    cleaned = re.sub(
+        r"(?m)^[ \t]*```(?:needs_input|post_merge|learning|summary)[ \t]*(?:\r?\n.*?^[ \t]*|[ \t]+\{[^\n]*\}[ \t]*)```[ \t]*$",
+        "",
+        text or "",
+        flags=re.DOTALL,
+    )
     return redact_secrets(cleaned).strip()
 
 

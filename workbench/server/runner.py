@@ -323,6 +323,11 @@ class TaskRunner(DagRecoveryMixin, ReleaseMixin, ShippingMixin, QuickAskMixin):
         self._pool.shutdown(wait=False)
         self._ops_pool.shutdown(wait=False)
         self._ask_pool.shutdown(wait=False)
+        try:
+            if hasattr(self.backends, "agy") and hasattr(self.backends.agy, "cleanup_login_proc"):
+                self.backends.agy.cleanup_login_proc()
+        except Exception:
+            pass
 
     def _dispatch_pending(self) -> None:
         jobs: list[tuple[str, bool, str, bool, bool, threading.Event, dict[str, Any]]] = []
@@ -1139,6 +1144,7 @@ class TaskRunner(DagRecoveryMixin, ReleaseMixin, ShippingMixin, QuickAskMixin):
                         f"{header}\n\n" + "\n".join(bullet_lines),
                         project_id=project["id"],
                     )
+                    parent_ephem = self._get_ephemeral_env(task_id)
                     created_children: list[dict[str, Any]] = []
                     for sub in raw_subs:
                         child = self.db.create_task(
@@ -1153,6 +1159,8 @@ class TaskRunner(DagRecoveryMixin, ReleaseMixin, ShippingMixin, QuickAskMixin):
                             created_by=task.get("created_by", "owner"),
                             attachment_ids=parent_att_ids,
                         )
+                        if parent_ephem:
+                            self.set_ephemeral_env(child["id"], parent_ephem)
                         created_children.append(child)
                     for idx, child in enumerate(created_children):
                         if dag_deps[idx]:

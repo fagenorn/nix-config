@@ -5,8 +5,11 @@ from __future__ import annotations
 import errno
 import hashlib
 import ipaddress
+import json
+import mimetypes
 import os
 import platform
+import queue
 import re
 import selectors
 import shutil
@@ -15,16 +18,69 @@ import socketserver
 import subprocess
 import sys
 import time
+from http import HTTPStatus
 from pathlib import Path
 from typing import Any
+
+from .db import EventQueue
+from .transcribe import (
+    MAX_AUDIO_BYTES,
+    TranscriptionError,
+    decode_json_audio_payload,
+    parse_multipart_upload,
+    transcribe_audio,
+)
+
+
+class _HttpError(Exception):
+    def __init__(self, status: int, message: str) -> None:
+        super().__init__(message)
+        self.status = status
+        self.message = message
 
 
 _DISCONNECT_ERRORS = (BrokenPipeError, ConnectionResetError, ConnectionAbortedError)
 _DISCONNECT_ERRNOS = frozenset({errno.EPIPE, errno.ECONNRESET, errno.ECONNABORTED, errno.EBADF})
 _SAFE_INLINE_IMAGE_MIMES = frozenset({"image/png", "image/jpeg", "image/webp", "image/gif"})
+_SAFE_MIME_RE = re.compile(r"^[a-z0-9][a-z0-9!#$&^_.+-]{0,63}/[a-z0-9][a-z0-9!#$&^_.+-]{0,63}$")
 _TAILSCALE_CGNAT = ipaddress.ip_network("100.64.0.0/10")
 _ENV_KEY_RE = re.compile(r"^[A-Za-z_][A-Za-z0-9_]*$")
-_ADMIN_PROJECT_MUTATION_FIELDS = frozenset({"verify_cmd", "deploy_cmd", "path"})
+_FORBIDDEN_EPHEMERAL_ENV_KEYS = frozenset(
+    {
+        "PATH",
+        "HOME",
+        "SHELL",
+        "USER",
+        "PYTHONPATH",
+        "PYTHONHOME",
+        "NODE_OPTIONS",
+        "RUBYOPT",
+        "PERL5OPT",
+        "BASH_ENV",
+        "ENV",
+        "ZDOTDIR",
+        "CLAUDECODE",
+        "ANTHROPIC_BASE_URL",
+        "HTTP_PROXY",
+        "HTTPS_PROXY",
+        "ALL_PROXY",
+        "NO_PROXY",
+        "SSL_CERT_FILE",
+    }
+)
+_FORBIDDEN_EPHEMERAL_ENV_PREFIXES: tuple[str, ...] = ("LD_", "DYLD_", "GIT_")
+_ADMIN_PROJECT_MUTATION_FIELDS = frozenset(
+    {
+        "ship_mode",
+        "release_branch",
+        "release_mode",
+        "default_branch",
+        "instructions",
+        "verify_cmd",
+        "deploy_cmd",
+        "path",
+    }
+)
 _COMPRESS_MIN_BYTES = 512
 _SSE_WRITE_TIMEOUT_SECONDS = 15.0
 _COMMIT_DIFF_MAX_BYTES = 256 * 1024
@@ -83,6 +139,26 @@ def _is_disconnect_error(exc: BaseException | None) -> bool:
     return False
 
 
+def _validate_mime(raw: Any) -> str:
+    """Strictly validate an attachment MIME type (reject CRLF, params, control chars)."""
+    if not isinstance(raw, str):
+        raise ValueError("Invalid attachment MIME type")
+    if any(ord(ch) < 32 or ord(ch) == 127 or ch == ";" for ch in raw):
+        raise ValueError("Invalid attachment MIME type")
+    norm = raw.strip().lower()
+    if not _SAFE_MIME_RE.fullmatch(norm):
+        raise ValueError("Invalid attachment MIME type")
+    return norm
+
+
+def _sanitize_mime_for_serve(raw: Any) -> str:
+    """Return validated MIME type for serving or safe application/octet-stream fallback."""
+    try:
+        return _validate_mime(raw)
+    except ValueError:
+        return "application/octet-stream"
+
+
 def _is_valid_inline_image(mime: str, data: bytes) -> bool:
     base_mime = (mime or "").split(";", 1)[0].strip().lower()
     if base_mime not in _SAFE_INLINE_IMAGE_MIMES:
@@ -104,7 +180,46 @@ def _sanitize_disposition_filename(filename: str) -> str:
     return cleaned[:120] or "attachment"
 
 
+def _parse_host_and_port(raw_host: str) -> tuple[str, int | None]:
+    """Parse an HTTP Host header into (lowercase_hostname, optional_port), returning ('', None) if malformed."""
+    h = (raw_host or "").strip()
+    if not h or any(ch.isspace() or ord(ch) < 32 or ch in ("/", "@", "\\") for ch in h):
+        return "", None
+    if h.startswith("["):
+        end = h.find("]")
+        if end <= 1:
+            return "", None
+        host = h[1:end].lower()
+        rest = h[end + 1 :]
+        if not rest:
+            return host, None
+        if not rest.startswith(":"):
+            return "", None
+        port_str = rest[1:]
+        if not (port_str.isascii() and port_str.isdigit()):
+            return "", None
+        port = int(port_str)
+        if not (1 <= port <= 65535):
+            return "", None
+        return host, port
+    if ":" in h:
+        parts = h.split(":")
+        if len(parts) != 2 or not parts[0]:
+            return "", None
+        port_str = parts[1]
+        if not (port_str.isascii() and port_str.isdigit()):
+            return "", None
+        port = int(port_str)
+        if not (1 <= port <= 65535):
+            return "", None
+        return parts[0].lower(), port
+    return h.lower(), None
+
+
 def _extract_host_without_port(raw_host: str) -> str:
+    host, _ = _parse_host_and_port(raw_host)
+    if host:
+        return host
     h = (raw_host or "").strip().lower()
     if not h:
         return ""
@@ -141,6 +256,11 @@ def _is_allowed_local_or_tailscale_host(hostname: str) -> bool:
     return False
 
 
+def _is_forbidden_ephemeral_env_key(key: str) -> bool:
+    ku = (key or "").upper()
+    return ku in _FORBIDDEN_EPHEMERAL_ENV_KEYS or ku.startswith(_FORBIDDEN_EPHEMERAL_ENV_PREFIXES)
+
+
 def _parse_ephemeral_env(raw: Any) -> dict[str, str]:
     """Validate optional memory-only run env vars; never logged or persisted."""
     if raw is None or raw == {}:
@@ -153,6 +273,8 @@ def _parse_ephemeral_env(raw: Any) -> dict[str, str]:
     for k, v in raw.items():
         if not isinstance(k, str) or not _ENV_KEY_RE.match(k):
             raise ValueError(f"Invalid environment variable name: {k!r}")
+        if _is_forbidden_ephemeral_env_key(k):
+            raise ValueError(f"Forbidden environment variable name: {k}")
         if not isinstance(v, str):
             raise ValueError(f"Environment variable value for {k} must be a string")
         if len(v) > 32768:
@@ -339,3 +461,274 @@ def _commit_range_diff(repo: Path, base: str, head: str) -> dict[str, Any]:
         "additions": add_t,
         "deletions": del_t,
     }
+
+
+def _handle_head_request(handler: Any, app: Any, path: str) -> None:
+    if path == "/api/profile":
+        handler._send_no_content()
+        return
+    if path in (
+        "/api/health",
+        "/api/bootstrap",
+        "/api/insights",
+        "/api/quotas",
+        "/api/backends",
+        "/api/transcribe/status",
+        "/api/settings",
+        "/api/learnings",
+        "/api/projects",
+        "/api/tasks",
+        "/api/ask",
+        "/api/events",
+    ):
+        ctype = "text/event-stream; charset=utf-8" if path == "/api/events" else "application/json; charset=utf-8"
+        handler._send_bytes(b"", ctype, status=200, head_only=True)
+        return
+    if path == "/api/projects/scan":
+        status = 200 if handler._is_owner() else 403
+        handler._send_bytes(b"", "application/json; charset=utf-8", status=status, head_only=True)
+        return
+    if path.startswith("/api/ask/"):
+        aid = path[len("/api/ask/") :].strip("/")
+        ok = "/" not in aid and bool(app.db.get_ask_thread(aid, include_messages=False))
+        handler._send_bytes(b"", "application/json; charset=utf-8", status=200 if ok else 404, head_only=True)
+        return
+    if path.startswith("/api/tasks/") and path.endswith("/diff"):
+        tid = path[len("/api/tasks/") : -len("/diff")].strip("/")
+        ok = "/" not in tid and bool(app.db.get_task(tid))
+        handler._send_bytes(b"", "application/json; charset=utf-8", status=200 if ok else 404, head_only=True)
+        return
+    if path.startswith("/api/tasks/"):
+        tid = path[len("/api/tasks/") :].strip("/")
+        ok = "/" not in tid and bool(app.db.get_task(tid))
+        handler._send_bytes(b"", "application/json; charset=utf-8", status=200 if ok else 404, head_only=True)
+        return
+    if path.startswith("/api/attachments/"):
+        aid = path[len("/api/attachments/") :].strip("/")
+        att = app.db.get_attachment(aid) if "/" not in aid else None
+        if not att or not Path(att["path"]).is_file():
+            handler._send_bytes(b"", "application/json; charset=utf-8", status=404, head_only=True)
+            return
+        safe_mime = _sanitize_mime_for_serve(att.get("mime", ""))
+        handler._send_bytes(
+            Path(att["path"]).read_bytes(),
+            safe_mime,
+            status=200,
+            cache="private, max-age=86400",
+            extra_headers={"X-Content-Type-Options": "nosniff"},
+            head_only=True,
+        )
+        return
+    if path == "/api" or path.startswith("/api/"):
+        handler._send_bytes(b"", "application/json; charset=utf-8", status=404, head_only=True)
+        return
+    _serve_static_file(handler, app, path, head_only=True)
+
+
+def _handle_transcribe_request(handler: Any, qs: dict[str, list[str]]) -> None:
+    try:
+        te = (handler.headers.get("Transfer-Encoding") or "").strip()
+        if te:
+            handler.close_connection = True
+            handler._send_json({"ok": False, "error": "Transfer-Encoding is not supported"}, 501)
+            return
+        raw_cl = handler.headers.get("Content-Length")
+        if raw_cl is None:
+            handler.close_connection = True
+            handler._send_json({"ok": False, "error": "Content-Length header is required"}, 411)
+            return
+        clean_cl = raw_cl.strip()
+        if not (clean_cl.isascii() and clean_cl.isdigit()):
+            handler.close_connection = True
+            handler._send_json({"ok": False, "error": "Invalid Content-Length header"}, 400)
+            return
+        length = int(clean_cl)
+        if length <= 0:
+            handler._body_drained = True
+            handler._send_json({"ok": False, "error": "Audio payload is empty"}, 400)
+            return
+        if length > MAX_AUDIO_BYTES:
+            handler.close_connection = True
+            handler._send_json({"ok": False, "error": "Audio payload too large (max 25 MiB)"}, 413)
+            return
+
+        raw = handler.rfile.read(length)
+        if len(raw) != length:
+            handler.close_connection = True
+            handler._send_json({"ok": False, "error": "Incomplete audio payload"}, 400)
+            return
+        handler._body_drained = True
+        ctype = (handler.headers.get("Content-Type") or "").strip()
+        base_ctype = ctype.split(";", 1)[0].strip().lower()
+
+        if base_ctype.startswith("audio/") or base_ctype == "application/octet-stream":
+            audio_bytes = raw
+            mime = (handler.headers.get("X-Audio-Mime") or ctype).strip()
+            filename = (handler.headers.get("X-Audio-Filename") or qs.get("filename", [""])[0]).strip()
+            model = qs.get("model", [""])[0].strip()
+            language = qs.get("language", [""])[0].strip()
+        elif base_ctype == "multipart/form-data":
+            audio_bytes, mime, filename, model, language = parse_multipart_upload(ctype, raw)
+        else:
+            body = json.loads(raw.decode("utf-8"))
+            if not isinstance(body, dict):
+                handler._send_json({"ok": False, "error": "Invalid JSON body"}, 400)
+                return
+            audio_bytes, mime, filename, model, language = decode_json_audio_payload(body)
+
+        result = transcribe_audio(
+            audio_bytes,
+            mime=mime,
+            filename=filename,
+            model=model,
+            language=language,
+        )
+        handler._send_json(result, 200)
+    except TranscriptionError as exc:
+        handler._send_json({"ok": False, "error": exc.message}, exc.status_code)
+    except ValueError as exc:
+        handler._send_json({"ok": False, "error": str(exc)}, 400)
+
+
+def _handle_sse_stream(handler: Any, app: Any, qs: dict[str, list[str]] | None = None) -> None:
+    over_limit = False
+    with app._sse_lock:
+        if app._sse_count >= app._sse_max:
+            over_limit = True
+        else:
+            app._sse_count += 1
+    if over_limit:
+        handler.close_connection = True
+        handler._send_bytes(
+            json.dumps({"error": "Too many concurrent SSE connections"}).encode("utf-8"),
+            "application/json; charset=utf-8",
+            status=503,
+            extra_headers={"Retry-After": "5", "Connection": "close"},
+        )
+        return
+
+    q: EventQueue | None = None
+    try:
+        handler.close_connection = True
+        try:
+            handler.connection.settimeout(_SSE_WRITE_TIMEOUT_SECONDS)
+        except OSError:
+            pass
+        try:
+            if handler.connection.family in (socket.AF_INET, socket.AF_INET6):
+                handler.connection.setsockopt(socket.SOL_SOCKET, socket.SO_KEEPALIVE, 1)
+        except OSError:
+            pass
+
+        raw_last_id = (handler.headers.get("Last-Event-ID") or "").strip()
+        if not raw_last_id and qs:
+            raw_last_id = (qs.get("last_event_id", [""])[0] or "").strip()
+        if raw_last_id.isascii() and raw_last_id.isdigit():
+            try:
+                last_seq = int(raw_last_id)
+            except ValueError:
+                last_seq = 0
+        else:
+            last_seq = 0
+
+        q = EventQueue(maxsize=256)
+        app.db.subscribe(q)
+        handler.send_response(HTTPStatus.OK)
+        handler.send_header("Content-Type", "text/event-stream; charset=utf-8")
+        handler.send_header("Cache-Control", "no-cache")
+        handler.send_header("Connection", "close")
+        handler.send_header("X-Accel-Buffering", "no")
+        handler.end_headers()
+        handler.wfile.write(b": connected\n\n")
+        hello_ev = {
+            "seq": 0,
+            "kind": "server.hello",
+            "task_id": "",
+            "project_id": "",
+            "payload": {"ui_version": app.ui_version},
+            "created_at": "",
+        }
+        handler.wfile.write(f"event: server.hello\ndata: {json.dumps(hello_ev)}\n\n".encode("utf-8"))
+        sent_max_seq = last_seq
+        if last_seq > 0:
+            replayed = app.db.list_events_since(last_seq, limit=200)
+            for ev in replayed:
+                seq = int(ev.get("seq") or 0)
+                id_line = f"id: {seq}\n" if seq > 0 else ""
+                frame = f"{id_line}event: {ev['kind']}\ndata: {json.dumps(ev)}\n\n".encode("utf-8")
+                handler.wfile.write(frame)
+                if seq > sent_max_seq:
+                    sent_max_seq = seq
+            if len(replayed) == 200 and app.db.latest_event_seq() > sent_max_seq:
+                resync_ev = {
+                    "seq": 0,
+                    "kind": "server.resync",
+                    "task_id": "",
+                    "project_id": "",
+                    "payload": {"reason": "replay_truncated", "last_seq": sent_max_seq},
+                    "created_at": "",
+                }
+                handler.wfile.write(f"event: server.resync\ndata: {json.dumps(resync_ev)}\n\n".encode("utf-8"))
+        handler.wfile.flush()
+        while True:
+            try:
+                ev = q.get(timeout=15)
+                if ev is None:
+                    handler.close_connection = True
+                    break
+                seq = int(ev.get("seq") or 0)
+                if seq > 0 and seq <= sent_max_seq:
+                    continue
+                if seq > sent_max_seq:
+                    sent_max_seq = seq
+                id_line = f"id: {seq}\n" if seq > 0 else ""
+                frame = f"{id_line}event: {ev['kind']}\ndata: {json.dumps(ev)}\n\n".encode("utf-8")
+                handler.wfile.write(frame)
+                handler.wfile.flush()
+            except queue.Empty:
+                handler.wfile.write(b": ping\n\n")
+                handler.wfile.flush()
+    except (BrokenPipeError, ConnectionResetError, ConnectionAbortedError, TimeoutError, OSError):
+        handler.close_connection = True
+    finally:
+        if q is not None:
+            app.db.unsubscribe(q)
+        with app._sse_lock:
+            app._sse_count = max(0, app._sse_count - 1)
+
+
+def _serve_static_file(handler: Any, app: Any, req_path: str, *, head_only: bool = False) -> None:
+    static_root = app.static_dir.resolve()
+    rel = req_path.lstrip("/")
+    is_asset_path = rel == "assets" or rel.startswith("assets/")
+
+    candidate = (static_root / rel).resolve() if rel else (static_root / "index.html").resolve()
+    in_root = candidate.is_relative_to(static_root)
+
+    if is_asset_path:
+        if not in_root or not candidate.is_file():
+            handler._send_bytes(b"Not Found", "text/plain; charset=utf-8", 404, head_only=head_only)
+            return
+    elif not in_root or not candidate.is_file():
+        candidate = static_root / "index.html"
+
+    if not candidate.is_file():
+        handler._send_bytes(
+            b"<h1>Workbench UI not built yet</h1><p>Run <code>npm run build</code> in <code>workbench/web</code>.</p>",
+            "text/html; charset=utf-8",
+            503,
+            head_only=head_only,
+        )
+        return
+
+    mime, _ = mimetypes.guess_type(str(candidate))
+    content_type = mime or "application/octet-stream"
+    if content_type == "text/html":
+        content_type = "text/html; charset=utf-8"
+    if is_asset_path:
+        cache = "public, max-age=31536000, immutable"
+    elif candidate.name == "index.html" or content_type.startswith("text/html"):
+        cache = "no-cache, no-store, must-revalidate"
+    else:
+        cache = "no-cache"
+    handler._send_bytes(candidate.read_bytes(), content_type, cache=cache, head_only=head_only)

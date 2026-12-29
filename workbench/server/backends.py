@@ -15,6 +15,7 @@ from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any, Callable
 
+from .api_helpers import _is_forbidden_ephemeral_env_key
 from .proc_stream import (
     _DescendantSnapshot,
     _inspect_descendant_activity,
@@ -93,17 +94,23 @@ def _clean_env(extra: dict[str, str] | None = None) -> dict[str, str]:
     if local_bin not in path_parts:
         env["PATH"] = local_bin + os.pathsep + env.get("PATH", "")
     # Never inherit legacy Claude lifecycle-guard/account-proxy env vars.
-    for drop in (
+    always_drop = (
         "CLAUDE_ACCOUNT_ANSWER",
         "CLAUDE_ACCOUNT_HOST_SETTINGS",
         "CLAUDE_CACHE_PROXY",
         "ANTHROPIC_BASE_URL",
         "CLAUDECODE",
-    ):
+    )
+    for drop in always_drop:
         env.pop(drop, None)
     env["GIT_TERMINAL_PROMPT"] = "0"
     if extra:
-        env.update(extra)
+        safe_extra = {k: v for k, v in extra.items() if not _is_forbidden_ephemeral_env_key(k)}
+        env.update(safe_extra)
+    # Defense in depth: re-strip always-forbidden vars and preserve safe git non-interactive default.
+    for drop in always_drop:
+        env.pop(drop, None)
+    env["GIT_TERMINAL_PROMPT"] = "0"
     return env
 
 
@@ -186,9 +193,38 @@ class AgyBackend(AgentBackend):
         self._api_key: str = ""
         self._login_lock = threading.Lock()
         self._login_proc: subprocess.Popen[str] | None = None
+        self._login_timer: threading.Timer | None = None
+        self._login_timeout_seconds: float = 300.0
         self._login_url: str = ""
         self._login_output: list[str] = []
         self._on_auth_change: Callable[[], None] | None = None
+
+    def _cleanup_login_proc_locked(self, proc: subprocess.Popen[str] | None = None) -> None:
+        target = proc if proc is not None else self._login_proc
+        timer = self._login_timer
+        if timer is not None and (proc is None or target is self._login_proc):
+            timer.cancel()
+            self._login_timer = None
+        if target is not None:
+            if target.poll() is None:
+                _kill_process_tree(target, grace_seconds=1.0)
+            for pipe in (target.stdin, target.stdout, target.stderr):
+                if pipe is not None:
+                    try:
+                        pipe.close()
+                    except Exception:
+                        pass
+            try:
+                target.wait(timeout=1.0)
+            except Exception:
+                pass
+            if self._login_proc is target:
+                self._login_proc = None
+                self._login_url = ""
+
+    def cleanup_login_proc(self) -> None:
+        with self._login_lock:
+            self._cleanup_login_proc_locked()
 
     def _notify_auth_change(self) -> None:
         cb = self._on_auth_change
@@ -295,7 +331,9 @@ class AgyBackend(AgentBackend):
             pass
 
         agy_cfg = self._read_agy_settings()
-        has_api_key = agy_cfg.get("modelProvider") == "gemini" and bool(self._api_key or os.environ.get("GEMINI_API_KEY"))
+        has_api_key = bool(self._api_key) or (
+            agy_cfg.get("modelProvider") == "gemini" and bool(os.environ.get("GEMINI_API_KEY"))
+        )
         authenticated = has_api_key
         auth_detail = "Authenticated via GEMINI_API_KEY" if has_api_key else ""
 
@@ -350,11 +388,7 @@ class AgyBackend(AgentBackend):
         if not bin_path:
             return {"ok": False, "error": "agy CLI not installed"}
         with self._login_lock:
-            if self._login_proc and self._login_proc.poll() is None:
-                try:
-                    self._login_proc.terminate()
-                except Exception:
-                    pass
+            self._cleanup_login_proc_locked()
             self._login_url = ""
             self._login_output = []
             proc = subprocess.Popen(
@@ -365,28 +399,47 @@ class AgyBackend(AgentBackend):
                 text=True,
                 bufsize=1,
                 env=self._env(),
+                start_new_session=True,
             )
             self._login_proc = proc
 
             found_event = threading.Event()
 
             def _reader() -> None:
-                assert proc.stdout is not None
-                for line in proc.stdout:
-                    self._login_output.append(line.rstrip())
-                    m = re.search(r"(https://[^\s]+)", line)
-                    if m and not self._login_url:
-                        self._login_url = m.group(1)
-                        found_event.set()
-                found_event.set()
+                try:
+                    assert proc.stdout is not None
+                    for line in proc.stdout:
+                        self._login_output.append(line.rstrip())
+                        m = re.search(r"(https://[^\s]+)", line)
+                        if m and not self._login_url:
+                            self._login_url = m.group(1)
+                            found_event.set()
+                except Exception:
+                    pass
+                finally:
+                    found_event.set()
+
+            def _expire_abandoned() -> None:
+                with self._login_lock:
+                    if self._login_proc is proc:
+                        self._cleanup_login_proc_locked(proc)
+
+            timer = threading.Timer(max(1.0, float(self._login_timeout_seconds)), _expire_abandoned)
+            timer.daemon = True
+            timer.start()
+            self._login_timer = timer
 
             threading.Thread(target=_reader, daemon=True).start()
             found_event.wait(timeout=8.0)
+            url = self._login_url
+            out_tail = "\n".join(self._login_output[-15:])
+            if not url:
+                self._cleanup_login_proc_locked(proc)
             self._notify_auth_change()
             return {
-                "ok": bool(self._login_url),
-                "url": self._login_url,
-                "output": "\n".join(self._login_output[-15:]),
+                "ok": bool(url),
+                "url": url,
+                "output": out_tail,
             }
 
     def submit_oauth_code(self, code: str) -> dict[str, Any]:
@@ -394,36 +447,32 @@ class AgyBackend(AgentBackend):
         with self._login_lock:
             proc = self._login_proc
             if not proc or proc.poll() is not None or not proc.stdin:
+                self._cleanup_login_proc_locked(proc)
                 return {"ok": False, "error": "No active agy login session. Click 'Start Sign-In' first."}
             try:
                 proc.stdin.write(code.strip() + "\n")
                 proc.stdin.flush()
                 proc.wait(timeout=15)
             except Exception as exc:
+                self._cleanup_login_proc_locked(proc)
+                self._notify_auth_change()
                 return {"ok": False, "error": str(exc), "output": "\n".join(self._login_output[-15:])}
-            ok = proc.returncode == 0
-            self._login_url = ""
+            rc = proc.returncode
+            ok = rc == 0
+            out_tail = "\n".join(self._login_output[-20:])
+            self._cleanup_login_proc_locked(proc)
             self._models_cache = None
             self._notify_auth_change()
             return {
                 "ok": ok,
-                "exit_code": proc.returncode,
-                "output": "\n".join(self._login_output[-20:]),
+                "exit_code": rc,
+                "output": out_tail,
             }
 
     def configure_api_key(self, api_key: str) -> dict[str, Any]:
-        """Configure GEMINI_API_KEY mode in ~/.gemini/antigravity-cli/settings.json without polluting os.environ."""
-        p = self._settings_path()
-        p.parent.mkdir(parents=True, exist_ok=True)
-        cfg = self._read_agy_settings()
+        """Configure RAM-only GEMINI_API_KEY mode without mutating persistent settings.json."""
         cleaned = api_key.strip()
-        if cleaned:
-            cfg["modelProvider"] = "gemini"
-            self._api_key = cleaned
-        else:
-            cfg.pop("modelProvider", None)
-            self._api_key = ""
-        p.write_text(json.dumps(cfg, indent=2) + "\n")
+        self._api_key = cleaned
         self._models_cache = None
         self._notify_auth_change()
         return {"ok": True}
@@ -468,16 +517,10 @@ class AgyBackend(AgentBackend):
             cmd += ["--conversation", session_id]
         if read_only:
             cmd += ["--mode", "plan"]
+        if self._api_key:
+            cmd += ["--settings", json.dumps({"modelProvider": "gemini"}, separators=(",", ":"))]
 
         stdin_payload = json.dumps({"event": "user", "message": {"content": prompt}}) + "\n"
-
-        schema_tmp: Path | None = None
-        if json_schema is not None:
-            fd, name = tempfile.mkstemp(prefix="wb-schema-", suffix=".json")
-            os.close(fd)
-            schema_tmp = Path(name)
-            schema_tmp.write_text(json.dumps(json_schema))
-            cmd += ["--json-schema", str(schema_tmp)]
 
         res_session_id = session_id
         res_text_parts: list[str] = []
@@ -566,7 +609,17 @@ class AgyBackend(AgentBackend):
                 if final_result.get("conversation_id"):
                     res_session_id = str(final_result["conversation_id"])
 
+        schema_tmp: Path | None = None
         try:
+            if json_schema is not None:
+                fd, name = tempfile.mkstemp(prefix="wb-schema-", suffix=".json")
+                schema_tmp = Path(name)
+                try:
+                    with os.fdopen(fd, "w", encoding="utf-8") as fh:
+                        fh.write(json.dumps(json_schema))
+                except Exception:
+                    raise
+                cmd += ["--json-schema", str(schema_tmp)]
             rc, stderr_text, dur = _spawn_and_stream(
                 cmd,
                 cwd=cwd,
@@ -1015,13 +1068,6 @@ class CodexBackend(AgentBackend):
             clean_effort = "xhigh"
         if clean_effort in ("minimal", "low", "medium", "high", "xhigh"):
             cmd += ["-c", f"model_reasoning_effort={clean_effort}"]
-        if json_schema is not None:
-            fd, name = tempfile.mkstemp(prefix="wb-codex-schema-", suffix=".json")
-            os.close(fd)
-            schema_tmp = Path(name)
-            schema_tmp.write_text(json.dumps(json_schema))
-            cmd += ["--output-schema", str(schema_tmp)]
-        cmd.append("-")
 
         res_session_id = session_id
         seen_msg_text: dict[str, str] = {}
@@ -1135,6 +1181,13 @@ class CodexBackend(AgentBackend):
                     usage.cache_read_tokens += int(u.get("cached_input_tokens") or 0)
 
         try:
+            if json_schema is not None:
+                fd, name = tempfile.mkstemp(prefix="wb-codex-schema-", suffix=".json")
+                schema_tmp = Path(name)
+                with os.fdopen(fd, "w", encoding="utf-8") as fh:
+                    fh.write(json.dumps(json_schema))
+                cmd += ["--output-schema", str(schema_tmp)]
+            cmd.append("-")
             rc, stderr_text, dur = _spawn_and_stream(
                 cmd,
                 cwd=cwd,
@@ -1180,32 +1233,51 @@ class CodexBackend(AgentBackend):
         )
 
 
+_FENCED_JSON_RE = re.compile(
+    r"(?m)^[ \t]*```(?:json)?[ \t]*\r?\n(.*?)^[ \t]*```[ \t]*$",
+    re.DOTALL,
+)
+
+
+def _last_top_level_json_dict(text: str) -> dict[str, Any] | None:
+    """Scan `text` using JSONDecoder.raw_decode and return the last top-level JSON object."""
+    if not text:
+        return None
+    decoder = json.JSONDecoder()
+    last_obj: dict[str, Any] | None = None
+    pos = 0
+    n = len(text)
+    while pos < n:
+        idx = text.find("{", pos)
+        if idx == -1:
+            break
+        try:
+            obj, end = decoder.raw_decode(text, idx)
+        except json.JSONDecodeError:
+            pos = idx + 1
+            continue
+        if isinstance(obj, dict):
+            last_obj = obj
+        pos = max(end, idx + 1)
+    return last_obj
+
+
 def _extract_json_object(text: str) -> dict[str, Any] | None:
-    text = text.strip()
+    cleaned = (text or "").strip()
+    if not cleaned:
+        return None
     try:
-        obj = json.loads(text)
+        obj = json.loads(cleaned)
         if isinstance(obj, dict):
             return obj
     except Exception:
         pass
-    m = re.search(r"```(?:json)?\s*(\{.*?\})\s*```", text, re.DOTALL)
-    if m:
-        try:
-            obj = json.loads(m.group(1))
-            if isinstance(obj, dict):
-                return obj
-        except Exception:
-            pass
-    start = text.find("{")
-    end = text.rfind("}")
-    if start != -1 and end > start:
-        try:
-            obj = json.loads(text[start : end + 1])
-            if isinstance(obj, dict):
-                return obj
-        except Exception:
-            pass
-    return None
+    fenced_blocks = [m.group(1) for m in _FENCED_JSON_RE.finditer(cleaned)]
+    for block in reversed(fenced_blocks):
+        found = _last_top_level_json_dict(block)
+        if found is not None:
+            return found
+    return _last_top_level_json_dict(cleaned)
 
 
 class BackendRegistry:
@@ -1220,7 +1292,9 @@ class BackendRegistry:
         }
         self._status_ttl = float(status_ttl_seconds)
         self._status_lock = threading.Lock()
+        self._status_gen: int = 0
         self._status_cache: tuple[float, tuple[int, ...], list[dict[str, Any]]] | None = None
+        self._status_inflight: tuple[int, tuple[int, ...], threading.Event] | None = None
         self.agy._on_auth_change = self.invalidate_status_cache
 
     def get(self, backend_id: str) -> AgentBackend:
@@ -1228,24 +1302,69 @@ class BackendRegistry:
 
     def invalidate_status_cache(self) -> None:
         with self._status_lock:
+            self._status_gen += 1
             self._status_cache = None
 
     def all_statuses(self, *, force_refresh: bool = False) -> list[dict[str, Any]]:
         backends_list = list(self._map.values())
         identities = tuple(id(b) for b in backends_list)
-        now = time.monotonic()
-        with self._status_lock:
-            if (
-                not force_refresh
-                and self._status_cache is not None
-                and self._status_cache[1] == identities
-                and (now - self._status_cache[0]) < self._status_ttl
-            ):
-                return [dict(item) for item in self._status_cache[2]]
+        waited_once = False
+        while True:
+            now = time.monotonic()
+            wait_ev: threading.Event | None = None
+            my_ev: threading.Event | None = None
+            captured_gen = 0
+            prior_ts: float | None = None
+            with self._status_lock:
+                cached = self._status_cache
+                if (
+                    not force_refresh
+                    and cached is not None
+                    and cached[1] == identities
+                    and (now - cached[0]) < self._status_ttl
+                ):
+                    return [dict(item) for item in cached[2]]
+                prior_ts = cached[0] if cached is not None else None
+                captured_gen = self._status_gen
+                inflight = self._status_inflight
+                if (
+                    not waited_once
+                    and inflight is not None
+                    and inflight[0] == captured_gen
+                    and inflight[1] == identities
+                ):
+                    wait_ev = inflight[2]
+                else:
+                    my_ev = threading.Event()
+                    self._status_inflight = (captured_gen, identities, my_ev)
 
-        with ThreadPoolExecutor(max_workers=max(1, len(backends_list)), thread_name_prefix="wb-bstat") as ex:
-            statuses = list(ex.map(lambda b: b.status(), backends_list))
+            if wait_ev is not None:
+                signaled = wait_ev.wait(timeout=30.0)
+                waited_once = True
+                with self._status_lock:
+                    cached = self._status_cache
+                    if (
+                        cached is not None
+                        and cached[1] == identities
+                        and self._status_gen == captured_gen
+                        and (not force_refresh or cached[0] != prior_ts)
+                    ):
+                        return [dict(item) for item in cached[2]]
+                if not signaled:
+                    with ThreadPoolExecutor(max_workers=max(1, len(backends_list)), thread_name_prefix="wb-bstat") as ex:
+                        return [dict(item) for item in ex.map(lambda b: b.status(), backends_list)]
+                continue
 
-        with self._status_lock:
-            self._status_cache = (time.monotonic(), identities, statuses)
-        return [dict(item) for item in statuses]
+            assert my_ev is not None
+            try:
+                with ThreadPoolExecutor(max_workers=max(1, len(backends_list)), thread_name_prefix="wb-bstat") as ex:
+                    statuses = list(ex.map(lambda b: b.status(), backends_list))
+                with self._status_lock:
+                    if self._status_gen == captured_gen:
+                        self._status_cache = (time.monotonic(), identities, statuses)
+                return [dict(item) for item in statuses]
+            finally:
+                with self._status_lock:
+                    if self._status_inflight is not None and self._status_inflight[2] is my_ev:
+                        self._status_inflight = None
+                my_ev.set()

@@ -5,6 +5,8 @@ from __future__ import annotations
 import base64
 import gzip
 import json
+import logging
+import math
 import mimetypes
 import os
 import queue
@@ -24,12 +26,16 @@ from .api_helpers import (
     _COMMIT_DIFF_TIMEOUT_SECONDS,
     _COMPRESS_MIN_BYTES,
     _SSE_WRITE_TIMEOUT_SECONDS,
+    _HttpError,
     _QuietDisconnectMixin,
     _ThreadingTCPServer,
     _ThreadingUnixStreamServer,
     _commit_range_diff,
     _compute_ui_version,
     _extract_host_without_port,
+    _handle_head_request,
+    _handle_sse_stream,
+    _handle_transcribe_request,
     _header_accepts_gzip,
     _host_health,
     _is_allowed_local_or_tailscale_host,
@@ -37,7 +43,11 @@ from .api_helpers import (
     _is_disconnect_error,
     _is_valid_inline_image,
     _parse_ephemeral_env,
+    _parse_host_and_port,
     _sanitize_disposition_filename,
+    _sanitize_mime_for_serve,
+    _serve_static_file,
+    _validate_mime,
 )
 from .backends import BackendRegistry
 from .db import Database, EventQueue
@@ -64,6 +74,8 @@ from .transcribe import (
 mimetypes.add_type("image/svg+xml", ".svg")
 mimetypes.add_type("application/javascript", ".js")
 mimetypes.add_type("text/css", ".css")
+
+_logger = logging.getLogger(__name__)
 
 
 class WorkbenchApp:
@@ -120,6 +132,7 @@ def _make_handler(app: WorkbenchApp) -> type[BaseHTTPRequestHandler]:
 
         def setup(self) -> None:
             self._response_started = False
+            self._body_drained = False
             super().setup()
 
         def send_response(self, code: int, message: str | None = None) -> None:
@@ -130,10 +143,39 @@ def _make_handler(app: WorkbenchApp) -> type[BaseHTTPRequestHandler]:
             # Keep server stdout clean; only log errors if needed
             pass
 
+        def _is_unix_request(self) -> bool:
+            return bool(getattr(self.server, "is_unix_socket", False))
+
+        def _has_unread_body(self) -> bool:
+            if getattr(self, "_body_drained", False):
+                return False
+            if (self.headers.get("Transfer-Encoding") or "").strip():
+                return True
+            raw_cl = (self.headers.get("Content-Length") or "").strip()
+            if not raw_cl:
+                return False
+            if not (raw_cl.isascii() and raw_cl.isdigit()):
+                return True
+            return int(raw_cl) > 0
+
+        def _handle_internal_error(self, exc: Exception) -> None:
+            if _is_disconnect_error(exc):
+                self.close_connection = True
+                return
+            _logger.exception("Unhandled error in %s %s", getattr(self, "command", "?"), getattr(self, "path", "?"))
+            if not getattr(self, "_response_started", False):
+                self.close_connection = True
+                try:
+                    self._send_json({"error": "Internal server error"}, 500)
+                except Exception:
+                    self.close_connection = True
+
         def _actor(self) -> str:
             ts_user = self.headers.get("Tailscale-User-Login", "").strip()
             if ts_user:
                 return ts_user
+            if self._is_unix_request():
+                return "guest"
             return "owner"
 
         def _owner_logins(self) -> set[str]:
@@ -159,6 +201,11 @@ def _make_handler(app: WorkbenchApp) -> type[BaseHTTPRequestHandler]:
 
         def _is_owner(self) -> bool:
             ts_user = self.headers.get("Tailscale-User-Login", "").strip().lower()
+            if self._is_unix_request():
+                # Requests over the Tailscale Unix socket must fail closed if Tailscale-User-Login is absent.
+                if not ts_user:
+                    return False
+                return ts_user in self._owner_logins()
             if not ts_user:
                 return True
             return ts_user in self._owner_logins()
@@ -166,38 +213,90 @@ def _make_handler(app: WorkbenchApp) -> type[BaseHTTPRequestHandler]:
         def _require_owner(self) -> bool:
             if self._is_owner():
                 return True
+            if self._has_unread_body():
+                self.close_connection = True
             self._send_json({"error": "Owner permission required for this operation"}, 403)
             return False
 
-        def _check_csrf(self) -> bool:
-            """Lightweight Host/Origin CSRF validation on mutating requests (zero friction for localhost, Tailscale, CLI)."""
-            origin = (self.headers.get("Origin") or "").strip()
-            req_host = _extract_host_without_port(self.headers.get("Host") or "")
-            is_tailscale_proxy = bool(self.headers.get("Tailscale-User-Login", "").strip())
-            if origin:
-                parsed_origin = urlparse(origin)
-                origin_host = (parsed_origin.hostname or "").strip().lower()
-                same_tailscale_host = bool(is_tailscale_proxy and req_host and origin_host == req_host)
-                if not (_is_allowed_local_or_tailscale_host(origin_host) or same_tailscale_host):
-                    self._send_json({"error": "Forbidden cross-origin request"}, 403)
-                    return False
-            if req_host and not is_tailscale_proxy and not _is_allowed_local_or_tailscale_host(req_host):
+        def _check_csrf(self, *, require_json_ct: bool = False, allow_transcribe_ct: bool = False) -> bool:
+            """Strict Host/Origin & Content-Type CSRF validation on mutating requests."""
+            raw_host = (self.headers.get("Host") or "").strip()
+            host_name, host_port = _parse_host_and_port(raw_host)
+            is_tailscale_proxy = bool(self.headers.get("Tailscale-User-Login", "").strip()) or self._is_unix_request()
+
+            if raw_host and not host_name:
+                self.close_connection = True
+                self._send_json({"error": "Invalid Host header"}, 400)
+                return False
+
+            if host_name and not is_tailscale_proxy and not _is_allowed_local_or_tailscale_host(host_name):
+                self.close_connection = True
                 self._send_json({"error": "Forbidden Host header"}, 403)
                 return False
+
+            origin = (self.headers.get("Origin") or "").strip()
+            if origin:
+                parsed_origin = urlparse(origin)
+                scheme = (parsed_origin.scheme or "").lower()
+                origin_host = (parsed_origin.hostname or "").strip().lower()
+                try:
+                    origin_port = parsed_origin.port
+                except ValueError:
+                    self.close_connection = True
+                    self._send_json({"error": "Forbidden cross-origin request"}, 403)
+                    return False
+                if scheme not in ("http", "https") or not origin_host or not host_name:
+                    self.close_connection = True
+                    self._send_json({"error": "Forbidden cross-origin request"}, 403)
+                    return False
+                default_port = 443 if scheme == "https" else 80
+                origin_eff_port = origin_port if origin_port is not None else default_port
+                host_eff_port = host_port if host_port is not None else default_port
+                if origin_host != host_name or origin_eff_port != host_eff_port:
+                    self.close_connection = True
+                    self._send_json({"error": "Forbidden cross-origin request"}, 403)
+                    return False
+                if not is_tailscale_proxy and not _is_allowed_local_or_tailscale_host(origin_host):
+                    self.close_connection = True
+                    self._send_json({"error": "Forbidden cross-origin request"}, 403)
+                    return False
+
+            if require_json_ct:
+                base_ctype = (self.headers.get("Content-Type") or "").split(";", 1)[0].strip().lower()
+                if allow_transcribe_ct:
+                    ct_ok = (
+                        base_ctype in ("application/json", "multipart/form-data", "application/octet-stream")
+                        or base_ctype.startswith("audio/")
+                    )
+                else:
+                    ct_ok = base_ctype == "application/json"
+                if not ct_ok:
+                    self.close_connection = True
+                    self._send_json({"error": "Content-Type must be application/json"}, 403)
+                    return False
             return True
 
         def _drain_small_body(self) -> None:
-            try:
-                length = int(self.headers.get("Content-Length") or "0")
-            except ValueError:
-                length = 0
+            if (self.headers.get("Transfer-Encoding") or "").strip():
+                self.close_connection = True
+                return
+            raw_cl = (self.headers.get("Content-Length") or "0").strip()
+            if not (raw_cl.isascii() and raw_cl.isdigit()):
+                self.close_connection = True
+                return
+            length = int(raw_cl)
             if length <= 0:
+                self._body_drained = True
                 return
             if length > 1024 * 1024:
                 self.close_connection = True
                 return
             try:
-                self.rfile.read(length)
+                raw = self.rfile.read(length)
+                if len(raw) == length:
+                    self._body_drained = True
+                else:
+                    self.close_connection = True
             except OSError:
                 self.close_connection = True
 
@@ -208,6 +307,8 @@ def _make_handler(app: WorkbenchApp) -> type[BaseHTTPRequestHandler]:
                 self.send_response(204)
                 self.send_header("Content-Length", "0")
                 self.send_header("Cache-Control", "no-store")
+                if self.close_connection:
+                    self.send_header("Connection", "close")
                 self.end_headers()
             except (BrokenPipeError, ConnectionResetError, ConnectionAbortedError, OSError):
                 self.close_connection = True
@@ -219,6 +320,8 @@ def _make_handler(app: WorkbenchApp) -> type[BaseHTTPRequestHandler]:
         def _send_json(self, payload: Any, status: int = 200) -> None:
             if getattr(self, "_response_started", False):
                 return
+            if status >= 400 and self._has_unread_body():
+                self.close_connection = True
             body = json.dumps(payload).encode("utf-8")
             compressed = False
             if len(body) >= _COMPRESS_MIN_BYTES and self._accepts_gzip():
@@ -232,6 +335,8 @@ def _make_handler(app: WorkbenchApp) -> type[BaseHTTPRequestHandler]:
                     self.send_header("Vary", "Accept-Encoding")
                 self.send_header("Content-Length", str(len(body)))
                 self.send_header("Cache-Control", "no-store")
+                if self.close_connection:
+                    self.send_header("Connection", "close")
                 self.end_headers()
                 self.wfile.write(body)
             except (BrokenPipeError, ConnectionResetError, ConnectionAbortedError, OSError):
@@ -245,14 +350,25 @@ def _make_handler(app: WorkbenchApp) -> type[BaseHTTPRequestHandler]:
             status: int = 200,
             cache: str = "no-store",
             extra_headers: dict[str, str] | None = None,
+            head_only: bool = False,
         ) -> None:
             if getattr(self, "_response_started", False):
                 return
+            if status >= 400 and self._has_unread_body():
+                self.close_connection = True
+            if any(ch in content_type for ch in ("\r", "\n", "\x00")):
+                raise ValueError("Invalid header value")
+            if any(ch in cache for ch in ("\r", "\n", "\x00")):
+                raise ValueError("Invalid header value")
             headers_map = dict(extra_headers or {})
+            for hk, hv in headers_map.items():
+                if any(ch in str(hk) for ch in ("\r", "\n", "\x00")) or any(ch in str(hv) for ch in ("\r", "\n", "\x00")):
+                    raise ValueError("Invalid header value")
             lower_keys = {k.lower() for k in headers_map}
             compressed = False
             if (
-                "content-encoding" not in lower_keys
+                not head_only
+                and "content-encoding" not in lower_keys
                 and len(data) >= _COMPRESS_MIN_BYTES
                 and _is_compressible_mime(content_type)
                 and self._accepts_gzip()
@@ -270,33 +386,61 @@ def _make_handler(app: WorkbenchApp) -> type[BaseHTTPRequestHandler]:
                 self.send_header("Cache-Control", cache)
                 for hk, hv in headers_map.items():
                     self.send_header(hk, hv)
+                if self.close_connection and "connection" not in lower_keys:
+                    self.send_header("Connection", "close")
                 self.end_headers()
-                self.wfile.write(data)
+                if not head_only:
+                    self.wfile.write(data)
             except (BrokenPipeError, ConnectionResetError, ConnectionAbortedError, OSError):
                 self.close_connection = True
                 return
 
         def _read_json(self) -> dict[str, Any]:
-            length = int(self.headers.get("Content-Length") or "0")
+            te = (self.headers.get("Transfer-Encoding") or "").strip()
+            if te:
+                self.close_connection = True
+                raise _HttpError(501, "Transfer-Encoding is not supported")
+            raw_cl = self.headers.get("Content-Length")
+            if raw_cl is None:
+                self._body_drained = True
+                return {}
+            clean_cl = raw_cl.strip()
+            if not (clean_cl.isascii() and clean_cl.isdigit()):
+                self.close_connection = True
+                raise _HttpError(400, "Invalid Content-Length header")
+            length = int(clean_cl)
             if length <= 0:
+                self._body_drained = True
                 return {}
             if length > 25 * 1024 * 1024:
-                raise ValueError("Request body too large (max 25 MiB)")
+                self.close_connection = True
+                raise _HttpError(413, "Request body too large (max 25 MiB)")
             raw = self.rfile.read(length)
-            return json.loads(raw.decode("utf-8"))
+            if len(raw) != length:
+                self.close_connection = True
+                raise _HttpError(400, "Incomplete request body")
+            self._body_drained = True
+            try:
+                parsed = json.loads(raw.decode("utf-8"))
+            except (UnicodeDecodeError, json.JSONDecodeError) as exc:
+                raise _HttpError(400, f"Invalid JSON body: {exc}") from exc
+            if not isinstance(parsed, dict):
+                raise _HttpError(400, "JSON request body must be an object")
+            return parsed
 
         # --- GET / HEAD ---
 
         def do_HEAD(self) -> None:
             self._response_started = False
+            self._body_drained = True
+            path = urlparse(self.path).path
             try:
-                self.send_response(200)
-                self.send_header("Content-Type", "text/html; charset=utf-8")
-                self.send_header("Cache-Control", "no-cache, no-store, must-revalidate")
-                self.end_headers()
-            except (BrokenPipeError, ConnectionResetError, ConnectionAbortedError, OSError):
+                _handle_head_request(self, app, path)
+            except (BrokenPipeError, ConnectionResetError, ConnectionAbortedError):
                 self.close_connection = True
                 return
+            except Exception as exc:
+                self._handle_internal_error(exc)
 
         def do_GET(self) -> None:
             self._response_started = False
@@ -382,6 +526,8 @@ def _make_handler(app: WorkbenchApp) -> type[BaseHTTPRequestHandler]:
                     return
 
                 if path == "/api/projects/scan":
+                    if not self._require_owner():
+                        return
                     existing = {p["path"] for p in app.db.list_projects(include_archived=True)}
                     found = scan_local_repos()
                     for item in found:
@@ -469,13 +615,14 @@ def _make_handler(app: WorkbenchApp) -> type[BaseHTTPRequestHandler]:
                         return
                     raw_bytes = Path(att["path"]).read_bytes()
                     safe_name = _sanitize_disposition_filename(att.get("filename") or aid)
-                    if _is_valid_inline_image(att.get("mime", ""), raw_bytes):
+                    safe_mime = _sanitize_mime_for_serve(att.get("mime", ""))
+                    if _is_valid_inline_image(safe_mime, raw_bytes):
                         disp = f'inline; filename="{safe_name}"'
                     else:
                         disp = f'attachment; filename="{safe_name}"'
                     self._send_bytes(
                         raw_bytes,
-                        att["mime"],
+                        safe_mime,
                         cache="private, max-age=86400",
                         extra_headers={
                             "X-Content-Type-Options": "nosniff",
@@ -494,33 +641,31 @@ def _make_handler(app: WorkbenchApp) -> type[BaseHTTPRequestHandler]:
                 self.close_connection = True
                 return
             except Exception as exc:
-                if _is_disconnect_error(exc):
-                    self.close_connection = True
-                    return
-                if not getattr(self, "_response_started", False):
-                    try:
-                        self._send_json({"error": str(exc)}, 500)
-                    except Exception:
-                        self.close_connection = True
+                self._handle_internal_error(exc)
 
         # --- POST / PATCH / DELETE ---
 
         def do_POST(self) -> None:
             self._response_started = False
+            self._body_drained = False
             parsed = urlparse(self.path)
             path = parsed.path
             try:
-                if not self._check_csrf():
-                    return
-
                 # Quiet 204 for legacy Claude Code hook endpoints on port 27184
                 if path in ("/api/hooks", "/api/readings"):
+                    if not self._check_csrf(require_json_ct=False):
+                        return
                     self._drain_small_body()
                     self._send_no_content()
                     return
 
                 if path == "/api/transcribe":
+                    if not self._check_csrf(require_json_ct=True, allow_transcribe_ct=True):
+                        return
                     self._handle_transcribe(parse_qs(parsed.query))
+                    return
+
+                if not self._check_csrf(require_json_ct=True):
                     return
 
                 body = self._read_json()
@@ -546,12 +691,16 @@ def _make_handler(app: WorkbenchApp) -> type[BaseHTTPRequestHandler]:
                     return
 
                 if path == "/api/backends/agy/login/start":
+                    if not self._require_owner():
+                        return
                     res = app.backends.agy.start_oauth_login()
                     app.backends.invalidate_status_cache()
                     self._send_json(res)
                     return
 
                 if path == "/api/backends/agy/login/code":
+                    if not self._require_owner():
+                        return
                     res = app.backends.agy.submit_oauth_code(str(body.get("code", "")))
                     app.backends.invalidate_status_cache()
                     self._send_json(res)
@@ -600,6 +749,8 @@ def _make_handler(app: WorkbenchApp) -> type[BaseHTTPRequestHandler]:
                     return
 
                 if path == "/api/projects/bootstrap":
+                    if not self._require_owner():
+                        return
                     proj = bootstrap_new_project(
                         app.db,
                         name=str(body.get("name", "")),
@@ -629,6 +780,7 @@ def _make_handler(app: WorkbenchApp) -> type[BaseHTTPRequestHandler]:
                     return
 
                 if path == "/api/attachments":
+                    safe_mime = _validate_mime(body.get("mime", "image/png"))
                     b64 = str(body.get("data_base64", ""))
                     if "," in b64 and b64.startswith("data:"):
                         b64 = b64.split(",", 1)[1]
@@ -636,7 +788,7 @@ def _make_handler(app: WorkbenchApp) -> type[BaseHTTPRequestHandler]:
                     att = app.db.save_attachment(
                         attachments_dir=app.attachments_dir,
                         filename=str(body.get("filename", "image.png")),
-                        mime=str(body.get("mime", "image/png")),
+                        mime=safe_mime,
                         data=raw,
                         task_id=str(body.get("task_id", "")),
                     )
@@ -658,7 +810,11 @@ def _make_handler(app: WorkbenchApp) -> type[BaseHTTPRequestHandler]:
                         if app.runner._shutting_down.is_set():
                             self._send_json({"error": "Quick Ask is shutting down"}, 409)
                             return
-                        app.db.add_ask_message(thread_id, "user", question)
+                        prev_status = existing.get("status", "done")
+                        prev_error = existing.get("error", "")
+                        prev_backend = existing.get("backend", "")
+                        prev_model = existing.get("model", "")
+                        added_msg = app.db.add_ask_message(thread_id, "user", question)
                         patch: dict[str, Any] = {"status": "running", "error": ""}
                         if body.get("backend"):
                             patch["backend"] = str(body["backend"])
@@ -672,6 +828,12 @@ def _make_handler(app: WorkbenchApp) -> type[BaseHTTPRequestHandler]:
                             effort=str(body.get("effort") or "").strip().lower(),
                         )
                         if not started:
+                            app.db.delete_ask_message(added_msg["id"])
+                            rollback: dict[str, Any] = {"backend": prev_backend, "model": prev_model}
+                            if prev_status != "running":
+                                rollback["status"] = prev_status
+                                rollback["error"] = prev_error
+                            app.db.update_ask_thread(thread_id, rollback)
                             self._send_json({"error": "Quick Ask thread is busy — please retry in a moment"}, 409)
                             return
                         thread = app.db.get_ask_thread(thread_id, include_messages=True)
@@ -703,6 +865,7 @@ def _make_handler(app: WorkbenchApp) -> type[BaseHTTPRequestHandler]:
                         effort=str(body.get("effort") or "").strip().lower(),
                     )
                     if not started:
+                        app.db.delete_ask_thread(thread["id"])
                         self._send_json({"error": "Quick Ask thread could not be started"}, 409)
                         return
                     self._send_json({"ok": True, "ask": thread}, 201)
@@ -775,7 +938,19 @@ def _make_handler(app: WorkbenchApp) -> type[BaseHTTPRequestHandler]:
                     if not app.db.get_project(pid):
                         self._send_json({"error": "Project not found"}, 404)
                         return
-                    ephem_env = _parse_ephemeral_env(body.get("ephemeral_env"))
+                    raw_att_ids = body.get("attachment_ids")
+                    if raw_att_ids is None:
+                        attachment_ids: list[str] = []
+                    elif not isinstance(raw_att_ids, list) or not all(isinstance(x, str) for x in raw_att_ids):
+                        self._send_json({"error": "attachment_ids must be a list of strings"}, 400)
+                        return
+                    else:
+                        attachment_ids = raw_att_ids
+                    raw_ephem = body.get("ephemeral_env")
+                    if raw_ephem not in (None, {}):
+                        if not self._require_owner():
+                            return
+                    ephem_env = _parse_ephemeral_env(raw_ephem)
                     task = app.db.create_task(
                         project_id=pid,
                         prompt=prompt,
@@ -785,7 +960,7 @@ def _make_handler(app: WorkbenchApp) -> type[BaseHTTPRequestHandler]:
                         model=str(body.get("model", "")),
                         effort=str(body.get("effort", "")),
                         created_by=self._actor(),
-                        attachment_ids=body.get("attachment_ids") or [],
+                        attachment_ids=attachment_ids,
                     )
                     if ephem_env:
                         app.runner.set_ephemeral_env(task["id"], ephem_env)
@@ -821,9 +996,23 @@ def _make_handler(app: WorkbenchApp) -> type[BaseHTTPRequestHandler]:
                 if path == "/api/tasks/archive-completed":
                     pid_opt = str(body.get("project_id") or "").strip() or None
                     older_raw = body.get("older_than_hours")
-                    older_h = float(older_raw) if older_raw is not None and str(older_raw) != "" else None
+                    older_h: float | None = None
+                    if older_raw is not None and str(older_raw) != "":
+                        if isinstance(older_raw, bool):
+                            self._send_json({"error": "older_than_hours must be a finite number"}, 400)
+                            return
+                        older_h = float(older_raw)
+                        if not math.isfinite(older_h) or older_h < 0:
+                            self._send_json({"error": "older_than_hours must be a finite non-negative number"}, 400)
+                            return
                     keep_raw = body.get("keep_recent")
-                    keep_n = int(keep_raw) if keep_raw is not None and str(keep_raw) != "" else 0
+                    if keep_raw is not None and str(keep_raw) != "":
+                        if isinstance(keep_raw, bool):
+                            self._send_json({"error": "keep_recent must be an integer"}, 400)
+                            return
+                        keep_n = int(keep_raw)
+                    else:
+                        keep_n = 0
                     archived_ids = app.db.archive_completed_tasks(
                         project_id=pid_opt,
                         older_than_hours=older_h,
@@ -835,6 +1024,8 @@ def _make_handler(app: WorkbenchApp) -> type[BaseHTTPRequestHandler]:
                 # Project actions: /api/projects/<id>/release (non-blocking async dispatch)
                 pparts = [p for p in path.split("/") if p]
                 if len(pparts) == 4 and pparts[0] == "api" and pparts[1] == "projects" and pparts[3] == "release":
+                    if not self._require_owner():
+                        return
                     res = app.runner.start_release_async(pparts[2], force=True)
                     self._send_json(res, 202 if res.get("ok") else 400)
                     return
@@ -1030,31 +1221,23 @@ def _make_handler(app: WorkbenchApp) -> type[BaseHTTPRequestHandler]:
             except (BrokenPipeError, ConnectionResetError, ConnectionAbortedError):
                 self.close_connection = True
                 return
+            except _HttpError as exc:
+                if not getattr(self, "_response_started", False):
+                    self._send_json({"error": exc.message}, exc.status)
             except ValueError as exc:
                 if not getattr(self, "_response_started", False):
                     self._send_json({"error": str(exc)}, 400)
             except Exception as exc:
-                if _is_disconnect_error(exc):
-                    self.close_connection = True
-                    return
-                if not getattr(self, "_response_started", False):
-                    try:
-                        self._send_json({"error": str(exc)}, 500)
-                    except Exception:
-                        self.close_connection = True
+                self._handle_internal_error(exc)
 
         def do_PATCH(self) -> None:
             self._response_started = False
+            self._body_drained = False
             path = urlparse(self.path).path
             try:
-                if not self._check_csrf():
+                if not self._check_csrf(require_json_ct=True):
                     return
                 body = self._read_json()
-                if path.startswith("/api/learnings/"):
-                    lid = path[len("/api/learnings/") :].strip("/")
-                    ok = app.db.delete_learning(lid)
-                    self._send_json({"ok": ok}, 200 if ok else 404)
-                    return
                 if path.startswith("/api/projects/"):
                     if any(k in body for k in _ADMIN_PROJECT_MUTATION_FIELDS):
                         if not self._require_owner():
@@ -1070,21 +1253,21 @@ def _make_handler(app: WorkbenchApp) -> type[BaseHTTPRequestHandler]:
             except (BrokenPipeError, ConnectionResetError, ConnectionAbortedError):
                 self.close_connection = True
                 return
-            except Exception as exc:
-                if _is_disconnect_error(exc):
-                    self.close_connection = True
-                    return
+            except _HttpError as exc:
                 if not getattr(self, "_response_started", False):
-                    try:
-                        self._send_json({"error": str(exc)}, 500)
-                    except Exception:
-                        self.close_connection = True
+                    self._send_json({"error": exc.message}, exc.status)
+            except ValueError as exc:
+                if not getattr(self, "_response_started", False):
+                    self._send_json({"error": str(exc)}, 400)
+            except Exception as exc:
+                self._handle_internal_error(exc)
 
         def do_DELETE(self) -> None:
             self._response_started = False
+            self._body_drained = False
             path = urlparse(self.path).path
             try:
-                if not self._check_csrf():
+                if not self._check_csrf(require_json_ct=False):
                     return
                 if path.startswith("/api/learnings/"):
                     lid = path[len("/api/learnings/") :].strip("/")
@@ -1146,185 +1329,16 @@ def _make_handler(app: WorkbenchApp) -> type[BaseHTTPRequestHandler]:
                 self.close_connection = True
                 return
             except Exception as exc:
-                if _is_disconnect_error(exc):
-                    self.close_connection = True
-                    return
-                if not getattr(self, "_response_started", False):
-                    try:
-                        self._send_json({"error": str(exc)}, 500)
-                    except Exception:
-                        self.close_connection = True
+                self._handle_internal_error(exc)
 
         def _handle_transcribe(self, qs: dict[str, list[str]]) -> None:
-            try:
-                length = int(self.headers.get("Content-Length") or "0")
-                if length <= 0:
-                    self._send_json({"ok": False, "error": "Audio payload is empty"}, 400)
-                    return
-                if length > MAX_AUDIO_BYTES:
-                    self._send_json({"ok": False, "error": "Audio payload too large (max 25 MiB)"}, 413)
-                    return
-
-                raw = self.rfile.read(length)
-                ctype = (self.headers.get("Content-Type") or "").strip()
-                base_ctype = ctype.split(";", 1)[0].strip().lower()
-
-                if base_ctype.startswith("audio/") or base_ctype == "application/octet-stream":
-                    audio_bytes = raw
-                    mime = (self.headers.get("X-Audio-Mime") or ctype).strip()
-                    filename = (self.headers.get("X-Audio-Filename") or qs.get("filename", [""])[0]).strip()
-                    model = qs.get("model", [""])[0].strip()
-                    language = qs.get("language", [""])[0].strip()
-                elif base_ctype == "multipart/form-data":
-                    audio_bytes, mime, filename, model, language = parse_multipart_upload(ctype, raw)
-                else:
-                    body = json.loads(raw.decode("utf-8"))
-                    if not isinstance(body, dict):
-                        self._send_json({"ok": False, "error": "Invalid JSON body"}, 400)
-                        return
-                    audio_bytes, mime, filename, model, language = decode_json_audio_payload(body)
-
-                result = transcribe_audio(
-                    audio_bytes,
-                    mime=mime,
-                    filename=filename,
-                    model=model,
-                    language=language,
-                )
-                self._send_json(result, 200)
-            except TranscriptionError as exc:
-                self._send_json({"ok": False, "error": exc.message}, exc.status_code)
-            except ValueError as exc:
-                self._send_json({"ok": False, "error": str(exc)}, 400)
+            _handle_transcribe_request(self, qs)
 
         def _handle_sse(self, qs: dict[str, list[str]] | None = None) -> None:
-            with app._sse_lock:
-                if app._sse_count >= app._sse_max:
-                    self.close_connection = True
-                    self._send_bytes(
-                        json.dumps({"error": "Too many concurrent SSE connections"}).encode("utf-8"),
-                        "application/json; charset=utf-8",
-                        status=503,
-                        extra_headers={"Retry-After": "5", "Connection": "close"},
-                    )
-                    return
-                app._sse_count += 1
+            _handle_sse_stream(self, app, qs)
 
-            self.close_connection = True
-            try:
-                self.connection.settimeout(_SSE_WRITE_TIMEOUT_SECONDS)
-            except OSError:
-                pass
-            try:
-                if self.connection.family in (socket.AF_INET, socket.AF_INET6):
-                    self.connection.setsockopt(socket.SOL_SOCKET, socket.SO_KEEPALIVE, 1)
-            except OSError:
-                pass
-
-            raw_last_id = (self.headers.get("Last-Event-ID") or "").strip()
-            if not raw_last_id and qs:
-                raw_last_id = (qs.get("last_event_id", [""])[0] or "").strip()
-            last_seq = int(raw_last_id) if raw_last_id.isdigit() else 0
-
-            q = EventQueue(maxsize=256)
-            app.db.subscribe(q)
-            try:
-                self.send_response(HTTPStatus.OK)
-                self.send_header("Content-Type", "text/event-stream; charset=utf-8")
-                self.send_header("Cache-Control", "no-cache")
-                self.send_header("Connection", "close")
-                self.send_header("X-Accel-Buffering", "no")
-                self.end_headers()
-                self.wfile.write(b": connected\n\n")
-                hello_ev = {
-                    "seq": 0,
-                    "kind": "server.hello",
-                    "task_id": "",
-                    "project_id": "",
-                    "payload": {"ui_version": app.ui_version},
-                    "created_at": "",
-                }
-                self.wfile.write(f"event: server.hello\ndata: {json.dumps(hello_ev)}\n\n".encode("utf-8"))
-                sent_max_seq = last_seq
-                if last_seq > 0:
-                    replayed = app.db.list_events_since(last_seq, limit=200)
-                    for ev in replayed:
-                        seq = int(ev.get("seq") or 0)
-                        id_line = f"id: {seq}\n" if seq > 0 else ""
-                        frame = f"{id_line}event: {ev['kind']}\ndata: {json.dumps(ev)}\n\n".encode("utf-8")
-                        self.wfile.write(frame)
-                        if seq > sent_max_seq:
-                            sent_max_seq = seq
-                    if len(replayed) == 200 and app.db.latest_event_seq() > sent_max_seq:
-                        resync_ev = {
-                            "seq": 0,
-                            "kind": "server.resync",
-                            "task_id": "",
-                            "project_id": "",
-                            "payload": {"reason": "replay_truncated", "last_seq": sent_max_seq},
-                            "created_at": "",
-                        }
-                        self.wfile.write(f"event: server.resync\ndata: {json.dumps(resync_ev)}\n\n".encode("utf-8"))
-                self.wfile.flush()
-                while True:
-                    try:
-                        ev = q.get(timeout=15)
-                        if ev is None:
-                            self.close_connection = True
-                            break
-                        seq = int(ev.get("seq") or 0)
-                        if seq > 0 and seq <= sent_max_seq:
-                            continue
-                        if seq > sent_max_seq:
-                            sent_max_seq = seq
-                        id_line = f"id: {seq}\n" if seq > 0 else ""
-                        frame = f"{id_line}event: {ev['kind']}\ndata: {json.dumps(ev)}\n\n".encode("utf-8")
-                        self.wfile.write(frame)
-                        self.wfile.flush()
-                    except queue.Empty:
-                        self.wfile.write(b": ping\n\n")
-                        self.wfile.flush()
-            except (BrokenPipeError, ConnectionResetError, ConnectionAbortedError, TimeoutError, OSError):
-                self.close_connection = True
-            finally:
-                app.db.unsubscribe(q)
-                with app._sse_lock:
-                    app._sse_count = max(0, app._sse_count - 1)
-
-        def _serve_static(self, req_path: str) -> None:
-            static_root = app.static_dir.resolve()
-            rel = req_path.lstrip("/")
-            is_asset_path = rel == "assets" or rel.startswith("assets/")
-
-            candidate = (static_root / rel).resolve() if rel else (static_root / "index.html").resolve()
-            in_root = candidate.is_relative_to(static_root)
-
-            if is_asset_path:
-                if not in_root or not candidate.is_file():
-                    self._send_bytes(b"Not Found", "text/plain; charset=utf-8", 404)
-                    return
-            elif not in_root or not candidate.is_file():
-                candidate = static_root / "index.html"
-
-            if not candidate.is_file():
-                self._send_bytes(
-                    b"<h1>Workbench UI not built yet</h1><p>Run <code>npm run build</code> in <code>workbench/web</code>.</p>",
-                    "text/html; charset=utf-8",
-                    503,
-                )
-                return
-
-            mime, _ = mimetypes.guess_type(str(candidate))
-            content_type = mime or "application/octet-stream"
-            if content_type == "text/html":
-                content_type = "text/html; charset=utf-8"
-            if is_asset_path:
-                cache = "public, max-age=31536000, immutable"
-            elif candidate.name == "index.html" or content_type.startswith("text/html"):
-                cache = "no-cache, no-store, must-revalidate"
-            else:
-                cache = "no-cache"
-            self._send_bytes(candidate.read_bytes(), content_type, cache=cache)
+        def _serve_static(self, req_path: str, *, head_only: bool = False) -> None:
+            _serve_static_file(self, app, req_path, head_only=head_only)
 
     return Handler
 
@@ -1352,18 +1366,26 @@ class WorkbenchServer:
 
     def start(self) -> None:
         self._tcp = _ThreadingTCPServer((self.host, self.port), self._handler_cls)
+        setattr(self._tcp, "is_unix_socket", False)
         self.port = self._tcp.server_address[1]
         t_tcp = threading.Thread(target=self._tcp.serve_forever, name="wb-tcp", daemon=True)
         t_tcp.start()
         self._threads.append(t_tcp)
 
         if self.unix_socket is not None:
-            self.unix_socket.parent.mkdir(parents=True, exist_ok=True)
+            parent_dir = self.unix_socket.parent
+            parent_dir.mkdir(parents=True, exist_ok=True)
+            if parent_dir.resolve() not in (Path("/"), Path("/tmp"), Path("/var/tmp"), Path("/private/tmp")):
+                try:
+                    os.chmod(parent_dir, stat.S_IRWXU)
+                except OSError:
+                    pass
             if self.unix_socket.exists():
                 self.unix_socket.unlink()
             self._unix = _ThreadingUnixStreamServer(str(self.unix_socket), self._handler_cls)
-            # Tailscale Serve runs as root (`tailscaled`) and connects to this Unix socket.
-            os.chmod(self.unix_socket, stat.S_IRUSR | stat.S_IWUSR | stat.S_IRGRP | stat.S_IWGRP | stat.S_IROTH | stat.S_IWOTH)
+            setattr(self._unix, "is_unix_socket", True)
+            # Restrict Unix socket to owner (0600); root tailscaled can still connect, other local users cannot.
+            os.chmod(self.unix_socket, stat.S_IRUSR | stat.S_IWUSR)
             try:
                 st = self.unix_socket.stat()
                 self._unix_socket_id = (st.st_dev, st.st_ino)

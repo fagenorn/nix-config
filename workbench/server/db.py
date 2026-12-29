@@ -1392,6 +1392,11 @@ class Database:
             "created_at": now,
         }
 
+    def delete_ask_message(self, message_id: str) -> bool:
+        with self.tx() as conn:
+            cur = conn.execute("DELETE FROM ask_messages WHERE id = ?", (message_id,))
+        return cur.rowcount > 0
+
     def delete_ask_thread(self, thread_id: str) -> bool:
         row = self.get_ask_thread(thread_id, include_messages=False)
         if not row:

@@ -348,7 +348,7 @@ class WorkbenchReliabilityTest(unittest.TestCase):
             self.assertEqual(cap_x["stdin"], large_prompt)
 
     def test_agy_configure_api_key_does_not_pollute_global_os_environ(self) -> None:
-        """configure_api_key must scope GEMINI_API_KEY strictly to AgyBackend subprocesses, never os.environ."""
+        """configure_api_key must keep GEMINI_API_KEY strictly in RAM without mutating os.environ or settings.json."""
         prev_env = os.environ.pop("GEMINI_API_KEY", None)
         try:
             agy = AgyBackend()
@@ -359,12 +359,12 @@ class WorkbenchReliabilityTest(unittest.TestCase):
             self.assertNotIn("GEMINI_API_KEY", os.environ)
             self.assertNotIn("GEMINI_API_KEY", _clean_env())
             self.assertEqual(agy._env().get("GEMINI_API_KEY"), "test-only-key-xyz")
-            self.assertEqual(json.loads(settings_file.read_text()).get("modelProvider"), "gemini")
+            self.assertFalse(settings_file.exists(), "RAM-only API key must not mutate persistent settings.json")
 
             agy.configure_api_key("")
             self.assertNotIn("GEMINI_API_KEY", os.environ)
             self.assertNotIn("GEMINI_API_KEY", agy._env())
-            self.assertNotIn("modelProvider", json.loads(settings_file.read_text()))
+            self.assertFalse(settings_file.exists())
         finally:
             if prev_env is not None:
                 os.environ["GEMINI_API_KEY"] = prev_env

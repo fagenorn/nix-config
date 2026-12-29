@@ -108,10 +108,14 @@ class QuickAskMixin:
 
         # If an earlier turn on the same thread is still active, supersede its generation
         # and stop it cleanly without overwriting DB status to 'stopped'.
+        superseded_prev_gen: int | None = None
+        bumped_gen: int | None = None
         with self._ask_lock:
             already_active = thread_id in self._ask_active
             if already_active:
-                self._ask_gen[thread_id] = self._ask_gen.get(thread_id, 0) + 1
+                superseded_prev_gen = self._ask_gen.get(thread_id, 0)
+                bumped_gen = superseded_prev_gen + 1
+                self._ask_gen[thread_id] = bumped_gen
         if already_active:
             self.stop_ask(thread_id, mark_stopped=False)
             deadline = time.monotonic() + 1.5
@@ -121,16 +125,32 @@ class QuickAskMixin:
                         break
                 time.sleep(0.05)
 
+        need_stopped_fallback = False
         with self._ask_lock:
             if self._shutting_down.is_set() or thread_id in self._ask_active:
-                return False
-            turn_gen = self._ask_gen.get(thread_id, 0) + 1
-            self._ask_gen[thread_id] = turn_gen
-            self._ask_active.add(thread_id)
-            cancel_ev = threading.Event()
-            proc_holder: dict[str, Any] = {}
-            self._ask_cancels[thread_id] = cancel_ev
-            self._ask_procs[thread_id] = proc_holder
+                if superseded_prev_gen is not None and self._ask_gen.get(thread_id) == bumped_gen:
+                    self._ask_gen[thread_id] = superseded_prev_gen
+                if not self._shutting_down.is_set() and thread_id not in self._ask_active and superseded_prev_gen is not None:
+                    need_stopped_fallback = True
+                else:
+                    return False
+            if not need_stopped_fallback:
+                turn_gen = self._ask_gen.get(thread_id, 0) + 1
+                self._ask_gen[thread_id] = turn_gen
+                self._ask_active.add(thread_id)
+                cancel_ev = threading.Event()
+                proc_holder: dict[str, Any] = {}
+                self._ask_cancels[thread_id] = cancel_ev
+                self._ask_procs[thread_id] = proc_holder
+
+        if need_stopped_fallback:
+            try:
+                cur_t = self.db.get_ask_thread(thread_id, include_messages=False)
+                if cur_t and cur_t.get("status") == "running":
+                    self.db.update_ask_thread(thread_id, {"status": "stopped", "error": ""})
+            except Exception:
+                pass
+            return False
 
         try:
             cur_thread = self.db.get_ask_thread(thread_id, include_messages=False)
@@ -158,6 +178,12 @@ class QuickAskMixin:
                     self._ask_active.discard(thread_id)
                     self._ask_cancels.pop(thread_id, None)
                     self._ask_procs.pop(thread_id, None)
+            try:
+                cur_t = self.db.get_ask_thread(thread_id, include_messages=False)
+                if cur_t and cur_t.get("status") == "running":
+                    self.db.update_ask_thread(thread_id, {"status": "stopped", "error": ""})
+            except Exception:
+                pass
             return False
         return True
 
@@ -174,6 +200,7 @@ class QuickAskMixin:
     ) -> None:
         project_id = ""
         started_mono = time.monotonic()
+        finalized = False
         try:
             if self._shutting_down.is_set():
                 return
@@ -183,6 +210,7 @@ class QuickAskMixin:
                     if cur_t:
                         project_id = cur_t["project_id"]
                         self.db.update_ask_thread(thread_id, {"status": "stopped", "error": ""})
+                        finalized = True
                         updated = self.db.get_ask_thread(thread_id, include_messages=True)
                         self.db.emit(
                             "ask.done",
@@ -208,6 +236,7 @@ class QuickAskMixin:
             if not project:
                 if self._is_current_ask_gen(thread_id, turn_gen):
                     self.db.update_ask_thread(thread_id, {"status": "error", "error": "Project not found"})
+                    finalized = True
                     self.db.emit(
                         "ask.done",
                         {
@@ -492,6 +521,7 @@ class QuickAskMixin:
 
             if cancel_ev.is_set():
                 self.db.update_ask_thread(thread_id, {"status": "stopped", "error": ""})
+                finalized = True
                 updated = self.db.get_ask_thread(thread_id, include_messages=True)
                 self.db.emit(
                     "ask.done",
@@ -524,6 +554,7 @@ class QuickAskMixin:
                     cost_usd=total_usage.cost_usd,
                 )
                 self.db.update_ask_thread(thread_id, {"status": "done", "error": ""})
+                finalized = True
                 updated = self.db.get_ask_thread(thread_id, include_messages=True)
                 self.db.emit(
                     "ask.done",
@@ -545,6 +576,7 @@ class QuickAskMixin:
                     recovery_attempts=recovery_attempts,
                 )
                 self.db.update_ask_thread(thread_id, {"status": "error", "error": err})
+                finalized = True
                 updated = self.db.get_ask_thread(thread_id, include_messages=True)
                 self.db.emit(
                     "ask.done",
@@ -566,6 +598,7 @@ class QuickAskMixin:
             err = _format_friendly_ask_error(str(exc))
             if self.db.get_ask_thread(thread_id, include_messages=False):
                 self.db.update_ask_thread(thread_id, {"status": "error", "error": err})
+                finalized = True
             self.db.emit(
                 "ask.done",
                 {
@@ -580,8 +613,33 @@ class QuickAskMixin:
                 persist=False,
             )
         finally:
+            should_mark_stopped = False
             with self._ask_lock:
                 if self._ask_cancels.get(thread_id) is cancel_ev:
                     self._ask_active.discard(thread_id)
                     self._ask_cancels.pop(thread_id, None)
                     self._ask_procs.pop(thread_id, None)
+                    if not finalized and not self._shutting_down.is_set() and self._ask_gen.get(thread_id) == turn_gen:
+                        should_mark_stopped = True
+            if should_mark_stopped:
+                try:
+                    cur_t = self.db.get_ask_thread(thread_id, include_messages=False)
+                    if cur_t and cur_t.get("status") == "running":
+                        self.db.update_ask_thread(thread_id, {"status": "stopped", "error": ""})
+                        updated = self.db.get_ask_thread(thread_id, include_messages=True)
+                        self.db.emit(
+                            "ask.done",
+                            {
+                                "thread_id": thread_id,
+                                "status": "stopped",
+                                "error": "",
+                                "message": None,
+                                "thread": updated,
+                                "started_at": started_at,
+                                "duration_seconds": round(max(0.0, time.monotonic() - started_mono), 2),
+                            },
+                            project_id=project_id or (cur_t.get("project_id") or ""),
+                            persist=False,
+                        )
+                except Exception:
+                    pass

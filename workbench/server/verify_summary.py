@@ -232,7 +232,7 @@ class VerifySummaryMixin:
         """
         effective_verify = verify_cmd
         if not commit_dirty:
-            cur_tree = get_head_tree_sha(wt_dir)
+            cur_tree = get_head_tree_sha(wt_dir) if is_worktree_clean(wt_dir) else ""
         elif is_worktree_clean(wt_dir):
             cur_tree = get_head_tree_sha(wt_dir)
         else:
