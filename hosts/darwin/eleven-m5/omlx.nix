@@ -154,6 +154,7 @@ let
   # updating the patch or removing it after the fix ships.
   glm5Fix = ../../../patches/omlx/glm5-next-mtp-tail.patch;
   anthropicEffort = ../../../patches/omlx/anthropic-effort.patch;
+  sseNoTransform = ../../../patches/omlx/sse-no-transform.patch;
 
   # Models installed by oMLX's admin downloader under modelDir/grant-ai/ rather than by the
   # downloader above, so no `models` entry exists for them. GLM-5.3-Flash-Abliterated-MLX-4bit is
@@ -184,12 +185,14 @@ let
   );
 
   # Server settings deep-merged into settings.json, which the admin UI also writes and which holds
-  # the auth secrets, so only these keys are owned here. Measured on live team traffic: total decode
-  # is ~54 tok/s however many requests share the GPU, so these trim overhead rather than add
-  # batching. Chunked prefill interleaves a long (cache-miss) prefill with everyone else's decode
-  # instead of stalling it, and keeps each prefill's transient Metal buffers small; with 4+ requests
-  # in flight it doubled per-request speed. The aggressive burst gives each decode burst 0.2 s
-  # instead of 0.1 s, which suits this decode-bound load; its gain was within noise but not negative.
+  # the auth secrets, so only these keys are owned here. Chunked prefill interleaves a long
+  # (cache-miss) prefill with everyone else's decode instead of stalling it, and keeps each
+  # prefill's transient Metal buffers small; with 4+ requests in flight it doubled per-request speed.
+  # Burst decode is kept "off" (max_steps=1, budget=0s) so every decode step flushes immediately to
+  # SSE rather than coalescing 200 ms (~19-23 tokens / 72-140 chars) per chunk inside
+  # RequestOutputCollector: measured on NemoChonk-Nano-95B-A7B-Uncensored-oQ4e-mtp this cuts
+  # single-stream inter-chunk p50 from ~220 ms (and concurrent p50 from 69-100 ms) to ~21.6 ms
+  # (~1.03 tokens/chunk) and trims TTFT admission wait with zero throughput regression.
   #
   # Splash's concurrency is its KV pool: whatever its memory budget holds beyond the weights, shared
   # by every request in flight and kept afterwards as prefix cache; requests that outgrow it wait.
@@ -200,7 +203,7 @@ let
   # closely.
   serverSettings = builtins.toJSON {
     scheduler.chunked_prefill = true;
-    server.burst_decode_mode = "aggressive";
+    server.burst_decode_mode = "off";
     integrations.splash_max_memory_gb = 200;
     # The pinned 182 GB JarBird model did not fit under the dynamic ceiling (175.66 GB) on
     # 23 Nov, so the guard is custom with the fixed ceiling memory-budget.nix sets.
@@ -228,21 +231,24 @@ let
   # Also exposed as a user command so a built configuration can be applied and
   # checked independently of a privileged full-system activation. The command
   # records restart reasons; the caller restarts only after the entire merge succeeds.
-  configure =
-    (pkgs.writeShellScriptBin "omlx-configure" ''
+  configureText = ''
       set -euo pipefail
       exec ${lib.getExe pkgs.python3} ${./omlx-configure.py} \
         --state-dir ${home}/.omlx \
         --site-packages /opt/homebrew/opt/omlx/libexec/lib/python3*/site-packages \
         --patch-bin ${lib.getExe pkgs.patch} \
-        --patch ${glm5Fix} --patch ${anthropicEffort} \
+        --patch ${glm5Fix} --patch ${anthropicEffort} --patch ${sseNoTransform} \
         --model-settings ${pkgs.writeText "omlx-model-settings.json" settings} \
         --server-settings ${pkgs.writeText "omlx-server-settings.json" serverSettings}
-    '').overrideAttrs
+    '';
+
+  configure =
+    (pkgs.writeShellScriptBin "omlx-configure" configureText).overrideAttrs
       (_: {
         passthru = {
           modelSettings = settings;
           inherit serverSettings;
+          configure = configureText;
           activation = activationText;
           fetch = fetchText;
           serve = serveText;

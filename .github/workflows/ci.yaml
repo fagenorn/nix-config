@@ -109,7 +109,7 @@ jobs:
             emit dotnet_suite false
           fi
 
-          if [ "$EVENT" = pull_request ] && has_match '^(python/|tests/|home/common/agent-skills/|home/common/claude-code/|home/common/agent-guidance/|home/common/verify-pending/|hosts/common/darwin-(github-runners|owner-services|verify-pending|user-agent-reload)|hosts/darwin/eleven-m5/(default|github-runners|memory-budget|memory-watch|omlx|docker)\.nix$|lib/agent-tools.*\.nix$|lib/omlx-check\.nix$|lib/impeccable\.nix$|flake\.(nix|lock)$|justfile$|\.github/(branch-protection\.json|workflows/ci\.yaml)$|CLAUDE\.md$|\.agents/)'; then
+          if [ "$EVENT" = pull_request ] && has_match '^(python/|tests/|home/common/agent-skills/|home/common/claude-code/|home/common/agent-guidance/|home/common/verify-pending/|hosts/common/darwin-(github-runners|owner-services|verify-pending|user-agent-reload)|hosts/darwin/eleven-m5/(default|github-runners|memory-budget|memory-watch|omlx|docker)\.nix$|hosts/darwin/eleven-m5/jarbird-private-link\.(nix|py)$|patches/omlx/|lib/agent-tools.*\.nix$|lib/omlx-check\.nix$|lib/impeccable\.nix$|flake\.(nix|lock)$|justfile$|\.github/(branch-protection\.json|workflows/ci\.yaml)$|CLAUDE\.md$|\.agents/)'; then
             emit python_suite true
           else
             emit python_suite false

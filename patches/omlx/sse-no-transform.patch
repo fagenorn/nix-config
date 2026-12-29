@@ -1,0 +1,48 @@
+diff --git a/omlx/server.py b/omlx/server.py
+--- a/omlx/server.py
++++ b/omlx/server.py
+@@ -3978,5 +3978,5 @@
+             ),
+             media_type="text/event-stream",
+-            headers={"X-Accel-Buffering": "no", "Cache-Control": "no-cache"},
++            headers={"X-Accel-Buffering": "no", "Cache-Control": "no-cache, no-transform"},
+         )
+ 
+@@ -4977,5 +4977,5 @@
+                 headers={
+                     "X-Accel-Buffering": "no",
+-                    "Cache-Control": "no-cache",
++                    "Cache-Control": "no-cache, no-transform",
+                     _REQUEST_ID_HEADER: inference_request_id,
+                 },
+@@ -5651,5 +5651,5 @@
+             sse_headers = {
+                 "X-Accel-Buffering": "no",
+-                "Cache-Control": "no-cache",
++                "Cache-Control": "no-cache, no-transform",
+                 _REQUEST_ID_HEADER: inference_request_id,
+             }
+@@ -8615,5 +8615,5 @@
+                 headers={
+                     "X-Accel-Buffering": "no",
+-                    "Cache-Control": "no-cache",
++                    "Cache-Control": "no-cache, no-transform",
+                     _REQUEST_ID_HEADER: inference_request_id,
+                 },
+@@ -9440,5 +9440,5 @@
+             sse_headers = {
+                 "X-Accel-Buffering": "no",
+-                "Cache-Control": "no-cache",
++                "Cache-Control": "no-cache, no-transform",
+                 _REQUEST_ID_HEADER: inference_request_id,
+             }
+diff --git a/omlx/api/anthropic_web_search.py b/omlx/api/anthropic_web_search.py
+--- a/omlx/api/anthropic_web_search.py
++++ b/omlx/api/anthropic_web_search.py
+@@ -196,5 +196,5 @@
+             _stream(message),
+             media_type="text/event-stream",
+-            headers={"Cache-Control": "no-cache", "X-Accel-Buffering": "no"},
++            headers={"Cache-Control": "no-cache, no-transform", "X-Accel-Buffering": "no"},
+         )
+     return JSONResponse(message)

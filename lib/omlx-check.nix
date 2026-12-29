@@ -36,11 +36,23 @@ pkgs.runCommand "omlx-adapter-check"
     OMLX_PATCHES = builtins.toJSON [
       ../patches/omlx/glm5-next-mtp-tail.patch
       ../patches/omlx/anthropic-effort.patch
+      ../patches/omlx/sse-no-transform.patch
     ];
     OMLX_ADAPTER_PROBE = ../tests/omlx_adapter_probe.py;
     OMLX_QWEN_TEMPLATE = qwenTemplate;
   }
   ''
     python ${../tests/test_omlx_configure.py}
+    PYTHONPATH="$OMLX_TEST_SOURCE" python -c '
+import json, os
+from omlx.settings import ServerSettings, burst_decode_env
+s = json.load(open(os.environ["OMLX_SERVER_SETTINGS"]))
+srv = ServerSettings.from_dict(s["server"])
+assert srv.burst_decode_mode == "off", srv.burst_decode_mode
+assert burst_decode_env(srv.burst_decode_mode) == {
+    "OMLX_DECODE_BURST_MAX_STEPS": "1",
+    "OMLX_DECODE_BURST_BUDGET_SINGLE_S": "0.0",
+}
+'
     touch "$out"
   ''

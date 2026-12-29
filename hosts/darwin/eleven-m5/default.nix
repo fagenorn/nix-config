@@ -50,6 +50,7 @@ in
     ./background-load.nix
     ./china-vpn.nix
     ./omlx.nix
+    ./jarbird-private-link.nix
     ./docker.nix
     ./github-runners.nix
     ./memory-watch.nix

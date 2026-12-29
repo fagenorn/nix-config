@@ -775,6 +775,8 @@ class RunReadsEachHostOnce(unittest.TestCase):
         "tests.test_platform_package_hosts": ("agent-platform",),
         "tests.test_omlx_declaration": ("omlx",),
         "tests.test_omlx_activation_hold": ("omlx",),
+        "tests.test_omlx_streaming": ("omlx",),
+        "tests.test_jarbird_private_link": ("jarbird-private-link",),
         "tests.test_memory_budget": ("memory-budget",),
     "tests.test_memory_floor_activation": ("memory-budget",),
     "tests.test_eleven_m5_background_load": ("background-load", "background-load-statement"),

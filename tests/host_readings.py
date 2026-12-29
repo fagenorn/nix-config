@@ -329,6 +329,7 @@ in {
     "omlx": Part("""c: u: let o = c.system.build.omlxConfigure; in {
   models = (builtins.fromJSON o.modelSettings);
   server = (builtins.fromJSON o.serverSettings);
+  configure = o.configure;
   activation = o.activation;
   fetch = o.fetch;
   serve = o.serve;
@@ -341,6 +342,20 @@ in {
   hold = o.hold;
   unhold = o.unhold;
   holdReason = o.holdReason;
+}""", ("eleven-m5",)),
+    "jarbird-private-link": Part("""c: u: let j = c.system.build.jarbirdPrivateLink; in {
+  enable = j.enable;
+  port = j.port;
+  upstreamPort = j.upstreamPort;
+  vpsTag = j.vpsTag;
+  expectedCeilingGiB = j.expectedCeilingGiB;
+  cliText = j.cliText;
+  reconcileText = j.reconcileText;
+  tailscaleEnabled = c.services.tailscale.enable;
+  sleepComputer = c.power.sleep.computer;
+  daemonEnabled = c.launchd.daemons ? jarbird-omlx-private-link;
+  daemonCommand = if c.launchd.daemons ? jarbird-omlx-private-link then c.launchd.daemons.jarbird-omlx-private-link.command else null;
+  systemPackages = map (p: p.pname or (builtins.parseDrvName p.name).name) c.environment.systemPackages;
 }""", ("eleven-m5",)),
     # jetsamElsewhere is every daemon plist but oMLX's that carries a jetsam priority.
     "memory-budget": Part("""c: u: {
