@@ -11,9 +11,9 @@ It also removes the preset directories an earlier version created (each marked b
 `.omlx-*-preset` file) and lists them as `removed_presets`; it refuses one that holds
 anything but symlinks and JSON files.
 Incompatible patches fail activation. It leaves the entries of undeclared models
-untouched. When the admin UI makes an undeclared model (or the JarBird model) the
-default, the declared default yields to it so there stays one default, and returns
-at the next activation after that default is cleared.
+untouched. When the admin UI makes an undeclared model (whose `is_default` is not
+owned by `omlx.nix`) the default, the declared default yields to it so there stays
+one default, and returns at the next activation after that default is cleared.
 
 `omlx-restart` restarts the server only while it is idle or stopped. While `/health`
 reports a loaded model, a preload or an answer it cannot read, it prints the
@@ -31,11 +31,18 @@ down). After a formula upgrade the restart must not stay pending for long: Homeb
 deletes the old Cellar directory, so the old process runs deleted code and its
 dashboard can already fail with TemplateNotFound.
 
-The JarBird model `GLM-5.3-Flash-Abliterated-MLX-4bit`, installed by oMLX's admin
-downloader under `models/grant-ai/`, is pinned so it loads at start and is never
-evicted, and the memory guard is `custom` at a 192 GB ceiling, because the pinned
-182 GB model did not fit under the dynamic ceiling (175.66 GB). The pin is declared
-in `omlx.nix`; the 192 GB ceiling is read from `memory-budget.nix`.
+`NemoChonk-Nano-95B-A7B-Uncensored-oQ4e-mtp`, installed by oMLX's admin
+downloader under `models/dsif2012/`, is the single pinned default model with MTP
+enabled and `max_context_window` capped at 409600 tokens. The memory guard stays
+`custom` at the 192 GB ceiling read from `memory-budget.nix`, and
+`cache.ssd_cache_max_size` is capped at `"256GB"` so freeing disk space from retired
+models (`TensorFold/GLM-5.3-Flash-MLX-oQ4-MTP`, `unsloth/Qwen3.8-Flash-Next-GGUF`,
+and `incoai/Qwen3.8-Flash-Next-DFlash2`) does not let `"auto"` expand the SSD prefix
+cache across half the free disk. `GLM-5.3-Flash-Abliterated-MLX-4bit` (under
+`models/grant-ai/`, kept on disk for rollback/tunnel health) is explicitly unpinned,
+and `NemoChonk-Nano-95B-A7B-Preview-oQ4e-mtp` is explicitly unpinned and cleared as
+default so `omlx-configure` promotes `NemoChonk-Nano-95B-A7B-Uncensored-oQ4e-mtp`
+without yielding.
 
 ## What else an activation restarts
 
@@ -76,11 +83,11 @@ effective Qwen template overrides fail explicitly. Omitted or null effort uses
 the model setting. Forced model keys retain precedence, as do Anthropic thinking
 controls over unforced enable_thinking values.
 
-Both served Qwen3.8 variants default to medium effort and a 4096-token thinking
-budget. This bounds routine reasoning while preserving an explicit request's
-`thinking.budget_tokens` override. Disabled thinking stays disabled even when the
-default budget is attached to generation parameters. GLM's reasoning settings
-are not changed. A budget is a reasoning-token bound, not a latency guarantee.
+The served Qwen3.8 MLX model (`Jundot/Qwen3.8-Flash-Next-oQ4e-mtp`) defaults to
+medium effort and a 4096-token thinking budget. This bounds routine reasoning while
+preserving an explicit request's `thinking.budget_tokens` override. Disabled
+thinking stays disabled even when the default budget is attached to generation
+parameters. A budget is a reasoning-token bound, not a latency guarantee.
 
 ## Memory budget
 
@@ -675,9 +682,9 @@ GPU inference is covered separately by deployed Claude-shaped smoke requests.
 
 After a Homebrew update, incompatible patches require checking upstream before
 regenerating or removing them. Two patches are applied: the GLM fix tracks
-upstream PR4644, and the effort patch is the local compatibility change for
-nix-config issue410. Both were last checked against oMLX 0.8.3, which still
-needs both.
+upstream PR4644 (kept while `GLM-5.3-Flash-Abliterated-MLX-4bit` remains on disk),
+and the effort patch is the local compatibility change for nix-config issue410.
+Both were last checked against oMLX 0.8.9, which still needs both.
 
 ## Host declaration and `prepare`
 

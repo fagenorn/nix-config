@@ -415,11 +415,11 @@
     "omlx-tap": {
       "flake": false,
       "locked": {
-        "lastModified": 1795513619,
-        "narHash": "sha256-AmkSJHUaDEukrsykycCyJQjV5kJleOMUm7NS2I4uGOQ=",
+        "lastModified": 1798022420,
+        "narHash": "sha256-UxXfJXtG6ipa3JDpSydFEmKAQj+Aoj6gB66jZ1xGgjg=",
         "owner": "jundot",
         "repo": "omlx",
-        "rev": "be6129bfd08512c503c20b64df8c2cda49b32529",
+        "rev": "77e1ba9d6ab69de43ea56142cad7c37ae4f59f23",
         "type": "github"
       },
       "original": {

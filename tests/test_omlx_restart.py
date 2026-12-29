@@ -203,6 +203,43 @@ class ConfigureMarkerTest(unittest.TestCase):
         self.assertEqual([name for name, entry in models.items() if entry["is_default"]], ["Admin-Model"])
         self.assertEqual(self.marker_lines(), ["model_settings.json models/Declared/is_default"])
 
+    def test_explicitly_clearing_old_admin_default_lets_new_declared_default_take_effect(self):
+        self.write_json(self.root / "declared-models.json", {
+            "NemoChonk-Nano-95B-A7B-Uncensored-oQ4e-mtp": {
+                "is_pinned": True,
+                "is_default": True,
+                "mtp_enabled": True,
+                "max_context_window": 409600,
+            },
+            "NemoChonk-Nano-95B-A7B-Preview-oQ4e-mtp": {
+                "is_pinned": False,
+                "is_default": False,
+            },
+            "GLM-5.3-Flash-Abliterated-MLX-4bit": {
+                "is_pinned": False,
+            },
+        })
+        self.write_json(self.models, {"version": 1, "models": {
+            "NemoChonk-Nano-95B-A7B-Preview-oQ4e-mtp": {
+                "is_default": True,
+                "is_pinned": True,
+                "temperature": 0.6,
+            },
+            "GLM-5.3-Flash-Abliterated-MLX-4bit": {
+                "is_pinned": True,
+            },
+        }})
+        result = self.run_configure()
+        self.assertEqual(result.returncode, 0, result.stderr)
+        models = self.read_json(self.models)["models"]
+        self.assertIs(models["NemoChonk-Nano-95B-A7B-Uncensored-oQ4e-mtp"]["is_default"], True)
+        self.assertIs(models["NemoChonk-Nano-95B-A7B-Uncensored-oQ4e-mtp"]["is_pinned"], True)
+        self.assertEqual(models["NemoChonk-Nano-95B-A7B-Uncensored-oQ4e-mtp"]["max_context_window"], 409600)
+        self.assertIs(models["NemoChonk-Nano-95B-A7B-Preview-oQ4e-mtp"]["is_default"], False)
+        self.assertIs(models["NemoChonk-Nano-95B-A7B-Preview-oQ4e-mtp"]["is_pinned"], False)
+        self.assertEqual(models["NemoChonk-Nano-95B-A7B-Preview-oQ4e-mtp"]["temperature"], 0.6)
+        self.assertIs(models["GLM-5.3-Flash-Abliterated-MLX-4bit"]["is_pinned"], False)
+
     def test_a_patch_that_fails_its_verify_still_records_its_reason(self):
         self.stub_with(PATCH_NEVER_VERIFIES)
         result = self.run_configure()

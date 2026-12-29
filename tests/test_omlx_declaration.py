@@ -13,6 +13,8 @@ from . import host_readings
 
 TIER = "integration"
 
+NEMOCHONK_UNCENSORED = "NemoChonk-Nano-95B-A7B-Uncensored-oQ4e-mtp"
+NEMOCHONK_PREVIEW = "NemoChonk-Nano-95B-A7B-Preview-oQ4e-mtp"
 JARBIRD = "GLM-5.3-Flash-Abliterated-MLX-4bit"
 
 
@@ -21,17 +23,37 @@ class OmlxDeclarationTest(unittest.TestCase):
     def setUpClass(cls):
         cls.got = host_readings.read("eleven-m5", "omlx")
 
-    def test_the_jarbird_model_is_pinned_and_the_memory_guard_is_custom_at_192(self):
-        self.assertEqual(self.got["models"][JARBIRD], {"is_pinned": True})
+    def test_nemochonk_uncensored_is_pinned_default_and_guards_are_configured(self):
+        self.assertEqual(
+            self.got["models"][NEMOCHONK_UNCENSORED],
+            {
+                "is_pinned": True,
+                "is_default": True,
+                "mtp_enabled": True,
+                "max_context_window": 409600,
+            },
+        )
+        self.assertEqual(self.got["models"][JARBIRD], {"is_pinned": False})
+        self.assertEqual(
+            self.got["models"][NEMOCHONK_PREVIEW],
+            {"is_pinned": False, "is_default": False},
+        )
         self.assertEqual(
             self.got["server"]["memory"],
             {"memory_guard_tier": "custom", "memory_guard_custom_ceiling_gb": 192},
         )
+        self.assertEqual(
+            self.got["server"]["cache"],
+            {"ssd_cache_max_size": "256GB"},
+        )
 
-    def test_only_the_jarbird_model_is_pinned(self):
+    def test_only_nemochonk_uncensored_is_pinned_and_default(self):
         pinned = {name for name, entry in self.got["models"].items() if entry.get("is_pinned")}
-        self.assertEqual(pinned, {JARBIRD})
-        self.assertFalse(self.got["models"]["GLM-5.3-Flash-MLX-oQ4-MTP"]["is_pinned"])
+        defaults = {name for name, entry in self.got["models"].items() if entry.get("is_default")}
+        self.assertEqual(pinned, {NEMOCHONK_UNCENSORED})
+        self.assertEqual(defaults, {NEMOCHONK_UNCENSORED})
+        self.assertFalse(self.got["models"]["Qwen3.8-Flash-Next-oQ4e-mtp"]["is_pinned"])
+        self.assertFalse(self.got["models"]["Qwen3.8-Flash-Next-oQ4e-mtp"]["is_default"])
 
     def test_activation_and_the_downloader_restart_only_through_the_gate(self):
         for name in ("activation", "fetch"):
@@ -48,14 +70,20 @@ class OmlxDeclarationTest(unittest.TestCase):
         self.assertEqual(
             set(self.got["models"]),
             {
-                "GLM-5.3-Flash-MLX-oQ4-MTP",
                 "Qwen3.8-Flash-Next-oQ4e-mtp",
-                "Qwen3.8-Flash-Next-UD-Q4_K_XL",
-                "Qwen3.8-Flash-Next-DFlash2",
                 "parakeet-tdt-0.6b-v3",
+                NEMOCHONK_UNCENSORED,
+                NEMOCHONK_PREVIEW,
                 JARBIRD,
             },
         )
+        for retired in (
+            "TensorFold/GLM-5.3-Flash-MLX-oQ4-MTP",
+            "unsloth/Qwen3.8-Flash-Next-GGUF",
+            "incoai/Qwen3.8-Flash-Next-DFlash2",
+        ):
+            with self.subTest(retired=retired):
+                self.assertNotIn(retired, self.got["fetch"])
 
     def test_parakeet_v3_is_hidden_stt_alias_and_never_default_or_pinned(self):
         entry = self.got["models"]["parakeet-tdt-0.6b-v3"]
@@ -103,11 +131,12 @@ class OmlxDeclarationTest(unittest.TestCase):
             "-d --extract '[\"omlx_api_key\"]'",
             "SOPS_AGE_KEY_FILE=/Users/",
             "--status-url http://127.0.0.1:8000/api/status",
-            f"--pinned-model {JARBIRD}",
+            f"--pinned-model {NEMOCHONK_UNCENSORED}",
             "--reactive",
         ):
             with self.subTest(needle=needle):
                 self.assertIn(needle, branch)
+        self.assertNotIn(f"--pinned-model {JARBIRD}", branch)
         self.assertLess(branch.index("sops"), branch.index("|"))
         self.assertLess(branch.index("|"), branch.index("omlx-restart.py"))
         self.assertNotIn('"$@"', branch)

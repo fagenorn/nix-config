@@ -10,55 +10,23 @@ let
   modelDir = "${home}/.omlx/models";
   budget = import ./memory-budget.nix;
 
-  # The models oMLX serves. Each is downloaded into its own directory under modelDir (oMLX names
-  # a model by that directory) and is also reachable by its alias. None of these is pinned (the
-  # one pinned model is installed through the admin UI, see adminModels): together they exceed
-  # the GPU limit, so oMLX loads whichever one a request names and unloads the least recently
-  # used one to make room (a swap reloads it from the SSD). Exactly one is the default for
-  # requests that name no model; a default chosen in the admin UI on another model takes
-  # precedence until it is cleared, and the declared default returns at the next activation
-  # after that. `mtp` turns on the checkpoint's native multi-token
-  # prediction; measured on this M5 Ultra (single stream, 600 tokens) it lifts GLM from ~63 to
-  # ~80 tok/s and Qwen from ~120 to ~144 tok/s. Adding a model is one entry here plus a switch.
+  # The models fetched directly by the Nix downloader. Each is downloaded into its own directory
+  # under modelDir (oMLX names a model by that directory) and is also reachable by its alias. None
+  # of these is pinned or default (the single pinned default model is installed through the admin
+  # UI under a 2-level org path; see adminModels): a default chosen in the admin UI on an
+  # undeclared model still takes precedence until it is cleared, and the declared default returns
+  # at the next activation after that. `mtp` turns on the checkpoint's native multi-token
+  # prediction. Adding a model is one entry here plus a switch.
   #
   # Optional keys: `include` limits the download to those globs (one variant of a GGUF repo),
   # `id` is the model's oMLX name when it is not its directory's (a GGUF is named by its file),
   # `settings` adds model settings.
   models = [
     {
-      repo = "TensorFold/GLM-5.3-Flash-MLX-oQ4-MTP"; # 185 GB; 321B MoE, ~18B active
-      alias = "glm-5.3-flash";
-      default = true;
-      mtp = true;
-    }
-    {
       repo = "Jundot/Qwen3.8-Flash-Next-oQ4e-mtp"; # 106 GB; 125B MoE, 6B active
       alias = "qwen3.8-flash-next";
       mtp = true;
       settings = qwenReasoning;
-    }
-    # The same model on Splash's Metal engine with DFlash2 speculative decoding, which batches
-    # concurrent requests out of one shared KV pool. Splash cannot run the MLX checkpoint above,
-    # so this is Unsloth's dynamic 4-bit GGUF (111 GB), the same bit width. Its context limit is
-    # the native 256K rather than the global 32K default, which oMLX would otherwise cap prompts at.
-    {
-      repo = "unsloth/Qwen3.8-Flash-Next-GGUF";
-      include = [
-        "UD-Q4_K_XL/*"
-        "mmproj-BF16.gguf"
-      ];
-      id = "Qwen3.8-Flash-Next-UD-Q4_K_XL";
-      alias = "qwen3.8-flash-next-splash";
-      settings = qwenReasoning // {
-        external_engine = "splash";
-        max_context_window = 262144;
-      };
-    }
-    # 1.2 GB; Splash's draft for Flash-Next, which oMLX finds among its helper models. Hidden from
-    # /v1/models, where it is no model to chat with.
-    {
-      repo = "incoai/Qwen3.8-Flash-Next-DFlash2";
-      settings.is_hidden = true;
     }
     # 600 MB; local MLX speech-to-text (Parakeet v3) for zero-cost Swarm voice dictation via
     # /v1/audio/transcriptions. Hidden from /v1/models so it never shows up as a chat LLM or
@@ -156,12 +124,25 @@ let
   anthropicEffort = ../../../patches/omlx/anthropic-effort.patch;
   sseNoTransform = ../../../patches/omlx/sse-no-transform.patch;
 
-  # Models installed by oMLX's admin downloader under modelDir/grant-ai/ rather than by the
-  # downloader above, so no `models` entry exists for them. GLM-5.3-Flash-Abliterated-MLX-4bit is
-  # JarBird's customer-facing model: pinned so it loads at start and is never evicted. Only the pin
-  # is owned here; the admin UI keeps the rest of the entry.
+  # Models installed by oMLX's admin downloader under modelDir/<org>/ rather than by the
+  # downloader above, so no `models` entry exists for them. NemoChonk-Nano-95B-A7B-Uncensored-oQ4e-mtp
+  # (under dsif2012/) is the single pinned default model with MTP enabled and a 409600-token context
+  # cap. GLM-5.3-Flash-Abliterated-MLX-4bit (under grant-ai/) remains on disk for rollback/tunnel
+  # health but is explicitly unpinned; NemoChonk-Nano-95B-A7B-Preview-oQ4e-mtp is explicitly
+  # unpinned and cleared as default so omlx-configure.py does not yield to it. Only the listed keys
+  # are owned here; the admin UI keeps the rest of each entry.
   adminModels = {
-    "GLM-5.3-Flash-Abliterated-MLX-4bit".is_pinned = true;
+    "NemoChonk-Nano-95B-A7B-Uncensored-oQ4e-mtp" = {
+      is_pinned = true;
+      is_default = true;
+      mtp_enabled = true;
+      max_context_window = 409600;
+    };
+    "GLM-5.3-Flash-Abliterated-MLX-4bit".is_pinned = false;
+    "NemoChonk-Nano-95B-A7B-Preview-oQ4e-mtp" = {
+      is_pinned = false;
+      is_default = false;
+    };
   };
 
   # Per-model settings merged into the file the admin UI also writes: the alias, the single
@@ -205,8 +186,11 @@ let
     scheduler.chunked_prefill = true;
     server.burst_decode_mode = "off";
     integrations.splash_max_memory_gb = 200;
-    # The pinned 182 GB JarBird model did not fit under the dynamic ceiling (175.66 GB) on
-    # 23 Nov, so the guard is custom with the fixed ceiling memory-budget.nix sets.
+    # Cap SSD prefix cache so freeing disk space from retired models does not let
+    # "auto" expand the cache across half the newly free disk.
+    cache.ssd_cache_max_size = "256GB";
+    # Keep the custom ceiling from memory-budget.nix so pinned weights + KV cache fit
+    # reliably without tripping the dynamic ceiling.
     memory.memory_guard_tier = "custom";
     memory.memory_guard_custom_ceiling_gb = budget.omlxCeilingGiB;
   };

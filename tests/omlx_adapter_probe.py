@@ -90,8 +90,9 @@ class AdapterRouteTest(unittest.TestCase):
             ),
             # The probe's requests carry no web_search tool.
             "maybe_handle_anthropic_web_search": nothing,
-            # The probe engine attaches no SpecPrefill draft.
-            "_specprefill_kwargs": lambda engine, model, resolved_model: {},
+            # The probe engine attaches no profile overrides or SpecPrefill draft.
+            "_profile_kwargs": lambda engine, model, resolved_model: {},
+            "_validate_sampling_params": lambda request: None,
             "_LLMEngineLease": Lease,
             "_resolve_gpu_power_limit": lambda request, model: None,
             "dataclass": dataclass,
@@ -118,14 +119,11 @@ class AdapterRouteTest(unittest.TestCase):
         # Execute the actual endpoint, not a copied approximation of its merge.
         tree = ast.parse(SERVER_SOURCE.read_text())
         names = {"_merge_anthropic_chat_template_kwargs", "_resolve_thinking_budget", "create_anthropic_message",
-                 "_cache_store_kwargs", "_prepare_anthropic_prompt",
+                 "_cache_kwargs", "_prepare_anthropic_prompt",
                  "_count_anthropic_prompt", "_apply_preserve_thinking_default",
                  "_prepare_prompt_off_loop"}
-        constants = {"_CACHE_STORE_HEADER"}
-        nodes = [n for n in tree.body if isinstance(n, ast.Assign)
-                 and any(isinstance(t, ast.Name) and t.id in constants for t in n.targets)]
         functions = [n for n in tree.body if isinstance(n, (ast.FunctionDef, ast.AsyncFunctionDef)) and n.name in names]
-        nodes += [n for n in tree.body if isinstance(n, ast.ClassDef) and n.name == "_AnthropicPrompt"]
+        nodes = [n for n in tree.body if isinstance(n, ast.ClassDef) and n.name == "_AnthropicPrompt"]
         nodes += functions
         for node in functions:
             node.decorator_list = []

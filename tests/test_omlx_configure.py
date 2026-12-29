@@ -23,9 +23,9 @@ class OmlxConfigureTest(unittest.TestCase):
             "model_settings.py", "model_profiles.py", "settings.py", "config.py",
             "patches/mlx_vlm_glm5_next_compat/__init__.py",
             "engine/batched.py", "engine/vlm.py",
-            # api/tool_calling.py imports omlx.utils.tokenizer.
+            # api/tool_calling.py imports omlx.utils.tokenizer; settings.py imports omlx.utils.tls.
             "utils/__init__.py", "utils/tokenizer.py", "utils/formatting.py",
-            "utils/install.py", "utils/hardware.py",
+            "utils/install.py", "utils/hardware.py", "utils/tls.py",
         ):
             destination = self.package / "omlx" / name
             destination.parent.mkdir(parents=True, exist_ok=True)
@@ -84,11 +84,14 @@ class OmlxConfigureTest(unittest.TestCase):
         self.assertEqual(configured.returncode, 0, configured.stderr)
         code = (
             "import json, sys\n"
-            "from omlx.settings import SchedulerSettings, MemorySettings\n"
+            "from pathlib import Path\n"
+            "from omlx.settings import CacheSettings, SchedulerSettings, MemorySettings\n"
             "s = json.load(open(sys.argv[1]))\n"
             "m = MemorySettings.from_dict(s['memory'])\n"
+            "c = CacheSettings.from_dict(s['cache'])\n"
             "print(json.dumps([SchedulerSettings.from_dict(s['scheduler']).chunked_prefill,"
-            " m.memory_guard_tier, m.memory_guard_custom_ceiling_gb]))\n"
+            " m.memory_guard_tier, m.memory_guard_custom_ceiling_gb,"
+            " c.ssd_cache_max_size, c.get_ssd_cache_max_size_bytes(Path('/tmp'))]))\n"
         )
         result = subprocess.run(
             [sys.executable, "-c", code, str(self.server)],
@@ -96,7 +99,10 @@ class OmlxConfigureTest(unittest.TestCase):
             text=True, capture_output=True,
         )
         self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
-        self.assertEqual(json.loads(result.stdout), [True, "custom", 192.0])
+        self.assertEqual(
+            json.loads(result.stdout),
+            [True, "custom", 192.0, "256GB", 256 * 1024**3],
+        )
 
     def test_real_adapter_schema_and_route(self):
         configured = self.configure()
@@ -117,20 +123,29 @@ class OmlxConfigureTest(unittest.TestCase):
         self.assertEqual(result.returncode, 0, result.stderr)
         self.assertTrue(json.loads(result.stdout)["changed"])
         actual = json.loads(self.models.read_text())
-        for model in ("Qwen3.8-Flash-Next-oQ4e-mtp", "Qwen3.8-Flash-Next-UD-Q4_K_XL"):
-            self.assertEqual(actual["models"][model]["thinking_budget_tokens"], 4096)
-            self.assertTrue(actual["models"][model]["thinking_budget_enabled"])
-            self.assertEqual(actual["models"][model]["chat_template_kwargs"]["reasoning_effort"], "medium")
         mlx = actual["models"]["Qwen3.8-Flash-Next-oQ4e-mtp"]
+        self.assertEqual(mlx["thinking_budget_tokens"], 4096)
+        self.assertTrue(mlx["thinking_budget_enabled"])
+        self.assertEqual(mlx["chat_template_kwargs"]["reasoning_effort"], "medium")
         self.assertEqual(mlx["temperature"], 0.42)
         self.assertFalse(mlx["chat_template_kwargs"]["preserve_thinking"])
         self.assertEqual(actual["future_root_key"], "keep")
         self.assertEqual(actual["models"]["unmanaged"], {"is_default": True, "temperature": 0.27})
-        self.assertNotIn("thinking_budget_tokens", actual["models"]["GLM-5.3-Flash-MLX-oQ4-MTP"])
+        nemochonk = actual["models"]["NemoChonk-Nano-95B-A7B-Uncensored-oQ4e-mtp"]
+        self.assertTrue(nemochonk["is_pinned"])
+        self.assertFalse(nemochonk["is_default"])  # yields while unmanaged is default
+        self.assertTrue(nemochonk["mtp_enabled"])
+        self.assertEqual(nemochonk["max_context_window"], 409600)
+        self.assertFalse(actual["models"]["GLM-5.3-Flash-Abliterated-MLX-4bit"]["is_pinned"])
+        self.assertEqual(
+            actual["models"]["NemoChonk-Nano-95B-A7B-Preview-oQ4e-mtp"],
+            {"is_pinned": False, "is_default": False},
+        )
         server = json.loads(self.server.read_text())
         self.assertEqual(server["auth"]["api_key"], "test-secret-preserved")
         self.assertEqual(server["scheduler"]["max_num_seqs"], 3)
         self.assertTrue(server["scheduler"]["chunked_prefill"])
+        self.assertEqual(server["cache"]["ssd_cache_max_size"], "256GB")
         self.assertEqual(server["server"]["port"], 8123)
         self.assertNotIn("test-secret-preserved", result.stdout + result.stderr)
         self.assertEqual(self.server.stat().st_mode & 0o777, 0o600)
@@ -144,6 +159,42 @@ class OmlxConfigureTest(unittest.TestCase):
         self.assertFalse(json.loads(result.stdout)["changed"])
         self.assertFalse(marker.exists())
         self.assertEqual(before, {p: (p.read_bytes(), p.stat().st_mtime_ns) for p in before})
+
+    def test_admin_model_default_transition_from_preview_to_uncensored_does_not_yield(self):
+        self.models.write_text(json.dumps({
+            "version": 1,
+            "models": {
+                "NemoChonk-Nano-95B-A7B-Preview-oQ4e-mtp": {
+                    "is_default": True,
+                    "is_pinned": True,
+                    "temperature": 0.6,
+                },
+                "GLM-5.3-Flash-Abliterated-MLX-4bit": {
+                    "is_pinned": True,
+                },
+            },
+        }))
+        result = self.configure()
+        self.assertEqual(result.returncode, 0, result.stderr)
+        models = json.loads(self.models.read_text())["models"]
+        self.assertEqual(
+            models["NemoChonk-Nano-95B-A7B-Uncensored-oQ4e-mtp"],
+            {
+                "is_pinned": True,
+                "is_default": True,
+                "mtp_enabled": True,
+                "max_context_window": 409600,
+            },
+        )
+        self.assertEqual(
+            models["NemoChonk-Nano-95B-A7B-Preview-oQ4e-mtp"],
+            {"is_default": False, "is_pinned": False, "temperature": 0.6},
+        )
+        self.assertFalse(models["GLM-5.3-Flash-Abliterated-MLX-4bit"]["is_pinned"])
+        self.assertEqual(
+            [name for name, entry in models.items() if entry.get("is_default")],
+            ["NemoChonk-Nano-95B-A7B-Uncensored-oQ4e-mtp"],
+        )
 
     def test_incompatible_patch_fails_before_settings_or_source_mutation(self):
         # Break the second patch, so preflight must also prevent the first patch.
