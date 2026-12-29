@@ -35,7 +35,7 @@ oMLX streaming (`server.burst_decode_mode = "off"`, `Cache-Control: no-cache, no
 - `com.tailscale.tailscaled` is a boot LaunchDaemon (`services.tailscale.enable = true`, wrapped in `/bin/wait4path /nix/store`) and persists Serve config across reboots.
 - `org.nixos.omlx` is a boot LaunchDaemon (`RunAtLoad = true`, `KeepAlive = true`), gated by `memory-floor`, with `memory_guard_tier = "custom"` at `192 GiB`.
 - `power.sleep.computer = "never"`, `power.restartAfterPowerFailure = true`, `power.restartAfterFreeze = true`, FileVault off.
-- Setting `jarbirdPrivateLink.enable = true` in `hosts/darwin/eleven-m5/default.nix` adds a boot-safe LaunchDaemon (`org.nixos.jarbird-jarbird-omlx-private-link`, using `command` for `/bin/wait4path /nix/store`, with `KeepAlive.SuccessfulExit = false` and `ThrottleInterval = 30`) that retries until `tailscaled` is online and Serve port `8444` is converged, then exits cleanly.
+- Setting `jarbirdPrivateLink.enable = true` in `hosts/darwin/eleven-m5/default.nix` adds a boot-safe LaunchDaemon (`org.nixos.jarbird-omlx-private-link`, using `command` for `/bin/wait4path /nix/store`, with `KeepAlive.SuccessfulExit = false` and `ThrottleInterval = 30`) that retries until `tailscaled` is online and Serve port `8444` is converged, then exits cleanly.
 
 ---
 
@@ -94,11 +94,21 @@ To make boot reconciliation declarative in `nix-config`, set `jarbirdPrivateLink
 - Confirm SSH `:22`, Workbench `:443`, and raw `:8000` are blocked by Tailscale ACLs (connection timeout/refused).
 - Benchmark a streaming `/v1/chat/completions` call to `https://eleven-m5.tail9eece7.ts.net:8444/v1/chat/completions` and verify `Cache-Control: no-cache, no-transform`, `X-Accel-Buffering: no`, and per-token chunk cadence.
 
-### 5. Cut over JarBird with instant zero-downtime rollback
+### 5. Cut over JarBird in place with instant zero-downtime rollback
 
-Because JarBird's `hosts register` enforces unique upstream names (`ux_owner_hosted_upstreams_name`) and has no in-place base-URL edit, register the direct endpoint under a **new** upstream name (e.g. `eleven-m5-ts`) with base URL `https://eleven-m5.tail9eece7.ts.net:8444` (same Bearer `OMLX_API_KEY`, no Cloudflare Access service token needed), leaving `eleven-m5` (`https://omlx-m5.jarbird.com`) intact as immediate fallback. Switch `jarbird/abliterated` to `eleven-m5-ts` once container smoke checks pass.
+JarBird (`ca5a9b0f7+`) supports atomic in-place endpoint updates on the existing `eleven-m5` upstream — no duplicate host registration is needed, existing model bindings (`jarbird/abliterated`) stay intact, and the same Bearer `OMLX_API_KEY` continues to be used. Once container smoke checks pass, switch `eleven-m5` to the direct Tailscale Serve endpoint and clear its Cloudflare Access service-token requirement:
 
-To roll back at any time, point `jarbird/abliterated` back to `eleven-m5` (`https://omlx-m5.jarbird.com`), or disable port `8444` on `eleven-m5` with:
+```bash
+jb-host hosts endpoint eleven-m5 https://eleven-m5.tail9eece7.ts.net:8444 --clear-access
+```
+
+Because `com.jarbird.omlx-tunnel` (`cloudflared` → `omlx-m5.jarbird.com`) stays running on `eleven-m5`, you can roll back instantaneously at any time by restoring the Cloudflare tunnel URL and its Access service token:
+
+```bash
+jb-host hosts endpoint eleven-m5 https://omlx-m5.jarbird.com --with-access < .secrets/omlx_access_service_token
+```
+
+If you also want to tear down the tailnet-only listener on `eleven-m5`, run:
 
 ```bash
 sudo jarbird-omlx-private-link remove
