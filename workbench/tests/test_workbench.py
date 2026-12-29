@@ -4771,7 +4771,18 @@ class WorkbenchEndToEndTest(unittest.TestCase):
         self.assertEqual(detail["task"]["created_by"], "alice.smith@example.com")
 
         # 3. Insights recent sprints ledger includes created_by
-        insights = self._get("/api/insights")
+        # Stub live external provider quota collectors so /api/insights stays deterministic and fast.
+        import workbench.server.insights as insights_mod
+
+        empty_q = {"provider": "agy", "label": "Agy", "installed": False, "authenticated": False, "account": "", "groups": [], "error": ""}
+        empty_c = {"provider": "claude", "label": "Claude", "installed": False, "authenticated": False, "accounts": [], "error": ""}
+        empty_x = {"provider": "codex", "label": "Codex", "installed": False, "authenticated": False, "account": "", "buckets": [], "credits_balance": None, "last_seen_at": "", "error": ""}
+        with (
+            mock.patch.object(insights_mod, "_fetch_agy_quota", return_value=empty_q),
+            mock.patch.object(insights_mod, "_fetch_claude_quota", return_value=empty_c),
+            mock.patch.object(insights_mod, "_fetch_codex_quota", return_value=empty_x),
+        ):
+            insights = self._get("/api/insights")
         ledger_by_id = {s["id"]: s for s in insights["analytics"]["sprints"]}
         self.assertEqual(ledger_by_id[t_owner["id"]]["created_by"], "owner")
         self.assertEqual(ledger_by_id[t_teammate["id"]]["created_by"], "alice.smith@example.com")
