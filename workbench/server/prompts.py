@@ -15,6 +15,7 @@ from .git_ops import redact_secrets
 
 CLARIFY_SCHEMA: dict[str, Any] = {
     "type": "object",
+    "additionalProperties": False,
     "properties": {
         "clear": {"type": "boolean"},
         "needs_plan_approval": {"type": "boolean"},
@@ -22,12 +23,14 @@ CLARIFY_SCHEMA: dict[str, Any] = {
         "plan_summary": {"type": "string"},
         "plan": {
             "type": "object",
+            "additionalProperties": False,
             "properties": {
                 "summary": {"type": "string"},
                 "steps": {
                     "type": "array",
                     "items": {
                         "type": "object",
+                        "additionalProperties": False,
                         "properties": {
                             "title": {"type": "string"},
                             "detail": {"type": "string"},
@@ -48,6 +51,7 @@ CLARIFY_SCHEMA: dict[str, Any] = {
             "type": "array",
             "items": {
                 "type": "object",
+                "additionalProperties": False,
                 "properties": {
                     "title": {"type": "string"},
                     "prompt": {"type": "string"},
@@ -56,13 +60,14 @@ CLARIFY_SCHEMA: dict[str, Any] = {
                         "items": {"type": "integer"},
                     },
                 },
-                "required": ["title", "prompt"],
+                "required": ["title", "prompt", "depends_on"],
             },
         },
         "questions": {
             "type": "array",
             "items": {
                 "type": "object",
+                "additionalProperties": False,
                 "properties": {
                     "question": {"type": "string"},
                     "options": {"type": "array", "items": {"type": "string"}},
@@ -78,6 +83,7 @@ CLARIFY_SCHEMA: dict[str, Any] = {
 
 SUMMARY_SCHEMA: dict[str, Any] = {
     "type": "object",
+    "additionalProperties": False,
     "properties": {
         "headline": {"type": "string"},
         "what_changed": {"type": "array", "items": {"type": "string"}},
@@ -140,8 +146,9 @@ def _normalize_plan(raw_plan: Any, fallback_summary: str = "") -> dict[str, Any]
         if str(r).strip()
     ][:2]
     if not summary and fallback_summary:
-        first_line = redact_secrets(str(fallback_summary)).strip().splitlines()[0].lstrip("-*• ").strip()
-        summary = first_line
+        fb_lines = redact_secrets(str(fallback_summary)).strip().splitlines()
+        if fb_lines:
+            summary = fb_lines[0].lstrip("-*• ").strip()
     if not summary and not steps:
         return None
     return {
@@ -862,7 +869,18 @@ _UNAVAILABLE_RE = re.compile(
     r"(?i)(?:temporarily\s+unavailable|service\s+unavailable|bad\s+gateway|gateway\s+time(?:-|\s*)out|(?:http(?:/[0-9.]+)?\s+|status(?:\s+code)?[\s:=]+|error[\s:]+|code[\s:=]+|response[\s:]+)(?:502|503|504)\b|\b502\s+bad\s+gateway\b|\b503\s+service\s+unavailable\b|\b504\s+gateway\s+time(?:-|\s*)out\b)"
 )
 _CONN_DROP_RE = re.compile(
-    r"(?i)(?:reset\s+by\s+peer|connection\s+reset|econnreset|\bunexpected\s+eof\b|\beof\b|stream\s+(?:closed|ended|interrupted|dropped|reset|error|aborted)|broken\s+stream)"
+    r"(?i)(?:reset\s+by\s+peer|connection\s+reset|econnreset|\bunexpected\s+eof\b|\bpremature\s+eof\b|stream\s+(?:closed|ended|interrupted|dropped|reset|error|aborted)|broken\s+stream)"
+)
+_SESSION_ERROR_RE = re.compile(
+    r"(?i)(?:"
+    r"\b(?:session|conversation)\b.{0,40}\b(?:not\s+found|expired|invalid|missing|unknown|corrupt(?:ed)?|does\s+not\s+exist|closed|unavailable|gone)\b"
+    r"|\b(?:invalid|unknown|expired|missing|corrupt(?:ed)?|stale|no\s+such)\s+(?:session|conversation|thread(?:\s+id)?)\b"
+    r"|\bthread(?:_id|\s+id)?\b.{0,30}\b(?:not\s+found|expired|invalid|missing|unknown|does\s+not\s+exist)\b"
+    r"|\b(?:cannot|can't|could\s+not|failed\s+to|unable\s+to)\s+resume\b"
+    r"|\bresume\s+(?:failed|error)\b"
+    r"|\b(?:session|conversation)\s+resume\b"
+    r"|\bcorrupt(?:ed)?\s+(?:session|conversation|transcript|history|state)\b"
+    r")"
 )
 
 
@@ -885,10 +903,10 @@ def _is_transient_backend_error(err: str) -> bool:
 
 
 def _is_session_error(err: str) -> bool:
-    if _is_auth_error(err):
+    text = err or ""
+    if _is_auth_error(text):
         return False
-    low = (err or "").lower()
-    return any(k in low for k in ("session", "conversation", "thread", "resume", "not found", "corrupt"))
+    return bool(_SESSION_ERROR_RE.search(text))
 
 
 def _format_friendly_execution_error(error: str, *, recovery_attempts: int = 0) -> str:

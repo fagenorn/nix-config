@@ -7,6 +7,7 @@ import queue
 import sqlite3
 import threading
 from collections import deque
+from datetime import datetime, timedelta, timezone
 from typing import Any
 
 
@@ -169,6 +170,7 @@ CREATE TABLE IF NOT EXISTS events (
 );
 
 CREATE INDEX IF NOT EXISTS idx_events_task ON events(task_id, seq DESC);
+CREATE INDEX IF NOT EXISTS idx_events_kind_task ON events(kind, task_id, seq DESC);
 
 CREATE TABLE IF NOT EXISTS attachments (
     id TEXT PRIMARY KEY,
@@ -313,8 +315,139 @@ def init_and_migrate_schema(conn: sqlite3.Connection, now_iso: str) -> None:
                 conn.execute(f"ALTER TABLE {table} ADD COLUMN {col} {ddl}")
     conn.execute("CREATE INDEX IF NOT EXISTS idx_tasks_parent ON tasks(parent_task_id)")
     conn.execute("CREATE INDEX IF NOT EXISTS idx_attachments_task ON attachments(task_id)")
+    conn.execute("CREATE INDEX IF NOT EXISTS idx_events_kind_task ON events(kind, task_id, seq DESC)")
     for key, val in DEFAULT_SETTINGS.items():
         conn.execute(
             "INSERT OR IGNORE INTO settings (key, value_json, updated_at) VALUES (?, ?, ?)",
             (key, json.dumps(val), now_iso),
         )
+
+
+def prune_events_locked(
+    conn: sqlite3.Connection,
+    *,
+    max_total_rows: int | None = None,
+    max_tool_events_per_task: int | None = None,
+) -> int:
+    """Per-task & age-aware event retention: cap verbose tool streams per task and prune old archived tasks first."""
+    deleted = 0
+    if max_total_rows is None:
+        row = conn.execute("SELECT value_json FROM settings WHERE key = 'event_retention_rows'").fetchone()
+        try:
+            max_total_rows = int(json.loads(row["value_json"])) if row else 20000
+        except Exception:
+            max_total_rows = 20000
+    if max_tool_events_per_task is None:
+        row = conn.execute("SELECT value_json FROM settings WHERE key = 'event_max_tools_per_task'").fetchone()
+        try:
+            max_tool_events_per_task = int(json.loads(row["value_json"])) if row else 150
+        except Exception:
+            max_tool_events_per_task = 150
+    max_total_rows = max(50, int(max_total_rows))
+    max_tool_events_per_task = max(1, int(max_tool_events_per_task))
+
+    # 1. Cap verbose `stream.tool` rows per task so no single noisy task wipes fleet history.
+    noisy_tasks = conn.execute(
+        """
+        SELECT task_id FROM events
+        WHERE kind = 'stream.tool' AND task_id != ''
+        GROUP BY task_id
+        HAVING COUNT(*) > ?
+        """,
+        (max_tool_events_per_task,),
+    ).fetchall()
+    for r in noisy_tasks:
+        tid = r["task_id"]
+        cur = conn.execute(
+            """
+            DELETE FROM events
+            WHERE task_id = ? AND kind = 'stream.tool'
+              AND seq NOT IN (
+                  SELECT seq FROM events
+                  WHERE task_id = ? AND kind = 'stream.tool'
+                  ORDER BY seq DESC
+                  LIMIT ?
+              )
+            """,
+            (tid, tid, max_tool_events_per_task),
+        )
+        deleted += max(0, cur.rowcount)
+
+    # 2. If total rows still exceed the cap, prune verbose tool streams of archived/old completed tasks first.
+    total_row = conn.execute("SELECT COUNT(*) AS cnt FROM events").fetchone()
+    total = int(total_row["cnt"]) if total_row else 0
+    if total <= max_total_rows:
+        return deleted
+
+    excess = total - max_total_rows
+    recent_cutoff = (datetime.now(timezone.utc) - timedelta(days=7)).strftime("%Y-%m-%dT%H:%M:%S.%fZ")
+
+    # Pass 2a: stream.tool rows from archived or completed tasks older than 7 days (oldest first)
+    cur = conn.execute(
+        """
+        DELETE FROM events
+        WHERE seq IN (
+            SELECT e.seq FROM events e
+            LEFT JOIN tasks t ON t.id = e.task_id
+            WHERE e.kind = 'stream.tool'
+              AND (
+                  t.id IS NULL
+                  OR t.archived = 1
+                  OR (t.status IN ('shipped', 'failed', 'stopped') AND t.updated_at < ?)
+              )
+            ORDER BY COALESCE(t.archived, 1) DESC, COALESCE(t.updated_at, e.created_at) ASC, e.seq ASC
+            LIMIT ?
+        )
+        """,
+        (recent_cutoff, excess),
+    )
+    deleted += max(0, cur.rowcount)
+    total -= max(0, cur.rowcount)
+    if total <= max_total_rows:
+        return deleted
+
+    # Pass 2b: stream.tool rows from any archived or completed task (oldest tasks first)
+    excess = total - max_total_rows
+    cur = conn.execute(
+        """
+        DELETE FROM events
+        WHERE seq IN (
+            SELECT e.seq FROM events e
+            LEFT JOIN tasks t ON t.id = e.task_id
+            WHERE e.kind = 'stream.tool'
+              AND (t.id IS NULL OR t.archived = 1 OR t.status IN ('shipped', 'failed', 'stopped'))
+            ORDER BY COALESCE(t.archived, 1) DESC, COALESCE(t.updated_at, e.created_at) ASC, e.seq ASC
+            LIMIT ?
+        )
+        """,
+        (excess,),
+    )
+    deleted += max(0, cur.rowcount)
+    total -= max(0, cur.rowcount)
+    if total <= max_total_rows:
+        return deleted
+
+    # Pass 2c: remaining oldest events from archived/old tasks first, then global oldest as safety ceiling
+    excess = total - max_total_rows
+    cur = conn.execute(
+        """
+        DELETE FROM events
+        WHERE seq IN (
+            SELECT e.seq FROM events e
+            LEFT JOIN tasks t ON t.id = e.task_id
+            ORDER BY
+                CASE
+                    WHEN t.id IS NULL THEN 0
+                    WHEN t.archived = 1 THEN 1
+                    WHEN t.status IN ('shipped', 'failed', 'stopped') THEN 2
+                    ELSE 3
+                END ASC,
+                CASE WHEN e.kind = 'stream.tool' THEN 0 ELSE 1 END ASC,
+                e.seq ASC
+            LIMIT ?
+        )
+        """,
+        (excess,),
+    )
+    deleted += max(0, cur.rowcount)
+    return deleted

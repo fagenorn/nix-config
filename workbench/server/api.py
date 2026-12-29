@@ -591,8 +591,14 @@ def _make_handler(app: WorkbenchApp) -> type[BaseHTTPRequestHandler]:
                 self.close_connection = True
                 return
             except Exception as exc:
+                if _is_disconnect_error(exc):
+                    self.close_connection = True
+                    return
                 if not getattr(self, "_response_started", False):
-                    self._send_json({"error": str(exc)}, 500)
+                    try:
+                        self._send_json({"error": str(exc)}, 500)
+                    except Exception:
+                        self.close_connection = True
 
         # --- POST / PATCH / DELETE ---
 
@@ -900,42 +906,74 @@ def _make_handler(app: WorkbenchApp) -> type[BaseHTTPRequestHandler]:
                         return
 
                     if action == "answer":
-                        answers: dict[str, str] = body.get("answers") or {}
-                        if body.get("question_id") and body.get("answer") is not None:
-                            answers[str(body["question_id"])] = str(body["answer"])
+                        raw_answers = body.get("answers")
+                        answers: dict[str, str] = {}
+                        if raw_answers is not None:
+                            if not isinstance(raw_answers, dict):
+                                self._send_json({"error": "answers must be an object mapping question_id to answer string"}, 400)
+                                return
+                            for k, v in raw_answers.items():
+                                if not isinstance(k, str) or not isinstance(v, str):
+                                    self._send_json({"error": "answers must map string question IDs to string values"}, 400)
+                                    return
+                                answers[k] = v
+                        if body.get("question_id") is not None and body.get("answer") is not None:
+                            if not isinstance(body["question_id"], str) or not isinstance(body["answer"], str):
+                                self._send_json({"error": "question_id and answer must be strings"}, 400)
+                                return
+                            answers[body["question_id"]] = body["answer"]
+                        if not answers:
+                            self._send_json({"error": "answers must be a non-empty object of question_id: answer strings"}, 400)
+                            return
                         actor = self._actor()
                         summary_lines = []
                         for qid, ans in answers.items():
-                            q = app.db.answer_question(qid, ans, answered_by=actor)
+                            q = app.db.answer_question(qid, ans, answered_by=actor, task_id=tid)
                             if q:
                                 summary_lines.append(f"**{q['prompt']}** → {ans}")
-                        if summary_lines:
-                            app.db.add_message(
-                                tid,
-                                "user",
-                                "\n".join(summary_lines),
-                                author=actor,
-                                project_id=task["project_id"],
-                            )
+                        if not summary_lines:
+                            self._send_json({"error": "No matching questions found for this task"}, 400)
+                            return
+                        app.db.add_message(
+                            tid,
+                            "user",
+                            "\n".join(summary_lines),
+                            author=actor,
+                            project_id=task["project_id"],
+                        )
                         still_open = app.db.list_questions(task_id=tid, only_open=True)
-                        if not still_open:
+                        if not still_open and task["status"] in ("needs_input", "awaiting_approval"):
+                            app.db.update_task(tid, {"status": "queued", "error": "", "finished_at": ""})
                             if task.get("mode") == "plan" and not task.get("worktree_path"):
                                 follow = "User answered your clarifying questions:\n" + "\n".join(summary_lines)
-                                app.runner.enqueue(tid, revise_plan=True, follow_up_prompt=follow)
+                                enq_ok = app.runner.enqueue(tid, revise_plan=True, follow_up_prompt=follow)
                             elif task.get("session_id"):
                                 follow = "Here are the user's answers to your questions:\n" + "\n".join(summary_lines) + "\n\nPlease proceed cleanly and finish implementing."
-                                app.runner.enqueue(tid, skip_clarify=True, follow_up_prompt=follow)
+                                enq_ok = app.runner.enqueue(tid, skip_clarify=True, follow_up_prompt=follow)
                             else:
-                                app.runner.enqueue(tid, skip_clarify=True)
+                                enq_ok = app.runner.enqueue(tid, skip_clarify=True)
+                            if not enq_ok:
+                                self._send_json({"error": "Task could not be queued right now"}, 409)
+                                return
                         self._send_json({"ok": True, "open_questions": len(still_open)})
                         return
 
                     if action == "approve":
+                        if task["status"] not in ("awaiting_approval", "planning"):
+                            self._send_json(
+                                {"error": f"Cannot approve task in status '{task['status']}'"},
+                                409,
+                            )
+                            return
+                        if app.runner.is_shipping(tid):
+                            self._send_json({"error": "Task is currently shipping"}, 409)
+                            return
                         app.db.add_message(tid, "user", "Plan approved — proceed!", author=self._actor(), project_id=task["project_id"])
-                        if app.runner.is_running(tid):
-                            app.runner.stop_task(tid)
-                            time.sleep(0.2)
-                        app.runner.enqueue(tid, skip_clarify=True)
+                        app.db.update_task(tid, {"status": "queued", "error": "", "finished_at": ""})
+                        enq_ok = app.runner.interrupt_and_requeue(tid, skip_clarify=True)
+                        if not enq_ok:
+                            self._send_json({"error": "Task could not be queued right now"}, 409)
+                            return
                         self._send_json({"ok": True})
                         return
 
@@ -944,17 +982,24 @@ def _make_handler(app: WorkbenchApp) -> type[BaseHTTPRequestHandler]:
                         if not content:
                             self._send_json({"error": "Message content required"}, 400)
                             return
+                        if task["status"] == "shipping" or app.runner.is_shipping(tid):
+                            self._send_json({"error": "Cannot send follow-up message while task is shipping"}, 409)
+                            return
+                        app.db.dismiss_open_questions(tid, "Dismissed: user sent a follow-up message.", answered_by="system")
                         app.db.add_message(tid, "user", content, author=self._actor(), project_id=task["project_id"])
                         is_plan_iteration = task["status"] in ("awaiting_approval", "planning") and not task.get("worktree_path")
-                        # If running, stop current turn first then immediately resume
-                        if app.runner.is_running(tid):
-                            app.runner.stop_task(tid)
-                            time.sleep(0.3)
+                        app.db.update_task(tid, {"status": "queued", "error": "", "finished_at": ""})
                         if is_plan_iteration:
-                            app.runner.enqueue(tid, revise_plan=True, follow_up_prompt=content)
+                            enq_ok = app.runner.interrupt_and_requeue(tid, revise_plan=True, follow_up_prompt=content)
+                            if not enq_ok:
+                                self._send_json({"error": "Task could not be queued right now"}, 409)
+                                return
                             self._send_json({"ok": True, "mode": "plan_revision"})
                             return
-                        app.runner.enqueue(tid, skip_clarify=True, follow_up_prompt=content)
+                        enq_ok = app.runner.interrupt_and_requeue(tid, skip_clarify=True, follow_up_prompt=content)
+                        if not enq_ok:
+                            self._send_json({"error": "Task could not be queued right now"}, 409)
+                            return
                         self._send_json({"ok": True})
                         return
 
@@ -964,8 +1009,22 @@ def _make_handler(app: WorkbenchApp) -> type[BaseHTTPRequestHandler]:
                         return
 
                     if action == "retry":
-                        app.db.update_task(tid, {"status": "queued", "error": ""})
-                        app.runner.enqueue(tid, skip_clarify=bool(body.get("skip_clarify", True)))
+                        if (
+                            app.runner.is_running(tid)
+                            or app.runner.is_shipping(tid)
+                            or task["status"] in ("shipping", "shipped")
+                        ):
+                            self._send_json(
+                                {"error": f"Cannot retry task in status '{task['status']}' while active or shipped"},
+                                409,
+                            )
+                            return
+                        app.db.dismiss_open_questions(tid, "Dismissed: task retried.", answered_by="system")
+                        app.db.update_task(tid, {"status": "queued", "error": "", "finished_at": ""})
+                        enq_ok = app.runner.enqueue(tid, skip_clarify=bool(body.get("skip_clarify", True)))
+                        if not enq_ok:
+                            self._send_json({"error": "Task could not be queued right now"}, 409)
+                            return
                         self._send_json({"ok": True})
                         return
 
@@ -993,6 +1052,20 @@ def _make_handler(app: WorkbenchApp) -> type[BaseHTTPRequestHandler]:
                             new_val = 1 if bool(body["archived"]) else 0
                         else:
                             new_val = 0 if int(task.get("archived") or 0) else 1
+                        if new_val == 1:
+                            if task["status"] == "shipping" or app.runner.is_shipping(tid):
+                                self._send_json({"error": "Cannot archive a task while it is shipping"}, 409)
+                                return
+                            if app.runner.is_running(tid) or task["status"] in (
+                                "queued",
+                                "triaging",
+                                "planning",
+                                "swarming",
+                                "running",
+                                "verifying",
+                                "watching_ci",
+                            ):
+                                app.runner.stop_task(tid)
                         updated = app.db.update_task(tid, {"archived": new_val}, touch_updated_at=False)
                         self._send_json({"ok": True, "archived": bool(new_val), "task": updated})
                         return
@@ -1005,8 +1078,14 @@ def _make_handler(app: WorkbenchApp) -> type[BaseHTTPRequestHandler]:
                 if not getattr(self, "_response_started", False):
                     self._send_json({"error": str(exc)}, 400)
             except Exception as exc:
+                if _is_disconnect_error(exc):
+                    self.close_connection = True
+                    return
                 if not getattr(self, "_response_started", False):
-                    self._send_json({"error": str(exc)}, 500)
+                    try:
+                        self._send_json({"error": str(exc)}, 500)
+                    except Exception:
+                        self.close_connection = True
 
         def do_PATCH(self) -> None:
             self._response_started = False
@@ -1036,8 +1115,14 @@ def _make_handler(app: WorkbenchApp) -> type[BaseHTTPRequestHandler]:
                 self.close_connection = True
                 return
             except Exception as exc:
+                if _is_disconnect_error(exc):
+                    self.close_connection = True
+                    return
                 if not getattr(self, "_response_started", False):
-                    self._send_json({"error": str(exc)}, 500)
+                    try:
+                        self._send_json({"error": str(exc)}, 500)
+                    except Exception:
+                        self.close_connection = True
 
         def do_DELETE(self) -> None:
             self._response_started = False
@@ -1072,11 +1157,32 @@ def _make_handler(app: WorkbenchApp) -> type[BaseHTTPRequestHandler]:
                     if not task:
                         self._send_json({"error": "Task not found"}, 404)
                         return
+                    children = app.db.list_child_tasks(tid)
+                    # Stop queued children before running children so sibling DAG handlers don't race.
+                    ordered_children = [c for c in children if c.get("status") == "queued"] + [
+                        c for c in children if c.get("status") != "queued"
+                    ]
+                    for child in ordered_children:
+                        cid = child["id"]
+                        app.runner.stop_task(cid, _cascade=True)
+                        app.runner.clear_ephemeral_env(cid)
+                        if child.get("worktree_path") and task.get("project_path"):
+                            remove_worktree(
+                                Path(task["project_path"]),
+                                Path(child["worktree_path"]),
+                                child.get("branch", ""),
+                            )
+                        app.db.delete_task(cid)
+                        app.runner._on_task_terminal_state(cid, "stopped")
                     app.runner.stop_task(tid)
                     app.runner.clear_ephemeral_env(tid)
                     if task.get("worktree_path") and task.get("project_path"):
                         remove_worktree(Path(task["project_path"]), Path(task["worktree_path"]), task.get("branch", ""))
                     ok = app.db.delete_task(tid)
+                    # Always notify DAG dependents even if stop_task() returned False (e.g. deleting a `ready` prerequisite).
+                    app.runner._on_task_terminal_state(tid, "stopped")
+                    if task.get("parent_task_id"):
+                        app.runner._sync_parent_mission_by_id(task["parent_task_id"])
                     self._send_json({"ok": ok})
                     return
                 self._send_json({"error": "Not found"}, 404)
@@ -1084,8 +1190,14 @@ def _make_handler(app: WorkbenchApp) -> type[BaseHTTPRequestHandler]:
                 self.close_connection = True
                 return
             except Exception as exc:
+                if _is_disconnect_error(exc):
+                    self.close_connection = True
+                    return
                 if not getattr(self, "_response_started", False):
-                    self._send_json({"error": str(exc)}, 500)
+                    try:
+                        self._send_json({"error": str(exc)}, 500)
+                    except Exception:
+                        self.close_connection = True
 
         def _handle_transcribe(self, qs: dict[str, list[str]]) -> None:
             try:
@@ -1278,6 +1390,7 @@ class WorkbenchServer:
         self._handler_cls = _make_handler(app)
         self._tcp: _ThreadingTCPServer | None = None
         self._unix: _ThreadingUnixStreamServer | None = None
+        self._unix_socket_id: tuple[int, int] | None = None
         self._threads: list[threading.Thread] = []
 
     def start(self) -> None:
@@ -1294,6 +1407,11 @@ class WorkbenchServer:
             self._unix = _ThreadingUnixStreamServer(str(self.unix_socket), self._handler_cls)
             # Tailscale Serve runs as root (`tailscaled`) and connects to this Unix socket.
             os.chmod(self.unix_socket, stat.S_IRUSR | stat.S_IWUSR | stat.S_IRGRP | stat.S_IWGRP | stat.S_IROTH | stat.S_IWOTH)
+            try:
+                st = self.unix_socket.stat()
+                self._unix_socket_id = (st.st_dev, st.st_ino)
+            except OSError:
+                self._unix_socket_id = None
             t_unix = threading.Thread(target=self._unix.serve_forever, name="wb-unix", daemon=True)
             t_unix.start()
             self._threads.append(t_unix)
@@ -1307,9 +1425,13 @@ class WorkbenchServer:
         if self._unix:
             self._unix.shutdown()
             self._unix.server_close()
-            if self.unix_socket and self.unix_socket.exists():
+            if self.unix_socket and self._unix_socket_id is not None:
                 try:
-                    self.unix_socket.unlink()
+                    st = self.unix_socket.stat()
+                    if (st.st_dev, st.st_ino) == self._unix_socket_id:
+                        self.unix_socket.unlink()
+                except FileNotFoundError:
+                    pass
                 except Exception:
                     pass
         self.app.runner.shutdown()

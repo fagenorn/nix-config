@@ -18,6 +18,7 @@ from .db_schema import (
     SCHEMA_SQL,
     EventQueue,
     init_and_migrate_schema,
+    prune_events_locked,
 )
 
 
@@ -72,6 +73,7 @@ class Database:
         self.db_path = Path(db_path)
         self.db_path.parent.mkdir(parents=True, exist_ok=True)
         self._lock = threading.RLock()
+        self._tx_depth = 0
         self._conn = sqlite3.connect(
             str(self.db_path),
             check_same_thread=False,
@@ -90,13 +92,30 @@ class Database:
     @contextmanager
     def tx(self) -> Iterator[sqlite3.Connection]:
         with self._lock:
-            self._conn.execute("BEGIN IMMEDIATE")
+            depth = self._tx_depth
+            if depth == 0:
+                self._conn.execute("BEGIN IMMEDIATE")
+            else:
+                self._conn.execute(f"SAVEPOINT sp_{depth}")
+            self._tx_depth = depth + 1
             try:
                 yield self._conn
-                self._conn.execute("COMMIT")
+                if depth == 0:
+                    if self._conn.in_transaction:
+                        self._conn.execute("COMMIT")
+                else:
+                    if self._conn.in_transaction:
+                        self._conn.execute(f"RELEASE SAVEPOINT sp_{depth}")
             except Exception:
-                self._conn.execute("ROLLBACK")
+                if self._conn.in_transaction:
+                    if depth == 0:
+                        self._conn.execute("ROLLBACK")
+                    else:
+                        self._conn.execute(f"ROLLBACK TO SAVEPOINT sp_{depth}")
+                        self._conn.execute(f"RELEASE SAVEPOINT sp_{depth}")
                 raise
+            finally:
+                self._tx_depth = depth
 
     def query_all(self, sql: str, params: tuple[Any, ...] = ()) -> list[dict[str, Any]]:
         with self._lock:
@@ -142,128 +161,11 @@ class Database:
         max_total_rows: int | None = None,
         max_tool_events_per_task: int | None = None,
     ) -> int:
-        """Per-task & age-aware event retention: cap verbose tool streams per task and prune old archived tasks first."""
-        deleted = 0
-        if max_total_rows is None:
-            row = conn.execute("SELECT value_json FROM settings WHERE key = 'event_retention_rows'").fetchone()
-            try:
-                max_total_rows = int(json.loads(row["value_json"])) if row else 20000
-            except Exception:
-                max_total_rows = 20000
-        if max_tool_events_per_task is None:
-            row = conn.execute("SELECT value_json FROM settings WHERE key = 'event_max_tools_per_task'").fetchone()
-            try:
-                max_tool_events_per_task = int(json.loads(row["value_json"])) if row else 150
-            except Exception:
-                max_tool_events_per_task = 150
-        max_total_rows = max(50, int(max_total_rows))
-        max_tool_events_per_task = max(1, int(max_tool_events_per_task))
-
-        # 1. Cap verbose `stream.tool` rows per task so no single noisy task wipes fleet history.
-        noisy_tasks = conn.execute(
-            """
-            SELECT task_id FROM events
-            WHERE kind = 'stream.tool' AND task_id != ''
-            GROUP BY task_id
-            HAVING COUNT(*) > ?
-            """,
-            (max_tool_events_per_task,),
-        ).fetchall()
-        for r in noisy_tasks:
-            tid = r["task_id"]
-            cur = conn.execute(
-                """
-                DELETE FROM events
-                WHERE task_id = ? AND kind = 'stream.tool'
-                  AND seq NOT IN (
-                      SELECT seq FROM events
-                      WHERE task_id = ? AND kind = 'stream.tool'
-                      ORDER BY seq DESC
-                      LIMIT ?
-                  )
-                """,
-                (tid, tid, max_tool_events_per_task),
-            )
-            deleted += max(0, cur.rowcount)
-
-        # 2. If total rows still exceed the cap, prune verbose tool streams of archived/old completed tasks first.
-        total_row = conn.execute("SELECT COUNT(*) AS cnt FROM events").fetchone()
-        total = int(total_row["cnt"]) if total_row else 0
-        if total <= max_total_rows:
-            return deleted
-
-        excess = total - max_total_rows
-        recent_cutoff = (datetime.now(timezone.utc) - timedelta(days=7)).strftime("%Y-%m-%dT%H:%M:%S.%fZ")
-
-        # Pass 2a: stream.tool rows from archived or completed tasks older than 7 days (oldest first)
-        cur = conn.execute(
-            """
-            DELETE FROM events
-            WHERE seq IN (
-                SELECT e.seq FROM events e
-                LEFT JOIN tasks t ON t.id = e.task_id
-                WHERE e.kind = 'stream.tool'
-                  AND (
-                      t.id IS NULL
-                      OR t.archived = 1
-                      OR (t.status IN ('shipped', 'failed', 'stopped') AND t.updated_at < ?)
-                  )
-                ORDER BY COALESCE(t.archived, 1) DESC, COALESCE(t.updated_at, e.created_at) ASC, e.seq ASC
-                LIMIT ?
-            )
-            """,
-            (recent_cutoff, excess),
+        return prune_events_locked(
+            conn,
+            max_total_rows=max_total_rows,
+            max_tool_events_per_task=max_tool_events_per_task,
         )
-        deleted += max(0, cur.rowcount)
-        total -= max(0, cur.rowcount)
-        if total <= max_total_rows:
-            return deleted
-
-        # Pass 2b: stream.tool rows from any archived or completed task (oldest tasks first)
-        excess = total - max_total_rows
-        cur = conn.execute(
-            """
-            DELETE FROM events
-            WHERE seq IN (
-                SELECT e.seq FROM events e
-                LEFT JOIN tasks t ON t.id = e.task_id
-                WHERE e.kind = 'stream.tool'
-                  AND (t.id IS NULL OR t.archived = 1 OR t.status IN ('shipped', 'failed', 'stopped'))
-                ORDER BY COALESCE(t.archived, 1) DESC, COALESCE(t.updated_at, e.created_at) ASC, e.seq ASC
-                LIMIT ?
-            )
-            """,
-            (excess,),
-        )
-        deleted += max(0, cur.rowcount)
-        total -= max(0, cur.rowcount)
-        if total <= max_total_rows:
-            return deleted
-
-        # Pass 2c: remaining oldest events from archived/old tasks first, then global oldest as safety ceiling
-        excess = total - max_total_rows
-        cur = conn.execute(
-            """
-            DELETE FROM events
-            WHERE seq IN (
-                SELECT e.seq FROM events e
-                LEFT JOIN tasks t ON t.id = e.task_id
-                ORDER BY
-                    CASE
-                        WHEN t.id IS NULL THEN 0
-                        WHEN t.archived = 1 THEN 1
-                        WHEN t.status IN ('shipped', 'failed', 'stopped') THEN 2
-                        ELSE 3
-                    END ASC,
-                    CASE WHEN e.kind = 'stream.tool' THEN 0 ELSE 1 END ASC,
-                    e.seq ASC
-                LIMIT ?
-            )
-            """,
-            (excess,),
-        )
-        deleted += max(0, cur.rowcount)
-        return deleted
 
     def prune_events(
         self,
@@ -456,12 +358,28 @@ class Database:
 
     def count_active_tasks(self) -> int:
         row = self.query_one(
-            "SELECT COUNT(*) AS cnt FROM tasks WHERE status IN ('queued','triaging','planning','swarming','running','verifying','watching_ci','shipping')"
+            """
+            SELECT COUNT(*) AS cnt
+            FROM tasks t
+            JOIN projects p ON p.id = t.project_id
+            WHERE t.archived = 0
+              AND p.archived = 0
+              AND t.status IN ('queued','triaging','planning','swarming','running','verifying','watching_ci','shipping')
+            """
         )
         return int(row["cnt"]) if row else 0
 
     def count_shipping_tasks(self) -> int:
-        row = self.query_one("SELECT COUNT(*) AS cnt FROM tasks WHERE status = 'shipping'")
+        row = self.query_one(
+            """
+            SELECT COUNT(*) AS cnt
+            FROM tasks t
+            JOIN projects p ON p.id = t.project_id
+            WHERE t.archived = 0
+              AND p.archived = 0
+              AND t.status = 'shipping'
+            """
+        )
         return int(row["cnt"]) if row else 0
 
     # --- Tasks ---
@@ -502,10 +420,12 @@ class Database:
                     WHEN 'needs_input' THEN 0
                     WHEN 'awaiting_approval' THEN 1
                     WHEN 'running' THEN 2
+                    WHEN 'swarming' THEN 2
                     WHEN 'verifying' THEN 3
                     WHEN 'triaging' THEN 4
                     WHEN 'planning' THEN 5
                     WHEN 'shipping' THEN 6
+                    WHEN 'watching_ci' THEN 6
                     WHEN 'queued' THEN 7
                     WHEN 'ready' THEN 8
                     WHEN 'failed' THEN 9
@@ -937,6 +857,26 @@ class Database:
                 (round(secs, 3), task_id),
             )
 
+    def reconcile_stale_active_clocks(self) -> int:
+        """Close out stale `active_since` timestamps left by an ungraceful exit using `updated_at` (never `now`)."""
+        reconciled = 0
+        with self.tx() as conn:
+            rows = conn.execute(
+                "SELECT id, active_seconds, active_since, updated_at FROM tasks WHERE active_since != ''"
+            ).fetchall()
+            for r in rows:
+                t0 = _parse_iso_ts(str(r["active_since"] or ""))
+                t1 = _parse_iso_ts(str(r["updated_at"] or ""))
+                secs = float(r["active_seconds"] or 0.0)
+                if t0 is not None and t1 is not None and t1 > t0:
+                    secs += t1 - t0
+                conn.execute(
+                    "UPDATE tasks SET active_seconds = ?, active_since = '' WHERE id = ?",
+                    (round(secs, 3), r["id"]),
+                )
+                reconciled += 1
+        return reconciled
+
     def delete_task(self, task_id: str) -> bool:
         task = self.get_task(task_id)
         if not task:
@@ -1126,13 +1066,28 @@ class Database:
             )
         return dismissed
 
-    def answer_question(self, question_id: str, answer: str, *, answered_by: str = "owner") -> dict[str, Any] | None:
+    def answer_question(
+        self,
+        question_id: str,
+        answer: str,
+        *,
+        answered_by: str = "owner",
+        task_id: str | None = None,
+    ) -> dict[str, Any] | None:
         now = utcnow()
         with self.tx() as conn:
-            conn.execute(
-                "UPDATE questions SET answer = ?, answered_by = ?, answered_at = ? WHERE id = ?",
-                (answer.strip(), answered_by, now, question_id),
-            )
+            if task_id is not None:
+                cur = conn.execute(
+                    "UPDATE questions SET answer = ?, answered_by = ?, answered_at = ? WHERE id = ? AND task_id = ?",
+                    (answer.strip(), answered_by, now, question_id, task_id),
+                )
+            else:
+                cur = conn.execute(
+                    "UPDATE questions SET answer = ?, answered_by = ?, answered_at = ? WHERE id = ?",
+                    (answer.strip(), answered_by, now, question_id),
+                )
+            if cur.rowcount == 0:
+                return None
         row = self.query_one(
             """
             SELECT q.*, t.project_id FROM questions q

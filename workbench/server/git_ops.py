@@ -297,12 +297,21 @@ def commit_wip_if_dirty(wt_dir: Path, message: str) -> str:
 def get_diff_info(wt_dir: Path, base_commit: str) -> dict[str, Any]:
     """Return changed files, diffstat, commit log, and unified diff for the UI."""
     if not wt_dir.is_dir():
-        return {"files": [], "stat": "", "diff": "", "commits": [], "additions": 0, "deletions": 0}
+        return {
+            "files": [],
+            "stat": "",
+            "diff": "",
+            "commits": [],
+            "commit_count": 0,
+            "additions": 0,
+            "deletions": 0,
+        }
     ref = base_commit or "HEAD~1"
     # Check both committed vs base AND working-tree changes
     stat = _git(wt_dir, "diff", "--stat", ref, check=False).stdout.strip()
     numstat = _git(wt_dir, "diff", "--numstat", ref, check=False).stdout.splitlines()
     files = []
+    seen_paths: set[str] = set()
     total_add = 0
     total_del = 0
     for line in numstat:
@@ -313,6 +322,15 @@ def get_diff_info(wt_dir: Path, base_commit: str) -> dict[str, Any]:
             total_add += a
             total_del += d
             files.append({"path": parts[2], "additions": a, "deletions": d})
+            seen_paths.add(parts[2])
+
+    # Include mode-only changes (e.g. `chmod +x`) or empty file additions omitted by `--numstat`
+    name_only = _git(wt_dir, "diff", "--name-only", ref, check=False).stdout.splitlines()
+    for raw_path in name_only:
+        p = raw_path.strip()
+        if p and p not in seen_paths:
+            seen_paths.add(p)
+            files.append({"path": p, "additions": 0, "deletions": 0})
 
     diff_raw = _git(wt_dir, "diff", ref, check=False).stdout
     truncated = len(diff_raw) > 250_000
@@ -325,6 +343,12 @@ def get_diff_info(wt_dir: Path, base_commit: str) -> dict[str, Any]:
         if len(parts) == 4:
             commits.append({"sha": parts[0], "subject": parts[1], "author": parts[2], "when": parts[3]})
 
+    cnt_r = _git(wt_dir, "rev-list", "--count", f"{ref}..HEAD", check=False)
+    try:
+        commit_count = int(cnt_r.stdout.strip()) if cnt_r.returncode == 0 and cnt_r.stdout.strip() else len(commits)
+    except ValueError:
+        commit_count = len(commits)
+
     head = _git(wt_dir, "rev-parse", "HEAD", check=False).stdout.strip()
     return {
         "head": head,
@@ -334,6 +358,7 @@ def get_diff_info(wt_dir: Path, base_commit: str) -> dict[str, Any]:
         "diff": diff_text,
         "truncated": truncated,
         "commits": commits,
+        "commit_count": commit_count,
         "additions": total_add,
         "deletions": total_del,
     }
@@ -1216,8 +1241,24 @@ def get_branch_head(repo: Path, default_branch: str, *, fetch: bool = False) -> 
     return ""
 
 
-def is_commit_ancestor_or_equal(repo: Path, older: str, newer: str) -> bool:
-    """Return True if `older` is equal to or an ancestor of `newer` (or if `older` is unknown)."""
+def is_commit_ancestor_or_equal(repo: Path, older: str, newer: str, *, strict: bool = False) -> bool:
+    """Return True if `older` is equal to or an ancestor of `newer`.
+
+    When `strict=False` (default, used for release-cursor fallbacks), a missing/GC'd `older`
+    commit returns True. When `strict=True`, both commits must exist in `repo` and `older`
+    must genuinely be reachable from `newer` (returning False for missing/GC'd commits).
+    """
+    if strict:
+        if not older or not newer or not repo.is_dir():
+            return False
+        if _git(repo, "rev-parse", "--verify", f"{older}^{{commit}}", check=False).returncode != 0:
+            return False
+        if _git(repo, "rev-parse", "--verify", f"{newer}^{{commit}}", check=False).returncode != 0:
+            return False
+        if older == newer:
+            return True
+        r = _git(repo, "merge-base", "--is-ancestor", older, newer, check=False)
+        return r.returncode == 0
     if not older or not newer or older == newer:
         return True
     if not repo.is_dir():
@@ -1228,6 +1269,11 @@ def is_commit_ancestor_or_equal(repo: Path, older: str, newer: str) -> bool:
         return False
     r = _git(repo, "merge-base", "--is-ancestor", older, newer, check=False)
     return r.returncode == 0
+
+
+def is_commit_strictly_in_branch(repo: Path, commit: str, branch_head: str) -> bool:
+    """Strict check that `commit` exists in `repo` and is equal to or an ancestor of `branch_head`."""
+    return is_commit_ancestor_or_equal(repo, commit, branch_head, strict=True)
 
 
 def count_commits_since(

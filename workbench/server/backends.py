@@ -14,6 +14,16 @@ from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any, Callable
 
+from .proc_stream import (
+    _DescendantSnapshot,
+    _inspect_descendant_activity,
+    _is_watchdog_termination,
+    _kill_process_tree,
+    _parse_ps_time,
+    _pid_is_alive,
+    _spawn_and_stream,
+)
+
 
 @dataclass
 class TokenUsage:
@@ -74,6 +84,7 @@ def _clean_env(extra: dict[str, str] | None = None) -> dict[str, str]:
         "CLAUDECODE",
     ):
         env.pop(drop, None)
+    env["GIT_TERMINAL_PROMPT"] = "0"
     if extra:
         env.update(extra)
     return env
@@ -118,307 +129,6 @@ class AgentBackend:
         extra_env: dict[str, str] | None = None,
     ) -> TurnResult:
         raise NotImplementedError
-
-
-@dataclass(frozen=True)
-class _DescendantSnapshot:
-    pids: frozenset[int]
-    cpu_seconds: float
-    has_active_state: bool
-
-
-def _parse_ps_time(raw: str) -> float:
-    """Parse BSD/POSIX `ps` CPU time (`MM:SS.cc`, `HH:MM:SS`, `D-HH:MM:SS`) into seconds."""
-    text = (raw or "").strip()
-    if not text:
-        return 0.0
-    days = 0
-    if "-" in text:
-        d_part, text = text.split("-", 1)
-        try:
-            days = int(d_part)
-        except ValueError:
-            return 0.0
-    parts = text.split(":")
-    try:
-        if len(parts) == 2:
-            return days * 86400.0 + int(parts[0]) * 60.0 + float(parts[1])
-        if len(parts) == 3:
-            return days * 86400.0 + int(parts[0]) * 3600.0 + int(parts[1]) * 60.0 + float(parts[2])
-        return float(text)
-    except ValueError:
-        return 0.0
-
-
-def _inspect_descendant_activity(root_pid: int) -> _DescendantSnapshot | None:
-    """Return a lightweight snapshot of live descendant processes under `root_pid` (by PGID or PPID)."""
-    try:
-        r = subprocess.run(
-            ["ps", "-ax", "-o", "pid=,ppid=,pgid=,stat=,time="],
-            capture_output=True,
-            text=True,
-            timeout=2.0,
-        )
-    except Exception:
-        return None
-    if r.returncode != 0:
-        return None
-
-    rows: list[tuple[int, int, int, str, float]] = []
-    children_by_ppid: dict[int, list[int]] = {}
-    by_pid: dict[int, tuple[int, int, str, float]] = {}
-    for line in r.stdout.splitlines():
-        parts = line.split()
-        if len(parts) < 5:
-            continue
-        try:
-            pid = int(parts[0])
-            ppid = int(parts[1])
-            pgid = int(parts[2])
-        except ValueError:
-            continue
-        stat = parts[3]
-        cpu = _parse_ps_time(parts[4])
-        rows.append((pid, ppid, pgid, stat, cpu))
-        children_by_ppid.setdefault(ppid, []).append(pid)
-        by_pid[pid] = (ppid, pgid, stat, cpu)
-
-    # Walk both the process group (pgid == root_pid) and the PPID tree rooted at root_pid.
-    seen: set[int] = {root_pid}
-    queue: list[int] = [root_pid]
-    for pid, _ppid, pgid, _stat, _cpu in rows:
-        if pgid == root_pid and pid not in seen:
-            seen.add(pid)
-            queue.append(pid)
-    while queue:
-        cur = queue.pop()
-        for child in children_by_ppid.get(cur, ()):
-            if child not in seen:
-                seen.add(child)
-                queue.append(child)
-    seen.discard(root_pid)
-
-    live_pids: set[int] = set()
-    total_cpu = 0.0
-    has_active = False
-    for pid in seen:
-        info = by_pid.get(pid)
-        if not info:
-            continue
-        _ppid, _pgid, stat, cpu = info
-        lead = stat[:1].upper()
-        if lead in ("Z", "T"):
-            continue
-        live_pids.add(pid)
-        total_cpu += cpu
-        if lead in ("R", "U", "D"):
-            has_active = True
-
-    return _DescendantSnapshot(
-        pids=frozenset(live_pids),
-        cpu_seconds=total_cpu,
-        has_active_state=has_active,
-    )
-
-
-def _is_watchdog_termination(rc: int, stderr_text: str) -> bool:
-    """True when `_spawn_and_stream` itself terminated the subprocess due to cancel, stall, or timeout."""
-    if rc == -15 and stderr_text == "Stopped by user":
-        return True
-    if rc == -9 and (stderr_text.startswith("Stalled (") or stderr_text.startswith("Timed out after ")):
-        return True
-    return False
-
-
-def _spawn_and_stream(
-    cmd: list[str],
-    *,
-    cwd: Path,
-    env: dict[str, str],
-    timeout_seconds: int,
-    on_line: Callable[[str], None],
-    cancel_event: threading.Event | None = None,
-    proc_holder: dict[str, Any] | None = None,
-    stdin_text: str | None = None,
-    idle_timeout_seconds: int | float = 300,
-    tool_idle_timeout_seconds: int | float = 720,
-    active_tool_idle_timeout_seconds: int | float = 1500,
-    is_tool_active: Callable[[], bool] | None = None,
-    descendant_probe_interval: float | None = None,
-) -> tuple[int, str, float]:
-    t0 = time.monotonic()
-    last_activity = t0
-    proc = subprocess.Popen(
-        cmd,
-        cwd=str(cwd),
-        env=env,
-        stdin=subprocess.PIPE if stdin_text is not None else subprocess.DEVNULL,
-        stdout=subprocess.PIPE,
-        stderr=subprocess.PIPE,
-        text=True,
-        bufsize=1,
-        start_new_session=True,
-    )
-    if proc_holder is not None:
-        proc_holder["proc"] = proc
-
-    stderr_chunks: list[str] = []
-
-    def _read_stderr() -> None:
-        nonlocal last_activity
-        assert proc.stderr is not None
-        for line in proc.stderr:
-            last_activity = time.monotonic()
-            stderr_chunks.append(line)
-
-    err_thread = threading.Thread(target=_read_stderr, daemon=True)
-    err_thread.start()
-
-    stdin_thread: threading.Thread | None = None
-    if stdin_text is not None and proc.stdin is not None:
-        def _write_stdin() -> None:
-            assert proc.stdin is not None
-            try:
-                proc.stdin.write(stdin_text)
-                proc.stdin.flush()
-            except Exception:
-                pass
-            finally:
-                try:
-                    proc.stdin.close()
-                except Exception:
-                    pass
-
-        stdin_thread = threading.Thread(target=_write_stdin, daemon=True)
-        stdin_thread.start()
-
-    def _kill_proc_group() -> None:
-        try:
-            os.killpg(proc.pid, 15)
-        except Exception:
-            try:
-                proc.terminate()
-            except Exception:
-                pass
-        try:
-            proc.wait(timeout=3)
-        except Exception:
-            try:
-                os.killpg(proc.pid, 9)
-            except Exception:
-                try:
-                    proc.kill()
-                except Exception:
-                    pass
-
-    timed_out = False
-    stalled_seconds = 0
-    cancelled = False
-
-    def _watchdog() -> None:
-        nonlocal timed_out, stalled_seconds, cancelled
-        deadline = t0 + timeout_seconds
-        seen_activity = last_activity
-        last_snap: _DescendantSnapshot | None = None
-        last_probe_ts = 0.0
-        while proc.poll() is None:
-            if cancel_event is not None and cancel_event.is_set():
-                cancelled = True
-                _kill_proc_group()
-                return
-            now = time.monotonic()
-            if now > deadline:
-                timed_out = True
-                _kill_proc_group()
-                return
-            if last_activity != seen_activity:
-                seen_activity = last_activity
-                last_snap = None
-                last_probe_ts = 0.0
-            tool_active = False
-            if is_tool_active is not None:
-                try:
-                    tool_active = bool(is_tool_active())
-                except Exception:
-                    tool_active = False
-            idle_limit = tool_idle_timeout_seconds if tool_active else idle_timeout_seconds
-            idle_elapsed = now - last_activity
-            if idle_limit > 0 and idle_elapsed >= idle_limit:
-                active_ceiling = max(idle_limit, active_tool_idle_timeout_seconds)
-                if idle_elapsed >= active_ceiling:
-                    if proc.poll() is None:
-                        stalled_seconds = max(1, int(idle_elapsed))
-                        _kill_proc_group()
-                    return
-                probe_interval = (
-                    descendant_probe_interval
-                    if descendant_probe_interval is not None
-                    else max(0.4, min(5.0, idle_limit * 0.25))
-                )
-                if last_snap is None:
-                    snap = _inspect_descendant_activity(proc.pid)
-                    if snap is None or not snap.pids:
-                        if proc.poll() is None:
-                            stalled_seconds = max(1, int(idle_elapsed))
-                            _kill_proc_group()
-                        return
-                    last_snap = snap
-                    last_probe_ts = now
-                elif (now - last_probe_ts) >= probe_interval:
-                    snap = _inspect_descendant_activity(proc.pid)
-                    if snap is None or not snap.pids:
-                        if proc.poll() is None:
-                            stalled_seconds = max(1, int(idle_elapsed))
-                            _kill_proc_group()
-                        return
-                    making_progress = (
-                        snap.has_active_state
-                        or (snap.cpu_seconds > last_snap.cpu_seconds + 1e-6)
-                        or (snap.pids != last_snap.pids)
-                    )
-                    if making_progress:
-                        last_snap = snap
-                        last_probe_ts = now
-                    else:
-                        if proc.poll() is None:
-                            stalled_seconds = max(1, int(idle_elapsed))
-                            _kill_proc_group()
-                        return
-            time.sleep(0.25)
-
-    wd_thread = threading.Thread(target=_watchdog, daemon=True)
-    wd_thread.start()
-
-    assert proc.stdout is not None
-    try:
-        for raw in proc.stdout:
-            last_activity = time.monotonic()
-            line = raw.rstrip("\r\n")
-            if line:
-                on_line(line)
-    finally:
-        proc.wait()
-        err_thread.join(timeout=2)
-        if stdin_thread is not None:
-            stdin_thread.join(timeout=2)
-        for pipe in (proc.stdout, proc.stderr):
-            try:
-                if pipe:
-                    pipe.close()
-            except Exception:
-                pass
-        if proc_holder is not None:
-            proc_holder.pop("proc", None)
-
-    dur = time.monotonic() - t0
-    stderr_text = "".join(stderr_chunks).strip()
-    if cancelled:
-        return -15, "Stopped by user", dur
-    if stalled_seconds:
-        return -9, f"Stalled (no activity for {stalled_seconds}s)", dur
-    if timed_out:
-        return -9, f"Timed out after {timeout_seconds}s", dur
-    return proc.returncode, stderr_text, dur
 
 
 # ---------------------------------------------------------------------------
@@ -507,16 +217,20 @@ class AgyBackend(AgentBackend):
         if req_rank >= model_rank:
             return clean_model, ""
 
-        # Downgrade to the requested lower effort variant when valid (or fall back to base + --effort).
+        # Downgrade to the requested lower effort variant ONLY when it exists in known models;
+        # never fabricate nonexistent model IDs.
         candidate = f"{base}-{req_effort}"
-        known_ids = {m["id"] for m in self._models_cache[1]} if self._models_cache else None
+        known_ids = {m["id"] for m in (self._models_cache[1] if self._models_cache else DEFAULT_AGY_MODELS)}
         if req_effort in ("low", "medium"):
-            if known_ids is None or candidate in known_ids:
+            if candidate in known_ids:
                 return candidate, ""
             if req_effort == "low" and f"{base}-medium" in known_ids:
                 return f"{base}-medium", ""
+        elif candidate in known_ids:
+            return candidate, ""
+        if base in known_ids:
             return base, req_effort
-        return base, req_effort
+        return clean_model, ""
 
     def binary(self) -> str | None:
         return find_binary("agy")
@@ -748,12 +462,16 @@ class AgyBackend(AgentBackend):
                 ev = json.loads(line)
             except Exception:
                 return
+            if not isinstance(ev, dict):
+                return
             kind = ev.get("event")
             if kind == "init":
                 cid = ev.get("conversation_id") or ""
                 if cid:
-                    res_session_id = cid
-                init_obj = ev.get("init") or {}
+                    res_session_id = str(cid)
+                init_obj = ev.get("init")
+                if not isinstance(init_obj, dict):
+                    init_obj = {}
                 init_model = str(init_obj.get("model") or ev.get("model") or "").strip()
                 if on_event:
                     init_ev: dict[str, Any] = {"type": "init", "session_id": res_session_id, "init": init_obj}
@@ -761,18 +479,22 @@ class AgyBackend(AgentBackend):
                         init_ev["model"] = init_model
                     on_event(init_ev)
             elif kind == "step_update":
-                su = ev.get("step_update") or {}
+                su = ev.get("step_update")
+                if not isinstance(su, dict):
+                    return
                 if su.get("conversation_id"):
-                    res_session_id = su["conversation_id"]
+                    res_session_id = str(su["conversation_id"])
                 stype = su.get("step_type", "")
                 if stype == "agent_response":
                     delta = su.get("text_delta") or ""
                     if delta:
-                        res_text_parts.append(delta)
+                        res_text_parts.append(str(delta))
                         if on_event:
-                            on_event({"type": "text_delta", "delta": delta, "state": su.get("state", "")})
+                            on_event({"type": "text_delta", "delta": str(delta), "state": su.get("state", "")})
                 elif stype == "tool":
-                    tinfo = su.get("tool_info") or {}
+                    tinfo = su.get("tool_info")
+                    if not isinstance(tinfo, dict):
+                        tinfo = {}
                     tool_key = (
                         str(su.get("step_index"))
                         if su.get("step_index") is not None
@@ -789,7 +511,7 @@ class AgyBackend(AgentBackend):
                                 "type": "tool",
                                 "state": su.get("state", ""),
                                 "name": su.get("tool_name") or tinfo.get("name", "tool"),
-                                "parameters": tinfo.get("parameters", {}),
+                                "parameters": tinfo.get("parameters") if isinstance(tinfo.get("parameters"), dict) else {},
                                 "output": str(tinfo.get("output", ""))[:4000],
                                 "error": tinfo.get("error"),
                                 "duration_seconds": su.get("duration_seconds"),
@@ -806,9 +528,10 @@ class AgyBackend(AgentBackend):
                         on_event({"type": "subagent", "state": su.get("state", ""), "info": su["subagent_info"]})
             elif kind == "result":
                 active_tools.clear()
-                final_result = ev.get("result") or {}
+                res_obj = ev.get("result")
+                final_result = res_obj if isinstance(res_obj, dict) else {}
                 if final_result.get("conversation_id"):
-                    res_session_id = final_result["conversation_id"]
+                    res_session_id = str(final_result["conversation_id"])
 
         try:
             rc, stderr_text, dur = _spawn_and_stream(
@@ -982,8 +705,9 @@ class ClaudeBackend(AgentBackend):
         ]
         if model:
             cmd += ["--model", model]
-        if effort:
-            cmd += ["--effort", effort]
+        clean_effort = (effort or "").strip().lower()
+        if clean_effort and clean_effort != "none":
+            cmd += ["--effort", clean_effort]
         if session_id:
             cmd += ["--resume", session_id]
         if json_schema is not None:
@@ -1016,9 +740,11 @@ class ClaudeBackend(AgentBackend):
                 ev = json.loads(line)
             except Exception:
                 return
+            if not isinstance(ev, dict):
+                return
             etype = ev.get("type")
             if ev.get("session_id"):
-                res_session_id = ev["session_id"]
+                res_session_id = str(ev["session_id"])
             if etype == "system" and ev.get("subtype") == "init":
                 if on_event:
                     init_ev: dict[str, Any] = {"type": "init", "session_id": res_session_id}
@@ -1027,17 +753,22 @@ class ClaudeBackend(AgentBackend):
                         init_ev["model"] = init_model
                     on_event(init_ev)
             elif etype == "assistant":
-                msg = ev.get("message") or {}
-                for block in msg.get("content") or []:
+                msg = ev.get("message")
+                if not isinstance(msg, dict):
+                    return
+                content = msg.get("content")
+                if not isinstance(content, list):
+                    return
+                for block in content:
                     if not isinstance(block, dict):
                         continue
                     btype = block.get("type")
                     if btype == "text":
                         t = block.get("text") or ""
                         if t:
-                            text_parts.append(t)
+                            text_parts.append(str(t))
                             if on_event:
-                                on_event({"type": "text_delta", "delta": t, "state": "DONE"})
+                                on_event({"type": "text_delta", "delta": str(t), "state": "DONE"})
                     elif btype == "tool_use":
                         tool_key = str(block.get("id") or block.get("name") or "tool")
                         tname = str(block.get("name") or "tool")
@@ -1059,7 +790,9 @@ class ClaudeBackend(AgentBackend):
                                 }
                             )
             elif etype == "user":
-                msg = ev.get("message") or {}
+                msg = ev.get("message")
+                if not isinstance(msg, dict):
+                    return
                 content = msg.get("content")
                 if isinstance(content, list):
                     for block in content:
@@ -1121,9 +854,11 @@ class ClaudeBackend(AgentBackend):
                 text = str(final_result["result"]).strip()
             if isinstance(final_result.get("structured_output"), dict):
                 structured = final_result["structured_output"]
-            u = final_result.get("usage") or {}
+            u = final_result.get("usage")
+            if not isinstance(u, dict):
+                u = {}
             usage = TokenUsage(
-                input_tokens=int(u.get("input_tokens") or 0),
+                input_tokens=int(u.get("input_tokens") or 0) + int(u.get("cache_creation_input_tokens") or 0),
                 output_tokens=int(u.get("output_tokens") or 0),
                 cache_read_tokens=int(u.get("cache_read_input_tokens") or 0),
                 cost_usd=float(final_result.get("total_cost_usd") or 0.0),
@@ -1236,10 +971,13 @@ class CodexBackend(AgentBackend):
         # Always bypass OS sandbox & approval prompts (even when read_only=True) so
         # Quick Ask and planning match `agy`: models can run shell commands, ad hoc
         # scripts, and live network/DB queries while following prompt safety rules.
-        cmd += ["--dangerously-bypass-approvals-and-sandbox"]
+        cmd += ["--dangerously-bypass-approvals-and-sandbox", "--skip-git-repo-check"]
         if model:
             cmd += ["-m", model]
-        if json_schema is not None and not session_id:
+        clean_effort = (effort or "").strip().lower()
+        if clean_effort in ("minimal", "low", "medium", "high", "xhigh"):
+            cmd += ["-c", f"model_reasoning_effort={clean_effort}"]
+        if json_schema is not None:
             fd, name = tempfile.mkstemp(prefix="wb-codex-schema-", suffix=".json")
             os.close(fd)
             schema_tmp = Path(name)
@@ -1253,20 +991,45 @@ class CodexBackend(AgentBackend):
         anon_msg_idx = 0
         usage = TokenUsage()
         active_tools: set[str] = set()
+        turn_failed = False
+        turn_error = ""
 
         def _handle_line(line: str) -> None:
-            nonlocal res_session_id, anon_msg_idx
+            nonlocal res_session_id, anon_msg_idx, turn_failed, turn_error
             try:
                 ev = json.loads(line)
             except Exception:
                 return
+            if not isinstance(ev, dict):
+                return
             etype = ev.get("type", "")
             if etype == "thread.started" and ev.get("thread_id"):
-                res_session_id = ev["thread_id"]
+                res_session_id = str(ev["thread_id"])
                 if on_event:
                     on_event({"type": "init", "session_id": res_session_id})
+            elif etype == "error":
+                turn_failed = True
+                err_obj = ev.get("error")
+                if isinstance(err_obj, dict):
+                    msg = err_obj.get("message") or err_obj.get("detail") or ""
+                else:
+                    msg = ev.get("message") or err_obj or ""
+                if msg:
+                    turn_error = str(msg)
+            elif etype == "turn.failed":
+                active_tools.clear()
+                turn_failed = True
+                err_obj = ev.get("error")
+                if isinstance(err_obj, dict):
+                    msg = err_obj.get("message") or err_obj.get("detail") or ""
+                else:
+                    msg = err_obj or ev.get("message") or ""
+                if msg:
+                    turn_error = str(msg)
             elif etype in ("item.started", "item.completed", "item.updated"):
-                item = ev.get("item") or {}
+                item = ev.get("item")
+                if not isinstance(item, dict):
+                    return
                 itype = item.get("type", "")
                 if itype == "agent_message" and item.get("text") and etype in ("item.completed", "item.updated"):
                     raw_id = item.get("id")
@@ -1297,22 +1060,29 @@ class CodexBackend(AgentBackend):
                         active_tools.discard(item_id)
                     else:
                         active_tools.add(item_id)
+                    exit_code = item.get("exit_code")
+                    tool_err = item.get("error")
+                    if itype == "command_execution" and exit_code is not None and exit_code != 0 and not tool_err:
+                        tool_err = {"message": f"exit code {exit_code}", "exit_code": exit_code}
                     if on_event:
-                        on_event(
-                            {
-                                "type": "tool",
-                                "state": "DONE" if etype == "item.completed" else "ACTIVE",
-                                "name": itype,
-                                "parameters": {"command": item.get("command", ""), "changes": item.get("changes")},
-                                "output": str(item.get("aggregated_output", ""))[:4000],
-                            }
-                        )
+                        tool_ev: dict[str, Any] = {
+                            "type": "tool",
+                            "state": "DONE" if etype == "item.completed" else "ACTIVE",
+                            "name": itype,
+                            "parameters": {"command": item.get("command", ""), "changes": item.get("changes")},
+                            "output": str(item.get("aggregated_output", ""))[:4000],
+                            "error": tool_err,
+                        }
+                        if exit_code is not None:
+                            tool_ev["exit_code"] = exit_code
+                        on_event(tool_ev)
             elif etype == "turn.completed":
                 active_tools.clear()
-                u = ev.get("usage") or {}
-                usage.input_tokens += int(u.get("input_tokens") or 0)
-                usage.output_tokens += int(u.get("output_tokens") or 0)
-                usage.cache_read_tokens += int(u.get("cached_input_tokens") or 0)
+                u = ev.get("usage")
+                if isinstance(u, dict):
+                    usage.input_tokens += int(u.get("input_tokens") or 0)
+                    usage.output_tokens += int(u.get("output_tokens") or 0)
+                    usage.cache_read_tokens += int(u.get("cached_input_tokens") or 0)
 
         try:
             rc, stderr_text, dur = _spawn_and_stream(
@@ -1338,8 +1108,16 @@ class CodexBackend(AgentBackend):
 
         text = "\n".join(v for v in final_messages.values() if v).strip()
         structured = _extract_json_object(text) if (json_schema is not None and text) else None
-        ok = rc == 0
-        error = "" if ok else (stderr_text or f"codex exited with code {rc}")
+        watchdog_kill = _is_watchdog_termination(rc, stderr_text)
+        ok = (rc == 0) and not watchdog_kill and not turn_failed
+        if watchdog_kill:
+            error = stderr_text
+        elif turn_failed:
+            error = turn_error or stderr_text or "Codex turn failed"
+        elif not ok:
+            error = stderr_text or f"codex exited with code {rc}"
+        else:
+            error = ""
         return TurnResult(
             ok=ok,
             session_id=res_session_id,

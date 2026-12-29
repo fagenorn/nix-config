@@ -32,6 +32,7 @@ from .git_ops import (
 )
 from .prompts import (
     SUMMARY_SCHEMA,
+    _build_execute_prompt,
     _extract_post_merge,
     _extract_raw_summary_block,
     _format_friendly_conflict_error,
@@ -251,12 +252,22 @@ class ShippingMixin:
                 "Please fix the failure cleanly, verify it passes, and commit your fix."
             )
             task = self.db.get_task(task_id) or task
+            answered_qa = [
+                q
+                for q in self.db.list_questions(task_id)
+                if q.get("answer") and q.get("answered_by") != "system"
+            ]
+            full_fix_fresh = (
+                f"{_build_execute_prompt(project, task, self.db, answered_qa=answered_qa)}\n\n"
+                f"Latest verification failure to fix:\n{fix_prompt}"
+            )
             fix_res, _ = self._run_turn_with_recovery(
                 task_id=task_id,
                 project_id=project["id"],
                 backend=backend,
                 cwd=wt_dir,
                 prompt=fix_prompt,
+                fresh_prompt=full_fix_fresh,
                 session_id=task.get("session_id", ""),
                 model=model,
                 effort=effort,
@@ -681,6 +692,7 @@ STRICT RULES (never violate):
                         project_id=project["id"],
                     )
                     self._sync_parent_mission(tid)
+                    self._on_task_terminal_state(tid, "ready")
                     continue
 
                 self._ci_fix_attempts[tid] = attempts
@@ -714,6 +726,7 @@ STRICT RULES (never violate):
                     self.db.update_task(tid, {"status": "ready", "error": err, "finished_at": utcnow()})
                     self.db.add_message(tid, "system", err, project_id=project["id"])
                     self._sync_parent_mission(tid)
+                    self._on_task_terminal_state(tid, "ready")
                     continue
                 self._ci_rebase_attempts[tid] = rb_attempts
                 with self._lock:
@@ -794,6 +807,7 @@ STRICT RULES (never violate):
                         cancel_ev=pr_cancel,
                         proc_holder=pr_proc,
                         preserve_rebase=True,
+                        save_session=False,
                         early_done_check=lambda: is_rebase_cleanly_completed(
                             wt,
                             rb["target_ref"],
@@ -826,6 +840,7 @@ STRICT RULES (never violate):
                             self.db.update_task(task_id, {"status": "ready", "error": err, "finished_at": utcnow()})
                             self.db.add_message(task_id, "system", err, project_id=project["id"])
                             self._sync_parent_mission(task_id)
+                            self._on_task_terminal_state(task_id, "ready")
                             return
                     elif is_rebase_in_progress(wt):
                         abort_rebase(wt)
@@ -837,6 +852,7 @@ STRICT RULES (never violate):
                         self.db.update_task(task_id, {"status": "ready", "error": err, "finished_at": utcnow()})
                         self.db.add_message(task_id, "system", err, project_id=project["id"])
                         self._sync_parent_mission(task_id)
+                        self._on_task_terminal_state(task_id, "ready")
                         return
                 else:
                     abort_rebase(wt)
@@ -938,6 +954,12 @@ STRICT RULES (never violate):
             return {"ok": False, "error": "Task has no active worktree to ship"}
 
         with self._lock:
+            if (
+                task_id in self._active
+                or task_id in self._pending_ids
+                or task_id in self._ci_remediating
+            ):
+                return {"ok": False, "error": "Task is currently active or queued"}
             if task_id in self._shipping_inflight or task_id in self._shipping_active:
                 return {"ok": True, "shipping": True, "already_shipping": True, "task_id": task_id}
             self._shipping_active.add(task_id)
@@ -954,6 +976,7 @@ STRICT RULES (never violate):
                 self.db.update_task(task_id, {"status": "ready", "error": f"Ship error: {exc}", "finished_at": utcnow()})
                 self.db.add_message(task_id, "system", f"Ship failed: {exc}", project_id=project["id"])
                 self._sync_parent_mission(task_id)
+                self._on_task_terminal_state(task_id, "ready")
             finally:
                 with self._lock:
                     self._shipping_active.discard(task_id)
@@ -1008,6 +1031,7 @@ STRICT RULES (never violate):
             self.db.update_task(task_id, {"status": "ready", "error": err_msg, "finished_at": utcnow()})
             self.db.add_message(task_id, "system", f"{log_prefix}: {err_msg}", project_id=project["id"])
             self._sync_parent_mission(task_id)
+            self._on_task_terminal_state(task_id, "ready")
             return {"ok": False, "error": err_msg}
 
         try:
@@ -1078,6 +1102,7 @@ STRICT RULES (never violate):
                             cancel_ev=ship_cancel,
                             proc_holder=ship_proc,
                             preserve_rebase=True,
+                            save_session=False,
                             early_done_check=lambda: is_rebase_cleanly_completed(
                                 wt,
                                 rb["target_ref"],
@@ -1168,6 +1193,7 @@ STRICT RULES (never violate):
                         if not ok_v:
                             self.db.update_task(task_id, {"status": "ready", "error": v_err, "finished_at": utcnow()})
                             self._sync_parent_mission(task_id)
+                            self._on_task_terminal_state(task_id, "ready")
                             return {"ok": False, "error": v_err}
 
                 # Brief lock ONLY for ref freshness check + fast-forward merge/push

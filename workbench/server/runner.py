@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import inspect
 import json
 import os
 import signal
@@ -15,7 +16,7 @@ from pathlib import Path
 from typing import Any
 
 from . import git_ops
-from .backends import BackendRegistry, TurnResult
+from .backends import BackendRegistry, TurnResult, _inspect_descendant_activity, _kill_process_tree
 from .db import Database, parse_depends_on, utcnow
 from .git_ops import (
     cleanup_interrupted_git_state,
@@ -24,7 +25,9 @@ from .git_ops import (
     get_branch_head,
     get_diff_info,
     is_commit_ancestor_or_equal,
+    is_commit_strictly_in_branch,
     redact_secrets,
+    remove_worktree,
     snapshot_worktree_tree_sha,
 )
 from .projects import upgrade_weak_verify_commands
@@ -50,6 +53,7 @@ from .prompts import (
     build_sprint_from_ask_thread,
     derive_sprint_title_from_ask,
 )
+from .dag_recovery import DagRecoveryMixin, _RESUME_CONTINUATION_PROMPT
 from .quick_ask import QuickAskMixin
 from .releases import ReleaseMixin
 from .shipping import ShippingMixin
@@ -66,11 +70,6 @@ __all__ = [
 
 
 _SHUTDOWN_CHECKPOINT_MSG = "Paused cleanly for system update — will resume automatically on startup."
-_RESUME_CONTINUATION_PROMPT = (
-    "Swarm restarted cleanly after a system update. "
-    "Inspect your current worktree (`git status`) and continue right where you left off "
-    "without redoing completed work."
-)
 _STALL_RESUME_PROMPT = (
     "The previous turn stalled due to a transient connection hang. "
     "Inspect git status and continue cleanly from where you left off without redoing completed work."
@@ -84,7 +83,7 @@ _CONFLICT_STALL_RESUME_PROMPT = (
 
 
 
-class TaskRunner(ReleaseMixin, ShippingMixin, QuickAskMixin):
+class TaskRunner(DagRecoveryMixin, ReleaseMixin, ShippingMixin, QuickAskMixin):
     """Concurrent background task executor with bounded parallelism, MergeQueue, and autonomous CIWatcher."""
 
     def __init__(
@@ -108,6 +107,7 @@ class TaskRunner(ReleaseMixin, ShippingMixin, QuickAskMixin):
         self._cancels: dict[str, threading.Event] = {}
         self._procs: dict[str, dict[str, Any]] = {}
         self._active: set[str] = set()
+        self._requeue_after_cancel: dict[str, tuple[bool, str, bool, bool]] = {}
         self._shipping_active: set[str] = set()
         self._shipping_inflight: set[str] = set()
         self._verify_proofs: set[tuple[str, str, str]] = set()
@@ -214,10 +214,11 @@ class TaskRunner(ReleaseMixin, ShippingMixin, QuickAskMixin):
         self._shutting_down.set()
         self._ci_stop.set()
         self._ci_wake.set()
-        procs_to_wait: list[subprocess.Popen[Any]] = []
+        tracked_procs: list[tuple[subprocess.Popen[Any], set[int]]] = []
         with self._lock:
             self._pending.clear()
             self._pending_ids.clear()
+            self._requeue_after_cancel.clear()
             for stored in self._ephemeral_env.values():
                 for k in list(stored.keys()):
                     stored[k] = ""
@@ -228,8 +229,10 @@ class TaskRunner(ReleaseMixin, ShippingMixin, QuickAskMixin):
                 ev.set()
             for holder in self._procs.values():
                 proc = holder.get("proc")
-                if proc and proc.poll() is None:
-                    procs_to_wait.append(proc)
+                if proc is not None:
+                    snap = _inspect_descendant_activity(proc.pid)
+                    desc = set(snap.pids) if snap else set()
+                    tracked_procs.append((proc, desc))
                     try:
                         os.killpg(proc.pid, signal.SIGTERM)
                     except Exception:
@@ -237,18 +240,30 @@ class TaskRunner(ReleaseMixin, ShippingMixin, QuickAskMixin):
                             proc.terminate()
                         except Exception:
                             pass
+                    for dpid in desc:
+                        try:
+                            os.kill(dpid, signal.SIGTERM)
+                        except Exception:
+                            pass
         with self._ask_lock:
             for ev in self._ask_cancels.values():
                 ev.set()
             for holder in self._ask_procs.values():
                 proc = holder.get("proc")
-                if proc and proc.poll() is None:
-                    procs_to_wait.append(proc)
+                if proc is not None:
+                    snap = _inspect_descendant_activity(proc.pid)
+                    desc = set(snap.pids) if snap else set()
+                    tracked_procs.append((proc, desc))
                     try:
                         os.killpg(proc.pid, signal.SIGTERM)
                     except Exception:
                         try:
                             proc.terminate()
+                        except Exception:
+                            pass
+                    for dpid in desc:
+                        try:
+                            os.kill(dpid, signal.SIGTERM)
                         except Exception:
                             pass
 
@@ -257,93 +272,44 @@ class TaskRunner(ReleaseMixin, ShippingMixin, QuickAskMixin):
             self._record_shutdown_checkpoint(tid)
 
         # Wait briefly (up to 2s) for child processes to terminate cleanly on SIGTERM
-        # and active worker turns to unwind before the database closes.
+        # and active worker turns to unwind before escalating survivors to SIGKILL.
         deadline = time.monotonic() + 2.0
         while time.monotonic() < deadline:
-            procs_alive = any(p.poll() is None for p in procs_to_wait)
+            procs_alive = any(p.poll() is None for p, _ in tracked_procs)
             with self._lock:
                 workers_alive = bool(self._active or self._shipping_active)
             if not procs_alive and not workers_alive:
                 break
             time.sleep(0.05)
 
+        # Escalate any surviving tracked process groups and descendants to SIGKILL and wait up to 1s for reaping.
+        for proc, desc in tracked_procs:
+            _kill_process_tree(proc, extra_pids=desc, grace_seconds=0.0)
+        reap_deadline = time.monotonic() + 1.0
+        for proc, _ in tracked_procs:
+            remaining = reap_deadline - time.monotonic()
+            if remaining <= 0:
+                break
+            if proc.poll() is None:
+                try:
+                    proc.wait(timeout=remaining)
+                except Exception:
+                    pass
+
+        # Join CI watcher briefly before closing the DB.
+        if self._ci_thread.is_alive():
+            self._ci_thread.join(timeout=2.0)
+
+        # Flush any active execution clocks while SQLite is still open.
+        try:
+            open_clocks = self.db.query_all("SELECT id FROM tasks WHERE active_since != ''")
+            for row in open_clocks:
+                self.db.flush_active_seconds(str(row["id"]))
+        except Exception:
+            pass
+
         self._pool.shutdown(wait=False)
         self._ask_pool.shutdown(wait=False)
-
-    def _dependency_state(self, task: dict[str, Any] | None) -> tuple[str, list[str]]:
-        """Evaluate prerequisite tasks in `depends_on_json`: returns ('ready'|'waiting'|'blocked', ids)."""
-        if not task:
-            return "ready", []
-        dep_ids = parse_depends_on(task.get("depends_on_json"))
-        if not dep_ids:
-            return "ready", []
-        blocked: list[str] = []
-        waiting: list[str] = []
-        for dep_id in dep_ids:
-            dep = self.db.get_task(dep_id)
-            if not dep or dep.get("status") in ("failed", "stopped"):
-                blocked.append(dep_id)
-            elif dep.get("status") != "shipped":
-                waiting.append(dep_id)
-        if blocked:
-            return "blocked", blocked
-        if waiting:
-            return "waiting", waiting
-        return "ready", []
-
-    def _fail_blocked_task(self, task: dict[str, Any], blocked_ids: list[str]) -> None:
-        """Fail a queued dependent task cleanly when one or more prerequisite tasks failed or stopped."""
-        tid = task["id"]
-        fresh = self.db.get_task(tid)
-        if not fresh or fresh.get("status") != "queued":
-            return
-        labels: list[str] = []
-        for bid in blocked_ids[:3]:
-            bt = self.db.get_task(bid)
-            if bt:
-                labels.append(f"{bt['title']} ({bt['status']})")
-            else:
-                labels.append(f"{bid} (missing)")
-        err = f"Blocked: prerequisite task did not ship ({', '.join(labels)})."
-        self.db.update_task(tid, {"status": "failed", "error": err, "finished_at": utcnow()})
-        self.db.add_message(tid, "system", err, project_id=fresh["project_id"])
-        self._sync_parent_mission(tid)
-        self._on_task_terminal_state(tid, "failed")
-
-    def _on_task_terminal_state(self, task_id: str, _terminal_status: str) -> None:
-        """Unblock ready wave dependents or cleanly fail blocked dependents when a prerequisite finishes."""
-        if self._shutting_down.is_set():
-            return
-        dependents = self.db.list_dependent_tasks(task_id)
-        if not dependents:
-            return
-        need_dispatch = False
-        for dep in dependents:
-            if dep.get("status") != "queued":
-                continue
-            state, ids = self._dependency_state(dep)
-            did = dep["id"]
-            if state == "blocked":
-                with self._lock:
-                    if did in self._pending_ids:
-                        self._pending = deque(x for x in self._pending if x[0] != did)
-                        self._pending_ids.discard(did)
-                self._fail_blocked_task(dep, ids)
-            elif state == "ready":
-                self.db.add_message(
-                    did,
-                    "system",
-                    "All prerequisite tasks shipped — starting dependent wave task.",
-                    project_id=dep["project_id"],
-                )
-                with self._lock:
-                    in_pending = did in self._pending_ids
-                if in_pending:
-                    need_dispatch = True
-                else:
-                    self.enqueue(did, skip_clarify=True)
-        if need_dispatch:
-            self._dispatch_pending()
 
     def _dispatch_pending(self) -> None:
         jobs: list[tuple[str, bool, str, bool, bool, threading.Event, dict[str, Any]]] = []
@@ -359,12 +325,38 @@ class TaskRunner(ReleaseMixin, ShippingMixin, QuickAskMixin):
         for nid, sc, fu, rp, vo, ev, holder in jobs:
             self._pool.submit(self._run_safe, nid, ev, holder, sc, fu, rp, vo)
 
-    def _clear_active_and_dispatch(self, task_id: str) -> None:
+    def _clear_active_and_dispatch(self, task_id: str) -> bool:
+        """Clear active state; atomically re-enqueue if interrupted for requeue. Returns True if requeued."""
+        requeued = False
         with self._lock:
             self._active.discard(task_id)
             self._cancels.pop(task_id, None)
             self._procs.pop(task_id, None)
+            requeue_spec = self._requeue_after_cancel.pop(task_id, None)
+            if requeue_spec is not None and not self._shutting_down.is_set():
+                sc, fu, rp, vo = requeue_spec
+                if (
+                    task_id not in self._pending_ids
+                    and task_id not in self._shipping_active
+                    and task_id not in self._shipping_inflight
+                    and task_id not in self._ci_remediating
+                ):
+                    self._pending.append((task_id, sc, fu, rp, vo))
+                    self._pending_ids.add(task_id)
+                    requeued = True
+        if requeued:
+            try:
+                cur = self.db.get_task(task_id)
+                if cur and cur.get("status") != "queued":
+                    self.db.update_task(
+                        task_id,
+                        {"status": "queued", "error": "", "finished_at": ""},
+                        emit_event=False,
+                    )
+            except Exception:
+                pass
         self._dispatch_pending()
+        return requeued
 
     def _pop_next_locked(
         self,
@@ -377,7 +369,12 @@ class TaskRunner(ReleaseMixin, ShippingMixin, QuickAskMixin):
         while self._pending:
             item = self._pending.popleft()
             tid, sc, fu, rp, vo = item
-            if tid in self._active:
+            if (
+                tid in self._active
+                or tid in self._shipping_active
+                or tid in self._shipping_inflight
+                or tid in self._ci_remediating
+            ):
                 self._pending_ids.discard(tid)
                 continue
             task = self.db.get_task(tid)
@@ -406,163 +403,80 @@ class TaskRunner(ReleaseMixin, ShippingMixin, QuickAskMixin):
             self._pending = kept
         return picked
 
+    def is_shipping(self, task_id: str) -> bool:
+        with self._lock:
+            return (
+                task_id in self._shipping_active
+                or task_id in self._shipping_inflight
+                or task_id in self._ci_remediating
+            )
+
     def is_running(self, task_id: str) -> bool:
         with self._lock:
-            return task_id in self._active or task_id in self._shipping_active
+            return (
+                task_id in self._active
+                or task_id in self._shipping_active
+                or task_id in self._shipping_inflight
+                or task_id in self._ci_remediating
+            )
 
-    def _resume_ship_safe(self, task_id: str) -> None:
-        try:
+    def interrupt_and_requeue(
+        self,
+        task_id: str,
+        *,
+        skip_clarify: bool = False,
+        follow_up_prompt: str = "",
+        revise_plan: bool = False,
+        verify_only: bool = False,
+    ) -> bool:
+        """Cancel an active turn WITHOUT marking it stopped or clearing ephemeral_env, atomically re-enqueuing on exit."""
+        if self._shutting_down.is_set():
+            return False
+        need_dispatch = False
+        with self._lock:
             if self._shutting_down.is_set():
-                self._record_shutdown_checkpoint(task_id)
-                return
-            self.ship_task_sync(task_id, push=True)
-        except Exception as exc:
-            if self._shutting_down.is_set():
-                self._record_shutdown_checkpoint(task_id)
-                return
-            task = self.db.get_task(task_id)
-            pid = task["project_id"] if task else ""
-            self.db.update_task(task_id, {"status": "ready", "error": f"Resume ship error: {exc}"})
-            self.db.add_message(task_id, "system", f"Resume ship failed: {exc}", project_id=pid)
-        finally:
-            with self._lock:
-                self._shipping_active.discard(task_id)
-            if not self._shutting_down.is_set():
-                self._sync_parent_mission(task_id)
-
-    def resume_interrupted(self) -> list[str]:
-        """Reconcile detached releases and losslessly recover all tasks interrupted by a restart/switch."""
-        try:
-            upgrade_weak_verify_commands(self.db)
-        except Exception:
-            pass
-        try:
-            self.reconcile_command_releases()
-        except Exception:
-            pass
-        try:
-            self.reconcile_deploying_releases()
-        except Exception:
-            pass
-        try:
-            self.reconcile_interrupted_asks()
-        except Exception:
-            pass
-        self._cleanup_stale_worktree_trash()
-        resumed: list[str] = []
-        seen: set[str] = set()
-
-        for status in ("shipping", "verifying", "running", "planning", "triaging", "queued"):
-            for t in self.db.list_tasks(status=status, limit=500):
-                tid = t["id"]
-                if tid in seen:
-                    continue
-                seen.add(tid)
-                wt_str = (t.get("worktree_path") or "").strip()
-                wt_path = Path(wt_str) if wt_str else None
-                has_worktree = bool(wt_path and wt_path.is_dir())
-                has_session = bool((t.get("session_id") or "").strip())
-
-                if status == "shipping":
-                    if has_worktree and wt_path is not None:
-                        cleanup_interrupted_git_state(wt_path)
-                        with self._lock:
-                            if tid in self._active or tid in self._pending_ids or tid in self._shipping_active:
-                                continue
-                            self._shipping_active.add(tid)
-                        self._pool.submit(self._resume_ship_safe, tid)
-                        resumed.append(tid)
-                    elif t.get("pr_url"):
-                        self.db.update_task(tid, {"status": "watching_ci", "error": ""})
-                        self._ci_wake.set()
-                        resumed.append(tid)
-                    else:
-                        project = self.db.get_project(t["project_id"])
-                        head = (t.get("head_commit") or "").strip()
-                        if project and head:
-                            repo = Path(project["path"])
-                            def_head = get_branch_head(repo, project["default_branch"], fetch=False)
-                            if def_head and is_commit_ancestor_or_equal(repo, head, def_head):
-                                self._finalize_shipped(tid, project, head, run_deploy=True)
-                                resumed.append(tid)
-                                continue
-                        self.db.update_task(
-                            tid,
-                            {
-                                "status": "ready",
-                                "error": "Worktree missing after restart while shipping — please review or retry.",
-                            },
-                        )
-                        self._sync_parent_mission(tid)
-                elif status == "verifying":
-                    if has_worktree and wt_path is not None:
-                        cleanup_interrupted_git_state(wt_path)
-                        if self.enqueue(tid, skip_clarify=True, verify_only=True):
-                            resumed.append(tid)
-                    else:
-                        if self.enqueue(tid, skip_clarify=has_session):
-                            resumed.append(tid)
-                elif status == "running":
-                    if has_worktree and wt_path is not None:
-                        cleanup_interrupted_git_state(wt_path)
-                    if has_session and has_worktree:
-                        if self.enqueue(tid, skip_clarify=True, follow_up_prompt=_RESUME_CONTINUATION_PROMPT):
-                            resumed.append(tid)
-                    else:
-                        if self.enqueue(tid, skip_clarify=has_session):
-                            resumed.append(tid)
-                elif status == "planning":
-                    has_plan = bool((t.get("plan_text") or "").strip() or (t.get("plan_json") or "").strip())
-                    if has_plan:
-                        user_msgs = [m for m in self.db.list_messages(tid) if m.get("role") == "user" and (m.get("content") or "").strip()]
-                        latest_feedback = user_msgs[-1]["content"].strip() if len(user_msgs) > 1 else ""
-                        if latest_feedback:
-                            if self.enqueue(tid, skip_clarify=True, follow_up_prompt=latest_feedback, revise_plan=True):
-                                resumed.append(tid)
-                        else:
-                            self.db.update_task(tid, {"status": "awaiting_approval", "error": ""})
-                            resumed.append(tid)
-                    else:
-                        if self.enqueue(tid, skip_clarify=False):
-                            resumed.append(tid)
-                else:
-                    # queued / triaging
-                    if status == "queued":
-                        dep_state, dep_ids = self._dependency_state(t)
-                        if dep_state == "blocked":
-                            self._fail_blocked_task(t, dep_ids)
-                            continue
-                        if dep_state == "waiting":
-                            continue
-                    if self.enqueue(tid, skip_clarify=has_session or bool(t.get("parent_task_id"))):
-                        resumed.append(tid)
-
-        # Re-sync parent mission rollup for any swarming parent tasks once children recover.
-        for parent in self.db.list_tasks(status="swarming", limit=500):
-            self._sync_parent_mission_by_id(parent["id"])
-
-        return resumed
-
-    def _cleanup_stale_worktree_trash(self) -> None:
-        """Sweep any leftover `.trash-*` directories from prior crashed cleanups in a background thread."""
-        root = self.worktrees_root
-        if not root.is_dir():
-            return
-
-        def _sweep() -> None:
-            import shutil
-
-            try:
-                for p in root.glob("*/.trash-*"):
-                    shutil.rmtree(p, ignore_errors=True)
-            except Exception:
-                pass
-
-        threading.Thread(target=_sweep, name="wb-wt-sweep", daemon=True).start()
+                return False
+            if (
+                task_id in self._shipping_active
+                or task_id in self._shipping_inflight
+                or task_id in self._ci_remediating
+            ):
+                return False
+            if task_id in self._active:
+                self._requeue_after_cancel[task_id] = (skip_clarify, follow_up_prompt, revise_plan, verify_only)
+                ev = self._cancels.get(task_id)
+                holder = self._procs.get(task_id)
+                if ev:
+                    ev.set()
+                proc = holder.get("proc") if holder else None
+                if proc is not None:
+                    try:
+                        os.killpg(proc.pid, signal.SIGTERM)
+                    except Exception:
+                        try:
+                            proc.terminate()
+                        except Exception:
+                            pass
+                return True
+            if task_id in self._pending_ids:
+                self._pending = deque(x for x in self._pending if x[0] != task_id)
+                self._pending.append((task_id, skip_clarify, follow_up_prompt, revise_plan, verify_only))
+                need_dispatch = True
+        if need_dispatch:
+            self._dispatch_pending()
+            return True
+        return self.enqueue(
+            task_id,
+            skip_clarify=skip_clarify,
+            follow_up_prompt=follow_up_prompt,
+            revise_plan=revise_plan,
+            verify_only=verify_only,
+        )
 
     def stop_task(self, task_id: str, *, _cascade: bool = False) -> bool:
         self.clear_ephemeral_env(task_id)
         with self._lock:
+            self._requeue_after_cancel.pop(task_id, None)
             if task_id in self._pending_ids:
                 self._pending = deque(x for x in self._pending if x[0] != task_id)
                 self._pending_ids.discard(task_id)
@@ -570,12 +484,13 @@ class TaskRunner(ReleaseMixin, ShippingMixin, QuickAskMixin):
             holder = self._procs.get(task_id)
             if ev:
                 ev.set()
-            if holder and holder.get("proc") and holder["proc"].poll() is None:
+            proc = holder.get("proc") if holder else None
+            if proc is not None:
                 try:
-                    os.killpg(holder["proc"].pid, 15)
+                    os.killpg(proc.pid, signal.SIGTERM)
                 except Exception:
                     try:
-                        holder["proc"].terminate()
+                        proc.terminate()
                     except Exception:
                         pass
         task = self.db.get_task(task_id)
@@ -637,7 +552,13 @@ class TaskRunner(ReleaseMixin, ShippingMixin, QuickAskMixin):
         with self._lock:
             if self._shutting_down.is_set():
                 return False
-            if task_id in self._active or task_id in self._pending_ids:
+            if (
+                task_id in self._active
+                or task_id in self._pending_ids
+                or task_id in self._shipping_active
+                or task_id in self._shipping_inflight
+                or task_id in self._ci_remediating
+            ):
                 return False
             self._pending.append((task_id, skip_clarify, follow_up_prompt, revise_plan, verify_only))
             self._pending_ids.add(task_id)
@@ -660,71 +581,25 @@ class TaskRunner(ReleaseMixin, ShippingMixin, QuickAskMixin):
             if self._shutting_down.is_set():
                 self._record_shutdown_checkpoint(task_id)
                 return
+            if cancel_ev.is_set():
+                return
             task = self.db.get_task(task_id)
             pid = task["project_id"] if task else ""
             self.db.update_task(task_id, {"status": "failed", "error": str(exc), "finished_at": utcnow()})
+            self.db.dismiss_open_questions(task_id, "Dismissed: task failed.", answered_by="system")
             self.db.add_message(task_id, "system", f"Unexpected runner error: {exc}", project_id=pid)
         finally:
-            self._clear_active_and_dispatch(task_id)
-            if not self._shutting_down.is_set():
+            requeued = self._clear_active_and_dispatch(task_id)
+            if not self._shutting_down.is_set() and not requeued:
                 self._sync_parent_mission(task_id)
                 latest = self.db.get_task(task_id)
                 if latest is None or latest.get("status") in ("ready", "shipped", "failed", "stopped"):
                     self.clear_ephemeral_env(task_id)
-                if latest and latest.get("status") in ("failed", "stopped"):
+                if latest and (
+                    latest.get("status") in ("failed", "stopped")
+                    or (latest.get("status") == "ready" and (latest.get("error") or "").strip())
+                ):
                     self._on_task_terminal_state(task_id, latest["status"])
-
-    def _sync_parent_mission(self, child_task_id: str) -> None:
-        """Roll up child worker status onto parent Swarm mission automatically."""
-        child = self.db.get_task(child_task_id)
-        if not child or not child.get("parent_task_id"):
-            return
-        self._sync_parent_mission_by_id(child["parent_task_id"])
-
-    def _sync_parent_mission_by_id(self, parent_id: str) -> None:
-        parent = self.db.get_task(parent_id)
-        if not parent or parent.get("status") == "stopped":
-            return
-        children = self.db.list_child_tasks(parent_id)
-        if not children:
-            return
-        statuses = [c["status"] for c in children]
-        total = len(children)
-        shipped = sum(1 for s in statuses if s == "shipped")
-        ready = sum(1 for s in statuses if s == "ready")
-        failed_children = [c for c in children if c["status"] == "failed"]
-        failed = len(failed_children)
-        needs = sum(1 for s in statuses if s in ("needs_input", "awaiting_approval"))
-        active = sum(1 for s in statuses if s in ("queued", "triaging", "planning", "running", "verifying", "watching_ci", "shipping"))
-
-        summary = f"{shipped + ready}/{total} workers done"
-        patch: dict[str, Any] = {}
-        if shipped == total:
-            new_status = "shipped"
-            patch["error"] = ""
-        elif active > 0:
-            new_status = "swarming"
-            patch["error"] = ""
-        elif needs > 0:
-            new_status = "needs_input"
-        elif failed > 0:
-            new_status = "failed"
-            names = ", ".join(c["title"] for c in failed_children[:3])
-            summary = f"{shipped + ready}/{total} workers done ({failed} failed)"
-            if (shipped + ready) > 0:
-                patch["error"] = f"{failed}/{total} worker(s) failed ({names}); {shipped} shipped."
-            else:
-                patch["error"] = f"All {failed}/{total} worker(s) failed ({names})."
-        elif (shipped + ready) > 0:
-            new_status = "ready"
-        else:
-            new_status = "stopped"
-
-        patch["status"] = new_status
-        patch["diff_summary"] = summary
-        if new_status in ("shipped", "ready", "failed", "stopped"):
-            patch["finished_at"] = utcnow()
-        self.db.update_task(parent_id, patch)
 
     def _resolve_backend_model(self, project: dict[str, Any], task: dict[str, Any]) -> tuple[str, str, str]:
         backend_id = task.get("backend") or project.get("default_backend") or self.db.get_setting("default_backend", "agy")
@@ -779,6 +654,25 @@ class TaskRunner(ReleaseMixin, ShippingMixin, QuickAskMixin):
                 cost_usd=u.cost_usd,
             )
 
+    @staticmethod
+    def _execution_idle_timeout_seconds(model: str, effort: str) -> int:
+        """Give deep-thinking/high/carbon models a wider non-tool idle window (600s vs 300s)."""
+        m_low = (model or "").strip().lower()
+        e_low = (effort or "").strip().lower()
+        if any(tok in m_low for tok in ("carbon", "xhigh", "-high", "thinking", "opus")) or e_low in ("high", "xhigh", "max"):
+            return 600
+        return 300
+
+    @staticmethod
+    def _backend_accepts_kwarg(backend: Any, kwarg_name: str) -> bool:
+        try:
+            sig = inspect.signature(backend.run_turn)
+            if kwarg_name in sig.parameters:
+                return True
+            return any(p.kind == inspect.Parameter.VAR_KEYWORD for p in sig.parameters.values())
+        except Exception:
+            return False
+
     def _run_turn_with_recovery(
         self,
         *,
@@ -796,6 +690,9 @@ class TaskRunner(ReleaseMixin, ShippingMixin, QuickAskMixin):
         preserve_rebase: bool = False,
         early_done_check: Callable[[], bool] | None = None,
         verify_cmd: str = "",
+        fresh_prompt: str = "",
+        save_session: bool = True,
+        idle_timeout_seconds: int | None = None,
     ) -> tuple[TurnResult, int]:
         """Run an execution turn with up to 2 automatic recovery attempts on stall/interrupt/transient errors.
 
@@ -805,6 +702,7 @@ class TaskRunner(ReleaseMixin, ShippingMixin, QuickAskMixin):
         When `preserve_rebase=True`, stale git lock files are cleared without aborting the active rebase.
         When `early_done_check` returns True after a failed turn, recovery short-circuits immediately.
         """
+        base_fresh_prompt = (fresh_prompt or prompt).strip()
 
         def _invoke(turn_prompt: str, sid: str) -> TurnResult:
             turn_kwargs: dict[str, Any] = {
@@ -817,18 +715,21 @@ class TaskRunner(ReleaseMixin, ShippingMixin, QuickAskMixin):
                 "on_event": self._stream_handler(
                     task_id,
                     project_id,
+                    save_session=save_session,
                     wt_dir=cwd if verify_cmd else None,
                     verify_cmd=verify_cmd,
                 ),
                 "cancel_event": cancel_ev,
                 "proc_holder": proc_holder,
             }
+            if idle_timeout_seconds is not None and self._backend_accepts_kwarg(backend, "idle_timeout_seconds"):
+                turn_kwargs["idle_timeout_seconds"] = idle_timeout_seconds
             ephem_env = self._get_ephemeral_env(task_id)
             if ephem_env:
                 turn_kwargs["extra_env"] = ephem_env
             turn_res = backend.run_turn(**turn_kwargs)
             self._record_usage(task_id, turn_res)
-            if turn_res.session_id:
+            if save_session and turn_res.session_id:
                 try:
                     self.db.update_task(task_id, {"session_id": turn_res.session_id}, emit_event=False)
                 except Exception:
@@ -838,13 +739,13 @@ class TaskRunner(ReleaseMixin, ShippingMixin, QuickAskMixin):
         def _fresh_session_prompt() -> str:
             if preserve_rebase:
                 return (
-                    f"{prompt}\n\n"
+                    f"{base_fresh_prompt}\n\n"
                     "The previous session was interrupted mid-rebase, so you are continuing in a fresh session "
                     "inside the same worktree. Inspect `git status`, finish resolving any remaining conflict markers, "
                     "and complete `GIT_EDITOR=true git rebase --continue` without running full test suites."
                 )
             return (
-                f"{prompt}\n\n"
+                f"{base_fresh_prompt}\n\n"
                 "The previous session could not be resumed, so you are continuing "
                 "in a fresh session inside the same worktree. Inspect git status and continue cleanly "
                 "from where it left off without redoing completed work."
@@ -871,10 +772,11 @@ class TaskRunner(ReleaseMixin, ShippingMixin, QuickAskMixin):
             if self._shutting_down.is_set() or cancel_ev.is_set():
                 return res, 1
             cleanup_interrupted_git_state(cwd, abort_in_progress=not preserve_rebase)
-            try:
-                self.db.update_task(task_id, {"session_id": ""}, emit_event=False)
-            except Exception:
-                pass
+            if save_session:
+                try:
+                    self.db.update_task(task_id, {"session_id": ""}, emit_event=False)
+                except Exception:
+                    pass
             res = _invoke(_fresh_session_prompt(), "")
             if self._shutting_down.is_set() or cancel_ev.is_set() or res.ok:
                 return res, 1
@@ -916,7 +818,7 @@ class TaskRunner(ReleaseMixin, ShippingMixin, QuickAskMixin):
             return res, 1
 
         cleanup_interrupted_git_state(cwd, abort_in_progress=not preserve_rebase)
-        latest_task = self.db.get_task(task_id)
+        latest_task = self.db.get_task(task_id) if save_session else None
         resume_sid = (
             res.session_id
             or (latest_task.get("session_id") if latest_task else "")
@@ -927,7 +829,7 @@ class TaskRunner(ReleaseMixin, ShippingMixin, QuickAskMixin):
         attempt1_prompt = (
             resume_hint
             if resume_sid
-            else f"{prompt}\n\n{resume_hint}"
+            else f"{base_fresh_prompt}\n\n{resume_hint}"
         )
         res = _invoke(attempt1_prompt, resume_sid)
         if self._shutting_down.is_set() or cancel_ev.is_set() or res.ok:
@@ -951,10 +853,11 @@ class TaskRunner(ReleaseMixin, ShippingMixin, QuickAskMixin):
             return res, 2
 
         cleanup_interrupted_git_state(cwd, abort_in_progress=not preserve_rebase)
-        try:
-            self.db.update_task(task_id, {"session_id": ""}, emit_event=False)
-        except Exception:
-            pass
+        if save_session:
+            try:
+                self.db.update_task(task_id, {"session_id": ""}, emit_event=False)
+            except Exception:
+                pass
         res = _invoke(_fresh_session_prompt(), "")
         return res, 2
 
@@ -1239,12 +1142,13 @@ class TaskRunner(ReleaseMixin, ShippingMixin, QuickAskMixin):
                             self.enqueue(child["id"], skip_clarify=True)
                     return
             elif not triage_res.ok:
-                if _is_auth_error(triage_res.error):
+                if _is_auth_error(triage_res.error) or task.get("mode") == "plan":
                     friendly_err = _format_friendly_execution_error(triage_res.error, recovery_attempts=triage_recovered)
                     self.db.update_task(
                         task_id,
                         {"status": "failed", "error": friendly_err, "finished_at": utcnow()},
                     )
+                    self.db.dismiss_open_questions(task_id, "Dismissed: task failed.", answered_by="system")
                     self.db.add_message(task_id, "system", friendly_err, project_id=project["id"])
                     return
                 # Graceful degradation: if triage timed out or hit a backend error after retry,
@@ -1256,6 +1160,17 @@ class TaskRunner(ReleaseMixin, ShippingMixin, QuickAskMixin):
                     f"Initial request review {triage_reason} — proceeding directly to implementation.",
                     project_id=project["id"],
                 )
+            elif task.get("mode") == "plan":
+                # Never bypass explicit plan mode even if triage returned unstructured text.
+                plan_text = _strip_control_blocks(triage_res.text) or "Ready to implement."
+                self.db.update_task(task_id, {"plan_text": plan_text, "status": "awaiting_approval"})
+                self.db.add_message(
+                    task_id,
+                    "assistant",
+                    f"### Proposed Plan\n\n{plan_text}",
+                    project_id=project["id"],
+                )
+                return
 
         if self._shutting_down.is_set():
             self._record_shutdown_checkpoint(task_id)
@@ -1312,21 +1227,32 @@ class TaskRunner(ReleaseMixin, ShippingMixin, QuickAskMixin):
                 for q in self.db.list_questions(task_id)
                 if q.get("answer") and q.get("answered_by") != "system"
             ]
+            full_execute_prompt = _build_execute_prompt(project, task, self.db, answered_qa=answered_qa)
             if follow_up_prompt:
                 exec_prompt = follow_up_prompt
+                fresh_fallback_prompt = (
+                    f"{full_execute_prompt}\n\nLatest follow-up / continuation instructions:\n{follow_up_prompt}"
+                )
             else:
-                exec_prompt = _build_execute_prompt(project, task, self.db, answered_qa=answered_qa)
+                exec_prompt = full_execute_prompt
+                fresh_fallback_prompt = full_execute_prompt
 
+            exec_idle_timeout = self._execution_idle_timeout_seconds(
+                model or task.get("model") or "",
+                effort,
+            )
             res, recovery_attempts = self._run_turn_with_recovery(
                 task_id=task_id,
                 project_id=project["id"],
                 backend=backend,
                 cwd=wt_dir,
                 prompt=exec_prompt,
+                fresh_prompt=fresh_fallback_prompt,
                 session_id=task.get("session_id", ""),
                 model=model,
                 effort=effort,
                 timeout_seconds=3600,
+                idle_timeout_seconds=exec_idle_timeout,
                 cancel_ev=cancel_ev,
                 proc_holder=proc_holder,
                 verify_cmd=(project.get("verify_cmd") or "").strip(),
@@ -1340,6 +1266,7 @@ class TaskRunner(ReleaseMixin, ShippingMixin, QuickAskMixin):
             if not res.ok:
                 friendly_err = _format_friendly_execution_error(res.error, recovery_attempts=recovery_attempts)
                 self.db.update_task(task_id, {"status": "failed", "error": friendly_err, "finished_at": utcnow()})
+                self.db.dismiss_open_questions(task_id, "Dismissed: task failed.", answered_by="system")
                 self.db.add_message(task_id, "system", friendly_err, project_id=project["id"])
                 return
 
@@ -1408,11 +1335,39 @@ class TaskRunner(ReleaseMixin, ShippingMixin, QuickAskMixin):
 
         ship_mode = project.get("ship_mode", "auto_merge")
         pr_body = _strip_control_blocks(res_text)
-        if ship_mode == "auto_merge" and diff["files"]:
+        has_repo_changes = bool(diff["files"] or diff.get("commits") or diff.get("commit_count"))
+        if ship_mode == "auto_merge" and not has_repo_changes:
+            # Clean 0-file completion (e.g. read-only audit/research worker): transition to shipped
+            # so downstream DAG `depends_on` workers unblock immediately instead of deadlocking in `ready`.
+            self.clear_ephemeral_env(task_id)
+            self.db.update_task(
+                task_id,
+                {
+                    "status": "shipped",
+                    "worktree_path": "",
+                    "error": "",
+                    "finished_at": utcnow(),
+                },
+            )
+            self.db.add_message(
+                task_id,
+                "system",
+                "Completed cleanly with no repository changes.",
+                project_id=project["id"],
+            )
+            try:
+                remove_worktree(repo, wt_dir, branch)
+            except Exception:
+                pass
+            self._schedule_layman_summary(task_id, res_text)
+            self._sync_parent_mission(task_id)
+            self._on_task_terminal_state(task_id, "shipped")
+            self._dispatch_pending()
+        elif ship_mode == "auto_merge" and has_repo_changes:
             self.ship_task_sync(task_id, push=True, run_deploy=True, pr_body=pr_body)
-        elif ship_mode == "auto_pr" and diff["files"]:
+        elif ship_mode == "auto_pr" and has_repo_changes:
             self._enter_auto_pr_mode(task_id, pr_body=pr_body)
-        elif ship_mode == "pr" and diff["files"]:
+        elif ship_mode == "pr" and has_repo_changes:
             pr_res = git_ops.create_pull_request(
                 repo=repo,
                 wt_dir=wt_dir,

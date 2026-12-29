@@ -48,16 +48,6 @@ def main(argv: list[str] | None = None) -> int:
         port=args.port,
         unix_socket=Path(args.unix_socket).expanduser().resolve() if args.unix_socket else None,
     )
-    server.start()
-
-    resumed = runner.resume_interrupted()
-    if resumed:
-        print(f"Resumed {len(resumed)} in-flight task(s): {', '.join(resumed)}", flush=True)
-
-    print(f"Swarm listening on http://{args.host}:{server.port}", flush=True)
-    if args.unix_socket:
-        print(f"Swarm Unix socket: {args.unix_socket}", flush=True)
-
     stop_ev = threading.Event()
 
     def _sig(_signum: int, _frame: object) -> None:
@@ -67,6 +57,16 @@ def main(argv: list[str] | None = None) -> int:
     signal.signal(signal.SIGTERM, _sig)
 
     try:
+        server.start()
+
+        resumed = runner.resume_interrupted()
+        if resumed:
+            print(f"Resumed {len(resumed)} in-flight task(s): {', '.join(resumed)}", flush=True)
+
+        print(f"Swarm listening on http://{args.host}:{server.port}", flush=True)
+        if args.unix_socket:
+            print(f"Swarm Unix socket: {args.unix_socket}", flush=True)
+
         while not stop_ev.is_set():
             stop_ev.wait(timeout=1.0)
     finally:
