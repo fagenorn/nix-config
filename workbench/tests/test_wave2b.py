@@ -968,7 +968,7 @@ class Wave2BHardeningTest(unittest.TestCase):
         with (
             mock.patch.object(git_ops_mod, "count_unreleased_commits", return_value=(1, ["Fix"])),
             mock.patch.object(git_ops_mod, "inspect_branch_checks", return_value={"ok": True, "state": "success"}),
-            mock.patch.object(self.runner._pool, "submit"),
+            mock.patch.object(self.runner._ops_pool, "submit"),
         ):
             self.runner.poll_releases_once()
 

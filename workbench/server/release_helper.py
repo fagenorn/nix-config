@@ -92,7 +92,9 @@ def format_branch_release_detail(
 
 
 _DETACHED_RELEASE_HELPER = r"""
+import contextlib
 import datetime
+import fcntl
 import json
 import os
 import signal
@@ -131,45 +133,82 @@ def _tail_log(limit: int = 4000) -> str:
     except Exception:
         return ""
 
+@contextlib.contextmanager
+def _repo_lock(repo_dir: Path):
+    dot_git = repo_dir.resolve() / ".git"
+    lock_file = dot_git / "wb-repo.lock" if dot_git.is_dir() else None
+    if lock_file is None:
+        yield
+        return
+    fh = open(lock_file, "a+", encoding="utf-8")
+    try:
+        fcntl.flock(fh.fileno(), fcntl.LOCK_EX)
+        yield
+    finally:
+        try:
+            fcntl.flock(fh.fileno(), fcntl.LOCK_UN)
+        except OSError:
+            pass
+        try:
+            fh.close()
+        except OSError:
+            pass
+
 head_sha = ""
 try:
     result_path.parent.mkdir(parents=True, exist_ok=True)
     pid_path.write_text(str(os.getpid()), encoding="utf-8")
     print(f"[{_utcnow()}] Starting detached release in {repo}: {deploy_cmd}", flush=True)
-    has_origin = subprocess.run(
-        ["git", "-C", str(repo), "remote", "get-url", "origin"],
-        stdout=subprocess.DEVNULL,
-        stderr=subprocess.DEVNULL,
-    ).returncode == 0
-    if has_origin:
-        print(f"[{_utcnow()}] Updating checkout from origin/{def_branch}...", flush=True)
-        f_rc = subprocess.run(["git", "-C", str(repo), "fetch", "origin", def_branch], text=True, timeout=60).returncode
-        if f_rc != 0:
-            raise RuntimeError(f"git fetch origin {def_branch} failed with exit code {f_rc}")
-        cur_br = subprocess.run(
-            ["git", "-C", str(repo), "branch", "--show-current"],
-            capture_output=True,
-            text=True,
-        ).stdout.strip()
-        if cur_br and cur_br != def_branch:
-            dirty = subprocess.run(
-                ["git", "-C", str(repo), "status", "--porcelain"],
+    with _repo_lock(repo):
+        has_origin = subprocess.run(
+            ["git", "-C", str(repo), "remote", "get-url", "origin"],
+            stdout=subprocess.DEVNULL,
+            stderr=subprocess.DEVNULL,
+        ).returncode == 0
+        if has_origin:
+            print(f"[{_utcnow()}] Updating checkout from origin/{def_branch}...", flush=True)
+            f_rc = subprocess.run(["git", "-C", str(repo), "fetch", "origin", def_branch], text=True, timeout=60).returncode
+            if f_rc != 0:
+                raise RuntimeError(f"git fetch origin {def_branch} failed with exit code {f_rc}")
+            cur_br = subprocess.run(
+                ["git", "-C", str(repo), "branch", "--show-current"],
                 capture_output=True,
                 text=True,
             ).stdout.strip()
-            if not dirty:
-                subprocess.run(["git", "-C", str(repo), "checkout", def_branch], text=True, timeout=30)
-        p_rc = subprocess.run(
-            ["git", "-C", str(repo), "pull", "--rebase", "--autostash", "origin", def_branch],
-            text=True,
-            timeout=120,
-        ).returncode
-        if p_rc != 0:
-            raise RuntimeError(f"git pull --rebase --autostash origin {def_branch} failed with exit code {p_rc}")
+            if cur_br != def_branch:
+                dirty = subprocess.run(
+                    ["git", "-C", str(repo), "status", "--porcelain"],
+                    capture_output=True,
+                    text=True,
+                ).stdout.strip()
+                if dirty:
+                    br_label = f"branch '{cur_br}'" if cur_br else "detached HEAD"
+                    raise RuntimeError(f"Cannot switch from dirty {br_label} to '{def_branch}' before release")
+                co_r = subprocess.run(
+                    ["git", "-C", str(repo), "checkout", def_branch],
+                    capture_output=True,
+                    text=True,
+                    timeout=30,
+                )
+                if co_r.returncode != 0:
+                    raise RuntimeError(f"git checkout {def_branch} failed: {(co_r.stderr or co_r.stdout).strip()}")
+            p_rc = subprocess.run(
+                ["git", "-C", str(repo), "pull", "--rebase", "--autostash", "origin", def_branch],
+                text=True,
+                timeout=120,
+            ).returncode
+            if p_rc != 0:
+                subprocess.run(
+                    ["git", "-C", str(repo), "rebase", "--abort"],
+                    stdout=subprocess.DEVNULL,
+                    stderr=subprocess.DEVNULL,
+                    timeout=30,
+                )
+                raise RuntimeError(f"git pull --rebase --autostash origin {def_branch} failed with exit code {p_rc}")
 
-    hr = subprocess.run(["git", "-C", str(repo), "rev-parse", "HEAD"], capture_output=True, text=True)
-    if hr.returncode == 0:
-        head_sha = hr.stdout.strip()
+        hr = subprocess.run(["git", "-C", str(repo), "rev-parse", "HEAD"], capture_output=True, text=True)
+        if hr.returncode == 0:
+            head_sha = hr.stdout.strip()
 
     print(f"[{_utcnow()}] Executing deploy command at {head_sha[:12]} (timeout {cmd_timeout_s}s): {deploy_cmd}", flush=True)
     proc = subprocess.Popen(["/bin/sh", "-lc", deploy_cmd], cwd=str(repo), start_new_session=True)

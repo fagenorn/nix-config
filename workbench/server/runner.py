@@ -100,6 +100,7 @@ class TaskRunner(DagRecoveryMixin, ReleaseMixin, ShippingMixin, QuickAskMixin):
         self.worktrees_root = self.data_dir / "worktrees"
         self.worktrees_root.mkdir(parents=True, exist_ok=True)
         self._pool = ThreadPoolExecutor(max_workers=16, thread_name_prefix="wb-task")
+        self._ops_pool = ThreadPoolExecutor(max_workers=8, thread_name_prefix="wb-ops")
         self._ask_pool = ThreadPoolExecutor(max_workers=8, thread_name_prefix="wb-ask")
         self._lock = threading.Lock()
         self._shutting_down = threading.Event()
@@ -124,6 +125,8 @@ class TaskRunner(DagRecoveryMixin, ReleaseMixin, ShippingMixin, QuickAskMixin):
         self._ci_poll_interval = max(0.5, ci_poll_interval)
         self._release_debounce_seconds = 45.0
         self._deploy_detect_grace_seconds = 45.0
+        self._deploy_timeout_seconds = 2700.0
+        self._release_rerun_grace_seconds = 60.0
         self._release_stuck_timeout_seconds = 1200.0
         self._self_release_max_wait_seconds = 600.0
         self._recovery_backoff_seconds = 3.0
@@ -140,10 +143,13 @@ class TaskRunner(DagRecoveryMixin, ReleaseMixin, ShippingMixin, QuickAskMixin):
         self._release_deploy_fix_attempts: dict[str, int] = {}
         self._release_deploy_fixed_commits: dict[str, str] = {}
         self._release_busy: set[str] = set()
+        self._release_slot_owner: dict[str, int] = {}
         self._release_procs: dict[str, subprocess.Popen[Any]] = {}
         self._release_fixed_heads: dict[str, str] = {}
         self._release_fix_attempts: dict[str, int] = {}
         self._release_updated_heads: dict[str, str] = {}
+        self._release_rerun_grace_ts: dict[str, float] = {}
+        self._release_merge_fail_counts: dict[str, int] = {}
         self._release_last_poll_ts: float = 0.0
         self._ci_thread = threading.Thread(target=self._ci_watch_loop, name="wb-ci-watch", daemon=True)
         self._ci_thread.start()
@@ -311,6 +317,7 @@ class TaskRunner(DagRecoveryMixin, ReleaseMixin, ShippingMixin, QuickAskMixin):
             pass
 
         self._pool.shutdown(wait=False)
+        self._ops_pool.shutdown(wait=False)
         self._ask_pool.shutdown(wait=False)
 
     def _dispatch_pending(self) -> None:
@@ -635,7 +642,7 @@ class TaskRunner(DagRecoveryMixin, ReleaseMixin, ShippingMixin, QuickAskMixin):
                 # Persist completed tool calls for replay; stream active ones live
                 persist = ev.get("state") == "DONE"
                 self.db.emit("stream.tool", ev, task_id=task_id, project_id=project_id, persist=persist)
-                if persist and wt_dir is not None and verify_cmd and self._tool_event_passed_verify_cmd(ev, verify_cmd):
+                if persist and wt_dir is not None and verify_cmd and self._tool_event_passed_verify_cmd(ev, verify_cmd, wt_dir=wt_dir):
                     tree_sha = snapshot_worktree_tree_sha(wt_dir)
                     if tree_sha:
                         self._record_verify_proof(project_id, tree_sha, verify_cmd)
@@ -1351,7 +1358,13 @@ class TaskRunner(DagRecoveryMixin, ReleaseMixin, ShippingMixin, QuickAskMixin):
             return
 
         # --- Stage 4: Finalize Diff & Autonomous End-to-End Delivery ---
-        head = commit_wip_if_dirty(wt_dir, task["title"])
+        # When Stage 3 ran and passed, all agent edits were already committed before verify_cmd executed;
+        # avoid running commit_wip_if_dirty again so untracked test/build artifacts are not committed.
+        if verify_cmd:
+            head = git_ops._git(wt_dir, "rev-parse", "HEAD", check=False).stdout.strip()
+        else:
+            head = commit_wip_if_dirty(wt_dir, task["title"])
+        task = self.db.get_task(task_id) or task
         diff = get_diff_info(wt_dir, task.get("base_commit") or base_commit)
         diff_summary = f"+{diff['additions']} -{diff['deletions']} ({len(diff['files'])} files)"
         self.db.update_task(task_id, {"head_commit": head, "diff_summary": diff_summary})
@@ -1387,7 +1400,10 @@ class TaskRunner(DagRecoveryMixin, ReleaseMixin, ShippingMixin, QuickAskMixin):
             self._on_task_terminal_state(task_id, "shipped")
             self._dispatch_pending()
         elif ship_mode == "auto_merge" and has_repo_changes:
-            self.ship_task_sync(task_id, push=True, run_deploy=True, pr_body=pr_body)
+            if (task.get("pr_url") or "").strip():
+                self._enter_auto_pr_mode(task_id, pr_body=pr_body)
+            else:
+                self.ship_task_sync(task_id, push=True, run_deploy=True, pr_body=pr_body)
         elif ship_mode == "auto_pr" and has_repo_changes:
             self._enter_auto_pr_mode(task_id, pr_body=pr_body)
         elif ship_mode == "pr" and has_repo_changes:

@@ -49,6 +49,17 @@ class TurnResult:
 StreamCallback = Callable[[dict[str, Any]], None]
 
 
+def _truncate_head_tail(text: str, limit: int = 4000) -> str:
+    """Truncate long tool output while preserving BOTH head and tail (so exit-code footers survive)."""
+    if len(text) <= limit:
+        return text
+    sep = "\n... [truncated] ...\n"
+    avail = max(0, limit - len(sep))
+    head_len = avail // 2
+    tail_len = avail - head_len
+    return text[:head_len] + sep + text[-tail_len:]
+
+
 def find_binary(name: str, extra_dirs: list[str] | None = None) -> str | None:
     found = shutil.which(name)
     if found:
@@ -506,17 +517,21 @@ class AgyBackend(AgentBackend):
                     else:
                         active_tools.add(tool_key)
                     if on_event:
-                        on_event(
-                            {
-                                "type": "tool",
-                                "state": su.get("state", ""),
-                                "name": su.get("tool_name") or tinfo.get("name", "tool"),
-                                "parameters": tinfo.get("parameters") if isinstance(tinfo.get("parameters"), dict) else {},
-                                "output": str(tinfo.get("output", ""))[:4000],
-                                "error": tinfo.get("error"),
-                                "duration_seconds": su.get("duration_seconds"),
-                            }
-                        )
+                        tool_ev: dict[str, Any] = {
+                            "type": "tool",
+                            "state": su.get("state", ""),
+                            "name": su.get("tool_name") or tinfo.get("name", "tool"),
+                            "parameters": tinfo.get("parameters") if isinstance(tinfo.get("parameters"), dict) else {},
+                            "output": _truncate_head_tail(str(tinfo.get("output", "")), 4000),
+                            "error": tinfo.get("error"),
+                            "duration_seconds": su.get("duration_seconds"),
+                        }
+                        raw_ec = tinfo.get("exit_code")
+                        if raw_ec is None:
+                            raw_ec = tinfo.get("exitCode")
+                        if raw_ec is not None:
+                            tool_ev["exit_code"] = raw_ec
+                        on_event(tool_ev)
                 elif su.get("subagent_info"):
                     sub_key = f"sub:{su.get('step_index', 'subagent')}"
                     state_up = str(su.get("state") or "").upper()
@@ -820,8 +835,9 @@ class ClaudeBackend(AgentBackend):
                                         "state": "DONE",
                                         "name": (meta or {}).get("name", "tool"),
                                         "parameters": (meta or {}).get("parameters", {}),
-                                        "output": out_text[:4000],
+                                        "output": _truncate_head_tail(out_text, 4000),
                                         "error": {"message": out_text[:500] or "Tool error"} if is_err else None,
+                                        "is_error": is_err,
                                         "duration_seconds": dur_s,
                                     }
                                 )
@@ -1078,7 +1094,7 @@ class CodexBackend(AgentBackend):
                             "state": "DONE" if etype == "item.completed" else "ACTIVE",
                             "name": itype,
                             "parameters": {"command": item.get("command", ""), "changes": item.get("changes")},
-                            "output": str(item.get("aggregated_output", ""))[:4000],
+                            "output": _truncate_head_tail(str(item.get("aggregated_output", "")), 4000),
                             "error": tool_err,
                         }
                         if exit_code is not None:

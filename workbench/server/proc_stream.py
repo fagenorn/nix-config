@@ -325,7 +325,13 @@ def _spawn_and_stream(
         def _write_stdin() -> None:
             assert proc.stdin is not None
             try:
-                proc.stdin.write(stdin_text.encode("utf-8", errors="replace"))
+                data = stdin_text.encode("utf-8", errors="replace")
+                view = memoryview(data)
+                while view:
+                    written = proc.stdin.write(view)
+                    if not written:
+                        break
+                    view = view[written:]
                 proc.stdin.flush()
             except Exception:
                 pass
@@ -413,14 +419,16 @@ def _spawn_and_stream(
                         stalled_seconds = max(1, int(idle_elapsed))
                         _kill_proc_group()
                         abort_reading.set()
-                    return
+                        return
+                    continue
                 active_ceiling = max(idle_limit, active_tool_idle_timeout_seconds)
                 if idle_elapsed >= active_ceiling:
                     if proc.poll() is None:
                         stalled_seconds = max(1, int(idle_elapsed))
                         _kill_proc_group()
                         abort_reading.set()
-                    return
+                        return
+                    continue
                 probe_interval = (
                     descendant_probe_interval
                     if descendant_probe_interval is not None
@@ -438,13 +446,15 @@ def _spawn_and_stream(
                                 stalled_seconds = max(1, int(idle_elapsed))
                                 _kill_proc_group()
                                 abort_reading.set()
-                            return
+                                return
+                            continue
                     elif not snap.pids:
                         if proc.poll() is None:
                             stalled_seconds = max(1, int(idle_elapsed))
                             _kill_proc_group()
                             abort_reading.set()
-                        return
+                            return
+                        continue
                     else:
                         with desc_lock:
                             captured_descendants.clear()
@@ -462,13 +472,15 @@ def _spawn_and_stream(
                                 stalled_seconds = max(1, int(idle_elapsed))
                                 _kill_proc_group()
                                 abort_reading.set()
-                            return
+                                return
+                            continue
                     elif not snap.pids:
                         if proc.poll() is None:
                             stalled_seconds = max(1, int(idle_elapsed))
                             _kill_proc_group()
                             abort_reading.set()
-                        return
+                            return
+                        continue
                     else:
                         with desc_lock:
                             captured_descendants.clear()
@@ -491,7 +503,8 @@ def _spawn_and_stream(
                                     stalled_seconds = max(1, int(idle_elapsed))
                                     _kill_proc_group()
                                     abort_reading.set()
-                                return
+                                    return
+                                continue
             done_reading.wait(timeout=0.25)
 
     wd_thread = threading.Thread(target=_watchdog, daemon=True)
@@ -553,6 +566,9 @@ def _spawn_and_stream(
             pass
         done_reading.set()
         wd_thread.join(timeout=5.0)
+        if cancel_event is not None and cancel_event.is_set() and not cancelled:
+            cancelled = True
+            _kill_proc_group()
         try:
             if proc.stdout:
                 proc.stdout.close()

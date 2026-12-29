@@ -1614,6 +1614,130 @@ class Wave3A1HardeningTest(unittest.TestCase):
         msgs = self.db.list_messages(t_ci_rem["id"])
         self.assertTrue(any("Paused cleanly for system update" in m["content"] for m in msgs))
 
+    def test_proc_stream_review_fixes_cancel_race_watchdog_leader_exit_and_short_stdin_write(self) -> None:
+        """proc_stream kills descendants on fast cancel without 5s stall, handles leader exit during stall check, and loops short stdin writes."""
+        # 1. Cancel race in selectors stdout loop: cancelling immediately kills leader & child without waiting 5s
+        child_pid_file = self.tmp / "cancel_child.pid"
+        cancel_script = self.tmp / "cancel_race.py"
+        cancel_script.write_text(
+            "#!/usr/bin/env python3\n"
+            "import pathlib, subprocess, sys, time\n"
+            "p = subprocess.Popen([sys.executable, '-c', 'import time; time.sleep(60)'])\n"
+            f"pathlib.Path({str(child_pid_file)!r}).write_text(str(p.pid))\n"
+            "print('READY', flush=True)\n"
+            "time.sleep(60)\n"
+        )
+        cancel_ev = threading.Event()
+        ready_ev = threading.Event()
+
+        def _on_line(ln: str) -> None:
+            if ln == "READY":
+                ready_ev.set()
+                cancel_ev.set()
+
+        t0 = time.monotonic()
+        rc, err, dur = _spawn_and_stream(
+            [sys.executable, str(cancel_script)],
+            cwd=self.tmp,
+            env=_clean_env(),
+            timeout_seconds=20,
+            on_line=_on_line,
+            cancel_event=cancel_ev,
+        )
+        self.assertTrue(ready_ev.is_set())
+        self.assertEqual(rc, -15)
+        self.assertEqual(err, "Stopped by user")
+        self.assertLess(dur, 4.5, f"Cancel race must not stall 5s in proc.wait(): {dur:.2f}s")
+        self.assertLess(time.monotonic() - t0, 4.5)
+        cpid = int(child_pid_file.read_text().strip())
+        time.sleep(0.1)
+        self.assertFalse(_pid_is_alive(cpid), f"Descendant {cpid} must be killed on cancel race")
+
+        # 2. _watchdog stall branch when leader exits right around idle_timeout_seconds leaving a
+        #    SIGTERM-ignoring grandchild (and also a detached grandchild) holding stdout open
+        gc_pid_file = self.tmp / "stall_exit_gc.pid"
+        stall_exit_script = self.tmp / "stall_exit_leader.py"
+        stall_exit_script.write_text(
+            "#!/usr/bin/env python3\n"
+            "import pathlib, subprocess, sys, time\n"
+            "gc = 'import signal, time; signal.signal(signal.SIGTERM, signal.SIG_IGN); time.sleep(60)'\n"
+            "p = subprocess.Popen([sys.executable, '-c', gc])\n"
+            f"pathlib.Path({str(gc_pid_file)!r}).write_text(str(p.pid))\n"
+            "print('STARTED', flush=True)\n"
+            "time.sleep(0.35)\n"
+        )
+        rc2, _err2, dur2 = _spawn_and_stream(
+            [sys.executable, str(stall_exit_script)],
+            cwd=self.tmp,
+            env=_clean_env(),
+            timeout_seconds=15,
+            on_line=lambda _l: None,
+            idle_timeout_seconds=0.3,
+            eof_grace_seconds=0.25,
+            is_tool_active=lambda: False,
+        )
+        self.assertLess(dur2, 5.0, "Watchdog must not exit early leaving grandchild holding stdout open")
+        self.assertIn(rc2, (0, -9))
+        gc_pid = int(gc_pid_file.read_text().strip())
+        time.sleep(0.15)
+        self.assertFalse(_pid_is_alive(gc_pid), f"SIGTERM-ignoring grandchild {gc_pid} must be reaped")
+
+        # 3. Short-write safety on unbuffered proc.stdin (bufsize=0): large payload + simulated partial write()
+        echo_len_script = self.tmp / "stdin_counter.py"
+        echo_len_script.write_text(
+            "#!/usr/bin/env python3\n"
+            "import hashlib, sys\n"
+            "data = sys.stdin.buffer.read()\n"
+            "print(f'{len(data)}:{hashlib.sha256(data).hexdigest()}', flush=True)\n"
+        )
+        big_prompt = ("hello-UTF8-✓-" * 20000) + "END_MARKER"
+        expected_bytes = big_prompt.encode("utf-8")
+        import hashlib as _hashlib
+
+        expected_digest = f"{len(expected_bytes)}:{_hashlib.sha256(expected_bytes).hexdigest()}"
+
+        orig_popen = proc_stream_mod.subprocess.Popen
+
+        class _PartialStdinWrapper:
+            def __init__(self, real_stdin: Any) -> None:
+                self._real = real_stdin
+                self.write_calls = 0
+
+            def write(self, buf: Any) -> int:
+                self.write_calls += 1
+                chunk = bytes(buf)[:512]
+                return int(self._real.write(chunk) or 0)
+
+            def flush(self) -> None:
+                self._real.flush()
+
+            def close(self) -> None:
+                self._real.close()
+
+        wrappers: list[_PartialStdinWrapper] = []
+
+        def _patched_popen(*args: Any, **kwargs: Any) -> Any:
+            p = orig_popen(*args, **kwargs)
+            if p.stdin is not None:
+                w = _PartialStdinWrapper(p.stdin)
+                wrappers.append(w)
+                p.stdin = w  # type: ignore[assignment]
+            return p
+
+        out_lines: list[str] = []
+        with mock.patch.object(proc_stream_mod.subprocess, "Popen", side_effect=_patched_popen):
+            rc3, err3, _ = _spawn_and_stream(
+                [sys.executable, str(echo_len_script)],
+                cwd=self.tmp,
+                env=_clean_env(),
+                timeout_seconds=15,
+                on_line=out_lines.append,
+                stdin_text=big_prompt,
+            )
+        self.assertEqual(rc3, 0, err3)
+        self.assertEqual(out_lines, [expected_digest])
+        self.assertTrue(wrappers and wrappers[0].write_calls > 100, "Partial write loop should iterate over full memoryview")
+
 
 if __name__ == "__main__":
     unittest.main()

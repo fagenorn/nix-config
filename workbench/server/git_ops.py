@@ -2,60 +2,33 @@
 
 from __future__ import annotations
 
-import fnmatch
 import json
 import os
 import re
 import shutil
 import subprocess
-import tempfile
 import threading
 import uuid
 from pathlib import Path
 from typing import Any
 
-
-_SECRET_PATTERNS: list[tuple[re.Pattern[str], str]] = [
-    (
-        re.compile(r"-----BEGIN [A-Z0-9 ]*PRIVATE KEY-----[\s\S]*?-----END [A-Z0-9 ]*PRIVATE KEY-----"),
-        "[REDACTED_PRIVATE_KEY]",
-    ),
-    (re.compile(r"\bAGE-SECRET-KEY-1[0-9A-Z]{20,}\b"), "[REDACTED_AGE_KEY]"),
-    (re.compile(r"\beyJ[A-Za-z0-9_-]{10,}\.eyJ[A-Za-z0-9_-]{10,}\.[A-Za-z0-9_-]{10,}\b"), "[REDACTED_JWT]"),
-    (re.compile(r"([a-zA-Z][a-zA-Z0-9+.-]{0,31}://)([^/\s:@]+):([^/\s@]+)@"), r"\1\2:[REDACTED]@"),
-    (re.compile(r"\bsk-[A-Za-z0-9_-]{16,}\b"), "[REDACTED_API_KEY]"),
-    (re.compile(r"\bgh[pousr]_[A-Za-z0-9_]{20,}\b"), "[REDACTED_GH_TOKEN]"),
-    (re.compile(r"\bgithub_pat_[A-Za-z0-9_]{20,}\b"), "[REDACTED_GH_TOKEN]"),
-    (re.compile(r"\bAIza[0-9A-Za-z_-]{25,}\b"), "[REDACTED_API_KEY]"),
-    (re.compile(r"\bxox[baprs]-[0-9A-Za-z-]{10,}\b"), "[REDACTED_TOKEN]"),
-    (re.compile(r"\bAKIA[0-9A-Z]{16}\b"), "[REDACTED_AWS_KEY]"),
-    (re.compile(r"(?i)\b(Bearer\s+)[A-Za-z0-9._-]{16,}"), r"\1[REDACTED]"),
-    (
-        re.compile(
-            r"(?i)(?<![A-Za-z0-9_.-])"
-            r"(?=[A-Za-z0-9_.-]++(?: [A-Za-z0-9_-]++)?+\s*+[:=]\s*+['\"]?+[^\s'\",;]{6,})"
-            r"([A-Za-z0-9_.-]*(?:api[_ -]?key|password|passwd|secret[A-Za-z0-9_-]*+(?: [A-Za-z0-9_-]++)?+|(?:access[_ -]?)?token))"
-            r"\s*[:=]\s*['\"]?[^\s'\",;]{6,}['\"]?"
-        ),
-        r"\1=[REDACTED]",
-    ),
-]
-
-
-def redact_secrets(text: str) -> str:
-    """Strip API keys, tokens, and inline credentials before publishing to PRs or logs."""
-    out = text or ""
-    for pat, repl in _SECRET_PATTERNS:
-        out = pat.sub(repl, out)
-    return out
-
-
-def _gh_env() -> dict[str, str]:
-    env = dict(os.environ)
-    env.pop("GITHUB_TOKEN", None)
-    env.pop("GH_TOKEN", None)
-    env["GIT_TERMINAL_PROMPT"] = "0"
-    return env
+from .git_core import (
+    _SECRET_PATTERNS,
+    _SHARED_BUILD_CONFIG_BASENAMES,
+    _gh_env,
+    _git,
+    _repo_lock_file_path,
+    can_skip_post_rebase_verify,
+    detect_default_branch,
+    detect_repo_slug,
+    get_head_tree_sha,
+    is_shared_build_config_path,
+    is_worktree_clean,
+    redact_secrets,
+    repo_git_lock,
+    slugify,
+    snapshot_worktree_tree_sha,
+)
 
 
 def is_branch_protected(repo_slug: str, branch: str) -> bool:
@@ -85,165 +58,6 @@ def is_branch_protected(repo_slug: str, branch: str) -> bool:
         return False
 
 
-def _git(repo: Path, *args: str, check: bool = True, timeout: int = 120) -> subprocess.CompletedProcess[str]:
-    env = dict(os.environ)
-    env["GIT_TERMINAL_PROMPT"] = "0"
-    try:
-        return subprocess.run(
-            ["git", "-C", str(repo), *args],
-            capture_output=True,
-            text=True,
-            timeout=timeout,
-            check=check,
-            env=env,
-        )
-    except subprocess.TimeoutExpired as exc:
-        if check:
-            raise
-        out = exc.stdout.decode("utf-8", errors="replace") if isinstance(exc.stdout, bytes) else (exc.stdout or "")
-        err = exc.stderr.decode("utf-8", errors="replace") if isinstance(exc.stderr, bytes) else (exc.stderr or "")
-        note = f"git {' '.join(args)} timed out after {timeout}s"
-        err = f"{err}\n{note}".strip() if err else note
-        return subprocess.CompletedProcess(["git", "-C", str(repo), *args], 124, stdout=out, stderr=err)
-    except OSError as exc:
-        if check:
-            raise
-        return subprocess.CompletedProcess(["git", "-C", str(repo), *args], 127, stdout="", stderr=str(exc))
-
-
-def is_worktree_clean(wt_dir: Path) -> bool:
-    if not wt_dir.is_dir():
-        return False
-    r = _git(wt_dir, "status", "--porcelain", check=False, timeout=30)
-    return r.returncode == 0 and not r.stdout.strip()
-
-
-def get_head_tree_sha(wt_dir: Path) -> str:
-    if not wt_dir.is_dir():
-        return ""
-    r = _git(wt_dir, "rev-parse", "--verify", "HEAD^{tree}", check=False, timeout=15)
-    return r.stdout.strip() if r.returncode == 0 else ""
-
-
-def snapshot_worktree_tree_sha(wt_dir: Path) -> str:
-    """Compute the exact git tree SHA of `wt_dir` (including uncommitted changes) without mutating `.git/index`."""
-    if not wt_dir.is_dir():
-        return ""
-    if is_worktree_clean(wt_dir):
-        return get_head_tree_sha(wt_dir)
-    try:
-        with tempfile.TemporaryDirectory(prefix="wb-idx-") as tmpd:
-            tmp_idx = Path(tmpd) / "index"
-            env = dict(os.environ)
-            env["GIT_TERMINAL_PROMPT"] = "0"
-            env["GIT_INDEX_FILE"] = str(tmp_idx)
-            r_read = subprocess.run(
-                ["git", "-C", str(wt_dir), "read-tree", "HEAD"],
-                capture_output=True,
-                text=True,
-                timeout=15,
-                env=env,
-            )
-            if r_read.returncode != 0:
-                return ""
-            r_add = subprocess.run(
-                ["git", "-C", str(wt_dir), "add", "-A"],
-                capture_output=True,
-                text=True,
-                timeout=30,
-                env=env,
-            )
-            if r_add.returncode != 0:
-                return ""
-            r_tree = subprocess.run(
-                ["git", "-C", str(wt_dir), "write-tree"],
-                capture_output=True,
-                text=True,
-                timeout=15,
-                env=env,
-            )
-            return r_tree.stdout.strip() if r_tree.returncode == 0 else ""
-    except Exception:
-        return ""
-
-
-_SHARED_BUILD_CONFIG_BASENAMES: tuple[str, ...] = (
-    "devenv.*",
-    "Directory.*",
-    "*.slnx",
-    "*.csproj",
-    "package.json",
-    "pnpm-lock.yaml",
-    "flake.*",
-)
-
-
-def is_shared_build_config_path(rel_path: str) -> bool:
-    """Return True if `rel_path` is a shared build/root config file where cross-branch interaction requires re-verification."""
-    norm = (rel_path or "").replace("\\", "/")
-    while norm.startswith("./"):
-        norm = norm[2:]
-    norm = norm.lstrip("/")
-    if not norm:
-        return False
-    if norm.startswith(".github/") or "/.github/" in norm:
-        return True
-    base = norm.rsplit("/", 1)[-1]
-    return any(fnmatch.fnmatch(base, pat) for pat in _SHARED_BUILD_CONFIG_BASENAMES)
-
-
-def can_skip_post_rebase_verify(
-    *,
-    had_conflicts: bool,
-    merge_base_known: bool,
-    branch_files: list[str],
-    upstream_files: list[str],
-) -> tuple[bool, str]:
-    """Return `(True, reason)` iff a clean rebase touched strictly disjoint non-config files."""
-    if had_conflicts:
-        return False, "conflicts"
-    if not merge_base_known:
-        return False, "unknown_base"
-    b_set = {f.strip() for f in branch_files if f and f.strip()}
-    u_set = {f.strip() for f in upstream_files if f and f.strip()}
-    if b_set & u_set:
-        return False, "overlapping_files"
-    if any(is_shared_build_config_path(f) for f in (b_set | u_set)):
-        return False, "shared_build_config"
-    return True, "disjoint"
-
-
-def slugify(text: str, max_len: int = 36) -> str:
-    s = re.sub(r"[^a-zA-Z0-9]+", "-", text.lower()).strip("-")
-    return (s[:max_len].strip("-") or "task")
-
-
-def detect_default_branch(repo: Path, *, timeout: int = 10) -> str:
-    cur = _git(repo, "branch", "--show-current", check=False, timeout=timeout).stdout.strip()
-    if cur in ("dev", "main", "master"):
-        return cur
-    try:
-        r = _git(repo, "symbolic-ref", "refs/remotes/origin/HEAD", check=False, timeout=timeout)
-        if r.returncode == 0 and r.stdout.strip():
-            return r.stdout.strip().rsplit("/", 1)[-1]
-    except Exception:
-        pass
-    for cand in ("main", "dev", "master"):
-        r = _git(repo, "rev-parse", "--verify", f"refs/heads/{cand}", check=False, timeout=timeout)
-        if r.returncode == 0:
-            return cand
-    return cur or "main"
-
-
-def detect_repo_slug(repo: Path, *, timeout: int = 10) -> str:
-    r = _git(repo, "remote", "get-url", "origin", check=False, timeout=timeout)
-    url = r.stdout.strip()
-    if not url:
-        return ""
-    m = re.search(r"github\.com[:/]([^/]+/[^/.]+?)(?:\.git)?$", url)
-    return m.group(1) if m else ""
-
-
 def ensure_worktree(
     *,
     repo: Path,
@@ -263,34 +77,60 @@ def ensure_worktree(
         return wt_dir, cur_branch, base
 
     wt_dir.parent.mkdir(parents=True, exist_ok=True)
-    # Best-effort fetch so new tasks start from latest remote default branch
-    _git(repo, "fetch", "origin", default_branch, check=False, timeout=45)
+    with repo_git_lock(repo):
+        has_origin = _git(repo, "remote", "get-url", "origin", check=False).returncode == 0
+        fetched_origin = False
+        if has_origin:
+            fr = _git(repo, "fetch", "origin", default_branch, check=False, timeout=45)
+            fetched_origin = fr.returncode == 0
 
-    # Prefer origin/<default_branch> if it exists, else local <default_branch> or HEAD
-    start_ref = default_branch
-    for cand in (f"origin/{default_branch}", default_branch, "HEAD"):
-        chk = _git(repo, "rev-parse", "--verify", cand, check=False)
-        if chk.returncode == 0:
-            start_ref = cand
-            break
+        # Prefer origin/<default_branch> only when fetch succeeded (never silently read stale remote ref),
+        # else fall back to local <default_branch> or HEAD.
+        start_ref = default_branch
+        cands = (f"origin/{default_branch}", default_branch, "HEAD") if fetched_origin else (default_branch, "HEAD")
+        for cand in cands:
+            chk = _git(repo, "rev-parse", "--verify", cand, check=False)
+            if chk.returncode == 0:
+                start_ref = cand
+                break
 
-    base_commit = _git(repo, "rev-parse", start_ref).stdout.strip()
-    _git(repo, "worktree", "prune", check=False)
-    if wt_dir.exists():
-        shutil.rmtree(wt_dir, ignore_errors=True)
+        base_commit = _git(repo, "rev-parse", start_ref).stdout.strip()
+        _git(repo, "worktree", "prune", check=False)
+        if wt_dir.exists():
+            shutil.rmtree(wt_dir, ignore_errors=True)
 
-    # Delete stale branch if reusing task_id
-    _git(repo, "branch", "-D", branch, check=False)
-    _git(repo, "worktree", "add", "-b", branch, str(wt_dir), base_commit)
+        # Delete stale branch if reusing task_id
+        _git(repo, "branch", "-D", branch, check=False)
+        _git(repo, "worktree", "add", "-b", branch, str(wt_dir), base_commit)
     return wt_dir, branch, base_commit
 
 
 def commit_wip_if_dirty(wt_dir: Path, message: str) -> str:
     """Ensure any uncommitted agent changes in the worktree are cleanly committed."""
-    status = _git(wt_dir, "status", "--porcelain", check=False).stdout.strip()
-    if status:
-        _git(wt_dir, "add", "-A")
-        _git(wt_dir, "commit", "-m", message, "--no-gpg-sign", check=False)
+    st = _git(wt_dir, "status", "--porcelain", check=False)
+    if st.returncode == 0 and st.stdout.strip():
+        add_r = _git(wt_dir, "add", "-A", check=False)
+        if add_r.returncode == 0:
+            identity_args: list[str] = []
+            uname = _git(wt_dir, "config", "user.name", check=False).stdout.strip()
+            uemail = _git(wt_dir, "config", "user.email", check=False).stdout.strip()
+            if not uname:
+                identity_args += ["-c", "user.name=Workbench"]
+            if not uemail:
+                identity_args += ["-c", "user.email=workbench@local"]
+            cm_r = _git(
+                wt_dir,
+                *identity_args,
+                "commit",
+                "-m",
+                message,
+                "--no-gpg-sign",
+                "--no-verify",
+                check=False,
+            )
+            if cm_r.returncode != 0:
+                # Never leave staged dirty files behind if commit failed (e.g. lock/disk error).
+                _git(wt_dir, "reset", "--mixed", "HEAD", check=False)
     return _git(wt_dir, "rev-parse", "HEAD", check=False).stdout.strip()
 
 
@@ -381,7 +221,21 @@ def start_rebase_onto_target(
     commit_wip_if_dirty(wt_dir, title)
     has_origin = _git(repo, "remote", "get-url", "origin", check=False).returncode == 0
     if has_origin:
-        _git(repo, "fetch", "origin", default_branch, check=False, timeout=45)
+        with repo_git_lock(repo):
+            fr = _git(repo, "fetch", "origin", default_branch, check=False, timeout=45)
+        if fr.returncode != 0:
+            return {
+                "ok": False,
+                "target_ref": f"origin/{default_branch}",
+                "target_sha": "",
+                "has_origin": True,
+                "conflicts": [],
+                "rebased": False,
+                "merge_base_known": False,
+                "branch_files": [],
+                "upstream_files": [],
+                "error": f"git fetch origin {default_branch} failed: {(fr.stderr or fr.stdout).strip()}",
+            }
 
     target_ref = (
         f"origin/{default_branch}"
@@ -399,16 +253,14 @@ def start_rebase_onto_target(
     branch_files: list[str] = []
     upstream_files: list[str] = []
     if merge_base_known:
-        branch_files = [
-            ln.strip()
-            for ln in _git(wt_dir, "diff", "--name-only", merge_base_before, "HEAD", check=False).stdout.splitlines()
-            if ln.strip()
-        ]
-        upstream_files = [
-            ln.strip()
-            for ln in _git(wt_dir, "diff", "--name-only", merge_base_before, target_ref, check=False).stdout.splitlines()
-            if ln.strip()
-        ]
+        bf_r = _git(wt_dir, "diff", "--name-only", merge_base_before, "HEAD", check=False)
+        uf_r = _git(wt_dir, "diff", "--name-only", merge_base_before, target_ref, check=False)
+        if bf_r.returncode != 0 or uf_r.returncode != 0:
+            # Fail closed: never skip post-rebase verification if either diff list could not be computed.
+            merge_base_known = False
+        else:
+            branch_files = [ln.strip() for ln in bf_r.stdout.splitlines() if ln.strip()]
+            upstream_files = [ln.strip() for ln in uf_r.stdout.splitlines() if ln.strip()]
 
     rb = _git(wt_dir, "rebase", target_ref, check=False)
     if rb.returncode == 0:
@@ -488,7 +340,19 @@ def is_rebase_cleanly_completed(
     diff_chk = _git(wt_dir, "diff", "--check", check=False)
     if diff_chk.returncode != 0:
         return False
-    for rel in conflict_files or []:
+    files_to_scan: set[str] = {rel.strip() for rel in (conflict_files or []) if rel and rel.strip()}
+    if target_ref:
+        range_chk = _git(wt_dir, "diff", "--check", f"{target_ref}..HEAD", check=False)
+        if range_chk.returncode != 0:
+            return False
+        changed_r = _git(wt_dir, "diff", "--name-only", f"{target_ref}..HEAD", check=False)
+        if changed_r.returncode != 0:
+            return False
+        for ln in changed_r.stdout.splitlines():
+            p = ln.strip()
+            if p:
+                files_to_scan.add(p)
+    for rel in files_to_scan:
         fp = wt_dir / rel
         if not fp.is_file():
             continue
@@ -506,7 +370,13 @@ def is_rebase_cleanly_completed(
 
 def cleanup_interrupted_git_state(wt_dir: Path, *, abort_in_progress: bool = True) -> dict[str, Any]:
     """Remove stale per-worktree lock files and optionally abort any half-finished rebase/merge after a restart."""
-    cleaned: dict[str, Any] = {"aborted_rebase": False, "aborted_merge": False, "removed_locks": []}
+    cleaned: dict[str, Any] = {
+        "ok": True,
+        "error": "",
+        "aborted_rebase": False,
+        "aborted_merge": False,
+        "removed_locks": [],
+    }
     gdir = _git_dir(wt_dir)
     if gdir is None:
         return cleaned
@@ -521,16 +391,23 @@ def cleanup_interrupted_git_state(wt_dir: Path, *, abort_in_progress: bool = Tru
                 pass
 
     if abort_in_progress and is_rebase_in_progress(wt_dir):
-        _git(wt_dir, "rebase", "--abort", check=False)
+        r_ab = _git(wt_dir, "rebase", "--abort", check=False)
+        if r_ab.returncode != 0 or is_rebase_in_progress(wt_dir):
+            cleaned["ok"] = False
+            cleaned["error"] = (
+                f"git rebase --abort failed: {(r_ab.stderr or r_ab.stdout).strip() or 'rebase still in progress'}"
+            )
+            return cleaned
         cleaned["aborted_rebase"] = True
-        if is_rebase_in_progress(wt_dir):
-            for dname in ("rebase-merge", "rebase-apply"):
-                dpath = gdir / dname
-                if dpath.exists():
-                    shutil.rmtree(dpath, ignore_errors=True)
 
     if abort_in_progress and (gdir / "MERGE_HEAD").exists():
-        _git(wt_dir, "merge", "--abort", check=False)
+        r_ma = _git(wt_dir, "merge", "--abort", check=False)
+        if r_ma.returncode != 0 or (gdir / "MERGE_HEAD").exists():
+            cleaned["ok"] = False
+            cleaned["error"] = (
+                f"git merge --abort failed: {(r_ma.stderr or r_ma.stdout).strip() or 'merge still in progress'}"
+            )
+            return cleaned
         cleaned["aborted_merge"] = True
 
     return cleaned
@@ -540,13 +417,16 @@ def sync_local_default_branch(repo: Path, default_branch: str) -> None:
     """Best-effort fast-forward of local default_branch to origin/<default_branch> without clobbering dirty files."""
     if not repo.is_dir():
         return
-    if _git(repo, "remote", "get-url", "origin", check=False).returncode != 0:
-        return
-    _git(repo, "fetch", "origin", default_branch, check=False, timeout=45)
-    repo_dirty = bool(_git(repo, "status", "--porcelain", check=False).stdout.strip())
-    cur_branch = _git(repo, "branch", "--show-current", check=False).stdout.strip()
-    if not repo_dirty and cur_branch == default_branch:
-        _git(repo, "merge", "--ff-only", f"origin/{default_branch}", check=False)
+    with repo_git_lock(repo):
+        if _git(repo, "remote", "get-url", "origin", check=False).returncode != 0:
+            return
+        fr = _git(repo, "fetch", "origin", default_branch, check=False, timeout=45)
+        if fr.returncode != 0:
+            return
+        repo_dirty = bool(_git(repo, "status", "--porcelain", check=False).stdout.strip())
+        cur_branch = _git(repo, "branch", "--show-current", check=False).stdout.strip()
+        if not repo_dirty and cur_branch == default_branch:
+            _git(repo, "merge", "--ff-only", f"origin/{default_branch}", check=False)
 
 
 def complete_merge_and_push(
@@ -563,11 +443,23 @@ def complete_merge_and_push(
     if is_rebase_in_progress(wt_dir):
         return {"ok": False, "error": "Rebase is still in progress"}
 
-    head = _git(wt_dir, "rev-parse", "HEAD").stdout.strip()
+    head_r = _git(wt_dir, "rev-parse", "HEAD", check=False)
+    head = head_r.stdout.strip() if head_r.returncode == 0 else ""
+    if not head:
+        return {"ok": False, "error": "Could not resolve worktree HEAD"}
+
+    if target_ref:
+        anc = _git(wt_dir, "merge-base", "--is-ancestor", target_ref, "HEAD", check=False)
+        if anc.returncode != 0:
+            return {
+                "ok": False,
+                "error": f"HEAD ({head[:8]}) does not descend from {target_ref} — rebase required before landing",
+            }
 
     if push and has_origin:
-        # Push directly from the worktree branch to origin/<default_branch> BEFORE touching local checkout.
-        ps = _git(wt_dir, "push", "origin", f"{branch}:{default_branch}", check=False, timeout=90)
+        # Push directly from HEAD to origin/<default_branch> BEFORE touching local checkout so
+        # detached HEAD or branch switches can never ship stale commits.
+        ps = _git(wt_dir, "push", "origin", f"HEAD:refs/heads/{default_branch}", check=False, timeout=90)
         if ps.returncode != 0:
             err = (ps.stderr or ps.stdout).strip()
             low = err.lower()
@@ -585,16 +477,19 @@ def complete_merge_and_push(
         return {"ok": True, "head": head}
 
     # Local-only repository (or push=False)
-    repo_dirty = bool(_git(repo, "status", "--porcelain", check=False).stdout.strip())
-    cur_main_branch = _git(repo, "branch", "--show-current", check=False).stdout.strip()
-    if not repo_dirty and cur_main_branch == default_branch:
-        mg = _git(repo, "merge", "--ff-only", branch, check=False)
-        if mg.returncode != 0:
-            mg = _git(repo, "merge", "--no-edit", branch, check=False)
-        if mg.returncode != 0:
-            return {"ok": False, "error": f"Merge failed: {mg.stderr or mg.stdout}"}
-    else:
-        _git(repo, "branch", "-f", default_branch, head, check=False)
+    with repo_git_lock(repo):
+        repo_dirty = bool(_git(repo, "status", "--porcelain", check=False).stdout.strip())
+        cur_main_branch = _git(repo, "branch", "--show-current", check=False).stdout.strip()
+        if not repo_dirty and cur_main_branch == default_branch:
+            mg = _git(repo, "merge", "--ff-only", head, check=False)
+            if mg.returncode != 0:
+                mg = _git(repo, "merge", "--no-edit", head, check=False)
+            if mg.returncode != 0:
+                return {"ok": False, "error": f"Merge failed: {mg.stderr or mg.stdout}"}
+        else:
+            bf = _git(repo, "branch", "-f", default_branch, head, check=False)
+            if bf.returncode != 0:
+                return {"ok": False, "error": f"Branch update failed: {bf.stderr or bf.stdout}"}
 
     return {"ok": True, "head": head}
 
@@ -636,6 +531,9 @@ def create_pull_request(
     """Push task branch and create (or return existing) secret-safe GitHub PR via `gh`."""
     safe_title = redact_secrets(title).strip()[:120] or f"Update on {branch}"
     commit_wip_if_dirty(wt_dir, safe_title)
+    # Refresh origin/<branch> before --force-with-lease so stale remote-tracking info does not spuriously fail.
+    with repo_git_lock(repo):
+        _git(wt_dir, "fetch", "origin", branch, check=False, timeout=45)
     ps = _git(wt_dir, "push", "-u", "origin", branch, "--force-with-lease", check=False, timeout=90)
     if ps.returncode != 0:
         return {"ok": False, "error": f"git push failed: {ps.stderr or ps.stdout}"}
@@ -646,14 +544,17 @@ def create_pull_request(
 
     env = _gh_env()
     # Check existing PR first
-    chk = subprocess.run(
-        [gh, "pr", "view", branch, "--json", "url,number"],
-        cwd=str(wt_dir),
-        capture_output=True,
-        text=True,
-        env=env,
-        timeout=30,
-    )
+    try:
+        chk = subprocess.run(
+            [gh, "pr", "view", branch, "--json", "url,number"],
+            cwd=str(wt_dir),
+            capture_output=True,
+            text=True,
+            env=env,
+            timeout=30,
+        )
+    except (subprocess.TimeoutExpired, OSError) as exc:
+        return {"ok": False, "error": f"gh pr view failed: {exc}"}
     if chk.returncode == 0 and "http" in chk.stdout:
         try:
             info = json.loads(chk.stdout)
@@ -676,14 +577,17 @@ def create_pull_request(
         safe_body = "\n\n".join(parts)
     safe_body = redact_secrets(safe_body)
 
-    cr = subprocess.run(
-        [gh, "pr", "create", "--base", default_branch, "--head", branch, "--title", safe_title, "--body", safe_body[:8000]],
-        cwd=str(wt_dir),
-        capture_output=True,
-        text=True,
-        env=env,
-        timeout=45,
-    )
+    try:
+        cr = subprocess.run(
+            [gh, "pr", "create", "--base", default_branch, "--head", branch, "--title", safe_title, "--body", safe_body[:8000]],
+            cwd=str(wt_dir),
+            capture_output=True,
+            text=True,
+            env=env,
+            timeout=45,
+        )
+    except (subprocess.TimeoutExpired, OSError) as exc:
+        return {"ok": False, "error": f"gh pr create failed: {exc}"}
     if cr.returncode != 0:
         return {"ok": False, "error": (cr.stderr or cr.stdout).strip()}
     pr_url = cr.stdout.strip().splitlines()[-1]
@@ -842,21 +746,24 @@ def inspect_pull_request(repo_or_wt: Path, pr_ref: str) -> dict[str, Any]:
     gh = shutil.which("gh")
     if not gh:
         return {"ok": False, "error": "gh CLI not installed"}
-    r = subprocess.run(
-        [
-            gh,
-            "pr",
-            "view",
-            pr_ref,
-            "--json",
-            "number,url,state,isDraft,mergeStateStatus,headRefOid,createdAt,statusCheckRollup",
-        ],
-        cwd=str(repo_or_wt),
-        capture_output=True,
-        text=True,
-        env=_gh_env(),
-        timeout=30,
-    )
+    try:
+        r = subprocess.run(
+            [
+                gh,
+                "pr",
+                "view",
+                pr_ref,
+                "--json",
+                "number,url,state,isDraft,mergeStateStatus,headRefOid,createdAt,statusCheckRollup",
+            ],
+            cwd=str(repo_or_wt),
+            capture_output=True,
+            text=True,
+            env=_gh_env(),
+            timeout=30,
+        )
+    except (subprocess.TimeoutExpired, OSError) as exc:
+        return {"ok": False, "error": f"gh pr view failed: {exc}"}
     if r.returncode != 0:
         return {"ok": False, "error": (r.stderr or r.stdout).strip()}
     try:
@@ -864,13 +771,29 @@ def inspect_pull_request(repo_or_wt: Path, pr_ref: str) -> dict[str, Any]:
     except Exception as exc:
         return {"ok": False, "error": f"Failed to parse gh pr view: {exc}"}
 
+    # Deduplicate statusCheckRollup by check name, keeping the latest completion/start/creation time
+    # so reruns cleanly supersede older failed attempts.
+    latest_by_name: dict[str, tuple[str, int, dict[str, Any]]] = {}
+    for idx, c in enumerate(data.get("statusCheckRollup") or []):
+        if not isinstance(c, dict):
+            continue
+        name = str(c.get("name") or c.get("context") or "check").strip()
+        ts_cands = [
+            str(c.get("completedAt") or "").strip(),
+            str(c.get("startedAt") or "").strip(),
+            str(c.get("createdAt") or "").strip(),
+        ]
+        ts = max(ts_cands) if any(ts_cands) else ""
+        prev = latest_by_name.get(name)
+        if prev is None or (ts, idx) >= (prev[0], prev[1]):
+            latest_by_name[name] = (ts, idx, c)
+
     pending: list[str] = []
     failed: list[dict[str, str]] = []
     passed: list[str] = []
-    for c in data.get("statusCheckRollup") or []:
+    for name, (_ts, _idx, c) in latest_by_name.items():
         tname = c.get("__typename", "")
-        name = c.get("name") or c.get("context") or "check"
-        details_url = c.get("detailsUrl") or c.get("targetUrl") or ""
+        details_url = str(c.get("detailsUrl") or c.get("targetUrl") or "")
         if tname == "StatusContext":
             st = (c.get("state") or "").upper()
             if st == "PENDING":
@@ -878,7 +801,7 @@ def inspect_pull_request(repo_or_wt: Path, pr_ref: str) -> dict[str, Any]:
             elif st == "SUCCESS":
                 passed.append(name)
             else:
-                failed.append({"name": name, "details_url": details_url, "run_id": ""})
+                failed.append({"name": name, "details_url": details_url, "run_id": "", "conclusion": st})
         else:
             st = (c.get("status") or "").upper()
             conc = (c.get("conclusion") or "").upper()
@@ -891,7 +814,14 @@ def inspect_pull_request(repo_or_wt: Path, pr_ref: str) -> dict[str, Any]:
                 continue
             else:
                 m = re.search(r"/actions/runs/(\d+)", details_url)
-                failed.append({"name": name, "details_url": details_url, "run_id": m.group(1) if m else ""})
+                failed.append(
+                    {
+                        "name": name,
+                        "details_url": details_url,
+                        "run_id": m.group(1) if m else "",
+                        "conclusion": conc,
+                    }
+                )
 
     failed = prioritize_failed_checks(failed)
     if failed:
@@ -923,9 +853,11 @@ _DEPLOY_WORKFLOW_TOKENS: tuple[str, ...] = ("deploy", "release", "publish")
 _DEPLOY_RUNNING_STATUSES: tuple[str, ...] = ("queued", "in_progress", "waiting", "pending", "requested")
 _DEPLOY_FAILURE_CONCLUSIONS: tuple[str, ...] = (
     "failure",
+    "timed_out",
     "startup_failure",
     "action_required",
 )
+_DEPLOY_SUCCESS_CONCLUSIONS: tuple[str, ...] = ("success", "skipped", "neutral")
 
 _INFRA_FAILURE_CONCLUSIONS: frozenset[str] = frozenset({"TIMED_OUT", "STARTUP_FAILURE"})
 _INFRA_LOG_SIGNATURE_RE = re.compile(
@@ -1092,10 +1024,13 @@ def inspect_deploy_runs(repo: Path, branch: str, commit_sha: str) -> dict[str, A
         if conc in _DEPLOY_FAILURE_CONCLUSIONS:
             return _pack("failure", run)
 
-    for run in matched:
-        conc = str(run.get("conclusion") or "").strip().lower()
-        if conc == "success":
-            return _pack("success", run)
+    if matched and all(
+        str(run.get("conclusion") or "").strip().lower() in _DEPLOY_SUCCESS_CONCLUSIONS
+        for run in matched
+    ):
+        for run in matched:
+            if str(run.get("conclusion") or "").strip().lower() == "success":
+                return _pack("success", run)
 
     return empty
 
@@ -1131,14 +1066,17 @@ def merge_pull_request(repo_or_wt: Path, pr_ref: str, *, delete_branch: bool = T
         cmd = [gh, "pr", "merge", pr_ref, flag]
         if delete_branch:
             cmd.append("--delete-branch")
-        r = subprocess.run(
-            cmd,
-            cwd=str(repo_or_wt),
-            capture_output=True,
-            text=True,
-            env=env,
-            timeout=60,
-        )
+        try:
+            r = subprocess.run(
+                cmd,
+                cwd=str(repo_or_wt),
+                capture_output=True,
+                text=True,
+                env=env,
+                timeout=60,
+            )
+        except (subprocess.TimeoutExpired, OSError) as exc:
+            return {"ok": False, "error": f"gh pr merge failed: {exc}"}
         if r.returncode == 0:
             return {"ok": True, "strategy": flag.lstrip("-")}
         last_err = (r.stderr or r.stdout).strip()
@@ -1176,27 +1114,30 @@ def sync_release_back_to_default(repo: Path, default_branch: str, release_branch
     """
     if not repo.is_dir() or not default_branch or not release_branch or default_branch == release_branch:
         return {"ok": True, "synced": False}
-    if _git(repo, "remote", "get-url", "origin", check=False).returncode != 0:
-        return {"ok": True, "synced": False}
-    _git(repo, "fetch", "origin", default_branch, release_branch, check=False, timeout=45)
-    def_r = _git(repo, "rev-parse", "--verify", f"origin/{default_branch}", check=False)
-    rel_r = _git(repo, "rev-parse", "--verify", f"origin/{release_branch}", check=False)
-    if def_r.returncode != 0 or rel_r.returncode != 0:
-        return {"ok": False, "synced": False, "error": "Remote branch ref not found"}
-    def_sha = def_r.stdout.strip()
-    rel_sha = rel_r.stdout.strip()
-    if not def_sha or not rel_sha:
-        return {"ok": False, "synced": False, "error": "Empty branch SHA"}
-    if def_sha == rel_sha:
+    with repo_git_lock(repo):
+        if _git(repo, "remote", "get-url", "origin", check=False).returncode != 0:
+            return {"ok": True, "synced": False}
+        fr = _git(repo, "fetch", "origin", default_branch, release_branch, check=False, timeout=45)
+        if fr.returncode != 0:
+            return {"ok": False, "synced": False, "error": f"git fetch failed: {(fr.stderr or fr.stdout).strip()}"}
+        def_r = _git(repo, "rev-parse", "--verify", f"origin/{default_branch}", check=False)
+        rel_r = _git(repo, "rev-parse", "--verify", f"origin/{release_branch}", check=False)
+        if def_r.returncode != 0 or rel_r.returncode != 0:
+            return {"ok": False, "synced": False, "error": "Remote branch ref not found"}
+        def_sha = def_r.stdout.strip()
+        rel_sha = rel_r.stdout.strip()
+        if not def_sha or not rel_sha:
+            return {"ok": False, "synced": False, "error": "Empty branch SHA"}
+        if def_sha == rel_sha:
+            sync_local_default_branch(repo, default_branch)
+            return {"ok": True, "synced": False, "already_synced": True}
+        anc = _git(repo, "merge-base", "--is-ancestor", def_sha, rel_sha, check=False)
+        if anc.returncode != 0:
+            return {"ok": True, "synced": False, "diverged": True}
+        ps = _git(repo, "push", "origin", f"{rel_sha}:refs/heads/{default_branch}", check=False, timeout=60)
+        if ps.returncode != 0:
+            return {"ok": False, "synced": False, "error": (ps.stderr or ps.stdout).strip()}
         sync_local_default_branch(repo, default_branch)
-        return {"ok": True, "synced": False, "already_synced": True}
-    anc = _git(repo, "merge-base", "--is-ancestor", def_sha, rel_sha, check=False)
-    if anc.returncode != 0:
-        return {"ok": True, "synced": False, "diverged": True}
-    ps = _git(repo, "push", "origin", f"{rel_sha}:refs/heads/{default_branch}", check=False, timeout=60)
-    if ps.returncode != 0:
-        return {"ok": False, "synced": False, "error": (ps.stderr or ps.stdout).strip()}
-    sync_local_default_branch(repo, default_branch)
     return {"ok": True, "synced": True, "commit": rel_sha}
 
 
@@ -1206,7 +1147,10 @@ def count_unreleased_commits(repo: Path, default_branch: str, release_branch: st
         return 0, []
     has_origin = _git(repo, "remote", "get-url", "origin", check=False).returncode == 0
     if has_origin:
-        _git(repo, "fetch", "origin", default_branch, release_branch, check=False, timeout=45)
+        with repo_git_lock(repo):
+            fr = _git(repo, "fetch", "origin", default_branch, release_branch, check=False, timeout=45)
+        if fr.returncode != 0:
+            return 0, []
         src = f"origin/{default_branch}"
         dst = f"origin/{release_branch}"
     else:
@@ -1232,7 +1176,10 @@ def get_branch_head(repo: Path, default_branch: str, *, fetch: bool = False) -> 
         return ""
     has_origin = _git(repo, "remote", "get-url", "origin", check=False).returncode == 0
     if has_origin and fetch:
-        _git(repo, "fetch", "origin", default_branch, check=False, timeout=45)
+        with repo_git_lock(repo):
+            fr = _git(repo, "fetch", "origin", default_branch, check=False, timeout=45)
+        if fr.returncode != 0:
+            return ""
     candidates = [f"origin/{default_branch}", default_branch, "HEAD"] if has_origin else [default_branch, "HEAD"]
     for ref in candidates:
         r = _git(repo, "rev-parse", "--verify", ref, check=False)
@@ -1318,28 +1265,31 @@ def ensure_release_pr(
     if not gh:
         return {"ok": False, "error": "gh CLI not installed"}
     env = _gh_env()
-    chk = subprocess.run(
-        [
-            gh,
-            "pr",
-            "list",
-            "--base",
-            release_branch,
-            "--head",
-            default_branch,
-            "--state",
-            "open",
-            "--json",
-            "number,url,title",
-            "--limit",
-            "1",
-        ],
-        cwd=str(repo),
-        capture_output=True,
-        text=True,
-        env=env,
-        timeout=30,
-    )
+    try:
+        chk = subprocess.run(
+            [
+                gh,
+                "pr",
+                "list",
+                "--base",
+                release_branch,
+                "--head",
+                default_branch,
+                "--state",
+                "open",
+                "--json",
+                "number,url,title",
+                "--limit",
+                "1",
+            ],
+            cwd=str(repo),
+            capture_output=True,
+            text=True,
+            env=env,
+            timeout=30,
+        )
+    except (subprocess.TimeoutExpired, OSError) as exc:
+        return {"ok": False, "error": f"gh pr list failed: {exc}"}
     if chk.returncode == 0:
         try:
             items = json.loads(chk.stdout or "[]")
@@ -1350,14 +1300,17 @@ def ensure_release_pr(
 
     safe_title = redact_secrets(title).strip()[:120] or f"Release {default_branch} to {release_branch}"
     safe_body = redact_secrets(body).strip()[:8000] or f"Automated release from `{default_branch}` to `{release_branch}`."
-    cr = subprocess.run(
-        [gh, "pr", "create", "--base", release_branch, "--head", default_branch, "--title", safe_title, "--body", safe_body],
-        cwd=str(repo),
-        capture_output=True,
-        text=True,
-        env=env,
-        timeout=45,
-    )
+    try:
+        cr = subprocess.run(
+            [gh, "pr", "create", "--base", release_branch, "--head", default_branch, "--title", safe_title, "--body", safe_body],
+            cwd=str(repo),
+            capture_output=True,
+            text=True,
+            env=env,
+            timeout=45,
+        )
+    except (subprocess.TimeoutExpired, OSError) as exc:
+        return {"ok": False, "error": f"gh pr create failed: {exc}"}
     if cr.returncode != 0:
         return {"ok": False, "error": (cr.stderr or cr.stdout).strip()}
     pr_url = cr.stdout.strip().splitlines()[-1]
@@ -1366,24 +1319,27 @@ def ensure_release_pr(
 
 def release_direct_push(repo: Path, default_branch: str, release_branch: str) -> dict[str, Any]:
     """Attempt direct push of origin/<default_branch> to origin/<release_branch> (for unprotected release branches)."""
-    has_origin = _git(repo, "remote", "get-url", "origin", check=False).returncode == 0
-    if not has_origin:
-        r = _git(repo, "branch", "-f", release_branch, default_branch, check=False)
-        if r.returncode != 0:
-            return {"ok": False, "error": (r.stderr or r.stdout).strip()}
-        return {"ok": True}
-    _git(repo, "fetch", "origin", default_branch, release_branch, check=False, timeout=45)
-    ps = _git(repo, "push", "origin", f"origin/{default_branch}:refs/heads/{release_branch}", check=False, timeout=90)
-    if ps.returncode != 0:
-        err = (ps.stderr or ps.stdout).strip()
-        low = err.lower()
-        protected = any(k in low for k in ("gh006", "protected branch", "required status check", "hook declined"))
-        return {"ok": False, "protected": protected, "error": err}
+    with repo_git_lock(repo):
+        has_origin = _git(repo, "remote", "get-url", "origin", check=False).returncode == 0
+        if not has_origin:
+            r = _git(repo, "branch", "-f", release_branch, default_branch, check=False)
+            if r.returncode != 0:
+                return {"ok": False, "error": (r.stderr or r.stdout).strip()}
+            return {"ok": True}
+        fr = _git(repo, "fetch", "origin", default_branch, release_branch, check=False, timeout=45)
+        if fr.returncode != 0:
+            return {"ok": False, "protected": False, "error": f"git fetch failed: {(fr.stderr or fr.stdout).strip()}"}
+        ps = _git(repo, "push", "origin", f"origin/{default_branch}:refs/heads/{release_branch}", check=False, timeout=90)
+        if ps.returncode != 0:
+            err = (ps.stderr or ps.stdout).strip()
+            low = err.lower()
+            protected = any(k in low for k in ("gh006", "protected branch", "required status check", "hook declined"))
+            return {"ok": False, "protected": protected, "error": err}
     return {"ok": True}
 
 
 def remove_worktree(repo: Path, wt_dir: Path, branch: str = "") -> None:
-    """Fast, crash-safe worktree removal: atomic rename + sync prune, then async background delete."""
+    """Fast, crash-safe worktree removal: atomic rename + locked sync prune, then async background delete."""
     trash_dir: Path | None = None
     try:
         if wt_dir.exists():
@@ -1392,14 +1348,16 @@ def remove_worktree(repo: Path, wt_dir: Path, branch: str = "") -> None:
                 wt_dir.rename(candidate)
                 trash_dir = candidate
             except OSError:
-                _git(repo, "worktree", "remove", "--force", str(wt_dir), check=False, timeout=15)
+                with repo_git_lock(repo):
+                    _git(repo, "worktree", "remove", "--force", str(wt_dir), check=False, timeout=15)
                 if wt_dir.exists():
                     trash_dir = wt_dir
     except OSError:
         pass
-    _git(repo, "worktree", "prune", check=False, timeout=15)
-    if branch:
-        _git(repo, "branch", "-D", branch, check=False, timeout=15)
+    with repo_git_lock(repo):
+        _git(repo, "worktree", "prune", check=False, timeout=15)
+        if branch:
+            _git(repo, "branch", "-D", branch, check=False, timeout=15)
     if trash_dir is not None:
         def _bg_delete(p: Path) -> None:
             try:

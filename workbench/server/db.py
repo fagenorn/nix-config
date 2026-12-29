@@ -244,6 +244,9 @@ class Database:
             )
         self.emit("settings.updated", {"key": key, "value": value}, persist=False)
 
+    def delete_setting(self, key: str) -> None:
+        self.execute("DELETE FROM settings WHERE key = ?", (key,))
+
     # --- Projects ---
 
     def list_projects(self, include_archived: bool = False) -> list[dict[str, Any]]:
@@ -597,6 +600,21 @@ class Database:
             """,
             (project_id,),
         )
+
+    def has_active_release_fix(self, project_id: str) -> bool:
+        """Return True iff an unarchived autonomous swarm-release fix task is currently queued or active."""
+        row = self.query_one(
+            """
+            SELECT 1 AS ok FROM tasks
+            WHERE project_id = ?
+              AND created_by = 'swarm-release'
+              AND status IN ('queued', 'triaging', 'planning', 'swarming', 'running', 'verifying', 'watching_ci', 'shipping')
+              AND archived = 0
+            LIMIT 1
+            """,
+            (project_id,),
+        )
+        return row is not None
 
     def list_child_tasks(self, parent_task_id: str) -> list[dict[str, Any]]:
         return self.query_all(

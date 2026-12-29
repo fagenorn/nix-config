@@ -672,7 +672,7 @@ class Wave2AArchitectureTest(unittest.TestCase):
     def test_release_infra_failure_reruns_once_before_spawning_coding_sprint_and_persists_caps(self) -> None:
         """Infra/runner/timeout CI failures trigger `gh run rerun --failed` once first, never loop, and persist retry caps across restarts."""
         self.assertNotIn("cancelled", _DEPLOY_FAILURE_CONCLUSIONS)
-        self.assertNotIn("timed_out", _DEPLOY_FAILURE_CONCLUSIONS)
+        self.assertIn("timed_out", _DEPLOY_FAILURE_CONCLUSIONS)
         self.assertIn("failure", _DEPLOY_FAILURE_CONCLUSIONS)
 
         self.assertTrue(is_likely_infra_ci_failure(checks_failed=[{"name": "Tests", "run_id": "10", "conclusion": "TIMED_OUT"}])[0])

@@ -162,15 +162,31 @@ class DagRecoveryMixin:
                 has_worktree = bool(wt_path and wt_path.is_dir())
                 has_session = bool((t.get("session_id") or "").strip())
 
+                def _fail_dirty_restart(clean_res: dict[str, Any]) -> None:
+                    err = (
+                        f"Interrupted git state could not be aborted cleanly after restart: "
+                        f"{clean_res.get('error') or 'git abort failed'} — please inspect worktree before retrying."
+                    )
+                    self.db.update_task(tid, {"status": "ready", "error": err, "finished_at": utcnow()})
+                    self.db.add_message(tid, "system", err, project_id=t["project_id"])
+                    self._sync_parent_mission(tid)
+                    self._on_task_terminal_state(tid, "ready")
+
                 if status == "shipping":
                     if t.get("pr_url"):
                         if has_worktree and wt_path is not None:
-                            cleanup_interrupted_git_state(wt_path)
+                            clean_res = cleanup_interrupted_git_state(wt_path)
+                            if not clean_res.get("ok", True):
+                                _fail_dirty_restart(clean_res)
+                                continue
                         self.db.update_task(tid, {"status": "watching_ci", "error": ""})
                         self._ci_wake.set()
                         resumed.append(tid)
                     elif has_worktree and wt_path is not None:
-                        cleanup_interrupted_git_state(wt_path)
+                        clean_res = cleanup_interrupted_git_state(wt_path)
+                        if not clean_res.get("ok", True):
+                            _fail_dirty_restart(clean_res)
+                            continue
                         with self._lock:
                             if (
                                 tid in self._active
@@ -181,7 +197,7 @@ class DagRecoveryMixin:
                             ):
                                 continue
                             self._shipping_active.add(tid)
-                        self._pool.submit(self._resume_ship_safe, tid)
+                        self._ops_pool.submit(self._resume_ship_safe, tid)
                         resumed.append(tid)
                     else:
                         project = self.db.get_project(t["project_id"])
@@ -204,7 +220,10 @@ class DagRecoveryMixin:
                         self._on_task_terminal_state(tid, "ready")
                 elif status == "verifying":
                     if has_worktree and wt_path is not None:
-                        cleanup_interrupted_git_state(wt_path)
+                        clean_res = cleanup_interrupted_git_state(wt_path)
+                        if not clean_res.get("ok", True):
+                            _fail_dirty_restart(clean_res)
+                            continue
                         if self.enqueue(tid, skip_clarify=True, verify_only=True):
                             resumed.append(tid)
                     else:
@@ -218,7 +237,10 @@ class DagRecoveryMixin:
                             resumed.append(tid)
                 elif status == "running":
                     if has_worktree and wt_path is not None:
-                        cleanup_interrupted_git_state(wt_path)
+                        clean_res = cleanup_interrupted_git_state(wt_path)
+                        if not clean_res.get("ok", True):
+                            _fail_dirty_restart(clean_res)
+                            continue
                     if has_session and has_worktree:
                         if self.enqueue(tid, skip_clarify=True, follow_up_prompt=_RESUME_CONTINUATION_PROMPT):
                             resumed.append(tid)
