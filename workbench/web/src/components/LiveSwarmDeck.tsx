@@ -171,7 +171,7 @@ export function LiveSwarmDeck({
               t.status === "queued" ? formatWaitingOn(getUnmetPrerequisites(t, taskById)) : "";
             const activityLine = waitingLabel || (latestTool ? humanizeTool(latestTool) : humanizePhase(t.status));
             const isStopping = Boolean(stoppingIds[t.id]);
-            const elapsed = t.started_at ? formatElapsed(t.started_at, nowMs) : "";
+            const elapsed = t.status !== "queued" && t.started_at ? formatElapsed(t.started_at, nowMs) : "";
 
             return (
               <div

@@ -10,7 +10,6 @@ import {
   Clock,
   ExternalLink,
   FileCode2,
-  GitBranch,
   GitMerge,
   GitPullRequest,
   HelpCircle,
@@ -40,12 +39,13 @@ import { StarterBadge } from "./StarterBadge";
 import {
   ACTIVE_STATUSES,
   ARCHIVABLE_STATUSES,
-  formatTokens,
   NEEDS_YOU_STATUSES,
   StatusBadge,
   StatusDot,
   timeAgo,
 } from "./StatusBadge";
+import { TaskDiffTab } from "./TaskDiffTab";
+import { TaskTechnicalTab } from "./TaskTechnicalTab";
 import { formatStarter } from "./starter";
 import {
   extractExecutiveSummary,
@@ -116,11 +116,17 @@ export function TaskDetail({
 
   const activeTaskIdRef = useRef(taskId);
   activeTaskIdRef.current = taskId;
+  const mountedRef = useRef(true);
+  const hasDetailRef = useRef(false);
+  hasDetailRef.current = Boolean(detail && detail.task.id === taskId);
+  const [reloadNonce, setReloadNonce] = useState(0);
   const detailSeqRef = useRef(0);
   const loadAbortRef = useRef<AbortController | null>(null);
 
   useEffect(() => {
+    mountedRef.current = true;
     return () => {
+      mountedRef.current = false;
       if (replyErrTimerRef.current !== null) window.clearTimeout(replyErrTimerRef.current);
       loadAbortRef.current?.abort();
       loadAbortRef.current = null;
@@ -160,29 +166,51 @@ export function TaskDetail({
     api
       .getTask(reqTaskId, ctrl.signal)
       .then((d) => {
-        if (ctrl.signal.aborted || detailSeqRef.current !== seq || activeTaskIdRef.current !== reqTaskId) {
+        if (
+          !mountedRef.current ||
+          ctrl.signal.aborted ||
+          detailSeqRef.current !== seq ||
+          activeTaskIdRef.current !== reqTaskId
+        ) {
           return;
         }
         if (!d?.task?.id) {
           setActionError("Received invalid task payload from server");
           return;
         }
+        if (!hasDetailRef.current) {
+          setActionError("");
+        }
         setDetail(d);
         onTaskLoadedRef.current?.(d.task);
       })
       .catch((err) => {
-        if (ctrl.signal.aborted || detailSeqRef.current !== seq || activeTaskIdRef.current !== reqTaskId) {
+        if (
+          !mountedRef.current ||
+          ctrl.signal.aborted ||
+          detailSeqRef.current !== seq ||
+          activeTaskIdRef.current !== reqTaskId
+        ) {
           return;
         }
         if (err instanceof ApiError && err.status === 404) {
           onNotFoundRef.current?.();
+          return;
+        }
+        if (!hasDetailRef.current) {
+          setActionError(err instanceof Error ? err.message : "Failed to load task");
         }
       });
 
     api
       .getDiff(reqTaskId, ctrl.signal)
       .then((df) => {
-        if (ctrl.signal.aborted || detailSeqRef.current !== seq || activeTaskIdRef.current !== reqTaskId) {
+        if (
+          !mountedRef.current ||
+          ctrl.signal.aborted ||
+          detailSeqRef.current !== seq ||
+          activeTaskIdRef.current !== reqTaskId
+        ) {
           return;
         }
         setDiff(df);
@@ -192,7 +220,7 @@ export function TaskDetail({
     return () => {
       ctrl.abort();
     };
-  }, [taskId, refreshTick]);
+  }, [taskId, refreshTick, reloadNonce]);
 
   useEffect(() => {
     if (tab === "technical" && liveText && isNearBottomRef.current) {
@@ -201,6 +229,40 @@ export function TaskDetail({
   }, [liveText, liveTools.length, tab]);
 
   if (!detail) {
+    if (actionError) {
+      return (
+        <div className="flex-1 flex items-center justify-center p-6">
+          <div className="max-w-md w-full rounded-xl border border-rose-500/30 bg-rose-500/5 p-5 space-y-4">
+            <div className="flex items-center gap-2 text-sm font-semibold text-rose-300">
+              <AlertCircle className="w-4 h-4 shrink-0" />
+              Could not load task
+            </div>
+            <p className="text-xs text-rose-200/90 font-mono whitespace-pre-wrap break-words">
+              {actionError}
+            </p>
+            <div className="flex items-center gap-2">
+              <button
+                type="button"
+                onClick={onBack}
+                className="inline-flex items-center gap-1.5 rounded-lg border border-zinc-700 bg-zinc-900 px-3 py-1.5 text-xs font-medium text-zinc-200 hover:bg-zinc-800 transition"
+              >
+                <ArrowLeft className="w-3.5 h-3.5" /> Back
+              </button>
+              <button
+                type="button"
+                onClick={() => {
+                  setActionError("");
+                  setReloadNonce((n) => n + 1);
+                }}
+                className="inline-flex items-center gap-1.5 rounded-lg bg-zinc-100 px-3 py-1.5 text-xs font-semibold text-zinc-950 hover:bg-white transition"
+              >
+                <RotateCcw className="w-3.5 h-3.5" /> Retry
+              </button>
+            </div>
+          </div>
+        </div>
+      );
+    }
     return (
       <div className="flex-1 flex items-center justify-center text-zinc-500 text-sm">
         <Loader2 className="w-4 h-4 animate-spin mr-2" /> Loading…
@@ -261,40 +323,59 @@ export function TaskDetail({
     setActionError("");
     const reqTaskId = taskId;
     try {
-      await fn();
-      if (activeTaskIdRef.current !== reqTaskId) {
+      try {
+        await fn();
+      } catch (e: unknown) {
+        if (mountedRef.current && activeTaskIdRef.current === reqTaskId) {
+          setActionError(e instanceof Error ? e.message : "Action failed");
+        }
+        return false;
+      }
+
+      if (!mountedRef.current || activeTaskIdRef.current !== reqTaskId) {
         return true;
       }
+
       loadAbortRef.current?.abort();
       const ctrl = new AbortController();
       loadAbortRef.current = ctrl;
       const seq = ++detailSeqRef.current;
-      const [d, df] = await Promise.all([
-        api.getTask(reqTaskId, ctrl.signal),
-        api.getDiff(reqTaskId, ctrl.signal),
-      ]);
-      if (!ctrl.signal.aborted && detailSeqRef.current === seq && activeTaskIdRef.current === reqTaskId) {
-        if (d?.task?.id) {
-          setDetail(d);
-          onTaskLoadedRef.current?.(d.task);
+      try {
+        const [d, df] = await Promise.all([
+          api.getTask(reqTaskId, ctrl.signal),
+          api.getDiff(reqTaskId, ctrl.signal).catch(() => null),
+        ]);
+        if (
+          mountedRef.current &&
+          !ctrl.signal.aborted &&
+          detailSeqRef.current === seq &&
+          activeTaskIdRef.current === reqTaskId
+        ) {
+          if (d?.task?.id) {
+            setDetail(d);
+            onTaskLoadedRef.current?.(d.task);
+          }
+          if (df) {
+            setDiff(df);
+          }
         }
-        setDiff(df);
+      } catch (e: unknown) {
+        if (
+          (e instanceof DOMException && e.name === "AbortError") ||
+          (e instanceof Error && e.name === "AbortError")
+        ) {
+          return true;
+        }
+        if (mountedRef.current && activeTaskIdRef.current === reqTaskId) {
+          setActionError(e instanceof Error ? e.message : "Failed to refresh task");
+        }
       }
       return true;
-    } catch (e: unknown) {
-      if (
-        (e instanceof DOMException && e.name === "AbortError") ||
-        (e instanceof Error && e.name === "AbortError")
-      ) {
-        return true;
-      }
-      if (activeTaskIdRef.current === reqTaskId) {
-        setActionError(e instanceof Error ? e.message : "Action failed");
-      }
-      return false;
     } finally {
       actionLockRef.current = false;
-      setBusy("");
+      if (mountedRef.current) {
+        setBusy("");
+      }
     }
   }
 
@@ -439,12 +520,15 @@ export function TaskDetail({
       <ProposedPlanCard
         task={task}
         structuredPlan={structuredPlan}
-        showApprovalBar={showApprovalBar}
+        showApprovalBar={showApprovalBar && !isArchived}
         isRevisingPlan={isRevisingPlan}
         busy={busy}
         planTweak={planTweak}
         onPlanTweakChange={setPlanTweak}
-        onApprove={() => runAction("approve", () => api.approvePlan(taskId))}
+        onApprove={() => {
+          if (isArchived) return;
+          void runAction("approve", () => api.approvePlan(taskId));
+        }}
         onSendPlanTweak={sendPlanTweak}
       />
     );
@@ -590,10 +674,14 @@ export function TaskDetail({
                   await api.deleteTask(taskId);
                   onDeleted();
                 } catch (e: unknown) {
-                  setActionError(e instanceof Error ? e.message : "Failed to delete task");
+                  if (mountedRef.current) {
+                    setActionError(e instanceof Error ? e.message : "Failed to delete task");
+                  }
                 } finally {
                   actionLockRef.current = false;
-                  setBusy("");
+                  if (mountedRef.current) {
+                    setBusy("");
+                  }
                 }
               }}
               disabled={busy === "delete"}
@@ -987,7 +1075,7 @@ export function TaskDetail({
             )}
 
             {/* Structured Proposed Plan Card in Overview while reviewing or refining */}
-            {showPlanInOverview && renderProposedPlanCard(true)}
+            {showPlanInOverview && renderProposedPlanCard(!isArchived)}
 
             {/* Attachments */}
             {attachments.length > 0 && (
@@ -1184,179 +1272,23 @@ export function TaskDetail({
         )}
 
         {tab === "technical" && (
-          <div className="space-y-4">
-            {/* Developer Metadata Bar */}
-            <div className="rounded-xl border border-zinc-800 bg-[#111114] p-3.5 flex flex-wrap items-center gap-x-4 gap-y-1.5 text-xs text-zinc-400 font-mono">
-              <span>Started by: {task.created_by || "owner"}</span>
-              <span>Backend: {task.backend}{task.model ? `/${task.model}` : ""}</span>
-              {task.branch && (
-                <span className="inline-flex items-center gap-1">
-                  <GitBranch className="w-3 h-3" /> {task.branch}
-                </span>
-              )}
-              {task.head_commit && <span>HEAD: {task.head_commit.slice(0, 8)}</span>}
-              {(task.input_tokens > 0 || task.output_tokens > 0) && (
-                <span>
-                  {formatTokens(task.input_tokens + task.output_tokens)} tokens
-                  {task.cost_usd > 0 ? ` · $${task.cost_usd.toFixed(2)}` : ""}
-                </span>
-              )}
-            </div>
-
-            {/* Raw Live Streaming Text */}
-            {isActive && (
-              <div className="rounded-xl border border-zinc-800 bg-[#0b0b0e] px-4 py-3 text-xs font-mono text-zinc-300 whitespace-pre-wrap">
-                <div className="flex items-center gap-2 text-zinc-400 mb-2 font-sans font-medium">
-                  <Loader2 className="w-3.5 h-3.5 animate-spin" />
-                  Live model output
-                </div>
-                {liveText || <span className="text-zinc-500 italic">Waiting for next token or tool output…</span>}
-              </div>
-            )}
-
-            {/* System / Harness Event Log */}
-            {systemMessages.length > 0 && (
-              <div className="space-y-1.5">
-                <div className="text-[11px] uppercase tracking-wider text-zinc-500 font-semibold">
-                  System & Verification Log ({systemMessages.length})
-                </div>
-                {systemMessages.map((m) => (
-                  <div
-                    key={m.id}
-                    className="rounded-lg border border-zinc-800/70 bg-zinc-950/70 px-3 py-2 text-xs font-mono text-zinc-400 whitespace-pre-wrap"
-                  >
-                    <span className="text-zinc-600 mr-2">[{timeAgo(m.created_at)}]</span>
-                    {m.content}
-                  </div>
-                ))}
-              </div>
-            )}
-
-            {/* Tool Execution Trail */}
-            {allTools.length > 0 ? (
-              <div className="space-y-1.5">
-                <div className="text-[11px] uppercase tracking-wider text-zinc-500 font-semibold">
-                  Tool Activity ({allTools.length})
-                </div>
-                {allTools.slice(-60).map((t, idx) => {
-                  const absIdx = Math.max(0, allTools.length - 60) + idx;
-                  const open = Boolean(expandedTools[absIdx]);
-                  const summary =
-                    (t.parameters?.CommandLine as string) ||
-                    (t.parameters?.command as string) ||
-                    (t.parameters?.Path as string) ||
-                    (t.parameters?.file_path as string) ||
-                    JSON.stringify(t.parameters || {}).slice(0, 90);
-                  return (
-                    <div
-                      key={absIdx}
-                      className="rounded-lg border border-zinc-800/80 bg-zinc-950/70 text-xs overflow-hidden"
-                    >
-                      <button
-                        type="button"
-                        onClick={() => setExpandedTools((p) => ({ ...p, [absIdx]: !open }))}
-                        className="w-full flex items-center justify-between gap-2 px-3 py-1.5 text-left hover:bg-zinc-900/60"
-                      >
-                        <div className="flex items-center gap-2 min-w-0">
-                          {open ? <ChevronDown className="w-3.5 h-3.5 text-zinc-500 shrink-0" /> : <ChevronRight className="w-3.5 h-3.5 text-zinc-500 shrink-0" />}
-                          <Terminal className={`w-3.5 h-3.5 shrink-0 ${t.error ? "text-rose-400" : t.state === "ACTIVE" ? "text-zinc-300 animate-pulse" : "text-emerald-400"}`} />
-                          <span className="font-mono text-zinc-200 font-medium">{t.name}</span>
-                          <span className="font-mono text-zinc-500 truncate">{summary}</span>
-                        </div>
-                        {t.duration_seconds !== undefined && (
-                          <span className="font-mono text-[11px] text-zinc-500 shrink-0">{t.duration_seconds.toFixed(1)}s</span>
-                        )}
-                      </button>
-                      {open && (
-                        <div className="border-t border-zinc-800/80 p-3 space-y-2 bg-black/40 font-mono text-[11px]">
-                          <pre className="text-zinc-400 overflow-x-auto whitespace-pre-wrap">
-                            {JSON.stringify(t.parameters, null, 2)}
-                          </pre>
-                          {t.output && (
-                            <pre className="text-zinc-200 overflow-x-auto whitespace-pre-wrap border-t border-zinc-800 pt-2 max-h-72">
-                              {t.output}
-                            </pre>
-                          )}
-                          {t.error && (
-                            <pre className="text-rose-300 overflow-x-auto whitespace-pre-wrap border-t border-rose-500/30 pt-2">
-                              {JSON.stringify(t.error, null, 2)}
-                            </pre>
-                          )}
-                        </div>
-                      )}
-                    </div>
-                  );
-                })}
-              </div>
-            ) : (
-              <div className="rounded-xl border border-zinc-800 bg-zinc-950/50 p-8 text-center text-xs text-zinc-500">
-                No tool activity recorded yet.
-              </div>
-            )}
-            <div ref={bottomRef} />
-          </div>
+          <TaskTechnicalTab
+            task={task}
+            isActive={isActive}
+            liveText={liveText}
+            systemMessages={systemMessages}
+            allTools={allTools}
+            expandedTools={expandedTools}
+            onToggleTool={(absIdx) => setExpandedTools((p) => ({ ...p, [absIdx]: !p[absIdx] }))}
+            bottomRef={bottomRef}
+          />
         )}
 
-        {tab === "diff" && (
-          <div className="space-y-4">
-            {!diff || diff.files.length === 0 ? (
-              <div className="rounded-xl border border-zinc-800 bg-zinc-950/50 p-8 text-center text-sm text-zinc-500">
-                No file changes recorded yet.
-              </div>
-            ) : (
-              <>
-                {diff.commits.length > 0 && (
-                  <div className="rounded-xl border border-zinc-800 bg-zinc-950/60 p-3.5 space-y-1.5">
-                    <div className="text-[11px] uppercase tracking-wider text-zinc-500 font-semibold">Checkpoints</div>
-                    {diff.commits.map((c) => (
-                      <div key={c.sha} className="flex items-center justify-between text-xs gap-2">
-                        <div className="flex items-center gap-2 min-w-0">
-                          <span className="font-mono text-emerald-400">{c.sha}</span>
-                          <span className="text-zinc-200 truncate">{c.subject}</span>
-                        </div>
-                        <span className="text-zinc-500 shrink-0">{c.when}</span>
-                      </div>
-                    ))}
-                  </div>
-                )}
-
-                <div className="rounded-xl border border-zinc-800 bg-zinc-950/60 p-3.5 space-y-1">
-                  <div className="text-[11px] uppercase tracking-wider text-zinc-500 font-semibold mb-1.5">
-                    Changed Files ({diff.files.length})
-                  </div>
-                  {diff.files.map((f) => (
-                    <div key={f.path} className="flex items-center justify-between text-xs font-mono py-0.5">
-                      <span className="text-zinc-300 truncate">{f.path}</span>
-                      <span className="shrink-0 ml-3">
-                        <span className="text-emerald-400">+{f.additions}</span>{" "}
-                        <span className="text-rose-400">-{f.deletions}</span>
-                      </span>
-                    </div>
-                  ))}
-                </div>
-
-                <div className="rounded-xl border border-zinc-800 bg-[#0b0b0e] overflow-x-auto font-mono text-xs leading-5 p-3">
-                  {diff.diff.split("\n").map((line, i) => {
-                    let cls = "text-zinc-400";
-                    if (line.startsWith("+") && !line.startsWith("+++")) cls = "text-emerald-300 bg-emerald-500/10";
-                    else if (line.startsWith("-") && !line.startsWith("---")) cls = "text-rose-300 bg-rose-500/10";
-                    else if (line.startsWith("@@")) cls = "text-sky-300 bg-sky-500/10";
-                    else if (line.startsWith("diff --git")) cls = "text-zinc-100 font-semibold pt-2 border-t border-zinc-800 mt-2";
-                    return (
-                      <div key={i} className={`px-2 whitespace-pre ${cls}`}>
-                        {line || " "}
-                      </div>
-                    );
-                  })}
-                </div>
-              </>
-            )}
-          </div>
-        )}
+        {tab === "diff" && <TaskDiffTab diff={diff} />}
 
         {tab === "plan" && (
           hasPlan ? (
-            renderProposedPlanCard(true)
+            renderProposedPlanCard(!isArchived)
           ) : (
             <div className="rounded-xl border border-zinc-800 bg-zinc-950/50 p-8 text-center text-sm text-zinc-500">
               No plan recorded yet.

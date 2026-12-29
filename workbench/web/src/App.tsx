@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useMemo, useState } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import {
   AlertCircle,
   Archive,
@@ -97,6 +97,7 @@ export default function App() {
   const [editingProject, setEditingProject] = useState<Project | null>(null);
   const [showPalette, setShowPalette] = useState(false);
   const [releasingId, setReleasingId] = useState<string>("");
+  const releasingRef = useRef<Set<string>>(new Set());
   const [releaseClockMs, setReleaseClockMs] = useState<number>(() => Date.now());
   const [quotas, setQuotas] = useState<ProviderQuotas | null>(null);
   const [actionError, setActionError] = useState<string>("");
@@ -573,15 +574,23 @@ export default function App() {
   }) {
     const pid = opts.projectId || activeProject?.id || askProjectId || projects[0]?.id || "";
     setAskProjectId(pid);
-    setAskOpen(true);
-    refreshAskHistory();
     if (opts.question && pid) {
-      await submitQuickAsk(opts.question, pid, undefined, {
-        backend: opts.backend,
-        model: opts.model,
-      });
-    } else if (activeAsk && activeAsk.project_id !== pid) {
-      setActiveAsk(null);
+      try {
+        await submitQuickAsk(opts.question, pid, undefined, {
+          backend: opts.backend,
+          model: opts.model,
+        });
+      } catch (e) {
+        setAskOpen(false);
+        throw e;
+      }
+      setAskOpen(true);
+    } else {
+      if (activeAsk && activeAsk.project_id !== pid) {
+        setActiveAsk(null);
+      }
+      setAskOpen(true);
+      void refreshAskHistory();
     }
   }
 
@@ -824,6 +833,8 @@ export default function App() {
                       isTriggering={releasingId === activeProject.id}
                       clockMs={releaseClockMs}
                       onTriggerRelease={async (pid) => {
+                        if (releasingRef.current.has(pid)) return;
+                        releasingRef.current.add(pid);
                         setReleasingId(pid);
                         setActionError("");
                         try {
@@ -835,7 +846,8 @@ export default function App() {
                         } catch (e: unknown) {
                           setActionError(e instanceof Error ? e.message : "Failed to trigger release");
                         } finally {
-                          setReleasingId("");
+                          releasingRef.current.delete(pid);
+                          setReleasingId((cur) => (cur === pid ? "" : cur));
                         }
                       }}
                     />

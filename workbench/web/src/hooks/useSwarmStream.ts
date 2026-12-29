@@ -11,17 +11,15 @@ import type {
   ToolEvent,
 } from "../types";
 
+import {
+  extractTaskUpdatedStatus,
+  PURGE_ON_TASK_STATUSES,
+  shouldRefreshOnStreamOpen,
+} from "./streamHelpers";
+
 const REFRESH_COALESCE_MS = 150;
 const DELTA_FLUSH_MS = 80;
 const MAX_LIVE_TEXT_CHARS = 65_536;
-const PURGE_ON_TASK_STATUSES = new Set([
-  "queued",
-  "ready",
-  "shipped",
-  "failed",
-  "stopped",
-  "cancelled",
-]);
 
 function capLiveText(text: string): string {
   return text.length > MAX_LIVE_TEXT_CHARS ? text.slice(-MAX_LIVE_TEXT_CHARS) : text;
@@ -55,6 +53,7 @@ export function useSwarmStream(selectedTaskId: string | null) {
   activeAskRef.current = activeAsk;
 
   const requestSeqRef = useRef(0);
+  const hasDataRef = useRef(false);
   const refreshInFlightRef = useRef<Promise<void> | null>(null);
   const refreshPendingRef = useRef(false);
   const refreshPendingBumpDetailRef = useRef(false);
@@ -186,6 +185,7 @@ export function useSwarmStream(selectedTaskId: string | null) {
           const boot = await api.bootstrap();
           if (seq !== requestSeqRef.current) return;
           checkUiVersion(boot.ui_version);
+          hasDataRef.current = true;
           setData(boot);
           if (bumpDetail) {
             setRefreshTick((t) => t + 1);
@@ -226,13 +226,13 @@ export function useSwarmStream(selectedTaskId: string | null) {
           refreshInFlightRef.current = null;
           for (const resolve of waiters) resolve();
           if (refreshPendingRef.current) {
-            const nextBump = refreshPendingBumpDetailRef.current;
             refreshPendingRef.current = false;
-            refreshPendingBumpDetailRef.current = false;
             if (refreshTimerRef.current === null) {
               refreshTimerRef.current = window.setTimeout(() => {
                 refreshTimerRef.current = null;
-                void executeBootstrap(nextBump);
+                const shouldBump = refreshPendingBumpDetailRef.current;
+                refreshPendingBumpDetailRef.current = false;
+                void executeBootstrap(shouldBump);
               }, REFRESH_COALESCE_MS);
             }
           }
@@ -389,7 +389,7 @@ export function useSwarmStream(selectedTaskId: string | null) {
     let hasOpenedOnce = false;
     es.onopen = () => {
       setConnected(true);
-      if (hasOpenedOnce) {
+      if (shouldRefreshOnStreamOpen(hasOpenedOnce, hasDataRef.current)) {
         void refresh({ immediate: true, bumpDetail: true });
         reconcileRunningAsk();
       }
@@ -570,7 +570,7 @@ export function useSwarmStream(selectedTaskId: string | null) {
                 return next;
               });
             } else {
-              const nextStatus = String(ev.payload.status || "");
+              const nextStatus = extractTaskUpdatedStatus(ev.payload);
               if (PURGE_ON_TASK_STATUSES.has(nextStatus)) {
                 purgeTaskBuffers(ev.task_id);
               }

@@ -16,7 +16,7 @@ test("parseDependsOn parses valid JSON arrays, dedupes, and ignores malformed va
   assert.deepEqual(parseDependsOn('["t1", "t2", "t1", "", 42, "  t3  "]'), ["t1", "t2", "t3"]);
 });
 
-test("getUnmetPrerequisites and formatWaitingOn resolve prerequisite titles and ignore ready/shipped deps", () => {
+test("getUnmetPrerequisites and formatWaitingOn only treat shipped prerequisites as met", () => {
   const tasks = [
     { id: "t1", title: "Schema migration", status: "shipped" },
     { id: "t2", title: "API endpoints", status: "running" },
@@ -26,12 +26,21 @@ test("getUnmetPrerequisites and formatWaitingOn resolve prerequisite titles and 
   ];
   const byId = new Map(tasks.map((t) => [t.id, t]));
 
-  const unmetOne = getUnmetPrerequisites({ depends_on_json: '["t1", "t2", "t3"]' }, byId);
-  assert.deepEqual(unmetOne, [{ id: "t2", title: "API endpoints", status: "running" }]);
-  assert.equal(formatWaitingOn(unmetOne), "Waiting on API endpoints");
+  // Shipped dependency is satisfied
+  assert.deepEqual(getUnmetPrerequisites({ depends_on_json: '["t1"]' }, byId), []);
+  assert.equal(formatWaitingOn([]), "");
 
-  const unmetTwo = getUnmetPrerequisites({ depends_on_json: '["t2", "t4"]' }, byId);
-  assert.equal(formatWaitingOn(unmetTwo), "Waiting on API endpoints, Auth middleware");
+  // Ready (unshipped) dependency is still unmet (matches backend _dependency_state)
+  const unmetReady = getUnmetPrerequisites({ depends_on_json: '["t1", "t3"]' }, byId);
+  assert.deepEqual(unmetReady, [{ id: "t3", title: "UI types", status: "ready" }]);
+  assert.equal(formatWaitingOn(unmetReady), "Waiting on UI types");
+
+  const unmetTwo = getUnmetPrerequisites({ depends_on_json: '["t1", "t2", "t3"]' }, byId);
+  assert.deepEqual(unmetTwo, [
+    { id: "t2", title: "API endpoints", status: "running" },
+    { id: "t3", title: "UI types", status: "ready" },
+  ]);
+  assert.equal(formatWaitingOn(unmetTwo), "Waiting on API endpoints, UI types");
 
   const unmetThree = getUnmetPrerequisites({ depends_on_json: '["t2", "t4", "t5"]' }, byId);
   assert.equal(formatWaitingOn(unmetThree), "Waiting on API endpoints, Auth middleware +1 more");

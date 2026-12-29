@@ -58,28 +58,23 @@ function formatDurationSeconds(sec?: number): string {
   return `${mins}m ${rem}s`;
 }
 
-function ElapsedClock({
-  startedAt,
-  fallbackStartMs,
-}: {
-  startedAt?: string;
-  fallbackStartMs: number;
-}) {
+function ElapsedClock({ startedAt }: { startedAt?: string }) {
+  const [mountMs] = useState(() => Date.now());
   const [elapsedMs, setElapsedMs] = useState(() => {
     const parsed = startedAt ? Date.parse(startedAt) : Number.NaN;
-    const baseMs = Number.isNaN(parsed) ? fallbackStartMs : parsed;
+    const baseMs = Number.isNaN(parsed) ? mountMs : parsed;
     return Math.max(0, Date.now() - baseMs);
   });
 
   useEffect(() => {
     const parsed = startedAt ? Date.parse(startedAt) : Number.NaN;
-    const baseMs = Number.isNaN(parsed) ? fallbackStartMs : parsed;
+    const baseMs = Number.isNaN(parsed) ? mountMs : parsed;
     setElapsedMs(Math.max(0, Date.now() - baseMs));
     const timer = window.setInterval(() => {
       setElapsedMs(Math.max(0, Date.now() - baseMs));
     }, 100);
     return () => window.clearInterval(timer);
-  }, [startedAt, fallbackStartMs]);
+  }, [startedAt, mountMs]);
 
   return (
     <span className="font-mono text-[11px] tabular-nums text-zinc-400 shrink-0">
@@ -146,7 +141,6 @@ export function QuickAskDrawer({
   const dictationRef = useRef<DictationHandle>(null);
   const dictationSessionRef = useRef<LiveDictationSession | null>(null);
   const errorTimerRef = useRef<number | null>(null);
-  const fallbackStartMsRef = useRef<number>(Date.now());
 
   const validThreadProjectId =
     activeThread?.project_id && projects.some((p) => p.id === activeThread.project_id)
@@ -168,12 +162,6 @@ export function QuickAskDrawer({
   const projectHistory = history.filter((h) => !effectiveProjectId || h.project_id === effectiveProjectId);
   const lastAssistantMsg = [...messages].reverse().find((m) => m.role === "assistant");
   const lastUserMsg = [...messages].reverse().find((m) => m.role === "user");
-
-  useEffect(() => {
-    if (isRunning) {
-      fallbackStartMsRef.current = Date.now();
-    }
-  }, [isRunning, activeThread?.id, messages.length]);
 
   useEffect(() => {
     return () => {
@@ -337,7 +325,6 @@ export function QuickAskDrawer({
     setError("");
     setShowHistory(false);
     isNearBottomRef.current = true;
-    fallbackStartMsRef.current = Date.now();
     try {
       inputValRef.current = "";
       setInput("");
@@ -680,8 +667,8 @@ export function QuickAskDrawer({
                         </span>
                       </div>
                       <ElapsedClock
+                        key={`${activeThread?.id}-${messages.length}`}
                         startedAt={liveStatus?.started_at}
-                        fallbackStartMs={fallbackStartMsRef.current}
                       />
                     </div>
 

@@ -373,7 +373,9 @@ export const DictationButton = forwardRef<DictationHandle, Props>(function Dicta
         if (abortRef.current === ctrl) {
           abortRef.current = null;
         }
-        inFlightRef.current = false;
+        if (mySession === sessionIdRef.current) {
+          inFlightRef.current = false;
+        }
       }
     },
     [applySafeSegmentText, commitActiveSegment]
@@ -457,6 +459,9 @@ export const DictationButton = forwardRef<DictationHandle, Props>(function Dicta
     if (speechRecRef.current) {
       const rec = speechRecRef.current;
       speechRecRef.current = null;
+      rec.onresult = null;
+      rec.onerror = null;
+      rec.onend = null;
       try {
         rec.abort();
       } catch {
@@ -471,11 +476,16 @@ export const DictationButton = forwardRef<DictationHandle, Props>(function Dicta
 
     const mr = recorderRef.current;
     recorderRef.current = null;
-    if (mr && mr.state !== "inactive") {
-      try {
-        mr.stop();
-      } catch {
-        // ignore
+    if (mr) {
+      mr.ondataavailable = null;
+      mr.onstop = null;
+      mr.onerror = null;
+      if (mr.state !== "inactive") {
+        try {
+          mr.stop();
+        } catch {
+          // ignore
+        }
       }
     }
     chunksRef.current = [];
@@ -613,24 +623,30 @@ export const DictationButton = forwardRef<DictationHandle, Props>(function Dicta
       cbRef.current.onSessionEnd?.();
     }
 
-    segmentTextRef.current = "";
-    lastGoodSnapshotSamplesRef.current = 0;
-    lastCommittedTailRef.current = "";
-    pendingOverlapDedupeRef.current = false;
-    committedPartsRef.current = [];
-    stoppingRef.current = false;
-    phaseRef.current = "idle";
-    setPhase("idle");
-    setElapsedSec(0);
+    if (mySession === sessionIdRef.current) {
+      segmentTextRef.current = "";
+      lastGoodSnapshotSamplesRef.current = 0;
+      lastCommittedTailRef.current = "";
+      pendingOverlapDedupeRef.current = false;
+      committedPartsRef.current = [];
+      stoppingRef.current = false;
+      phaseRef.current = "idle";
+      if (mountedRef.current) {
+        setPhase("idle");
+        setElapsedSec(0);
+      }
+    }
   }, [applySafeSegmentText, releaseTracks, stopMeterAndTimer, stopPollingTimer]);
 
-  const startBrowserSpeechFallback = useCallback((): boolean => {
+  const startBrowserSpeechFallback = useCallback((mySession: number): boolean => {
     const SpeechCtor = getBrowserSpeechRecognitionCtor();
     if (!SpeechCtor) return false;
 
     const attachAndStart = (isRestart: boolean): boolean => {
+      if (mySession !== sessionIdRef.current || !mountedRef.current) return false;
+      let rec: BrowserSpeechRecognition | null = null;
       try {
-        const rec = new SpeechCtor();
+        rec = new SpeechCtor();
         rec.continuous = true;
         rec.interimResults = true;
         rec.lang = navigator.language || "en-US";
@@ -647,8 +663,10 @@ export const DictationButton = forwardRef<DictationHandle, Props>(function Dicta
           speechFatalErrorRef.current = false;
         }
 
-        rec.onresult = (ev) => {
-          if (cancelledRef.current) return;
+        const activeRec = rec;
+
+        activeRec.onresult = (ev) => {
+          if (cancelledRef.current || mySession !== sessionIdRef.current) return;
           const processed = processBrowserSpeechResult(speechTrackerRef.current, ev, {
             isStopping: stoppingRef.current,
           });
@@ -669,8 +687,8 @@ export const DictationButton = forwardRef<DictationHandle, Props>(function Dicta
           }
         };
 
-        rec.onerror = (ev) => {
-          if (cancelledRef.current) return;
+        activeRec.onerror = (ev) => {
+          if (cancelledRef.current || mySession !== sessionIdRef.current) return;
           const code = ev?.error || "unknown";
           if (FATAL_SPEECH_ERRORS.has(code)) {
             speechFatalErrorRef.current = true;
@@ -680,8 +698,11 @@ export const DictationButton = forwardRef<DictationHandle, Props>(function Dicta
           }
         };
 
-        rec.onend = () => {
-          speechRecRef.current = null;
+        activeRec.onend = () => {
+          if (mySession !== sessionIdRef.current) return;
+          if (speechRecRef.current === activeRec) {
+            speechRecRef.current = null;
+          }
           if (cancelledRef.current || !mountedRef.current) {
             stopMeterAndTimer();
             phaseRef.current = "idle";
@@ -716,8 +737,10 @@ export const DictationButton = forwardRef<DictationHandle, Props>(function Dicta
 
           stopMeterAndTimer();
           phaseRef.current = "idle";
-          setPhase("idle");
-          setElapsedSec(0);
+          if (mountedRef.current) {
+            setPhase("idle");
+            setElapsedSec(0);
+          }
           if (!cbRef.current.onLiveTranscript && cbRef.current.onTranscript) {
             const full = committedPartsRef.current.join(" ").trim();
             if (full) cbRef.current.onTranscript(full);
@@ -728,19 +751,28 @@ export const DictationButton = forwardRef<DictationHandle, Props>(function Dicta
           stoppingRef.current = false;
         };
 
-        speechRecRef.current = rec;
+        speechRecRef.current = activeRec;
         if (!isRestart) {
           cbRef.current.onBeforeStart?.();
         }
-        rec.start();
+        activeRec.start();
         if (!isRestart) {
           phaseRef.current = "recording";
-          setPhase("recording");
+          if (mountedRef.current) {
+            setPhase("recording");
+          }
           startElapsedTimer();
         }
         return true;
       } catch {
-        speechRecRef.current = null;
+        if (rec) {
+          rec.onresult = null;
+          rec.onerror = null;
+          rec.onend = null;
+        }
+        if (mySession === sessionIdRef.current) {
+          speechRecRef.current = null;
+        }
         return false;
       }
     };
@@ -749,103 +781,144 @@ export const DictationButton = forwardRef<DictationHandle, Props>(function Dicta
   }, [startElapsedTimer, stopMeterAndTimer]);
 
   const startMediaRecorderFallback = useCallback(
-    (stream: MediaStream) => {
+    (stream: MediaStream, mySession: number) => {
       chunksRef.current = [];
       const chosenMime = pickSupportedAudioMime();
       mimeRef.current = chosenMime;
 
-      let mr: MediaRecorder;
+      let mr: MediaRecorder | null = null;
       try {
-        mr = chosenMime ? new MediaRecorder(stream, { mimeType: chosenMime }) : new MediaRecorder(stream);
-      } catch {
-        mr = new MediaRecorder(stream);
-        mimeRef.current = mr.mimeType || "";
-      }
-
-      mr.ondataavailable = (ev) => {
-        if (ev.data && ev.data.size > 0) {
-          chunksRef.current.push(ev.data);
-        }
-      };
-
-      mr.onerror = () => {
-        if (recorderRef.current === mr) recorderRef.current = null;
-        chunksRef.current = [];
-        releaseTracks();
-        stopMeterAndTimer();
-        stoppingRef.current = false;
-        phaseRef.current = "idle";
-        if (mountedRef.current) {
-          setPhase("idle");
-          setElapsedSec(0);
-        }
-        if (!cancelledRef.current) {
-          cbRef.current.onError?.("Audio recording error");
-        }
-      };
-
-      mr.onstop = async () => {
-        releaseTracks();
-        stopMeterAndTimer();
-
-        const recordedChunks = chunksRef.current;
-        chunksRef.current = [];
-
-        if (cancelledRef.current) {
-          stoppingRef.current = false;
-          phaseRef.current = "idle";
-          setPhase("idle");
-          setElapsedSec(0);
-          return;
-        }
-
-        const rawMime = mimeRef.current || mr.mimeType || "audio/webm";
-        const rawBlob = new Blob(recordedChunks, { type: rawMime });
-        if (rawBlob.size === 0) {
-          stoppingRef.current = false;
-          phaseRef.current = "idle";
-          setPhase("idle");
-          setElapsedSec(0);
-          return;
-        }
-
-        phaseRef.current = "transcribing";
-        setPhase("transcribing");
-        const ctrl = new AbortController();
-        abortRef.current = ctrl;
         try {
-          const uploadBlob = await convertBlobToMono16kWav(rawBlob);
-          const filename = mimeToFilename(uploadBlob.type || rawMime);
-          const res = await api.transcribeAudio(uploadBlob, { filename, signal: ctrl.signal });
-          if (!cancelledRef.current && res.text) {
-            if (cbRef.current.onLiveTranscript) {
-              cbRef.current.onLiveTranscript(res.text);
-              cbRef.current.onCommitSegment?.();
-              cbRef.current.onSessionEnd?.();
-            } else {
-              cbRef.current.onTranscript?.(res.text);
+          mr = chosenMime ? new MediaRecorder(stream, { mimeType: chosenMime }) : new MediaRecorder(stream);
+        } catch {
+          mr = new MediaRecorder(stream);
+          mimeRef.current = mr.mimeType || "";
+        }
+
+        const activeMr = mr;
+
+        activeMr.ondataavailable = (ev) => {
+          if (mySession !== sessionIdRef.current) return;
+          if (ev.data && ev.data.size > 0) {
+            chunksRef.current.push(ev.data);
+          }
+        };
+
+        activeMr.onerror = () => {
+          if (mySession !== sessionIdRef.current) return;
+          if (recorderRef.current === activeMr) recorderRef.current = null;
+          chunksRef.current = [];
+          releaseTracks();
+          stopMeterAndTimer();
+          stoppingRef.current = false;
+          phaseRef.current = "idle";
+          if (mountedRef.current) {
+            setPhase("idle");
+            setElapsedSec(0);
+          }
+          if (!cancelledRef.current) {
+            cbRef.current.onError?.("Audio recording error");
+          }
+        };
+
+        activeMr.onstop = async () => {
+          if (mySession !== sessionIdRef.current) return;
+          releaseTracks();
+          stopMeterAndTimer();
+
+          const recordedChunks = chunksRef.current;
+          chunksRef.current = [];
+
+          if (cancelledRef.current) {
+            stoppingRef.current = false;
+            phaseRef.current = "idle";
+            if (mountedRef.current) {
+              setPhase("idle");
+              setElapsedSec(0);
+            }
+            return;
+          }
+
+          const rawMime = mimeRef.current || activeMr.mimeType || "audio/webm";
+          const rawBlob = new Blob(recordedChunks, { type: rawMime });
+          if (rawBlob.size === 0) {
+            stoppingRef.current = false;
+            phaseRef.current = "idle";
+            if (mountedRef.current) {
+              setPhase("idle");
+              setElapsedSec(0);
+            }
+            return;
+          }
+
+          phaseRef.current = "transcribing";
+          if (mountedRef.current) {
+            setPhase("transcribing");
+          }
+          const ctrl = new AbortController();
+          abortRef.current = ctrl;
+          try {
+            const uploadBlob = await convertBlobToMono16kWav(rawBlob);
+            if (cancelledRef.current || mySession !== sessionIdRef.current) return;
+            const filename = mimeToFilename(uploadBlob.type || rawMime);
+            const res = await api.transcribeAudio(uploadBlob, { filename, signal: ctrl.signal });
+            if (!cancelledRef.current && mySession === sessionIdRef.current && res.text) {
+              if (cbRef.current.onLiveTranscript) {
+                cbRef.current.onLiveTranscript(res.text);
+                cbRef.current.onCommitSegment?.();
+                cbRef.current.onSessionEnd?.();
+              } else {
+                cbRef.current.onTranscript?.(res.text);
+              }
+            }
+          } catch (err: unknown) {
+            if (!isAbortError(err) && !cancelledRef.current && mySession === sessionIdRef.current) {
+              cachedStatus = null;
+              cbRef.current.onError?.(err instanceof Error ? err.message : "Voice transcription failed");
+            }
+          } finally {
+            if (abortRef.current === ctrl) abortRef.current = null;
+            if (mySession === sessionIdRef.current) {
+              stoppingRef.current = false;
+              phaseRef.current = "idle";
+              if (mountedRef.current) {
+                setPhase("idle");
+                setElapsedSec(0);
+              }
             }
           }
-        } catch (err: unknown) {
-          if (!isAbortError(err) && !cancelledRef.current) {
-            cachedStatus = null;
-            cbRef.current.onError?.(err instanceof Error ? err.message : "Voice transcription failed");
-          }
-        } finally {
-          if (abortRef.current === ctrl) abortRef.current = null;
+        };
+
+        recorderRef.current = activeMr;
+        activeMr.start();
+        cbRef.current.onBeforeStart?.();
+        phaseRef.current = "recording";
+        if (mountedRef.current) {
+          setPhase("recording");
+        }
+        startElapsedTimer();
+      } catch (err: unknown) {
+        if (mr) {
+          mr.ondataavailable = null;
+          mr.onstop = null;
+          mr.onerror = null;
+        }
+        if (mySession === sessionIdRef.current) {
+          recorderRef.current = null;
+          chunksRef.current = [];
           stoppingRef.current = false;
           phaseRef.current = "idle";
-          setPhase("idle");
-          setElapsedSec(0);
+          if (mountedRef.current) {
+            setPhase("idle");
+            setElapsedSec(0);
+          }
         }
-      };
-
-      cbRef.current.onBeforeStart?.();
-      recorderRef.current = mr;
-      mr.start();
-      phaseRef.current = "recording";
-      setPhase("recording");
-      startElapsedTimer();
+        releaseTracks();
+        stopMeterAndTimer();
+        cbRef.current.onError?.(
+          err instanceof Error ? err.message : "Audio recording is not supported in this browser"
+        );
+      }
     },
     [releaseTracks, startElapsedTimer, stopMeterAndTimer]
   );
@@ -882,7 +955,7 @@ export const DictationButton = forwardRef<DictationHandle, Props>(function Dicta
 
       // If local oMLX is unreachable, gracefully fall back to browser SpeechRecognition if available.
       if (!status.available) {
-        const startedFallback = startBrowserSpeechFallback();
+        const startedFallback = startBrowserSpeechFallback(mySession);
         if (!startedFallback) {
           cbRef.current.onError?.(
             status.message || "Local speech server is unavailable and browser voice input is unsupported"
@@ -892,7 +965,7 @@ export const DictationButton = forwardRef<DictationHandle, Props>(function Dicta
       }
 
       if (!navigator.mediaDevices?.getUserMedia) {
-        const startedFallback = startBrowserSpeechFallback();
+        const startedFallback = startBrowserSpeechFallback(mySession);
         if (!startedFallback) {
           cbRef.current.onError?.("Microphone recording requires HTTPS or localhost");
         }
@@ -968,7 +1041,7 @@ export const DictationButton = forwardRef<DictationHandle, Props>(function Dicta
       } catch {
         // Fallback to MediaRecorder if Web Audio PCM capture is unavailable
         if (typeof MediaRecorder !== "undefined") {
-          startMediaRecorderFallback(stream);
+          startMediaRecorderFallback(stream, mySession);
         } else {
           releaseTracks();
           cbRef.current.onError?.("Browser audio capture is not supported");
@@ -1046,25 +1119,35 @@ export const DictationButton = forwardRef<DictationHandle, Props>(function Dicta
       stopPollingTimer();
       stopMeterAndTimer();
       if (speechRecRef.current) {
+        const rec = speechRecRef.current;
+        speechRecRef.current = null;
+        rec.onresult = null;
+        rec.onerror = null;
+        rec.onend = null;
         try {
-          speechRecRef.current.abort();
+          rec.abort();
         } catch {
           // ignore
         }
-        speechRecRef.current = null;
       }
       if (captureRef.current) {
         captureRef.current.stop();
         captureRef.current = null;
       }
-      if (recorderRef.current && recorderRef.current.state !== "inactive") {
-        try {
-          recorderRef.current.stop();
-        } catch {
-          // ignore
+      if (recorderRef.current) {
+        const mr = recorderRef.current;
+        recorderRef.current = null;
+        mr.ondataavailable = null;
+        mr.onstop = null;
+        mr.onerror = null;
+        if (mr.state !== "inactive") {
+          try {
+            mr.stop();
+          } catch {
+            // ignore
+          }
         }
       }
-      recorderRef.current = null;
       releaseTracks();
       if (notifiedPhaseRef.current !== "idle") {
         notifiedPhaseRef.current = "idle";

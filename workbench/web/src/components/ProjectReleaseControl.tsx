@@ -111,19 +111,20 @@ export function ProjectReleaseControl({
       (suppressStaleMeta ? "" : detail) ||
       (isCommandRelease ? "Activating update…" : "Releasing to production…");
     const activeLabel = elapsed ? `${activeBase} · ${elapsed}` : activeBase;
-    const activeTitle = project.release_pr_url
+    const activePrUrl = suppressStaleMeta ? "" : project.release_pr_url || "";
+    const activeTitle = activePrUrl
       ? `${activeLabel} — Click to open release PR on GitHub`
       : activeLabel;
     const relBody = (
       <>
         <Loader2 className="w-3.5 h-3.5 animate-spin text-emerald-400 shrink-0" />
         <span>{activeLabel}</span>
-        {project.release_pr_url && <ExternalLink className="w-3 h-3 text-zinc-400 shrink-0" />}
+        {activePrUrl && <ExternalLink className="w-3 h-3 text-zinc-400 shrink-0" />}
       </>
     );
-    return project.release_pr_url ? (
+    return activePrUrl ? (
       <a
-        href={project.release_pr_url}
+        href={activePrUrl}
         target="_blank"
         rel="noreferrer"
         className="inline-flex items-center gap-1.5 rounded-lg border border-zinc-700 bg-zinc-900 px-3 py-1.5 text-xs text-zinc-200 hover:bg-zinc-800 hover:border-zinc-600 transition"

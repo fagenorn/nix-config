@@ -313,7 +313,7 @@ export function parseDependsOn(dependsOnJson?: string): string[] {
 }
 
 /**
- * Return prerequisites in `depends_on_json` that are not yet ready or shipped.
+ * Return prerequisites in `depends_on_json` that are not yet shipped.
  */
 export function getUnmetPrerequisites(
   task: Pick<Task, "depends_on_json">,
@@ -328,7 +328,7 @@ export function getUnmetPrerequisites(
   const unmet: PrereqRef[] = [];
   for (const id of depIds) {
     const dep = map.get(id);
-    if (dep && (dep.status === "ready" || dep.status === "shipped")) {
+    if (dep && dep.status === "shipped") {
       continue;
     }
     unmet.push({
