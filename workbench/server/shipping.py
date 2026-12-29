@@ -135,6 +135,7 @@ class ShippingMixin(VerifySummaryMixin):
         task = self.db.get_task(task_id)
         if not task:
             return {"ok": False, "error": "Task not found"}
+        self.clear_ephemeral_env(task_id)
         repo = Path(project["path"])
         wt = Path(task["worktree_path"]) if task.get("worktree_path") else None
 
@@ -171,7 +172,6 @@ class ShippingMixin(VerifySummaryMixin):
             self.db.add_message(task_id, "system", f"Deployed via `{deploy_cmd}`.", project_id=project["id"])
 
         # Mark shipped FIRST so a post-merge or worktree cleanup hiccup can NEVER revert an already-pushed commit.
-        self.clear_ephemeral_env(task_id)
         self._clear_ci_heal(task_id)
         self.db.update_task(
             task_id,
@@ -422,6 +422,7 @@ class ShippingMixin(VerifySummaryMixin):
                 if state == "CLOSED":
                     if _still_watching_unbusy(tid) is None:
                         continue
+                    self.clear_ephemeral_env(tid)
                     self._clear_ci_heal(tid)
                     self.db.update_task(tid, {"status": "stopped", "error": "PR closed externally", "finished_at": utcnow()})
                     self.db.add_message(tid, "system", "PR was closed externally — stopped watching CI.", project_id=project["id"])
@@ -448,6 +449,7 @@ class ShippingMixin(VerifySummaryMixin):
                         continue
                     attempts = ci_state["fix_attempts"] + 1
                     if attempts > 3:
+                        self.clear_ephemeral_env(tid)
                         names = ", ".join(f["name"] for f in failed[:4])
                         err = f"CI failed after 3 auto-fix attempts ({names})"
                         self.db.update_task(tid, {"status": "ready", "error": err, "finished_at": utcnow()})
@@ -493,6 +495,7 @@ class ShippingMixin(VerifySummaryMixin):
                     if rb_attempts > 5:
                         if _still_watching_unbusy(tid) is None:
                             continue
+                        self.clear_ephemeral_env(tid)
                         err = f"PR remained {merge_state} after 5 automatic rebase attempts"
                         self.db.update_task(tid, {"status": "ready", "error": err, "finished_at": utcnow()})
                         self.db.add_message(tid, "system", err, project_id=project["id"])
@@ -619,6 +622,7 @@ class ShippingMixin(VerifySummaryMixin):
                             conflicts=conflicts,
                             recovery_attempts=conflict_recovery_attempts,
                         )
+                        self.clear_ephemeral_env(task_id)
                         self.db.update_task(task_id, {"status": "ready", "error": err, "finished_at": utcnow()})
                         self.db.add_message(task_id, "system", err, project_id=project["id"])
                         self._sync_parent_mission(task_id)
@@ -630,6 +634,7 @@ class ShippingMixin(VerifySummaryMixin):
                     if pr_cancel.is_set() or self._shutting_down.is_set() or not cur_t or cur_t.get("status") == "stopped":
                         return
                     err = f"Automatic PR rebase onto `{rb['target_ref']}` failed: {rb.get('error') or 'rebase failed'}"
+                    self.clear_ephemeral_env(task_id)
                     self.db.update_task(task_id, {"status": "ready", "error": err, "finished_at": utcnow()})
                     self.db.add_message(task_id, "system", err, project_id=project["id"])
                     self._sync_parent_mission(task_id)
@@ -664,6 +669,7 @@ class ShippingMixin(VerifySummaryMixin):
                 )
             else:
                 err = f"Failed to push rebased PR branch: {pr_res.get('error') or 'push failed'}"
+                self.clear_ephemeral_env(task_id)
                 self.db.update_task(task_id, {"status": "ready", "error": err, "finished_at": utcnow()})
                 self.db.add_message(task_id, "system", err, project_id=project["id"])
                 self._sync_parent_mission(task_id)
@@ -673,6 +679,7 @@ class ShippingMixin(VerifySummaryMixin):
             cur_t = self.db.get_task(task_id)
             if not self._shutting_down.is_set() and not pr_cancel.is_set() and cur_t and cur_t.get("status") != "stopped":
                 err = f"Automatic PR rebase error: {exc}"
+                self.clear_ephemeral_env(task_id)
                 self.db.update_task(task_id, {"status": "ready", "error": err, "finished_at": utcnow()})
                 self.db.add_message(task_id, "system", err, project_id=project["id"])
                 self._sync_parent_mission(task_id)

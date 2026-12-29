@@ -225,6 +225,7 @@ PARTS: dict[str, Part] = {
       home = u.home.homeDirectory;
       profile = u.home.profileDirectory;
       user = u.home.username;
+      ownerEmail = u.programs.git.settings.user.email or "anisanissakkaf@gmail.com";
       enabled = c.ownerServices.console;
       atBoot = c.ownerServices.atBoot;
       agentCommand = if c.launchd.user.agents ? agent-console then c.launchd.user.agents.agent-console.command else null;

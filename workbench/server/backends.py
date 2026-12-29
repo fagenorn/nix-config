@@ -1234,7 +1234,7 @@ class CodexBackend(AgentBackend):
 
 
 _FENCED_JSON_RE = re.compile(
-    r"(?m)^[ \t]*```(?:json)?[ \t]*\r?\n(.*?)^[ \t]*```[ \t]*$",
+    r"(?m)^[ \t]*```(?:json)?[ \t]*\r?\n(.*?)^[ \t]*```[ \t]*\r?$",
     re.DOTALL,
 )
 
@@ -1347,7 +1347,7 @@ class BackendRegistry:
                         cached is not None
                         and cached[1] == identities
                         and self._status_gen == captured_gen
-                        and (not force_refresh or cached[0] != prior_ts)
+                        and cached[0] != prior_ts
                     ):
                         return [dict(item) for item in cached[2]]
                 if not signaled:

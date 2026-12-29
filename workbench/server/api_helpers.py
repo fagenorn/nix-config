@@ -18,9 +18,11 @@ import socketserver
 import subprocess
 import sys
 import time
+import unicodedata
 from http import HTTPStatus
 from pathlib import Path
 from typing import Any
+from urllib.parse import urlparse
 
 from .db import EventQueue
 from .transcribe import (
@@ -53,22 +55,63 @@ _FORBIDDEN_EPHEMERAL_ENV_KEYS = frozenset(
         "USER",
         "PYTHONPATH",
         "PYTHONHOME",
+        "PYTHONSTARTUP",
+        "PYTHONUSERBASE",
         "NODE_OPTIONS",
+        "NODE_PATH",
+        "NODE_EXTRA_CA_CERTS",
+        "NODE_TLS_REJECT_UNAUTHORIZED",
+        "DOTNET_STARTUP_HOOKS",
         "RUBYOPT",
+        "RUBYLIB",
         "PERL5OPT",
+        "PERL5LIB",
         "BASH_ENV",
         "ENV",
         "ZDOTDIR",
+        "PROMPT_COMMAND",
+        "IFS",
+        "SSH_AUTH_SOCK",
         "CLAUDECODE",
+        "CLAUDE_CONFIG_DIR",
+        "CODEX_HOME",
         "ANTHROPIC_BASE_URL",
+        "OPENAI_BASE_URL",
+        "GOOGLE_GEMINI_BASE_URL",
+        "GEMINI_API_BASE",
+        "GH_CONFIG_DIR",
+        "GH_HOST",
+        "XDG_CONFIG_HOME",
         "HTTP_PROXY",
         "HTTPS_PROXY",
         "ALL_PROXY",
         "NO_PROXY",
         "SSL_CERT_FILE",
+        "SSL_CERT_DIR",
+        "REQUESTS_CA_BUNDLE",
+        "CURL_CA_BUNDLE",
     }
 )
 _FORBIDDEN_EPHEMERAL_ENV_PREFIXES: tuple[str, ...] = ("LD_", "DYLD_", "GIT_")
+_GUEST_ALLOWED_PROJECT_PATCH_FIELDS = frozenset(
+    {
+        "default_backend",
+        "default_model",
+        "default_effort",
+    }
+)
+_INTERNAL_PROJECT_RELEASE_FIELDS = frozenset(
+    {
+        "release_status",
+        "release_pr_url",
+        "release_pending_count",
+        "release_last_commit",
+        "release_last_at",
+        "release_error",
+        "release_detail",
+        "release_started_at",
+    }
+)
 _ADMIN_PROJECT_MUTATION_FIELDS = frozenset(
     {
         "ship_mode",
@@ -79,6 +122,10 @@ _ADMIN_PROJECT_MUTATION_FIELDS = frozenset(
         "verify_cmd",
         "deploy_cmd",
         "path",
+        "archived",
+        "repo_slug",
+        "name",
+        "stack",
     }
 )
 _COMPRESS_MIN_BYTES = 512
@@ -176,14 +223,15 @@ def _is_valid_inline_image(mime: str, data: bytes) -> bool:
 
 def _sanitize_disposition_filename(filename: str) -> str:
     base = os.path.basename(filename or "attachment")
-    cleaned = re.sub(r'[\r\n"\\/;]+', "_", base).strip(" ._")
+    ascii_only = unicodedata.normalize("NFKD", base).encode("ascii", "ignore").decode("ascii")
+    cleaned = re.sub(r'[\x00-\x1f\x7f"\\/;]+', "_", ascii_only).strip(" ._")
     return cleaned[:120] or "attachment"
 
 
 def _parse_host_and_port(raw_host: str) -> tuple[str, int | None]:
     """Parse an HTTP Host header into (lowercase_hostname, optional_port), returning ('', None) if malformed."""
     h = (raw_host or "").strip()
-    if not h or any(ch.isspace() or ord(ch) < 32 or ch in ("/", "@", "\\") for ch in h):
+    if not h or any(ch.isspace() or ord(ch) < 32 or ch in ("/", "@", "\\", ",") for ch in h):
         return "", None
     if h.startswith("["):
         end = h.find("]")
@@ -463,6 +511,111 @@ def _commit_range_diff(repo: Path, base: str, head: str) -> dict[str, Any]:
     }
 
 
+def _reject_ambiguous_framing_request(handler: Any, *, head_only: bool = False) -> bool:
+    """Reject duplicate Content-Length or Transfer-Encoding + Content-Length per RFC 9112."""
+    te_vals = [v.strip() for v in (handler.headers.get_all("Transfer-Encoding") or []) if (v or "").strip()]
+    cl_vals = handler.headers.get_all("Content-Length") or []
+    if (te_vals and cl_vals) or len(cl_vals) > 1:
+        handler.close_connection = True
+        if head_only:
+            handler._send_bytes(b"", "application/json; charset=utf-8", status=400, head_only=True)
+        else:
+            msg = (
+                "Conflicting Transfer-Encoding and Content-Length headers"
+                if (te_vals and cl_vals)
+                else "Duplicate Content-Length header"
+            )
+            handler._send_json({"error": msg}, 400)
+        return True
+    return False
+
+
+def _check_csrf_request(handler: Any, *, require_json_ct: bool = False, allow_transcribe_ct: bool = False) -> bool:
+    """Strict Host/Origin & Content-Type CSRF validation on mutating requests."""
+    host_vals = handler.headers.get_all("Host") or []
+    if len(host_vals) > 1:
+        handler.close_connection = True
+        handler._send_json({"error": "Invalid Host header"}, 400)
+        return False
+    raw_host = (host_vals[0] if host_vals else "").strip()
+    host_name, host_port = _parse_host_and_port(raw_host)
+    is_tailscale_proxy = handler._is_unix_request()
+
+    if raw_host and not host_name:
+        handler.close_connection = True
+        handler._send_json({"error": "Invalid Host header"}, 400)
+        return False
+
+    if host_name and not is_tailscale_proxy and not _is_allowed_local_or_tailscale_host(host_name):
+        handler.close_connection = True
+        handler._send_json({"error": "Forbidden Host header"}, 403)
+        return False
+
+    expected_host, expected_port = host_name, host_port
+    if is_tailscale_proxy:
+        xfh_vals = handler.headers.get_all("X-Forwarded-Host") or []
+        if len(xfh_vals) > 1:
+            handler.close_connection = True
+            handler._send_json({"error": "Forbidden cross-origin request"}, 403)
+            return False
+        if len(xfh_vals) == 1:
+            raw_xfh = (xfh_vals[0] or "").strip()
+            if raw_xfh:
+                xfh_host, xfh_port = _parse_host_and_port(raw_xfh)
+                if not xfh_host:
+                    handler.close_connection = True
+                    handler._send_json({"error": "Forbidden cross-origin request"}, 403)
+                    return False
+                expected_host, expected_port = xfh_host, xfh_port
+
+    origin_vals = handler.headers.get_all("Origin") or []
+    if len(origin_vals) > 1:
+        handler.close_connection = True
+        handler._send_json({"error": "Forbidden cross-origin request"}, 403)
+        return False
+    origin = (origin_vals[0] if origin_vals else "").strip()
+    if origin:
+        parsed_origin = urlparse(origin)
+        scheme = (parsed_origin.scheme or "").lower()
+        origin_host = (parsed_origin.hostname or "").strip().lower()
+        try:
+            origin_port = parsed_origin.port
+        except ValueError:
+            handler.close_connection = True
+            handler._send_json({"error": "Forbidden cross-origin request"}, 403)
+            return False
+        if scheme not in ("http", "https") or not origin_host or not expected_host:
+            handler.close_connection = True
+            handler._send_json({"error": "Forbidden cross-origin request"}, 403)
+            return False
+        default_port = 443 if scheme == "https" else 80
+        origin_eff_port = origin_port if origin_port is not None else default_port
+        expected_eff_port = expected_port if expected_port is not None else default_port
+        if origin_host != expected_host or origin_eff_port != expected_eff_port:
+            handler.close_connection = True
+            handler._send_json({"error": "Forbidden cross-origin request"}, 403)
+            return False
+        if not is_tailscale_proxy and not _is_allowed_local_or_tailscale_host(origin_host):
+            handler.close_connection = True
+            handler._send_json({"error": "Forbidden cross-origin request"}, 403)
+            return False
+
+    if require_json_ct:
+        base_ctype = (handler.headers.get("Content-Type") or "").split(";", 1)[0].strip().lower()
+        if allow_transcribe_ct:
+            ct_ok = (
+                base_ctype in ("application/json", "multipart/form-data", "application/octet-stream")
+                or base_ctype.startswith("audio/")
+            )
+        else:
+            ct_ok = base_ctype == "application/json"
+        if not ct_ok:
+            handler.close_connection = True
+            handler._send_json({"error": "Content-Type must be application/json"}, 403)
+            return False
+    return True
+
+
 def _handle_head_request(handler: Any, app: Any, path: str) -> None:
     if path == "/api/profile":
         handler._send_no_content()
@@ -527,17 +680,25 @@ def _handle_head_request(handler: Any, app: Any, path: str) -> None:
 
 def _handle_transcribe_request(handler: Any, qs: dict[str, list[str]]) -> None:
     try:
-        te = (handler.headers.get("Transfer-Encoding") or "").strip()
-        if te:
+        te_vals = [v.strip() for v in (handler.headers.get_all("Transfer-Encoding") or []) if (v or "").strip()]
+        cl_vals = handler.headers.get_all("Content-Length") or []
+        if te_vals and cl_vals:
+            handler.close_connection = True
+            handler._send_json({"ok": False, "error": "Conflicting Transfer-Encoding and Content-Length headers"}, 400)
+            return
+        if te_vals:
             handler.close_connection = True
             handler._send_json({"ok": False, "error": "Transfer-Encoding is not supported"}, 501)
             return
-        raw_cl = handler.headers.get("Content-Length")
-        if raw_cl is None:
+        if len(cl_vals) > 1:
+            handler.close_connection = True
+            handler._send_json({"ok": False, "error": "Duplicate Content-Length header"}, 400)
+            return
+        if not cl_vals:
             handler.close_connection = True
             handler._send_json({"ok": False, "error": "Content-Length header is required"}, 411)
             return
-        clean_cl = raw_cl.strip()
+        clean_cl = (cl_vals[0] or "").strip()
         if not (clean_cl.isascii() and clean_cl.isdigit()):
             handler.close_connection = True
             handler._send_json({"ok": False, "error": "Invalid Content-Length header"}, 400)

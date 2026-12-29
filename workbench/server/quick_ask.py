@@ -125,32 +125,23 @@ class QuickAskMixin:
                         break
                 time.sleep(0.05)
 
-        need_stopped_fallback = False
         with self._ask_lock:
             if self._shutting_down.is_set() or thread_id in self._ask_active:
-                if superseded_prev_gen is not None and self._ask_gen.get(thread_id) == bumped_gen:
-                    self._ask_gen[thread_id] = superseded_prev_gen
-                if not self._shutting_down.is_set() and thread_id not in self._ask_active and superseded_prev_gen is not None:
-                    need_stopped_fallback = True
-                else:
-                    return False
-            if not need_stopped_fallback:
-                turn_gen = self._ask_gen.get(thread_id, 0) + 1
-                self._ask_gen[thread_id] = turn_gen
-                self._ask_active.add(thread_id)
-                cancel_ev = threading.Event()
-                proc_holder: dict[str, Any] = {}
-                self._ask_cancels[thread_id] = cancel_ev
-                self._ask_procs[thread_id] = proc_holder
-
-        if need_stopped_fallback:
-            try:
-                cur_t = self.db.get_ask_thread(thread_id, include_messages=False)
-                if cur_t and cur_t.get("status") == "running":
-                    self.db.update_ask_thread(thread_id, {"status": "stopped", "error": ""})
-            except Exception:
-                pass
-            return False
+                if bumped_gen is not None and self._ask_gen.get(thread_id) == bumped_gen:
+                    active_gen = self._ask_active_gen.get(thread_id)
+                    if active_gen is not None:
+                        self._ask_gen[thread_id] = active_gen
+                    elif superseded_prev_gen is not None:
+                        self._ask_gen[thread_id] = superseded_prev_gen
+                return False
+            turn_gen = self._ask_gen.get(thread_id, 0) + 1
+            self._ask_gen[thread_id] = turn_gen
+            self._ask_active.add(thread_id)
+            self._ask_active_gen[thread_id] = turn_gen
+            cancel_ev = threading.Event()
+            proc_holder: dict[str, Any] = {}
+            self._ask_cancels[thread_id] = cancel_ev
+            self._ask_procs[thread_id] = proc_holder
 
         try:
             cur_thread = self.db.get_ask_thread(thread_id, include_messages=False)
@@ -176,6 +167,7 @@ class QuickAskMixin:
             with self._ask_lock:
                 if self._ask_cancels.get(thread_id) is cancel_ev:
                     self._ask_active.discard(thread_id)
+                    self._ask_active_gen.pop(thread_id, None)
                     self._ask_cancels.pop(thread_id, None)
                     self._ask_procs.pop(thread_id, None)
             try:
@@ -617,6 +609,7 @@ class QuickAskMixin:
             with self._ask_lock:
                 if self._ask_cancels.get(thread_id) is cancel_ev:
                     self._ask_active.discard(thread_id)
+                    self._ask_active_gen.pop(thread_id, None)
                     self._ask_cancels.pop(thread_id, None)
                     self._ask_procs.pop(thread_id, None)
                     if not finalized and not self._shutting_down.is_set() and self._ask_gen.get(thread_id) == turn_gen:

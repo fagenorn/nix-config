@@ -120,6 +120,7 @@ class TaskRunner(DagRecoveryMixin, ReleaseMixin, ShippingMixin, QuickAskMixin):
         self._ask_procs: dict[str, dict[str, Any]] = {}
         self._ask_active: set[str] = set()
         self._ask_gen: dict[str, int] = {}
+        self._ask_active_gen: dict[str, int] = {}
         self._pending: deque[tuple[str, bool, str, bool, bool]] = deque()
         self._pending_ids: set[str] = set()
         self._merge_locks: dict[str, threading.Lock] = {}

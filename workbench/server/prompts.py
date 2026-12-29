@@ -103,7 +103,7 @@ def _iter_fenced_control_blocks(text: str, tag: str) -> list[str]:
     if not text:
         return []
     pat = re.compile(
-        rf"(?m)^[ \t]*```{re.escape(tag)}[ \t]*(?:\r?\n(.*?)^[ \t]*|[ \t]+(\{{[^\n]*\}})[ \t]*)```[ \t]*$",
+        rf"(?m)^[ \t]*```{re.escape(tag)}[ \t]*(?:\r?\n(.*?)^[ \t]*|[ \t]+(\{{[^\n]*\}})[ \t]*)```[ \t]*\r?$",
         re.DOTALL,
     )
     return [(m.group(1) if m.group(1) is not None else m.group(2) or "").strip() for m in pat.finditer(text)]
@@ -874,7 +874,7 @@ def _extract_learnings(text: str) -> list[dict[str, str]]:
 
 def _strip_control_blocks(text: str) -> str:
     cleaned = re.sub(
-        r"(?m)^[ \t]*```(?:needs_input|post_merge|learning|summary)[ \t]*(?:\r?\n.*?^[ \t]*|[ \t]+\{[^\n]*\}[ \t]*)```[ \t]*$",
+        r"(?m)^[ \t]*```(?:needs_input|post_merge|learning|summary)[ \t]*(?:\r?\n.*?^[ \t]*|[ \t]+\{[^\n]*\}[ \t]*)```[ \t]*\r?$",
         "",
         text or "",
         flags=re.DOTALL,

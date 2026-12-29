@@ -197,7 +197,14 @@ class DarwinAgent(unittest.TestCase):
 
     def test_the_agent_finds_gh_and_home(self):
         for got, plist in self.hosts():
-            self.assertEqual(plist["EnvironmentVariables"], {"PATH": got["path"], "HOME": got["home"]})
+            self.assertEqual(
+                plist["EnvironmentVariables"],
+                {
+                    "PATH": got["path"],
+                    "HOME": got["home"],
+                    "SWARM_OWNER_LOGINS": got["ownerEmail"],
+                },
+            )
 
     def test_the_agent_leaves_a_managers_process_group_alone(self):
         for _, plist in self.hosts():

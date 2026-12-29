@@ -17,11 +17,11 @@ from .git_ops import detect_default_branch, detect_repo_slug, get_branch_head, i
 
 _GITHUB_ORG_RE = re.compile(r"^[A-Za-z0-9](?:[A-Za-z0-9-]{0,38})$")
 _CLONE_SLUG_RE = re.compile(r"^[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+$")
-_SCP_GIT_URL_RE = re.compile(r"^git@[A-Za-z0-9._-]+:[A-Za-z0-9._/@~+-]+$")
+_SCP_GIT_URL_RE = re.compile(r"^git@[A-Za-z0-9][A-Za-z0-9._-]*:[A-Za-z0-9._/@~+-]+$")
 
 
 def _is_safe_project_filename(name: str) -> bool:
-    return bool(name) and not any(ord(ch) < 32 or ord(ch) == 127 for ch in name)
+    return bool(name) and not name.startswith("-") and not any(ord(ch) < 32 or ord(ch) == 127 for ch in name)
 
 
 def _git_commit_env(repo: Path) -> dict[str, str]:

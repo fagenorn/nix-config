@@ -19,10 +19,16 @@ from pathlib import Path
 from typing import Any
 from unittest import mock
 
+from workbench.server import git_ops as git_ops_mod
 from workbench.server import insights as insights_mod
 from workbench.server import transcribe as transcribe_mod
 from workbench.server.api import WorkbenchApp, WorkbenchServer
-from workbench.server.api_helpers import _parse_ephemeral_env, _sanitize_mime_for_serve, _validate_mime
+from workbench.server.api_helpers import (
+    _parse_ephemeral_env,
+    _sanitize_disposition_filename,
+    _sanitize_mime_for_serve,
+    _validate_mime,
+)
 from workbench.server.backends import (
     AgentBackend,
     AgyBackend,
@@ -40,9 +46,11 @@ from workbench.server.projects import (
     onboard_local_project,
 )
 from workbench.server.prompts import (
+    _extract_learnings,
     _extract_needs_input,
     _extract_post_merge,
     _extract_raw_summary_block,
+    _strip_control_blocks,
     derive_sprint_title_from_ask,
 )
 from workbench.server.runner import TaskRunner
@@ -1136,6 +1144,526 @@ class Wave3CSecurityAndReviewFixesTest(unittest.TestCase):
 
         unwrapped = 'Notes with {invalid} brace and result {"outer": {"inner": 42}} trailing text.'
         self.assertEqual(_extract_json_object(unwrapped), {"outer": {"inner": 42}})
+
+    # ------------------------------------------------------------------
+    # Wave 3C-b: Tailscale Serve CSRF, Auth, Framing, RAM Leaks & Edge Cases
+    # ------------------------------------------------------------------
+
+    def test_wave3cb_tailscale_serve_unix_csrf_xfh_and_tcp_anti_spoofing(self) -> None:
+        """Unix guest.sock trusts single X-Forwarded-Host; TCP ignores X-Forwarded-Host & Tailscale-User-Login."""
+        self.db.set_setting("owner_logins", ["owner@example.com"])
+        payload = b'{"auto_clarify":false}'
+
+        # 1. Tailscale Serve over guest.sock: Host: localhost + X-Forwarded-Host + matching Origin -> 200
+        raw_ok = self._unix_request(
+            b"POST /api/settings HTTP/1.1\r\n"
+            b"Host: localhost\r\n"
+            b"X-Forwarded-Host: eleven-m5.tail9eece7.ts.net\r\n"
+            b"Origin: https://eleven-m5.tail9eece7.ts.net\r\n"
+            b"Tailscale-User-Login: owner@example.com\r\n"
+            b"Content-Type: application/json\r\n"
+            + f"Content-Length: {len(payload)}\r\nConnection: close\r\n\r\n".encode()
+            + payload
+        )
+        self.assertTrue(raw_ok.startswith(b"HTTP/1.1 200"), f"Expected 200 via Tailscale Serve, got {raw_ok[:120]!r}")
+
+        # 2. Tailscale Serve over guest.sock with mismatched Origin -> 403
+        raw_bad_orig = self._unix_request(
+            b"POST /api/settings HTTP/1.1\r\n"
+            b"Host: localhost\r\n"
+            b"X-Forwarded-Host: eleven-m5.tail9eece7.ts.net\r\n"
+            b"Origin: https://attacker.tail9eece7.ts.net\r\n"
+            b"Tailscale-User-Login: owner@example.com\r\n"
+            b"Content-Type: application/json\r\n"
+            + f"Content-Length: {len(payload)}\r\nConnection: close\r\n\r\n".encode()
+            + payload
+        )
+        self.assertTrue(raw_bad_orig.startswith(b"HTTP/1.1 403"), f"Expected 403 on mismatched Origin, got {raw_bad_orig[:120]!r}")
+
+        # 3. Duplicate X-Forwarded-Host over guest.sock -> 403
+        raw_dup_xfh = self._unix_request(
+            b"POST /api/settings HTTP/1.1\r\n"
+            b"Host: localhost\r\n"
+            b"X-Forwarded-Host: eleven-m5.tail9eece7.ts.net\r\n"
+            b"X-Forwarded-Host: other.tail9eece7.ts.net\r\n"
+            b"Origin: https://eleven-m5.tail9eece7.ts.net\r\n"
+            b"Tailscale-User-Login: owner@example.com\r\n"
+            b"Content-Type: application/json\r\n"
+            + f"Content-Length: {len(payload)}\r\nConnection: close\r\n\r\n".encode()
+            + payload
+        )
+        self.assertTrue(raw_dup_xfh.startswith(b"HTTP/1.1 403"), f"Expected 403 on duplicate XFH, got {raw_dup_xfh[:120]!r}")
+
+        # 4. TCP MUST ignore X-Forwarded-Host (Host: 127.0.0.1:<port> != Origin https://eleven-m5...) -> 403
+        st_tcp_xfh, _, _ = self._post_json(
+            "/api/settings",
+            {"auto_clarify": True},
+            headers={
+                "X-Forwarded-Host": "eleven-m5.tail9eece7.ts.net",
+                "Origin": "https://eleven-m5.tail9eece7.ts.net",
+            },
+        )
+        self.assertEqual(st_tcp_xfh, 403)
+
+        # 5. TCP MUST NOT treat spoofed Tailscale-User-Login as is_tailscale_proxy (Host: evil.example -> 403)
+        st_tcp_spoof, _, _ = self._post_json(
+            "/api/settings",
+            {"auto_clarify": True},
+            headers={
+                "Host": "evil.example",
+                "Origin": "https://evil.example",
+                "Tailscale-User-Login": "owner@example.com",
+            },
+        )
+        self.assertEqual(st_tcp_spoof, 403)
+
+    def test_wave3cb_patch_project_release_stripping_and_owner_boundaries(self) -> None:
+        """PATCH /api/projects strips internal release_* fields, blocks guest non-default fields; learnings require owner."""
+        repo = _init_repo(self.tmp / "w3cb-proj-repo")
+        proj = onboard_local_project(self.db, path=str(repo), name="w3cb-demo", verify_cmd="echo ok", ship_mode="manual")
+        self.db.set_setting("owner_logins", ["owner@example.com"])
+
+        guest_hdr = {
+            "Host": "box.tail1234.ts.net",
+            "Tailscale-User-Login": "guest@example.com",
+            "Origin": "https://box.tail1234.ts.net",
+        }
+        owner_hdr = {
+            "Host": "box.tail1234.ts.net",
+            "Tailscale-User-Login": "owner@example.com",
+            "Origin": "https://box.tail1234.ts.net",
+        }
+
+        # 1. Guest blocked on archived, repo_slug, name, stack, release_last_commit (403)
+        for field_name, val in (
+            ("archived", 1),
+            ("repo_slug", "evil/repo"),
+            ("name", "pwned"),
+            ("stack", "hacked"),
+            ("release_last_commit", "deadbeef"),
+            ("release_status", "releasing"),
+        ):
+            st, _, _ = self._raw_http(
+                "PATCH",
+                f"/api/projects/{proj['id']}",
+                body=json.dumps({field_name: val}).encode("utf-8"),
+                headers={"Content-Type": "application/json", **guest_hdr},
+            )
+            self.assertEqual(st, 403, f"Guest must be blocked from patching {field_name}")
+
+        # Guest STILL allowed to update default_backend / default_model / default_effort
+        st_g_ok, _, raw_g_ok = self._raw_http(
+            "PATCH",
+            f"/api/projects/{proj['id']}",
+            body=json.dumps({"default_backend": "claude", "default_model": "sonnet", "default_effort": "high"}).encode("utf-8"),
+            headers={"Content-Type": "application/json", **guest_hdr},
+        )
+        self.assertEqual(st_g_ok, 200)
+        self.assertEqual(json.loads(raw_g_ok.decode("utf-8"))["project"]["default_effort"], "high")
+
+        # 2. Even OWNER cannot mutate internal release_* columns via HTTP PATCH
+        self.db.update_project(
+            proj["id"],
+            {
+                "release_status": "idle",
+                "release_pr_url": "https://github.com/org/repo/pull/1",
+                "release_pending_count": 2,
+                "release_last_commit": "abc1234",
+                "release_last_at": "2026-01-01T00:00:00Z",
+                "release_error": "",
+                "release_detail": "clean",
+                "release_started_at": "",
+            },
+        )
+        tamper_payload = {
+            "release_status": "releasing",
+            "release_pr_url": "https://evil.example/pr/99",
+            "release_pending_count": 999,
+            "release_last_commit": "0000000",
+            "release_last_at": "2099-01-01T00:00:00Z",
+            "release_error": "forged",
+            "release_detail": "forged",
+            "release_started_at": "2099-01-01T00:00:00Z",
+            "name": "w3cb-renamed",
+        }
+        st_o, _, raw_o = self._raw_http(
+            "PATCH",
+            f"/api/projects/{proj['id']}",
+            body=json.dumps(tamper_payload).encode("utf-8"),
+            headers={"Content-Type": "application/json", **owner_hdr},
+        )
+        self.assertEqual(st_o, 200)
+        updated = json.loads(raw_o.decode("utf-8"))["project"]
+        self.assertEqual(updated["name"], "w3cb-renamed")
+        self.assertEqual(updated["release_status"], "idle")
+        self.assertEqual(updated["release_pr_url"], "https://github.com/org/repo/pull/1")
+        self.assertEqual(updated["release_pending_count"], 2)
+        self.assertEqual(updated["release_last_commit"], "abc1234")
+        self.assertEqual(updated["release_last_at"], "2026-01-01T00:00:00Z")
+        self.assertEqual(updated["release_error"], "")
+        self.assertEqual(updated["release_detail"], "clean")
+        self.assertEqual(updated["release_started_at"], "")
+
+        # 3. POST /api/learnings and DELETE /api/learnings/<id> require owner
+        st_lrn_g, _, _ = self._post_json(
+            "/api/learnings",
+            {"rule": "Injected guest prompt instruction", "project_id": proj["id"]},
+            headers=guest_hdr,
+        )
+        self.assertEqual(st_lrn_g, 403)
+        st_lrn_o, _, body_lrn_o = self._post_json(
+            "/api/learnings",
+            {"rule": "Legit owner rule", "project_id": proj["id"]},
+            headers=owner_hdr,
+        )
+        self.assertEqual(st_lrn_o, 201)
+        lid = body_lrn_o["learning"]["id"]
+
+        st_del_g, _, _ = self._raw_http("DELETE", f"/api/learnings/{lid}", headers=guest_hdr)
+        self.assertEqual(st_del_g, 403)
+        st_del_o, _, _ = self._raw_http("DELETE", f"/api/learnings/{lid}", headers=owner_hdr)
+        self.assertEqual(st_del_o, 200)
+
+    def test_wave3cb_keepalive_unread_body_and_duplicate_content_length(self) -> None:
+        """GET/DELETE/204 with unread body send Connection: close; duplicate CL and TE+CL return 400 + close."""
+        # 1. GET /api/health with unread body (200) -> Connection: close
+        with socket.create_connection(("127.0.0.1", self.server.port), timeout=5) as s:
+            s.sendall(
+                f"GET /api/health HTTP/1.1\r\n"
+                f"Host: 127.0.0.1:{self.server.port}\r\n"
+                f"Content-Length: 5\r\n\r\n"
+                f"hello".encode("utf-8")
+            )
+            resp = s.recv(4096)
+            self.assertTrue(resp.startswith(b"HTTP/1.1 200"), f"Expected 200, got {resp[:80]!r}")
+            self.assertIn(b"Connection: close", resp)
+
+        # 2. GET /api/profile (204 No Content) with unread body -> Connection: close
+        with socket.create_connection(("127.0.0.1", self.server.port), timeout=5) as s:
+            s.sendall(
+                f"GET /api/profile HTTP/1.1\r\n"
+                f"Host: 127.0.0.1:{self.server.port}\r\n"
+                f"Content-Length: 4\r\n\r\n"
+                f"junk".encode("utf-8")
+            )
+            resp = s.recv(4096)
+            self.assertTrue(resp.startswith(b"HTTP/1.1 204"), f"Expected 204, got {resp[:80]!r}")
+            self.assertIn(b"Connection: close", resp)
+
+        # 3. DELETE with unread body (200) -> Connection: close
+        lrn = self.db.add_learning(rule="delete test rule")
+        assert lrn is not None
+        with socket.create_connection(("127.0.0.1", self.server.port), timeout=5) as s:
+            s.sendall(
+                f"DELETE /api/learnings/{lrn['id']} HTTP/1.1\r\n"
+                f"Host: 127.0.0.1:{self.server.port}\r\n"
+                f"Content-Length: 5\r\n\r\n"
+                f"hello".encode("utf-8")
+            )
+            resp = s.recv(4096)
+            self.assertTrue(resp.startswith(b"HTTP/1.1 200"), f"Expected 200, got {resp[:80]!r}")
+            self.assertIn(b"Connection: close", resp)
+
+        # 4. Duplicate Content-Length -> 400 + Connection: close
+        with socket.create_connection(("127.0.0.1", self.server.port), timeout=5) as s:
+            s.sendall(
+                f"POST /api/settings HTTP/1.1\r\n"
+                f"Host: 127.0.0.1:{self.server.port}\r\n"
+                f"Content-Type: application/json\r\n"
+                f"Content-Length: 2\r\n"
+                f"Content-Length: 2\r\n\r\n"
+                f"{{}}".encode("utf-8")
+            )
+            resp = s.recv(4096)
+            self.assertTrue(resp.startswith(b"HTTP/1.1 400"), f"Expected 400 on duplicate CL, got {resp[:80]!r}")
+            self.assertIn(b"Connection: close", resp)
+
+        # 5. Transfer-Encoding + Content-Length -> 400 + Connection: close (both JSON and /api/transcribe)
+        for endpoint, ct in (("/api/settings", "application/json"), ("/api/transcribe", "audio/wav")):
+            with socket.create_connection(("127.0.0.1", self.server.port), timeout=5) as s:
+                s.sendall(
+                    f"POST {endpoint} HTTP/1.1\r\n"
+                    f"Host: 127.0.0.1:{self.server.port}\r\n"
+                    f"Content-Type: {ct}\r\n"
+                    f"Transfer-Encoding: chunked\r\n"
+                    f"Content-Length: 2\r\n\r\n"
+                    f"{{}}".encode("utf-8")
+                )
+                resp = s.recv(4096)
+                self.assertTrue(resp.startswith(b"HTTP/1.1 400"), f"Expected 400 on TE+CL at {endpoint}, got {resp[:80]!r}")
+                self.assertIn(b"Connection: close", resp)
+
+    def test_wave3cb_ephemeral_env_leaks_and_expanded_blocklist(self) -> None:
+        """ephemeral_env is cleared in _fail_blocked_task, _finalize_shipped deploy-fail, poll_ci_once, and new forbidden keys blocked."""
+        # 1. Expanded _FORBIDDEN_EPHEMERAL_ENV_KEYS
+        new_forbidden = (
+            "DOTNET_STARTUP_HOOKS",
+            "PYTHONSTARTUP",
+            "PYTHONUSERBASE",
+            "NODE_PATH",
+            "NODE_EXTRA_CA_CERTS",
+            "NODE_TLS_REJECT_UNAUTHORIZED",
+            "SSL_CERT_DIR",
+            "REQUESTS_CA_BUNDLE",
+            "CURL_CA_BUNDLE",
+            "PERL5LIB",
+            "RUBYLIB",
+            "SSH_AUTH_SOCK",
+            "PROMPT_COMMAND",
+            "IFS",
+            "OPENAI_BASE_URL",
+            "GOOGLE_GEMINI_BASE_URL",
+            "GEMINI_API_BASE",
+            "CODEX_HOME",
+            "CLAUDE_CONFIG_DIR",
+            "GH_CONFIG_DIR",
+            "GH_HOST",
+            "XDG_CONFIG_HOME",
+        )
+        for key in new_forbidden:
+            with self.assertRaises(ValueError, msg=f"{key} must be rejected by _parse_ephemeral_env"):
+                _parse_ephemeral_env({key: "evil"})
+        cleaned = _clean_env({k: "evil_override" for k in new_forbidden})
+        for key in new_forbidden:
+            self.assertNotEqual(cleaned.get(key), "evil_override", f"{key} must not be applied by _clean_env")
+
+        repo = _init_repo(self.tmp / "ephem-leaks-repo")
+        proj = onboard_local_project(
+            self.db, path=str(repo), name="ephem-leaks", verify_cmd="", deploy_cmd="false", ship_mode="manual"
+        )
+        self.db.update_project(proj["id"], {"release_mode": "none", "deploy_cmd": "false"})
+        proj = self.db.get_project(proj["id"])
+        assert proj is not None
+
+        # 2. _fail_blocked_task clears ephemeral_env
+        prereq = self.db.create_task(project_id=proj["id"], prompt="Prereq")
+        self.db.update_task(prereq["id"], {"status": "failed"})
+        blocked_t = self.db.create_task(project_id=proj["id"], prompt="Blocked", depends_on=[prereq["id"]])
+        self.runner.set_ephemeral_env(blocked_t["id"], {"TOK": "secret-1"})
+        self.runner._fail_blocked_task(blocked_t, [prereq["id"]])
+        self.assertIsNone(self.runner._get_ephemeral_env(blocked_t["id"]))
+
+        # 3. _finalize_shipped clears ephemeral_env BEFORE deploy_cmd failure early-return
+        ship_t = self.db.create_task(project_id=proj["id"], prompt="Deploy fail")
+        self.runner.set_ephemeral_env(ship_t["id"], {"TOK": "secret-2"})
+        with mock.patch.object(self.runner, "_run_shell_step", return_value=(False, "deploy boom", 0.1)):
+            res = self.runner._finalize_shipped(ship_t["id"], proj, "abcdef1234567890", run_deploy=True)
+        self.assertFalse(res.get("deploy_ok", True))
+        self.assertIsNone(self.runner._get_ephemeral_env(ship_t["id"]))
+
+        # 4. poll_ci_once clears ephemeral_env on CLOSED, CI failed >3 attempts, and rebase >5 attempts
+        t_closed = self.db.create_task(project_id=proj["id"], prompt="Closed PR")
+        self.db.update_task(t_closed["id"], {"status": "watching_ci", "pr_url": "https://github.com/o/r/pull/10", "head_commit": "h1"})
+        self.runner.set_ephemeral_env(t_closed["id"], {"TOK": "secret-3"})
+
+        t_fail = self.db.create_task(project_id=proj["id"], prompt="Fail PR")
+        self.db.update_task(t_fail["id"], {"status": "watching_ci", "pr_url": "https://github.com/o/r/pull/11", "head_commit": "h2"})
+        self.runner._save_ci_heal(t_fail["id"], {"fix_attempts": 3, "rebase_attempts": 0, "handled_head": ""})
+        self.runner.set_ephemeral_env(t_fail["id"], {"TOK": "secret-4"})
+
+        t_rb = self.db.create_task(project_id=proj["id"], prompt="Rebase PR")
+        self.db.update_task(t_rb["id"], {"status": "watching_ci", "pr_url": "https://github.com/o/r/pull/12", "head_commit": "h3"})
+        self.runner._save_ci_heal(t_rb["id"], {"fix_attempts": 0, "rebase_attempts": 5, "handled_head": ""})
+        self.runner.set_ephemeral_env(t_rb["id"], {"TOK": "secret-5"})
+
+        def _fake_inspect(_cwd: Any, pr_ref: str) -> dict[str, Any]:
+            if pr_ref.endswith("/10"):
+                return {"ok": True, "state": "CLOSED", "merge_state": "UNKNOWN", "checks_pending": [], "checks_failed": []}
+            if pr_ref.endswith("/11"):
+                return {
+                    "ok": True,
+                    "state": "OPEN",
+                    "merge_state": "CLEAN",
+                    "checks_pending": [],
+                    "checks_failed": [{"name": "ci", "run_id": ""}],
+                    "url": pr_ref,
+                }
+            return {
+                "ok": True,
+                "state": "OPEN",
+                "merge_state": "DIRTY",
+                "checks_pending": [],
+                "checks_failed": [],
+                "url": pr_ref,
+            }
+
+        with mock.patch.object(git_ops_mod, "inspect_pull_request", side_effect=_fake_inspect):
+            self.runner.poll_ci_once()
+
+        self.assertIsNone(self.runner._get_ephemeral_env(t_closed["id"]))
+        self.assertIsNone(self.runner._get_ephemeral_env(t_fail["id"]))
+        self.assertIsNone(self.runner._get_ephemeral_env(t_rb["id"]))
+
+    def test_wave3cb_parsers_filenames_disposition_and_archive_validation(self) -> None:
+        """Tests CRLF control/JSON extraction, -p:Foo.sln & git@-host: rejection, disposition sanitization, archive-completed 400."""
+        # 1. CRLF fenced control-block and JSON extraction
+        crlf_ni = 'Before\r\n```needs_input\r\n{"questions":[{"question":"CRLF Q?"}]}\r\n```\r\nAfter\r\n'
+        self.assertEqual(_extract_needs_input(crlf_ni), [{"question": "CRLF Q?"}])
+        crlf_pm = '```post_merge\r\n{"instructions":"Run deploy"}\r\n```\r\n'
+        self.assertEqual(_extract_post_merge(crlf_pm), "Run deploy")
+        crlf_sum = '```summary\r\n{"headline":"CRLF fix","what_changed":["Fixed line endings"]}\r\n```\r\n'
+        self.assertEqual((_extract_raw_summary_block(crlf_sum) or {}).get("headline"), "CRLF fix")
+        crlf_lrn = '```learning\r\n{"rule":"Handle CRLF cleanly"}\r\n```\r\n'
+        self.assertEqual(_extract_learnings(crlf_lrn), [{"scope": "project", "rule": "Handle CRLF cleanly"}])
+        self.assertEqual(_strip_control_blocks(crlf_ni), "Before\r\n\nAfter")
+        crlf_json = 'Header\r\n```json\r\n{"crlf": true, "n": 7}\r\n```\r\n'
+        self.assertEqual(_extract_json_object(crlf_json), {"crlf": True, "n": 7})
+
+        # 2. -p:Foo.sln rejected (no flag injection) and git@-host: rejected
+        dash_repo = self.tmp / "dash-sln-repo"
+        dash_repo.mkdir()
+        (dash_repo / "-p:Foo.sln").write_text("")
+        (dash_repo / "Safe.sln").write_text("")
+        info = detect_stack_and_commands(dash_repo)
+        self.assertNotIn("-p:Foo.sln", info["verify_cmd"])
+        self.assertIn("Safe.sln", info["verify_cmd"])
+
+        with self.assertRaises(ValueError):
+            clone_and_onboard_github(self.db, repo_url_or_slug="git@-host:org/repo.git", dest_parent=self.tmp / "c2")
+
+        # 3. Disposition filename sanitization handles NUL/control chars and non-ASCII without 500
+        self.assertNotIn("\x00", _sanitize_disposition_filename("a\x00.png"))
+        self.assertTrue(_sanitize_disposition_filename("a\x00.png").isascii())
+        self.assertTrue(_sanitize_disposition_filename("日本語.png").isascii())
+        self.assertEqual(_sanitize_disposition_filename("café.png"), "cafe.png")
+        self.assertEqual(_sanitize_disposition_filename("\x00\x01\x7f"), "attachment")
+
+        real_png = b"\x89PNG\r\n\x1a\n" + b"\x00" * 16
+        for tricky_name in ("a\x00.png", "日本語.png", "bad\x07\x1f.png"):
+            att = self.db.save_attachment(
+                attachments_dir=self.app.attachments_dir,
+                filename=tricky_name,
+                mime="image/png",
+                data=real_png,
+            )
+            st, hdrs, raw = self._raw_http("GET", f"/api/attachments/{att['id']}")
+            self.assertEqual(st, 200, f"Serving attachment {tricky_name!r} must return 200, not 500")
+            self.assertEqual(raw, real_png)
+            self.assertTrue((hdrs.get("content-disposition") or "").isascii())
+
+        # 4. /api/tasks/archive-completed rejects non-scalar inputs with 400 (not 500)
+        for bad_payload in (
+            {"older_than_hours": []},
+            {"older_than_hours": {"x": 1}},
+            {"older_than_hours": "not-a-number"},
+            {"keep_recent": []},
+            {"keep_recent": {"x": 1}},
+            {"keep_recent": "not-an-int"},
+        ):
+            st, _, _ = self._post_json("/api/tasks/archive-completed", bad_payload)
+            self.assertEqual(st, 400, f"Expected 400 for archive-completed payload {bad_payload!r}")
+
+    def test_wave3cb_quick_ask_double_followup_rollback_and_all_statuses_expired_cache(self) -> None:
+        """Concurrent double follow-up busy timeouts restore Turn 1's active_gen; expired cache never returned on failed coalesced refresh."""
+        # 1. Quick Ask concurrent double follow-up busy-timeout rollback
+        repo = _init_repo(self.tmp / "ask-rollback-repo")
+        proj = onboard_local_project(self.db, path=str(repo), name="ask-rb", verify_cmd="", ship_mode="manual")
+        thread = self.db.create_ask_thread(project_id=proj["id"], question="Turn 1?", backend="agy")
+        tid = thread["id"]
+
+        turn1_started = threading.Event()
+        release_turn1 = threading.Event()
+
+        class _SlowAskBackend(_StubBackend):
+            def run_turn(self, **kwargs: Any) -> TurnResult:
+                turn1_started.set()
+                release_turn1.wait(timeout=5.0)
+                return TurnResult(ok=True, session_id="s1", text="Turn 1 complete answer.")
+
+        self.backends._map["agy"] = _SlowAskBackend("agy")
+        self.assertTrue(self.runner.start_ask(tid, "Turn 1?", is_follow_up=False))
+        self.assertTrue(turn1_started.wait(timeout=2.0))
+
+        # Patch time.monotonic locally for follow-up busy-wait? Instead keep it fast by running 2 threads concurrently
+        # while Turn 1 holds _ask_active past the 1.5s busy-wait window.
+        results: list[bool] = []
+        barrier = threading.Barrier(2)
+
+        def _followup(q: str) -> None:
+            barrier.wait()
+            results.append(self.runner.start_ask(tid, q, is_follow_up=True))
+
+        t_a = threading.Thread(target=_followup, args=("Follow-up A",))
+        t_b = threading.Thread(target=_followup, args=("Follow-up B",))
+        t_a.start()
+        t_b.start()
+        t_a.join(timeout=5.0)
+        t_b.join(timeout=5.0)
+        self.assertEqual(results, [False, False], "Both concurrent follow-ups should hit busy timeout")
+
+        # Crucial assertion: _ask_gen[tid] must be restored to Turn 1's active generation (NOT bumped intermediate gen)
+        with self.runner._ask_lock:
+            self.assertEqual(self.runner._ask_gen.get(tid), self.runner._ask_active_gen.get(tid))
+
+        # Release Turn 1 and verify it finalizes cleanly (not stranded in 'running')
+        release_turn1.set()
+        deadline = time.monotonic() + 3.0
+        while time.monotonic() < deadline:
+            cur = self.db.get_ask_thread(tid, include_messages=True)
+            if cur and cur.get("status") != "running":
+                break
+            time.sleep(0.05)
+        final_t = self.db.get_ask_thread(tid, include_messages=True)
+        assert final_t is not None
+        self.assertIn(final_t["status"], ("done", "stopped"))
+        with self.runner._ask_lock:
+            self.assertNotIn(tid, self.runner._ask_active_gen)
+
+        # 2. BackendRegistry.all_statuses coalesced waiter must NOT return unchanged expired cache when leader fails
+        reg = BackendRegistry(status_ttl_seconds=0.05)
+        calls = {"n": 0}
+        leader_entered = threading.Event()
+        release_leader = threading.Event()
+
+        class _FlakyStatusBackend(_StubBackend):
+            def status(self) -> dict[str, Any]:
+                calls["n"] += 1
+                n = calls["n"]
+                if n == 1:
+                    return {"id": self.id, "version": "stale-v1", "installed": True, "authenticated": True}
+                if n == 2:
+                    leader_entered.set()
+                    release_leader.wait(timeout=3.0)
+                    raise RuntimeError("leader transient failure")
+                return {"id": self.id, "version": "fresh-v3", "installed": True, "authenticated": True}
+
+        flaky = _FlakyStatusBackend("agy")
+        reg._map = {"agy": flaky}
+
+        # Populate cache with stale-v1 and let it expire
+        first = reg.all_statuses(force_refresh=False)
+        self.assertEqual(first[0]["version"], "stale-v1")
+        time.sleep(0.08)
+
+        leader_err: list[Exception] = []
+        waiter_res: list[list[dict[str, Any]]] = []
+
+        def _leader() -> None:
+            try:
+                reg.all_statuses(force_refresh=False)
+            except Exception as exc:
+                leader_err.append(exc)
+
+        def _waiter() -> None:
+            waiter_res.append(reg.all_statuses(force_refresh=False))
+
+        tl = threading.Thread(target=_leader)
+        tl.start()
+        self.assertTrue(leader_entered.wait(timeout=2.0))
+        tw = threading.Thread(target=_waiter)
+        tw.start()
+        time.sleep(0.05)
+        release_leader.set()
+        tl.join(timeout=3.0)
+        tw.join(timeout=3.0)
+
+        self.assertEqual(len(leader_err), 1)
+        self.assertEqual(len(waiter_res), 1)
+        self.assertEqual(
+            waiter_res[0][0]["version"],
+            "fresh-v3",
+            "Coalesced waiter must re-fetch instead of returning expired stale-v1 after leader failure",
+        )
 
 
 if __name__ == "__main__":

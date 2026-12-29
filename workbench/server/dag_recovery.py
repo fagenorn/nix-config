@@ -61,6 +61,7 @@ class DagRecoveryMixin:
             else:
                 labels.append(f"{bid} (missing)")
         err = f"Blocked: prerequisite task did not ship ({', '.join(labels)})."
+        self.clear_ephemeral_env(tid)
         self.db.update_task(tid, {"status": "failed", "error": err, "finished_at": utcnow()})
         self.db.dismiss_open_questions(tid, "Dismissed: task failed.", answered_by="system")
         self.db.add_message(tid, "system", err, project_id=fresh["project_id"])

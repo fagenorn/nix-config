@@ -25,11 +25,14 @@ from .api_helpers import (
     _COMMIT_DIFF_MAX_BYTES,
     _COMMIT_DIFF_TIMEOUT_SECONDS,
     _COMPRESS_MIN_BYTES,
+    _GUEST_ALLOWED_PROJECT_PATCH_FIELDS,
+    _INTERNAL_PROJECT_RELEASE_FIELDS,
     _SSE_WRITE_TIMEOUT_SECONDS,
     _HttpError,
     _QuietDisconnectMixin,
     _ThreadingTCPServer,
     _ThreadingUnixStreamServer,
+    _check_csrf_request,
     _commit_range_diff,
     _compute_ui_version,
     _extract_host_without_port,
@@ -44,6 +47,7 @@ from .api_helpers import (
     _is_valid_inline_image,
     _parse_ephemeral_env,
     _parse_host_and_port,
+    _reject_ambiguous_framing_request,
     _sanitize_disposition_filename,
     _sanitize_mime_for_serve,
     _serve_static_file,
@@ -149,14 +153,23 @@ def _make_handler(app: WorkbenchApp) -> type[BaseHTTPRequestHandler]:
         def _has_unread_body(self) -> bool:
             if getattr(self, "_body_drained", False):
                 return False
-            if (self.headers.get("Transfer-Encoding") or "").strip():
+            te_vals = self.headers.get_all("Transfer-Encoding") or []
+            if any((v or "").strip() for v in te_vals):
                 return True
-            raw_cl = (self.headers.get("Content-Length") or "").strip()
+            cl_vals = self.headers.get_all("Content-Length") or []
+            if not cl_vals:
+                return False
+            if len(cl_vals) > 1:
+                return True
+            raw_cl = (cl_vals[0] or "").strip()
             if not raw_cl:
                 return False
             if not (raw_cl.isascii() and raw_cl.isdigit()):
                 return True
             return int(raw_cl) > 0
+
+        def _reject_ambiguous_framing(self, *, head_only: bool = False) -> bool:
+            return _reject_ambiguous_framing_request(self, head_only=head_only)
 
         def _handle_internal_error(self, exc: Exception) -> None:
             if _is_disconnect_error(exc):
@@ -219,68 +232,19 @@ def _make_handler(app: WorkbenchApp) -> type[BaseHTTPRequestHandler]:
             return False
 
         def _check_csrf(self, *, require_json_ct: bool = False, allow_transcribe_ct: bool = False) -> bool:
-            """Strict Host/Origin & Content-Type CSRF validation on mutating requests."""
-            raw_host = (self.headers.get("Host") or "").strip()
-            host_name, host_port = _parse_host_and_port(raw_host)
-            is_tailscale_proxy = bool(self.headers.get("Tailscale-User-Login", "").strip()) or self._is_unix_request()
-
-            if raw_host and not host_name:
-                self.close_connection = True
-                self._send_json({"error": "Invalid Host header"}, 400)
-                return False
-
-            if host_name and not is_tailscale_proxy and not _is_allowed_local_or_tailscale_host(host_name):
-                self.close_connection = True
-                self._send_json({"error": "Forbidden Host header"}, 403)
-                return False
-
-            origin = (self.headers.get("Origin") or "").strip()
-            if origin:
-                parsed_origin = urlparse(origin)
-                scheme = (parsed_origin.scheme or "").lower()
-                origin_host = (parsed_origin.hostname or "").strip().lower()
-                try:
-                    origin_port = parsed_origin.port
-                except ValueError:
-                    self.close_connection = True
-                    self._send_json({"error": "Forbidden cross-origin request"}, 403)
-                    return False
-                if scheme not in ("http", "https") or not origin_host or not host_name:
-                    self.close_connection = True
-                    self._send_json({"error": "Forbidden cross-origin request"}, 403)
-                    return False
-                default_port = 443 if scheme == "https" else 80
-                origin_eff_port = origin_port if origin_port is not None else default_port
-                host_eff_port = host_port if host_port is not None else default_port
-                if origin_host != host_name or origin_eff_port != host_eff_port:
-                    self.close_connection = True
-                    self._send_json({"error": "Forbidden cross-origin request"}, 403)
-                    return False
-                if not is_tailscale_proxy and not _is_allowed_local_or_tailscale_host(origin_host):
-                    self.close_connection = True
-                    self._send_json({"error": "Forbidden cross-origin request"}, 403)
-                    return False
-
-            if require_json_ct:
-                base_ctype = (self.headers.get("Content-Type") or "").split(";", 1)[0].strip().lower()
-                if allow_transcribe_ct:
-                    ct_ok = (
-                        base_ctype in ("application/json", "multipart/form-data", "application/octet-stream")
-                        or base_ctype.startswith("audio/")
-                    )
-                else:
-                    ct_ok = base_ctype == "application/json"
-                if not ct_ok:
-                    self.close_connection = True
-                    self._send_json({"error": "Content-Type must be application/json"}, 403)
-                    return False
-            return True
+            return _check_csrf_request(
+                self,
+                require_json_ct=require_json_ct,
+                allow_transcribe_ct=allow_transcribe_ct,
+            )
 
         def _drain_small_body(self) -> None:
-            if (self.headers.get("Transfer-Encoding") or "").strip():
+            te_vals = [v.strip() for v in (self.headers.get_all("Transfer-Encoding") or []) if (v or "").strip()]
+            cl_vals = self.headers.get_all("Content-Length") or []
+            if te_vals or len(cl_vals) > 1:
                 self.close_connection = True
                 return
-            raw_cl = (self.headers.get("Content-Length") or "0").strip()
+            raw_cl = (cl_vals[0] if cl_vals else "0").strip()
             if not (raw_cl.isascii() and raw_cl.isdigit()):
                 self.close_connection = True
                 return
@@ -303,6 +267,8 @@ def _make_handler(app: WorkbenchApp) -> type[BaseHTTPRequestHandler]:
         def _send_no_content(self) -> None:
             if getattr(self, "_response_started", False):
                 return
+            if self._has_unread_body():
+                self.close_connection = True
             try:
                 self.send_response(204)
                 self.send_header("Content-Length", "0")
@@ -320,7 +286,7 @@ def _make_handler(app: WorkbenchApp) -> type[BaseHTTPRequestHandler]:
         def _send_json(self, payload: Any, status: int = 200) -> None:
             if getattr(self, "_response_started", False):
                 return
-            if status >= 400 and self._has_unread_body():
+            if self._has_unread_body():
                 self.close_connection = True
             body = json.dumps(payload).encode("utf-8")
             compressed = False
@@ -354,7 +320,7 @@ def _make_handler(app: WorkbenchApp) -> type[BaseHTTPRequestHandler]:
         ) -> None:
             if getattr(self, "_response_started", False):
                 return
-            if status >= 400 and self._has_unread_body():
+            if self._has_unread_body():
                 self.close_connection = True
             if any(ch in content_type for ch in ("\r", "\n", "\x00")):
                 raise ValueError("Invalid header value")
@@ -396,15 +362,21 @@ def _make_handler(app: WorkbenchApp) -> type[BaseHTTPRequestHandler]:
                 return
 
         def _read_json(self) -> dict[str, Any]:
-            te = (self.headers.get("Transfer-Encoding") or "").strip()
-            if te:
+            te_vals = [v.strip() for v in (self.headers.get_all("Transfer-Encoding") or []) if (v or "").strip()]
+            cl_vals = self.headers.get_all("Content-Length") or []
+            if te_vals and cl_vals:
+                self.close_connection = True
+                raise _HttpError(400, "Conflicting Transfer-Encoding and Content-Length headers")
+            if te_vals:
                 self.close_connection = True
                 raise _HttpError(501, "Transfer-Encoding is not supported")
-            raw_cl = self.headers.get("Content-Length")
-            if raw_cl is None:
+            if len(cl_vals) > 1:
+                self.close_connection = True
+                raise _HttpError(400, "Duplicate Content-Length header")
+            if not cl_vals:
                 self._body_drained = True
                 return {}
-            clean_cl = raw_cl.strip()
+            clean_cl = (cl_vals[0] or "").strip()
             if not (clean_cl.isascii() and clean_cl.isdigit()):
                 self.close_connection = True
                 raise _HttpError(400, "Invalid Content-Length header")
@@ -432,9 +404,11 @@ def _make_handler(app: WorkbenchApp) -> type[BaseHTTPRequestHandler]:
 
         def do_HEAD(self) -> None:
             self._response_started = False
-            self._body_drained = True
+            self._body_drained = False
             path = urlparse(self.path).path
             try:
+                if self._reject_ambiguous_framing(head_only=True):
+                    return
                 _handle_head_request(self, app, path)
             except (BrokenPipeError, ConnectionResetError, ConnectionAbortedError):
                 self.close_connection = True
@@ -444,11 +418,14 @@ def _make_handler(app: WorkbenchApp) -> type[BaseHTTPRequestHandler]:
 
         def do_GET(self) -> None:
             self._response_started = False
+            self._body_drained = False
             parsed = urlparse(self.path)
             path = parsed.path
             qs = parse_qs(parsed.query)
 
             try:
+                if self._reject_ambiguous_framing():
+                    return
                 if path == "/api/profile":
                     self._send_no_content()
                     return
@@ -651,6 +628,8 @@ def _make_handler(app: WorkbenchApp) -> type[BaseHTTPRequestHandler]:
             parsed = urlparse(self.path)
             path = parsed.path
             try:
+                if self._reject_ambiguous_framing():
+                    return
                 # Quiet 204 for legacy Claude Code hook endpoints on port 27184
                 if path in ("/api/hooks", "/api/readings"):
                     if not self._check_csrf(require_json_ct=False):
@@ -679,6 +658,8 @@ def _make_handler(app: WorkbenchApp) -> type[BaseHTTPRequestHandler]:
                     return
 
                 if path == "/api/learnings":
+                    if not self._require_owner():
+                        return
                     lrn = app.db.add_learning(
                         rule=str(body.get("rule", "")),
                         project_id=str(body.get("project_id", "")),
@@ -997,20 +978,28 @@ def _make_handler(app: WorkbenchApp) -> type[BaseHTTPRequestHandler]:
                     pid_opt = str(body.get("project_id") or "").strip() or None
                     older_raw = body.get("older_than_hours")
                     older_h: float | None = None
-                    if older_raw is not None and str(older_raw) != "":
+                    if older_raw is not None and older_raw != "":
                         if isinstance(older_raw, bool):
                             self._send_json({"error": "older_than_hours must be a finite number"}, 400)
                             return
-                        older_h = float(older_raw)
+                        try:
+                            older_h = float(older_raw)
+                        except (TypeError, ValueError):
+                            self._send_json({"error": "older_than_hours must be a finite number"}, 400)
+                            return
                         if not math.isfinite(older_h) or older_h < 0:
                             self._send_json({"error": "older_than_hours must be a finite non-negative number"}, 400)
                             return
                     keep_raw = body.get("keep_recent")
-                    if keep_raw is not None and str(keep_raw) != "":
+                    if keep_raw is not None and keep_raw != "":
                         if isinstance(keep_raw, bool):
                             self._send_json({"error": "keep_recent must be an integer"}, 400)
                             return
-                        keep_n = int(keep_raw)
+                        try:
+                            keep_n = int(keep_raw)
+                        except (TypeError, ValueError):
+                            self._send_json({"error": "keep_recent must be an integer"}, 400)
+                            return
                     else:
                         keep_n = 0
                     archived_ids = app.db.archive_completed_tasks(
@@ -1235,15 +1224,20 @@ def _make_handler(app: WorkbenchApp) -> type[BaseHTTPRequestHandler]:
             self._body_drained = False
             path = urlparse(self.path).path
             try:
+                if self._reject_ambiguous_framing():
+                    return
                 if not self._check_csrf(require_json_ct=True):
                     return
                 body = self._read_json()
                 if path.startswith("/api/projects/"):
-                    if any(k in body for k in _ADMIN_PROJECT_MUTATION_FIELDS):
+                    if any(k not in _GUEST_ALLOWED_PROJECT_PATCH_FIELDS for k in body):
                         if not self._require_owner():
                             return
+                    sanitized_body = {
+                        k: v for k, v in body.items() if k not in _INTERNAL_PROJECT_RELEASE_FIELDS
+                    }
                     pid = path[len("/api/projects/") :].strip("/")
-                    proj = app.db.update_project(pid, body)
+                    proj = app.db.update_project(pid, sanitized_body)
                     if not proj:
                         self._send_json({"error": "Project not found"}, 404)
                         return
@@ -1267,9 +1261,13 @@ def _make_handler(app: WorkbenchApp) -> type[BaseHTTPRequestHandler]:
             self._body_drained = False
             path = urlparse(self.path).path
             try:
+                if self._reject_ambiguous_framing():
+                    return
                 if not self._check_csrf(require_json_ct=False):
                     return
                 if path.startswith("/api/learnings/"):
+                    if not self._require_owner():
+                        return
                     lid = path[len("/api/learnings/") :].strip("/")
                     ok = app.db.delete_learning(lid)
                     self._send_json({"ok": ok}, 200 if ok else 404)

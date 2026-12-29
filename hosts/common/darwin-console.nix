@@ -26,6 +26,11 @@ let
   user = config.home-manager.users.${username};
   ac = user.agentConsole;
   home = user.home.homeDirectory;
+  ownerEmail =
+    let
+      gitEmail = lib.attrByPath [ "programs" "git" "settings" "user" "email" ] "" user;
+    in
+    if gitEmail != "" then gitEmail else "anisanissakkaf@gmail.com";
   log = "${home}/Library/Logs/agent-console.log";
   # Pass the local oMLX API key in the environment (never on argv or inside the plist) when
   # the host has the sops age key, so Workbench can call http://127.0.0.1:8000/v1/audio/transcriptions
@@ -56,6 +61,7 @@ let
       EnvironmentVariables = {
         PATH = ac.path;
         HOME = home;
+        SWARM_OWNER_LOGINS = ownerEmail;
       };
       StandardOutPath = log;
       StandardErrorPath = log;
