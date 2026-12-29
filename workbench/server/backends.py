@@ -10,6 +10,7 @@ import subprocess
 import tempfile
 import threading
 import time
+from concurrent.futures import ThreadPoolExecutor
 from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any, Callable
@@ -187,6 +188,15 @@ class AgyBackend(AgentBackend):
         self._login_proc: subprocess.Popen[str] | None = None
         self._login_url: str = ""
         self._login_output: list[str] = []
+        self._on_auth_change: Callable[[], None] | None = None
+
+    def _notify_auth_change(self) -> None:
+        cb = self._on_auth_change
+        if cb is not None:
+            try:
+                cb()
+            except Exception:
+                pass
 
     def _env(self, extra_env: dict[str, str] | None = None) -> dict[str, str]:
         merged: dict[str, str] = {}
@@ -372,6 +382,7 @@ class AgyBackend(AgentBackend):
 
             threading.Thread(target=_reader, daemon=True).start()
             found_event.wait(timeout=8.0)
+            self._notify_auth_change()
             return {
                 "ok": bool(self._login_url),
                 "url": self._login_url,
@@ -393,6 +404,7 @@ class AgyBackend(AgentBackend):
             ok = proc.returncode == 0
             self._login_url = ""
             self._models_cache = None
+            self._notify_auth_change()
             return {
                 "ok": ok,
                 "exit_code": proc.returncode,
@@ -413,6 +425,7 @@ class AgyBackend(AgentBackend):
             self._api_key = ""
         p.write_text(json.dumps(cfg, indent=2) + "\n")
         self._models_cache = None
+        self._notify_auth_change()
         return {"ok": True}
 
     def run_turn(
@@ -1196,7 +1209,7 @@ def _extract_json_object(text: str) -> dict[str, Any] | None:
 
 
 class BackendRegistry:
-    def __init__(self) -> None:
+    def __init__(self, *, status_ttl_seconds: float = 60.0) -> None:
         self.agy = AgyBackend()
         self.claude = ClaudeBackend()
         self.codex = CodexBackend()
@@ -1205,9 +1218,34 @@ class BackendRegistry:
             "claude": self.claude,
             "codex": self.codex,
         }
+        self._status_ttl = float(status_ttl_seconds)
+        self._status_lock = threading.Lock()
+        self._status_cache: tuple[float, tuple[int, ...], list[dict[str, Any]]] | None = None
+        self.agy._on_auth_change = self.invalidate_status_cache
 
     def get(self, backend_id: str) -> AgentBackend:
         return self._map.get(backend_id, self.agy)
 
-    def all_statuses(self) -> list[dict[str, Any]]:
-        return [b.status() for b in self._map.values()]
+    def invalidate_status_cache(self) -> None:
+        with self._status_lock:
+            self._status_cache = None
+
+    def all_statuses(self, *, force_refresh: bool = False) -> list[dict[str, Any]]:
+        backends_list = list(self._map.values())
+        identities = tuple(id(b) for b in backends_list)
+        now = time.monotonic()
+        with self._status_lock:
+            if (
+                not force_refresh
+                and self._status_cache is not None
+                and self._status_cache[1] == identities
+                and (now - self._status_cache[0]) < self._status_ttl
+            ):
+                return [dict(item) for item in self._status_cache[2]]
+
+        with ThreadPoolExecutor(max_workers=max(1, len(backends_list)), thread_name_prefix="wb-bstat") as ex:
+            statuses = list(ex.map(lambda b: b.status(), backends_list))
+
+        with self._status_lock:
+            self._status_cache = (time.monotonic(), identities, statuses)
+        return [dict(item) for item in statuses]

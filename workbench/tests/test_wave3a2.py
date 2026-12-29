@@ -1766,6 +1766,99 @@ class Wave3A2HardeningTest(unittest.TestCase):
         self.assertTrue(res_sd["ok"])
         self.assertFalse(wt_sd.exists(), "Worktree must still be removed even if _ops_pool is shutting down")
 
+    def test_w3a2b_review_fixes_commit_dirty_and_supersede_fresh_status(self) -> None:
+        """Wave 3A-2b review fixes: commit_dirty=False on post-rebase verify & PR rebase, and fresh status re-read in _supersede_stale_release_tasks."""
+        repo = _init_repo(self.tmp / "w3a2b-rev-repo")
+        proj = onboard_local_project(self.db, path=str(repo), name="w3a2b-rev", verify_cmd="true", ship_mode="auto_merge")
+
+        # 1. _verify_worktree_with_autofix(commit_dirty=False) does NOT commit untracked Stage 3 artifacts
+        #    and skips verification when HEAD tree already has a verify proof.
+        t1 = self.db.create_task(project_id=proj["id"], title="No dirty commit", prompt="p")
+        wt1, br1, base1 = ensure_worktree(
+            repo=repo, worktrees_root=self.runner.worktrees_root, project_id=proj["id"], task_id=t1["id"], title="ndc", default_branch="main"
+        )
+        (wt1 / "stage3_artifact.tmp").write_text("untracked output\n")
+        head_before = subprocess.run(["git", "-C", str(wt1), "rev-parse", "HEAD"], check=True, capture_output=True, text=True).stdout.strip()
+        head_tree = subprocess.run(["git", "-C", str(wt1), "rev-parse", "HEAD^{tree}"], check=True, capture_output=True, text=True).stdout.strip()
+        self.runner._record_verify_proof(proj["id"], head_tree, "true")
+
+        with mock.patch.object(self.runner, "_run_shell_step", side_effect=AssertionError("Should skip via HEAD tree proof")):
+            ok, err, interrupted = self.runner._verify_worktree_with_autofix(
+                task_id=t1["id"],
+                project=proj,
+                task=t1,
+                wt_dir=wt1,
+                verify_cmd="true",
+                cancel_ev=threading.Event(),
+                proc_holder={},
+                commit_dirty=False,
+            )
+        self.assertTrue(ok, err)
+        self.assertFalse(interrupted)
+        head_after = subprocess.run(["git", "-C", str(wt1), "rev-parse", "HEAD"], check=True, capture_output=True, text=True).stdout.strip()
+        self.assertEqual(head_before, head_after, "commit_dirty=False must NOT commit untracked Stage 3 artifacts")
+        tracked = subprocess.run(["git", "-C", str(wt1), "ls-files", "stage3_artifact.tmp"], check=True, capture_output=True, text=True).stdout.strip()
+        self.assertEqual(tracked, "")
+
+        # Verify shipping post-rebase verify passes commit_dirty=False
+        (repo / "README.md").write_text("# Upstream\n")
+        subprocess.run(["git", "-C", str(repo), "add", "README.md"], check=True)
+        subprocess.run(["git", "-C", str(repo), "commit", "-m", "upstream", "--no-gpg-sign"], check=True, capture_output=True)
+        t_ship = self.db.create_task(project_id=proj["id"], title="Ship commit_dirty false", prompt="p")
+        wt_s, br_s, base_s = ensure_worktree(
+            repo=repo, worktrees_root=self.runner.worktrees_root, project_id=proj["id"], task_id=t_ship["id"], title="scdf", default_branch="main"
+        )
+        subprocess.run(["git", "-C", str(wt_s), "reset", "--hard", base1], check=True, capture_output=True)
+        (wt_s / "package.json").write_text("{}\n")
+        subprocess.run(["git", "-C", str(wt_s), "add", "package.json"], check=True)
+        subprocess.run(["git", "-C", str(wt_s), "commit", "-m", "add pkg", "--no-gpg-sign"], check=True, capture_output=True)
+        self.db.update_task(t_ship["id"], {"status": "ready", "worktree_path": str(wt_s), "branch": br_s, "base_commit": base1})
+
+        seen_verify_kwargs: dict[str, Any] = {}
+
+        def _capture_verify(**kw: Any) -> tuple[bool, str, bool]:
+            seen_verify_kwargs.update(kw)
+            return True, "", False
+
+        with mock.patch.object(self.runner, "_verify_worktree_with_autofix", side_effect=_capture_verify):
+            res_s = self.runner.ship_task_sync(t_ship["id"], push=False, run_deploy=False)
+        self.assertTrue(res_s.get("ok"), res_s)
+        self.assertIs(seen_verify_kwargs.get("commit_dirty"), False)
+
+        # 2. _remediate_pr_rebase passes commit_dirty=False to start_rebase_onto_target
+        t_pr = self.db.create_task(project_id=proj["id"], title="PR rebase no dirty commit", prompt="p")
+        wt_pr, br_pr, _ = ensure_worktree(
+            repo=repo, worktrees_root=self.runner.worktrees_root, project_id=proj["id"], task_id=t_pr["id"], title="prrb", default_branch="main"
+        )
+        self.db.update_task(t_pr["id"], {"status": "watching_ci", "worktree_path": str(wt_pr), "branch": br_pr, "pr_url": "https://gh/pr/5"})
+        seen_rebase_kwargs: dict[str, Any] = {}
+
+        def _capture_rebase(**kw: Any) -> dict[str, Any]:
+            seen_rebase_kwargs.update(kw)
+            return {"ok": True, "target_ref": "main", "has_origin": False, "conflicts": []}
+
+        with (
+            mock.patch("workbench.server.shipping.start_rebase_onto_target", side_effect=_capture_rebase),
+            mock.patch.object(git_ops_mod, "create_pull_request", return_value={"ok": True, "pr_url": "https://gh/pr/5"}),
+        ):
+            self.runner._remediate_pr_rebase(t_pr["id"], proj)
+        self.assertIs(seen_rebase_kwargs.get("commit_dirty"), False)
+
+        # 3. _supersede_stale_release_tasks re-reads fresh status under self._lock and skips tasks that transitioned to running/shipped
+        t_stale = self.db.create_task(project_id=proj["id"], title="Stale release fix", prompt="fix", created_by="swarm-release")
+        t_keep = self.db.create_task(project_id=proj["id"], title="Transitioned release fix", prompt="fix", created_by="swarm-release")
+        stale_snapshot = self.db.list_supersedable_release_tasks(proj["id"])
+        # Simulate t_keep transitioning to 'shipped' after list_supersedable_release_tasks() returned it!
+        self.db.update_task(t_keep["id"], {"status": "shipped"})
+
+        with mock.patch.object(self.db, "list_supersedable_release_tasks", return_value=stale_snapshot):
+            closed = self.runner._supersede_stale_release_tasks(proj["id"], reason="green checks")
+
+        self.assertIn(t_stale["id"], closed)
+        self.assertNotIn(t_keep["id"], closed)
+        self.assertEqual(self.db.get_task(t_stale["id"])["status"], "stopped")
+        self.assertEqual(self.db.get_task(t_keep["id"])["status"], "shipped", "Must NOT overwrite concurrently transitioned task")
+
 
 if __name__ == "__main__":
     unittest.main()

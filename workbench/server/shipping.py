@@ -112,7 +112,7 @@ class ShippingMixin(VerifySummaryMixin):
                     self._cancels.pop(task_id, None)
                 if created_proc:
                     self._procs.pop(task_id, None)
-        self._record_usage(task_id, res)
+        self._record_usage(task_id, res, backend=backend_id, model=model)
         if res.text:
             self.db.add_message(task_id, "assistant", res.text, project_id=project["id"])
         if not res.ok:
@@ -553,6 +553,7 @@ class ShippingMixin(VerifySummaryMixin):
                 wt_dir=wt,
                 default_branch=project["default_branch"],
                 title=task["title"],
+                commit_dirty=False,
             )
             if not rb["ok"]:
                 conflicts = rb.get("conflicts") or []
@@ -1106,6 +1107,7 @@ class ShippingMixin(VerifySummaryMixin):
                                     "A semantic integration mismatch was detected during post-rebase verification."
                                 ),
                                 update_task_status=False,
+                                commit_dirty=False,
                             )
                             if v_interrupted:
                                 if self._shutting_down.is_set():

@@ -6,9 +6,80 @@ import json
 import queue
 import sqlite3
 import threading
+import uuid
 from collections import deque
 from datetime import datetime, timedelta, timezone
 from typing import Any
+
+
+def _parse_iso_ts(raw: str) -> float | None:
+    if not raw:
+        return None
+    try:
+        clean = raw.strip()
+        if clean.endswith("Z"):
+            clean = clean[:-1] + "+00:00"
+        return datetime.fromisoformat(clean).timestamp()
+    except Exception:
+        return None
+
+
+def utcnow() -> str:
+    return datetime.now(timezone.utc).strftime("%Y-%m-%dT%H:%M:%S.%fZ")
+
+
+def new_id(prefix: str = "") -> str:
+    raw = uuid.uuid4().hex[:12]
+    return f"{prefix}{raw}" if prefix else raw
+
+
+def parse_depends_on(raw: Any) -> list[str]:
+    """Normalize a task's prerequisite task IDs from a JSON string or sequence."""
+    items: Any = raw
+    if isinstance(raw, str):
+        raw_s = raw.strip()
+        if not raw_s:
+            return []
+        try:
+            items = json.loads(raw_s)
+        except Exception:
+            return []
+    if not isinstance(items, (list, tuple)):
+        return []
+    out: list[str] = []
+    seen: set[str] = set()
+    for it in items:
+        tid = str(it or "").strip()
+        if tid and tid not in seen:
+            seen.add(tid)
+            out.append(tid)
+    return out
+
+
+_COMPACT_TASK_COLS = (
+    "t.id, t.project_id, t.parent_task_id, t.depends_on_json, t.title, "
+    "'' AS prompt, t.mode, t.status, t.backend, t.model, t.effort, t.session_id, "
+    "t.branch, t.worktree_path, t.base_commit, t.head_commit, "
+    "'' AS plan_text, '' AS plan_json, '' AS summary_json, "
+    "t.diff_summary, t.pr_url, t.error, t.created_by, "
+    "t.created_at, t.updated_at, t.started_at, t.finished_at, "
+    "t.active_seconds, t.active_since, "
+    "t.input_tokens, t.output_tokens, t.cache_read_tokens, t.thinking_tokens, "
+    "t.cost_usd, t.archived"
+)
+_ANALYTICS_TASK_COLS = (
+    "t.id, t.project_id, t.parent_task_id, t.title, t.status, "
+    "t.backend, t.model, t.created_by, "
+    "t.created_at, t.updated_at, t.started_at, t.finished_at, "
+    "t.active_seconds, t.active_since, "
+    "t.input_tokens, t.output_tokens, t.cache_read_tokens, t.thinking_tokens, "
+    "t.cost_usd, t.archived"
+)
+_ANALYTICS_ASK_COLS = (
+    "a.id, a.project_id, a.title, a.status, a.backend, a.model, "
+    "a.input_tokens, a.output_tokens, a.cache_read_tokens, a.thinking_tokens, "
+    "a.cost_usd, a.created_by, a.created_at, a.updated_at"
+)
 
 
 ACTIVE_EXEC_STATUSES: frozenset[str] = frozenset(
@@ -22,33 +93,61 @@ class EventQueue:
 
     def __init__(self, maxsize: int = 256) -> None:
         self.maxsize = max(1, int(maxsize))
-        self._buf: deque[dict[str, Any]] = deque()
+        self._buf: deque[dict[str, Any] | None] = deque()
         self._cond = threading.Condition()
+        self._closed = False
+        self._needs_resync = False
+        self.evicted_non_droppable = 0
 
-    def put_nowait(self, event: dict[str, Any]) -> None:
-        kind = str(event.get("kind") or "")
-        is_droppable = kind in _DROPPABLE_SSE_KINDS
+    def put_nowait(self, event: dict[str, Any] | None) -> None:
         with self._cond:
+            if event is None:
+                self._closed = True
+                self._buf.append(None)
+                self._cond.notify_all()
+                return
+            if self._closed:
+                return
+            kind = str(event.get("kind") or "")
+            is_droppable = kind in _DROPPABLE_SSE_KINDS
             if len(self._buf) >= self.maxsize:
                 if is_droppable:
                     return
                 evicted = False
                 for i, existing in enumerate(self._buf):
-                    if str(existing.get("kind") or "") in _DROPPABLE_SSE_KINDS:
+                    if existing is not None and str(existing.get("kind") or "") in _DROPPABLE_SSE_KINDS:
                         del self._buf[i]
                         evicted = True
                         break
                 if not evicted:
                     self._buf.popleft()
+                    self.evicted_non_droppable += 1
+                    self._needs_resync = True
             self._buf.append(event)
             self._cond.notify()
 
-    def get(self, timeout: float | None = None) -> dict[str, Any]:
+    def get(self, timeout: float | None = None) -> dict[str, Any] | None:
         with self._cond:
-            if not self._buf:
+            if not self._buf and not self._needs_resync:
+                if self._closed:
+                    return None
                 if not self._cond.wait(timeout=timeout):
                     raise queue.Empty
+            if self._buf and self._buf[0] is None:
+                return self._buf.popleft()
+            if self._needs_resync and not self._closed:
+                self._needs_resync = False
+                return {
+                    "seq": 0,
+                    "kind": "server.resync",
+                    "task_id": "",
+                    "project_id": "",
+                    "payload": {"reason": "queue_overflow"},
+                    "created_at": "",
+                }
             if not self._buf:
+                if self._closed:
+                    return None
                 raise queue.Empty
             return self._buf.popleft()
 
@@ -132,6 +231,7 @@ CREATE TABLE IF NOT EXISTS tasks (
 
 CREATE INDEX IF NOT EXISTS idx_tasks_project ON tasks(project_id, updated_at DESC);
 CREATE INDEX IF NOT EXISTS idx_tasks_status ON tasks(status, updated_at DESC);
+CREATE INDEX IF NOT EXISTS idx_tasks_created ON tasks(created_at DESC);
 
 CREATE TABLE IF NOT EXISTS messages (
     id TEXT PRIMARY KEY,
@@ -221,6 +321,7 @@ CREATE TABLE IF NOT EXISTS ask_threads (
 );
 
 CREATE INDEX IF NOT EXISTS idx_ask_threads_project ON ask_threads(project_id, updated_at DESC);
+CREATE INDEX IF NOT EXISTS idx_ask_threads_created ON ask_threads(created_at DESC);
 
 CREATE TABLE IF NOT EXISTS ask_messages (
     id TEXT PRIMARY KEY,
@@ -314,6 +415,8 @@ def init_and_migrate_schema(conn: sqlite3.Connection, now_iso: str) -> None:
             if col not in existing:
                 conn.execute(f"ALTER TABLE {table} ADD COLUMN {col} {ddl}")
     conn.execute("CREATE INDEX IF NOT EXISTS idx_tasks_parent ON tasks(parent_task_id)")
+    conn.execute("CREATE INDEX IF NOT EXISTS idx_tasks_created ON tasks(created_at DESC)")
+    conn.execute("CREATE INDEX IF NOT EXISTS idx_ask_threads_created ON ask_threads(created_at DESC)")
     conn.execute("CREATE INDEX IF NOT EXISTS idx_attachments_task ON attachments(task_id)")
     conn.execute("CREATE INDEX IF NOT EXISTS idx_events_kind_task ON events(kind, task_id, seq DESC)")
     for key, val in DEFAULT_SETTINGS.items():

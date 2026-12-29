@@ -9,9 +9,10 @@ import time
 from pathlib import Path
 from typing import Any
 
-from .backends import TurnResult
+from .backends import TokenUsage, TurnResult
 from .db import utcnow
 from .git_ops import redact_secrets
+from .insights import estimate_api_cost_usd
 from .prompts import (
     ASK_IDLE_TIMEOUT_SECONDS,
     ASK_TIMEOUT_SECONDS,
@@ -25,8 +26,31 @@ from .prompts import (
     _sanitize_ask_tool_params,
 )
 
+_ASK_TERMINAL_TOOL_STATES: frozenset[str] = frozenset(
+    {"DONE", "COMPLETED", "ERROR", "FAILED", "SUCCESS", "FINISHED", "CANCELLED", "CANCELED"}
+)
+
+
+def _is_hard_ask_timeout(res: TurnResult, elapsed_seconds: float) -> bool:
+    """Return True if Quick Ask already exhausted its ASK_TIMEOUT_SECONDS wall-clock budget."""
+    err_low = (res.error or "").lower()
+    if "gateway" in err_low or "504" in err_low:
+        return False
+    if "timed out after" in err_low:
+        return True
+    if "timed out" in err_low and (
+        elapsed_seconds >= ASK_TIMEOUT_SECONDS * 0.85
+        or float(res.duration_seconds or 0.0) >= ASK_TIMEOUT_SECONDS * 0.85
+    ):
+        return True
+    return False
+
 
 class QuickAskMixin:
+    def _is_current_ask_gen(self, thread_id: str, turn_gen: int) -> bool:
+        with self._ask_lock:
+            return self._ask_gen.get(thread_id) == turn_gen
+
     def reconcile_interrupted_asks(self) -> list[str]:
         """Mark orphaned `running` Quick Ask threads after a restart so the UI never spins forever."""
         rows = self.db.query_all("SELECT id FROM ask_threads WHERE status = 'running'")
@@ -48,24 +72,26 @@ class QuickAskMixin:
             reconciled.append(tid)
         return reconciled
 
-    def stop_ask(self, thread_id: str) -> bool:
+    def stop_ask(self, thread_id: str, *, mark_stopped: bool = True) -> bool:
         with self._ask_lock:
             ev = self._ask_cancels.get(thread_id)
             holder = self._ask_procs.get(thread_id)
             if ev:
                 ev.set()
-            if holder and holder.get("proc") and holder["proc"].poll() is None:
+            proc = holder.get("proc") if holder else None
+            if proc is not None and proc.poll() is None:
                 try:
-                    os.killpg(holder["proc"].pid, 15)
+                    os.killpg(proc.pid, 15)
                 except Exception:
                     try:
-                        holder["proc"].terminate()
+                        proc.terminate()
                     except Exception:
                         pass
-        thread = self.db.get_ask_thread(thread_id, include_messages=False)
-        if thread and thread.get("status") == "running":
-            self.db.update_ask_thread(thread_id, {"status": "stopped", "error": ""})
-            return True
+        if mark_stopped:
+            thread = self.db.get_ask_thread(thread_id, include_messages=False)
+            if thread and thread.get("status") == "running":
+                self.db.update_ask_thread(thread_id, {"status": "stopped", "error": ""})
+                return True
         return bool(ev)
 
     def start_ask(
@@ -77,11 +103,17 @@ class QuickAskMixin:
         effort: str = "",
     ) -> bool:
         """Run a read-only Quick Ask turn directly in project['path'] with live SSE streaming."""
-        # If an earlier turn on the same thread is still active, stop it cleanly first.
+        if self._shutting_down.is_set():
+            return False
+
+        # If an earlier turn on the same thread is still active, supersede its generation
+        # and stop it cleanly without overwriting DB status to 'stopped'.
         with self._ask_lock:
             already_active = thread_id in self._ask_active
+            if already_active:
+                self._ask_gen[thread_id] = self._ask_gen.get(thread_id, 0) + 1
         if already_active:
-            self.stop_ask(thread_id)
+            self.stop_ask(thread_id, mark_stopped=False)
             deadline = time.monotonic() + 1.5
             while time.monotonic() < deadline:
                 with self._ask_lock:
@@ -90,25 +122,43 @@ class QuickAskMixin:
                 time.sleep(0.05)
 
         with self._ask_lock:
-            if thread_id in self._ask_active:
+            if self._shutting_down.is_set() or thread_id in self._ask_active:
                 return False
+            turn_gen = self._ask_gen.get(thread_id, 0) + 1
+            self._ask_gen[thread_id] = turn_gen
             self._ask_active.add(thread_id)
             cancel_ev = threading.Event()
             proc_holder: dict[str, Any] = {}
             self._ask_cancels[thread_id] = cancel_ev
             self._ask_procs[thread_id] = proc_holder
 
+        try:
+            cur_thread = self.db.get_ask_thread(thread_id, include_messages=False)
+            if cur_thread and cur_thread.get("status") != "running":
+                self.db.update_ask_thread(thread_id, {"status": "running", "error": ""})
+        except Exception:
+            pass
+
         started_at = utcnow()
-        self._ask_pool.submit(
-            self._run_ask_safe,
-            thread_id,
-            question,
-            is_follow_up,
-            effort,
-            started_at,
-            cancel_ev,
-            proc_holder,
-        )
+        try:
+            self._ask_pool.submit(
+                self._run_ask_safe,
+                thread_id,
+                question,
+                is_follow_up,
+                effort,
+                started_at,
+                cancel_ev,
+                proc_holder,
+                turn_gen,
+            )
+        except RuntimeError:
+            with self._ask_lock:
+                if self._ask_cancels.get(thread_id) is cancel_ev:
+                    self._ask_active.discard(thread_id)
+                    self._ask_cancels.pop(thread_id, None)
+                    self._ask_procs.pop(thread_id, None)
+            return False
         return True
 
     def _run_ask_safe(
@@ -120,30 +170,57 @@ class QuickAskMixin:
         started_at: str,
         cancel_ev: threading.Event,
         proc_holder: dict[str, Any],
+        turn_gen: int = 0,
     ) -> None:
         project_id = ""
         started_mono = time.monotonic()
         try:
+            if self._shutting_down.is_set():
+                return
+            if cancel_ev.is_set():
+                if self._is_current_ask_gen(thread_id, turn_gen):
+                    cur_t = self.db.get_ask_thread(thread_id, include_messages=False)
+                    if cur_t:
+                        project_id = cur_t["project_id"]
+                        self.db.update_ask_thread(thread_id, {"status": "stopped", "error": ""})
+                        updated = self.db.get_ask_thread(thread_id, include_messages=True)
+                        self.db.emit(
+                            "ask.done",
+                            {
+                                "thread_id": thread_id,
+                                "status": "stopped",
+                                "error": "",
+                                "message": None,
+                                "thread": updated,
+                                "started_at": started_at,
+                                "duration_seconds": round(max(0.0, time.monotonic() - started_mono), 2),
+                            },
+                            project_id=project_id,
+                            persist=False,
+                        )
+                return
+
             thread = self.db.get_ask_thread(thread_id, include_messages=True)
             if not thread:
                 return
             project_id = thread["project_id"]
             project = self.db.get_project(project_id)
             if not project:
-                self.db.update_ask_thread(thread_id, {"status": "error", "error": "Project not found"})
-                self.db.emit(
-                    "ask.done",
-                    {
-                        "thread_id": thread_id,
-                        "status": "error",
-                        "error": "Project not found",
-                        "message": None,
-                        "started_at": started_at,
-                        "duration_seconds": round(max(0.0, time.monotonic() - started_mono), 2),
-                    },
-                    project_id=project_id,
-                    persist=False,
-                )
+                if self._is_current_ask_gen(thread_id, turn_gen):
+                    self.db.update_ask_thread(thread_id, {"status": "error", "error": "Project not found"})
+                    self.db.emit(
+                        "ask.done",
+                        {
+                            "thread_id": thread_id,
+                            "status": "error",
+                            "error": "Project not found",
+                            "message": None,
+                            "started_at": started_at,
+                            "duration_seconds": round(max(0.0, time.monotonic() - started_mono), 2),
+                        },
+                        project_id=project_id,
+                        persist=False,
+                    )
                 return
 
             repo = Path(project["path"])
@@ -173,8 +250,11 @@ class QuickAskMixin:
             recorded_tools: list[dict[str, Any]] = []
             pending_tool_idx: dict[str, int] = {}
             current_phase = "searching"
+            total_usage = TokenUsage()
 
             def _emit_status(phase: str, status: str = "running") -> None:
+                if not self._is_current_ask_gen(thread_id, turn_gen):
+                    return
                 self.db.emit(
                     "ask.status",
                     {
@@ -192,6 +272,8 @@ class QuickAskMixin:
 
             def _on_ask_event(ev: dict[str, Any]) -> None:
                 nonlocal current_phase
+                if not self._is_current_ask_gen(thread_id, turn_gen):
+                    return
                 etype = ev.get("type")
                 if etype == "init":
                     init_patch: dict[str, Any] = {}
@@ -199,8 +281,11 @@ class QuickAskMixin:
                     if sid:
                         init_patch["session_id"] = sid
                     init_model = str(ev.get("model") or "").strip()
-                    if init_model:
-                        init_patch["model"] = init_model
+                    # Never overwrite an existing explicit/resolved thread model with a temporarily downgraded `-low` variant.
+                    if init_model and not resolved_model:
+                        cur_t = self.db.get_ask_thread(thread_id, include_messages=False)
+                        if cur_t and not (cur_t.get("model") or "").strip():
+                            init_patch["model"] = init_model
                     if init_patch:
                         self.db.update_ask_thread(thread_id, init_patch)
                 elif etype == "text_delta":
@@ -223,6 +308,7 @@ class QuickAskMixin:
                 elif etype == "tool":
                     name = str(ev.get("name") or "tool")
                     state = str(ev.get("state") or "ACTIVE")
+                    state_up = state.strip().upper()
                     clean_params = _sanitize_ask_tool_params(ev.get("parameters"))
                     phase = _classify_ask_phase(name, clean_params)
                     dur = ev.get("duration_seconds")
@@ -232,7 +318,7 @@ class QuickAskMixin:
                         _emit_status(phase)
 
                     sig = f"{name}:{json.dumps(clean_params, sort_keys=True)}"
-                    if state == "DONE":
+                    if state_up in _ASK_TERMINAL_TOOL_STATES:
                         idx = pending_tool_idx.pop(sig, None)
                         entry = {
                             "name": name,
@@ -275,6 +361,22 @@ class QuickAskMixin:
             def _record_ask_usage(turn_res: TurnResult) -> None:
                 u = turn_res.usage
                 if any((u.input_tokens, u.output_tokens, u.cache_read_tokens, u.thinking_tokens, u.cost_usd)):
+                    turn_cost = float(u.cost_usd or 0.0)
+                    if turn_cost <= 0.0 and any((u.input_tokens, u.output_tokens, u.cache_read_tokens, u.thinking_tokens)):
+                        turn_cost = estimate_api_cost_usd(
+                            backend=backend_id,
+                            model=resolved_model or model,
+                            input_tokens=u.input_tokens,
+                            output_tokens=u.output_tokens,
+                            cache_read_tokens=u.cache_read_tokens,
+                            thinking_tokens=u.thinking_tokens,
+                            reported_cost_usd=0.0,
+                        )
+                    total_usage.input_tokens += int(u.input_tokens or 0)
+                    total_usage.output_tokens += int(u.output_tokens or 0)
+                    total_usage.cache_read_tokens += int(u.cache_read_tokens or 0)
+                    total_usage.thinking_tokens += int(u.thinking_tokens or 0)
+                    total_usage.cost_usd = round(total_usage.cost_usd + turn_cost, 6)
                     try:
                         self.db.add_ask_usage(
                             thread_id,
@@ -282,39 +384,48 @@ class QuickAskMixin:
                             output_tokens=u.output_tokens,
                             cache_read_tokens=u.cache_read_tokens,
                             thinking_tokens=u.thinking_tokens,
-                            cost_usd=u.cost_usd,
+                            cost_usd=turn_cost,
                         )
                     except Exception:
                         pass
 
             def _invoke_ask(turn_prompt: str, sid: str) -> TurnResult:
-                turn_res = backend.run_turn(
-                    cwd=cwd,
-                    prompt=turn_prompt,
-                    session_id=sid,
-                    model=model,
-                    effort=effort,
-                    read_only=True,
-                    timeout_seconds=ASK_TIMEOUT_SECONDS,
-                    idle_timeout_seconds=ASK_IDLE_TIMEOUT_SECONDS,
-                    tool_idle_timeout_seconds=ASK_TOOL_IDLE_TIMEOUT_SECONDS,
-                    on_event=_on_ask_event,
-                    cancel_event=cancel_ev,
-                    proc_holder=proc_holder,
-                )
+                turn_kwargs: dict[str, Any] = {
+                    "cwd": cwd,
+                    "prompt": turn_prompt,
+                    "session_id": sid,
+                    "model": model,
+                    "effort": effort,
+                    "read_only": True,
+                    "timeout_seconds": ASK_TIMEOUT_SECONDS,
+                    "idle_timeout_seconds": ASK_IDLE_TIMEOUT_SECONDS,
+                    "tool_idle_timeout_seconds": ASK_TOOL_IDLE_TIMEOUT_SECONDS,
+                    "on_event": _on_ask_event,
+                    "cancel_event": cancel_ev,
+                    "proc_holder": proc_holder,
+                }
+                if self._backend_accepts_kwarg(backend, "active_tool_idle_timeout_seconds"):
+                    turn_kwargs["active_tool_idle_timeout_seconds"] = ASK_TIMEOUT_SECONDS
+                turn_res = backend.run_turn(**turn_kwargs)
                 _record_ask_usage(turn_res)
                 return turn_res
 
             res = _invoke_ask(prompt, existing_sid)
             recovery_attempts = 0
 
-            if res.session_id and self.db.get_ask_thread(thread_id, include_messages=False):
+            if (
+                res.session_id
+                and self._is_current_ask_gen(thread_id, turn_gen)
+                and self.db.get_ask_thread(thread_id, include_messages=False)
+            ):
                 self.db.update_ask_thread(thread_id, {"session_id": res.session_id})
 
             if (
                 not self._shutting_down.is_set()
                 and not cancel_ev.is_set()
+                and self._is_current_ask_gen(thread_id, turn_gen)
                 and not res.ok
+                and not _is_hard_ask_timeout(res, time.monotonic() - started_mono)
                 and (
                     _is_transient_backend_error(res.error)
                     or (bool(existing_sid) and _is_session_error(res.error))
@@ -324,6 +435,7 @@ class QuickAskMixin:
                     if (
                         not self._shutting_down.is_set()
                         and not cancel_ev.is_set()
+                        and self._is_current_ask_gen(thread_id, turn_gen)
                         and self.db.get_ask_thread(thread_id, include_messages=False)
                     ):
                         recovery_attempts = 1
@@ -365,6 +477,10 @@ class QuickAskMixin:
             if self._shutting_down.is_set():
                 return
 
+            if not self._is_current_ask_gen(thread_id, turn_gen):
+                # Superseded by a newer follow-up turn; exit silently without clobbering status or emitting stale ask.done.
+                return
+
             if not self.db.get_ask_thread(thread_id, include_messages=False):
                 # Thread was deleted while running
                 return
@@ -395,18 +511,17 @@ class QuickAskMixin:
 
             if res.ok:
                 answer = redact_secrets((res.text or "").strip()) or "No answer returned."
-                u = res.usage
                 msg = self.db.add_ask_message(
                     thread_id,
                     "assistant",
                     answer,
                     tools=recorded_tools,
                     duration_seconds=duration_seconds,
-                    input_tokens=u.input_tokens,
-                    output_tokens=u.output_tokens,
-                    cache_read_tokens=u.cache_read_tokens,
-                    thinking_tokens=u.thinking_tokens,
-                    cost_usd=u.cost_usd,
+                    input_tokens=total_usage.input_tokens,
+                    output_tokens=total_usage.output_tokens,
+                    cache_read_tokens=total_usage.cache_read_tokens,
+                    thinking_tokens=total_usage.thinking_tokens,
+                    cost_usd=total_usage.cost_usd,
                 )
                 self.db.update_ask_thread(thread_id, {"status": "done", "error": ""})
                 updated = self.db.get_ask_thread(thread_id, include_messages=True)
@@ -446,7 +561,7 @@ class QuickAskMixin:
                     persist=False,
                 )
         except Exception as exc:
-            if self._shutting_down.is_set():
+            if self._shutting_down.is_set() or not self._is_current_ask_gen(thread_id, turn_gen):
                 return
             err = _format_friendly_ask_error(str(exc))
             if self.db.get_ask_thread(thread_id, include_messages=False):
@@ -466,6 +581,7 @@ class QuickAskMixin:
             )
         finally:
             with self._ask_lock:
-                self._ask_active.discard(thread_id)
-                self._ask_cancels.pop(thread_id, None)
-                self._ask_procs.pop(thread_id, None)
+                if self._ask_cancels.get(thread_id) is cancel_ev:
+                    self._ask_active.discard(thread_id)
+                    self._ask_cancels.pop(thread_id, None)
+                    self._ask_procs.pop(thread_id, None)

@@ -10,6 +10,7 @@ from __future__ import annotations
 
 import array
 import base64
+from collections import OrderedDict
 from email.parser import BytesParser
 from email.policy import default as email_policy
 import io
@@ -23,6 +24,7 @@ import tempfile
 import threading
 import time
 from typing import Any
+import unicodedata
 import urllib.error
 import urllib.parse
 import urllib.request
@@ -46,7 +48,10 @@ _MODEL_ALIASES: dict[str, tuple[str, ...]] = {
 }
 
 _LOCK_GUARD = threading.Lock()
-_MODEL_LOCKS: dict[tuple[str, str], threading.Lock] = {}
+_MAX_MODEL_LOCKS = 64
+_MODEL_LOCKS: OrderedDict[tuple[str, str], threading.Lock] = OrderedDict()
+_LOAD_POLL_INTERVAL_SECONDS = 0.2
+_MAX_CLIP_RELOADS = 3
 
 _DIRECT_FALLBACK_MIMES = frozenset({
     "audio/wav",
@@ -205,9 +210,11 @@ def transcode_to_wav(data: bytes, *, mime: str = "", filename: str = "") -> byte
 def prepare_audio_for_omlx(data: bytes, *, mime: str = "", filename: str = "") -> tuple[bytes, str, str]:
     """Return (bytes, filename, content_type) ready for oMLX /v1/audio/transcriptions.
 
-    WAV input skips ffmpeg entirely for minimal latency.
+    Only standard 16 kHz mono 16-bit PCM WAV skips ffmpeg; stereo, 24-bit, float32,
+    and non-16 kHz WAVs are transcoded via ffmpeg.
     """
-    if is_wav_bytes(data):
+    parsed_wav = _parse_pcm16_mono_wav(data)
+    if parsed_wav is not None and parsed_wav[0] == 16000:
         return data, "audio.wav", "audio/wav"
 
     if find_ffmpeg() is not None:
@@ -215,9 +222,10 @@ def prepare_audio_for_omlx(data: bytes, *, mime: str = "", filename: str = "") -
         return wav_bytes, "audio.wav", "audio/wav"
 
     base = _base_mime(mime)
-    if base in _DIRECT_FALLBACK_MIMES:
-        ext = _MIME_TO_EXT.get(base, ".wav")
-        return data, f"audio{ext}", base
+    if base in _DIRECT_FALLBACK_MIMES or is_wav_bytes(data):
+        out_mime = base if base in _DIRECT_FALLBACK_MIMES else "audio/wav"
+        ext = _MIME_TO_EXT.get(out_mime, ".wav")
+        return data, f"audio{ext}", out_mime
 
     raise TranscriptionError("ffmpeg is required to transcode non-WAV audio", status_code=503)
 
@@ -256,6 +264,15 @@ def parse_multipart_upload(content_type: str, body: bytes) -> tuple[bytes, str, 
     if not msg.is_multipart():
         raise TranscriptionError("Invalid multipart/form-data body", status_code=400)
 
+    def _part_text(part: Any) -> str:
+        try:
+            content = part.get_content()
+        except Exception:
+            content = part.get_payload(decode=True)
+        if isinstance(content, (bytes, bytearray)):
+            return bytes(content).decode("utf-8", errors="replace").strip()
+        return str(content or "").strip()
+
     audio_bytes = b""
     mime = ""
     filename = ""
@@ -268,9 +285,9 @@ def parse_multipart_upload(content_type: str, body: bytes) -> tuple[bytes, str, 
             mime = part.get_content_type() or ""
             filename = part.get_filename() or ""
         elif name == "model":
-            model = (part.get_content() or "").strip()
+            model = _part_text(part)
         elif name == "language":
-            language = (part.get_content() or "").strip()
+            language = _part_text(part)
     return audio_bytes, mime, filename, model, language
 
 
@@ -310,13 +327,35 @@ def get_omlx_home(omlx_home: Path | None = None) -> Path:
     return Path.home() / ".omlx"
 
 
+def _canonical_model_name(requested: str) -> str:
+    clean = (requested or DEFAULT_STT_MODEL).strip() or DEFAULT_STT_MODEL
+    low = clean.lower()
+    aliases = _MODEL_ALIASES.get(low)
+    if aliases:
+        return aliases[0].lower()
+    if "/" in low:
+        tail = low.rsplit("/", 1)[-1]
+        aliases_tail = _MODEL_ALIASES.get(tail)
+        if aliases_tail:
+            return aliases_tail[0].lower()
+    return low
+
+
 def _get_model_lock(url: str, model: str) -> threading.Lock:
-    key = (url.rstrip("/"), model.strip().lower())
+    key = (url.rstrip("/"), _canonical_model_name(model))
     with _LOCK_GUARD:
         lock = _MODEL_LOCKS.get(key)
-        if lock is None:
-            lock = threading.Lock()
-            _MODEL_LOCKS[key] = lock
+        if lock is not None:
+            _MODEL_LOCKS.move_to_end(key)
+            return lock
+        if len(_MODEL_LOCKS) >= _MAX_MODEL_LOCKS:
+            for old_key in list(_MODEL_LOCKS.keys()):
+                if not _MODEL_LOCKS[old_key].locked():
+                    _MODEL_LOCKS.pop(old_key, None)
+                    if len(_MODEL_LOCKS) < _MAX_MODEL_LOCKS:
+                        break
+        lock = threading.Lock()
+        _MODEL_LOCKS[key] = lock
         return lock
 
 
@@ -472,7 +511,7 @@ def discover_stt_model(
     status_endpoint_ok = False
 
     # 1. Query /v1/models/status first (includes hidden models like parakeet-tdt-0.6b-v3 and load state).
-    code_st, data_st, _ = _omlx_json_request(f"{url}/v1/models/status", api_key=secret, timeout=timeout)
+    code_st, data_st, err_st = _omlx_json_request(f"{url}/v1/models/status", api_key=secret, timeout=timeout)
     if code_st == 200 and isinstance(data_st, (dict, list)):
         status_endpoint_ok = True
         items = data_st.get("models") if isinstance(data_st, dict) else data_st
@@ -493,11 +532,14 @@ def discover_stt_model(
                         "on_disk_id": on_disk_id or "",
                         "downloading": False,
                         "status_endpoint_ok": True,
+                        "status_endpoint_missing": False,
+                        "status_codes": (code_st, 0),
+                        "status_error": "",
                         "source": "status",
                     }
 
     # 2. Fallback: query OpenAI-compatible /v1/models.
-    code_m, data_m, _ = _omlx_json_request(f"{url}/v1/models", api_key=secret, timeout=timeout)
+    code_m, data_m, err_m = _omlx_json_request(f"{url}/v1/models", api_key=secret, timeout=timeout)
     if code_m == 200 and isinstance(data_m, (dict, list)):
         status_endpoint_ok = True
         if isinstance(data_m, dict):
@@ -522,9 +564,14 @@ def discover_stt_model(
                         "on_disk_id": on_disk_id or "",
                         "downloading": False,
                         "status_endpoint_ok": True,
+                        "status_endpoint_missing": False,
+                        "status_codes": (code_st, code_m),
+                        "status_error": "",
                         "source": "models",
                     }
 
+    missing_codes = (404, 405, 501)
+    status_endpoint_missing = (not status_endpoint_ok) and (code_st in missing_codes) and (code_m in missing_codes)
     return {
         "found": False,
         "resolved_id": "",
@@ -533,6 +580,9 @@ def discover_stt_model(
         "on_disk_id": on_disk_id or "",
         "downloading": downloading,
         "status_endpoint_ok": status_endpoint_ok,
+        "status_endpoint_missing": status_endpoint_missing,
+        "status_codes": (code_st, code_m),
+        "status_error": err_st or err_m,
         "source": "disk" if on_disk_id else "none",
     }
 
@@ -662,29 +712,68 @@ def ensure_stt_model_loaded(
                     ids.append(clean)
             return ids
 
-        last_err = ""
-        for target_id in _ordered_load_ids(info):
-            ok, code, err = _try_load_model(url, target_id, secret, timeout)
-            if ok:
+        def _finalize_load_result(target_id: str, code: int, did_reload: bool, deadline_ts: float) -> dict[str, Any]:
+            if code not in (202, 409):
                 return {
                     "ok": True,
                     "state": "ready",
                     "loaded": True,
                     "model": effective_model,
                     "resolved_id": target_id,
-                    "reloaded": reloaded,
+                    "reloaded": did_reload,
                     "message": "",
                 }
+            # Asynchronous/in-progress load (202/409): poll discover_stt_model until loaded=True or timeout.
+            while True:
+                remaining = deadline_ts - time.monotonic()
+                if remaining <= 0:
+                    return {
+                        "ok": False,
+                        "state": "loading",
+                        "loaded": False,
+                        "model": effective_model,
+                        "resolved_id": target_id,
+                        "reloaded": did_reload,
+                        "message": "Timed out waiting for local voice model to finish loading",
+                    }
+                polled = discover_stt_model(
+                    omlx_url=url,
+                    model=effective_model,
+                    api_key=secret,
+                    omlx_home=home_dir,
+                    timeout=min(remaining, 2.0),
+                )
+                if polled["found"] and polled["loaded"]:
+                    return {
+                        "ok": True,
+                        "state": "ready",
+                        "loaded": True,
+                        "model": effective_model,
+                        "resolved_id": polled["resolved_id"] or target_id,
+                        "reloaded": did_reload,
+                        "message": "",
+                    }
+                sleep_for = min(_LOAD_POLL_INTERVAL_SECONDS, max(0.0, deadline_ts - time.monotonic()))
+                if sleep_for > 0:
+                    time.sleep(sleep_for)
+
+        load_deadline = time.monotonic() + max(0.2, float(timeout))
+        last_err = ""
+        for target_id in _ordered_load_ids(info):
+            remaining = max(0.2, load_deadline - time.monotonic())
+            ok, code, err = _try_load_model(url, target_id, secret, remaining)
+            if ok:
+                return _finalize_load_result(target_id, code, reloaded, load_deadline)
             last_err = err or (f"HTTP {code}" if code else "load failed")
 
         # Last-resort reload if we didn't reload yet and load returned 404/failure.
-        if not reloaded:
+        if not reloaded and time.monotonic() < load_deadline:
             r_code, _r_data, _r_err = _omlx_json_request(
                 f"{url}/admin/api/reload",
                 method="POST",
                 api_key=secret,
                 body=b"{}",
-                timeout=min(timeout, 15.0),
+                timeout=min(max(0.2, load_deadline - time.monotonic()), 15.0),
             )
             if r_code in (200, 201, 202, 204):
                 reloaded = True
@@ -693,20 +782,13 @@ def ensure_stt_model_loaded(
                     model=effective_model,
                     api_key=secret,
                     omlx_home=home_dir,
-                    timeout=min(timeout, 3.0),
+                    timeout=min(max(0.2, load_deadline - time.monotonic()), 3.0),
                 )
                 for target_id in _ordered_load_ids(info):
-                    ok, code, err = _try_load_model(url, target_id, secret, timeout)
+                    remaining = max(0.2, load_deadline - time.monotonic())
+                    ok, code, err = _try_load_model(url, target_id, secret, remaining)
                     if ok:
-                        return {
-                            "ok": True,
-                            "state": "ready",
-                            "loaded": True,
-                            "model": effective_model,
-                            "resolved_id": target_id,
-                            "reloaded": reloaded,
-                            "message": "",
-                        }
+                        return _finalize_load_result(target_id, code, reloaded, load_deadline)
                     last_err = err or (f"HTTP {code}" if code else "load failed")
 
         return {
@@ -748,7 +830,10 @@ def check_transcribe_status(
     health_ok = False
     health_loading = False
     try:
-        req = urllib.request.Request(f"{url}/health", method="GET", headers={"Accept": "application/json"})
+        health_headers = {"Accept": "application/json"}
+        if secret:
+            health_headers["Authorization"] = f"Bearer {secret}"
+        req = urllib.request.Request(f"{url}/health", method="GET", headers=health_headers)
         with urllib.request.urlopen(req, timeout=timeout) as resp:
             if resp.status == 200:
                 raw = resp.read().decode("utf-8", errors="replace")
@@ -841,31 +926,54 @@ def check_transcribe_status(
             "message": "Voice model is not installed yet.",
         }
 
-    # Minimal oMLX server where /health succeeded and /v1/models/status isn't exposed.
+    if disc.get("status_endpoint_missing"):
+        # Minimal oMLX server where /health succeeded and /v1/models/status + /v1/models returned 404/405/501.
+        return {
+            "available": True,
+            "state": "ready",
+            "loaded": True,
+            "provider": "omlx",
+            "model": effective_model,
+            "message": "",
+        }
+
+    codes = disc.get("status_codes") or (0, 0)
+    auth_rejected = any(c in (401, 403) for c in codes)
+    msg = (
+        "Local voice server rejected authentication."
+        if auth_rejected
+        else (disc.get("status_error") or "Local voice server model status check failed.")
+    )
     return {
-        "available": True,
-        "state": "ready",
-        "loaded": True,
+        "available": False,
+        "state": "unavailable",
+        "loaded": False,
         "provider": "omlx",
         "model": effective_model,
-        "message": "",
+        "message": msg,
     }
 
 
+_MODEL_UNAVAILABLE_TOKENS = (
+    "not loaded",
+    "not found",
+    "unloaded",
+    "is not ready",
+    "no model",
+    "unknown model",
+    "model does not exist",
+    "model_not_found",
+    "invalid model",
+)
+
+
 def _should_auto_load_and_retry(status_code: int, detail: str) -> bool:
-    if status_code in (400, 404, 503):
+    if status_code in (404, 503):
         return True
     low = (detail or "").lower()
-    return any(
-        token in low
-        for token in (
-            "not loaded",
-            "not found",
-            "unloaded",
-            "is not ready",
-            "no model",
-        )
-    )
+    if status_code == 400:
+        return any(token in low for token in _MODEL_UNAVAILABLE_TOKENS)
+    return any(token in low for token in _MODEL_UNAVAILABLE_TOKENS)
 
 
 def _post_transcription_once(
@@ -966,7 +1074,7 @@ def _find_low_energy_split_sample(
     sample_rate: int,
     window_ms: int = 160,
 ) -> int:
-    """Locate the center of the lowest-energy trough in [min_sample, max_sample]."""
+    """Locate the center of the lowest-energy trough in [min_sample, max_sample] using strided RMS."""
     total = len(samples)
     lo = max(0, min(min_sample, total))
     hi = max(lo, min(max_sample, total))
@@ -975,21 +1083,28 @@ def _find_low_energy_split_sample(
     if hi - lo <= win:
         return hi
 
+    stride = max(1, sample_rate // 2000)
+    strided_len = ((hi - lo) + stride - 1) // stride
+    win_s = max(1, win // stride)
+    hop_s = max(1, hop // stride)
+    if strided_len <= win_s:
+        return hi
+
     best_center = hi
     best_energy: float | None = None
-    # Prefix sum of squared sample values over [lo, hi) for O(n) scan.
-    prefix = [0.0] * (hi - lo + 1)
+    # Prefix sum of strided squared sample values over [lo, hi) for fast low-GIL energy scan.
+    prefix = [0.0] * (strided_len + 1)
     acc = 0.0
-    for idx in range(hi - lo):
-        v = float(samples[lo + idx])
+    for j, pos in enumerate(range(lo, hi, stride)):
+        v = float(samples[pos])
         acc += v * v
-        prefix[idx + 1] = acc
+        prefix[j + 1] = acc
 
-    for start in range(0, (hi - lo) - win + 1, hop):
-        energy = (prefix[start + win] - prefix[start]) / win
+    for start_s in range(0, strided_len - win_s + 1, hop_s):
+        energy = (prefix[start_s + win_s] - prefix[start_s]) / win_s
         if best_energy is None or energy <= best_energy:
             best_energy = energy
-            best_center = lo + start + (win // 2)
+            best_center = lo + (start_s * stride) + (win // 2)
     return max(lo, min(hi, best_center))
 
 
@@ -1052,10 +1167,12 @@ def split_long_wav_chunks(
 
 
 _WORD_RE = re.compile(r"\S+")
+_EDGE_PUNCT_RE = re.compile(r"^(?:[^\w'’]|_)+|(?:[^\w'’]|_)+$", re.UNICODE)
 
 
 def _norm_word(raw: str) -> str:
-    return re.sub(r"^[^a-z0-9']+|[^a-z0-9']+$", "", raw.lower())
+    cleaned = unicodedata.normalize("NFC", raw.casefold()).replace("’", "'")
+    return _EDGE_PUNCT_RE.sub("", cleaned)
 
 
 def merge_chunk_transcripts(parts: list[str]) -> str:
@@ -1071,20 +1188,18 @@ def merge_chunk_transcripts(parts: list[str]) -> str:
 
         prev_words = [_norm_word(m.group(0)) for m in _WORD_RE.finditer(merged)]
         prev_words = [w for w in prev_words if w]
-        next_matches = list(_WORD_RE.finditer(piece))
-        next_non_empty = [(m, _norm_word(m.group(0))) for m in next_matches]
-        next_non_empty = [(m, w) for m, w in next_non_empty if w]
+        next_tokens = [(m, _norm_word(m.group(0))) for m in _WORD_RE.finditer(piece)]
 
         cut_text = piece
-        max_k = min(12, len(prev_words), len(next_non_empty))
+        max_k = min(12, len(prev_words), len(next_tokens))
         for k in range(max_k, 0, -1):
-            if all(prev_words[len(prev_words) - k + i] == next_non_empty[i][1] for i in range(k)):
-                if k == 1 and len(next_non_empty[0][1]) < 4:
+            # Anchor strictly from token 0 so leading non-ASCII/symbol tokens are never deleted.
+            if any(not next_tokens[i][1] for i in range(k)):
+                continue
+            if all(prev_words[len(prev_words) - k + i] == next_tokens[i][1] for i in range(k)):
+                if k == 1 and len(next_tokens[0][1]) < 4:
                     continue
-                if k >= len(next_non_empty):
-                    cut_text = ""
-                else:
-                    cut_text = piece[next_non_empty[k][0].start() :].strip()
+                cut_text = piece[next_tokens[k - 1][0].end() :].strip()
                 break
 
         if not cut_text:
@@ -1149,10 +1264,15 @@ def transcribe_audio(
 
     wav_chunks = split_long_wav_chunks(prepared_bytes) if out_mime == "audio/wav" else [prepared_bytes]
     used_model = effective_model
-    reloaded_once = False
+    reload_count = 0
+    deadline = t0 + max(0.05, float(timeout))
     chunk_texts: list[str] = []
 
     for chunk_bytes in wav_chunks:
+        remaining = deadline - time.monotonic()
+        if remaining <= 0:
+            raise TranscriptionError("Local oMLX transcription timed out", status_code=504)
+
         ok, raw_resp, err_code, err_detail = _post_transcription_once(
             url=url,
             model_name=used_model,
@@ -1161,22 +1281,28 @@ def transcribe_audio(
             out_mime=out_mime,
             prepared_bytes=chunk_bytes,
             secret=secret,
-            timeout=timeout,
+            timeout=remaining,
         )
 
-        if not ok and not reloaded_once and _should_auto_load_and_retry(err_code, err_detail):
-            reloaded_once = True
+        if not ok and reload_count < _MAX_CLIP_RELOADS and _should_auto_load_and_retry(err_code, err_detail):
+            remaining = deadline - time.monotonic()
+            if remaining <= 0:
+                raise TranscriptionError("Local oMLX transcription timed out", status_code=504)
+            reload_count += 1
             ensure_res = ensure_stt_model_loaded(
                 model=effective_model,
                 omlx_url=url,
                 api_key=secret,
                 omlx_home=home_dir,
                 force=True,
-                timeout=min(timeout, 45.0),
+                timeout=min(remaining, 45.0),
             )
             if ensure_res.get("state") == "downloading":
                 raise TranscriptionError(DOWNLOADING_MESSAGE, status_code=503)
             if ensure_res.get("ok"):
+                remaining = deadline - time.monotonic()
+                if remaining <= 0:
+                    raise TranscriptionError("Local oMLX transcription timed out", status_code=504)
                 used_model = str(ensure_res.get("resolved_id") or effective_model).strip() or effective_model
                 ok, raw_resp, err_code, err_detail = _post_transcription_once(
                     url=url,
@@ -1186,7 +1312,7 @@ def transcribe_audio(
                     out_mime=out_mime,
                     prepared_bytes=chunk_bytes,
                     secret=secret,
-                    timeout=timeout,
+                    timeout=remaining,
                 )
 
         if not ok:

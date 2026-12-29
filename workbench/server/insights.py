@@ -4,7 +4,9 @@ from __future__ import annotations
 
 import hashlib
 import json
+import os
 import platform
+import statistics
 import subprocess
 import threading
 import time
@@ -15,8 +17,10 @@ from datetime import datetime, timedelta, timezone
 from pathlib import Path
 from typing import Any
 
-from .backends import BackendRegistry, _clean_env
+from .backends import BackendRegistry
 from .db import ACTIVE_EXEC_STATUSES, Database
+
+_CODEX_TAIL_BYTES = 256 * 1024
 
 
 # Published per-1M-token API pricing table (USD): (input, cache_read, output_and_thinking)
@@ -175,7 +179,7 @@ def _fetch_agy_quota(backends: BackendRegistry) -> dict[str, Any]:
             capture_output=True,
             text=True,
             timeout=12,
-            env=_clean_env(),
+            env=agy._env(),
         )
         if r.returncode != 0:
             base["error"] = (r.stderr or r.stdout or "agy usage failed").strip()[:220]
@@ -376,33 +380,70 @@ def _fetch_codex_quota(backends: BackendRegistry) -> dict[str, Any]:
     if not sessions_dir.is_dir():
         return base
     try:
-        files = sorted(sessions_dir.rglob("*.jsonl"), key=lambda p: p.stat().st_mtime, reverse=True)[:5]
+        entries: list[tuple[float, Path]] = []
+        for p in sessions_dir.rglob("*.jsonl"):
+            try:
+                entries.append((p.stat().st_mtime, p))
+            except OSError:
+                continue
+        entries.sort(key=lambda item: item[0], reverse=True)
+        files = [p for _, p in entries[:5]]
+        now_ts = time.time()
         for f in files:
-            lines = f.read_text(errors="ignore").splitlines()
+            try:
+                with f.open("rb") as fh:
+                    fh.seek(0, os.SEEK_END)
+                    size = fh.tell()
+                    start = max(0, size - _CODEX_TAIL_BYTES)
+                    fh.seek(start)
+                    raw_tail = fh.read()
+            except OSError:
+                continue
+            if start > 0:
+                nl = raw_tail.find(b"\n")
+                if nl != -1:
+                    raw_tail = raw_tail[nl + 1 :]
+            lines = raw_tail.decode("utf-8", errors="ignore").splitlines()
             for ln in reversed(lines):
                 if "rate_limits" not in ln:
                     continue
-                ev = json.loads(ln)
+                try:
+                    ev = json.loads(ln)
+                except Exception:
+                    continue
+                if not isinstance(ev, dict):
+                    continue
                 payload = ev.get("payload") or {}
+                if not isinstance(payload, dict):
+                    continue
                 rl = payload.get("rate_limits")
                 if not isinstance(rl, dict):
                     continue
                 base["last_seen_at"] = ev.get("timestamp", "")
                 credits = rl.get("credits") or {}
-                if credits.get("balance") is not None:
+                if isinstance(credits, dict) and credits.get("balance") is not None:
                     base["credits_balance"] = str(credits.get("balance"))
                 buckets: list[dict[str, Any]] = []
                 for key, label, win in (("primary", "5-hour", "5h"), ("secondary", "Weekly", "weekly")):
                     w = rl.get(key)
                     if isinstance(w, dict) and w.get("used_percent") is not None:
                         used = float(w["used_percent"])
-                        rem = max(0.0, min(100.0, round(100.0 - used, 1)))
                         reset_iso = ""
-                        if w.get("resets_at"):
+                        reset_ts: float | None = None
+                        raw_reset = w.get("resets_at")
+                        if raw_reset:
                             try:
-                                reset_iso = datetime.fromtimestamp(float(w["resets_at"]), tz=timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
+                                reset_ts = float(raw_reset)
+                                reset_iso = datetime.fromtimestamp(reset_ts, tz=timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
                             except Exception:
-                                reset_iso = str(w["resets_at"])
+                                reset_iso = str(raw_reset)
+                                reset_ts = _parse_iso(reset_iso)
+                        expired = bool(reset_ts is not None and reset_ts <= now_ts)
+                        if expired:
+                            used = 0.0
+                            rem = 100.0
+                        else:
+                            rem = max(0.0, min(100.0, round(100.0 - used, 1)))
                         buckets.append(
                             {
                                 "id": f"codex-{win}",
@@ -411,6 +452,7 @@ def _fetch_codex_quota(backends: BackendRegistry) -> dict[str, Any]:
                                 "used_pct": round(used, 1),
                                 "remaining_pct": rem,
                                 "reset_time": reset_iso,
+                                "expired": expired,
                             }
                         )
                 if buckets or credits:
@@ -422,37 +464,111 @@ def _fetch_codex_quota(backends: BackendRegistry) -> dict[str, Any]:
 
 
 class InsightsService:
-    """Caches live provider quotas (60s TTL) and computes sprint duration & API-equivalent cost analytics."""
+    """Caches live provider quotas (60s TTL + SWR + single-flight) and sprint cost/duration analytics."""
 
-    def __init__(self, db: Database, backends: BackendRegistry, *, quota_ttl_seconds: float = 60.0) -> None:
+    def __init__(
+        self,
+        db: Database,
+        backends: BackendRegistry,
+        *,
+        quota_ttl_seconds: float = 60.0,
+        analytics_ttl_seconds: float = 15.0,
+    ) -> None:
         self.db = db
         self.backends = backends
         self._quota_ttl = quota_ttl_seconds
+        self._analytics_ttl = analytics_ttl_seconds
         self._lock = threading.Lock()
         self._quota_cache: tuple[float, dict[str, Any]] | None = None
+        self._quota_inflight: threading.Event | None = None
+        self._analytics_cache: dict[tuple[int | None, str | None, int], tuple[float, dict[str, Any]]] = {}
 
-    def get_quotas(self, *, force_refresh: bool = False) -> dict[str, Any]:
-        now = time.monotonic()
-        with self._lock:
-            if not force_refresh and self._quota_cache and (now - self._quota_cache[0]) < self._quota_ttl:
-                return self._quota_cache[1]
-
-        with ThreadPoolExecutor(max_workers=3) as ex:
+    def _fetch_all_quotas(self) -> dict[str, Any]:
+        with ThreadPoolExecutor(max_workers=3, thread_name_prefix="wb-quota") as ex:
             f_agy = ex.submit(_fetch_agy_quota, self.backends)
             f_claude = ex.submit(_fetch_claude_quota, self.backends)
             f_codex = ex.submit(_fetch_codex_quota, self.backends)
-            payload = {
+            return {
                 "fetched_at": datetime.now(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ"),
                 "agy": f_agy.result(),
                 "claude": f_claude.result(),
                 "codex": f_codex.result(),
             }
 
+    def get_quotas(self, *, force_refresh: bool = False) -> dict[str, Any]:
+        now = time.monotonic()
+        wait_ev: threading.Event | None = None
+        do_fetch = False
+        stale_payload: dict[str, Any] | None = None
+        spawn_bg_ev: threading.Event | None = None
+
         with self._lock:
-            self._quota_cache = (time.monotonic(), payload)
-        return payload
+            cached = self._quota_cache
+            if not force_refresh and cached is not None:
+                age = now - cached[0]
+                if age < self._quota_ttl:
+                    return cached[1]
+                # Stale-while-revalidate: serve stale immediately and refresh once in background.
+                stale_payload = cached[1]
+                if self._quota_inflight is None:
+                    spawn_bg_ev = threading.Event()
+                    self._quota_inflight = spawn_bg_ev
+            else:
+                if self._quota_inflight is not None:
+                    wait_ev = self._quota_inflight
+                else:
+                    wait_ev = threading.Event()
+                    self._quota_inflight = wait_ev
+                    do_fetch = True
+
+        if stale_payload is not None:
+            if spawn_bg_ev is not None:
+                def _bg_refresh(ev: threading.Event) -> None:
+                    try:
+                        payload = self._fetch_all_quotas()
+                        with self._lock:
+                            self._quota_cache = (time.monotonic(), payload)
+                    except Exception:
+                        pass
+                    finally:
+                        with self._lock:
+                            if self._quota_inflight is ev:
+                                self._quota_inflight = None
+                        ev.set()
+
+                threading.Thread(target=_bg_refresh, args=(spawn_bg_ev,), name="wb-quota-swr", daemon=True).start()
+            return stale_payload
+
+        if not do_fetch:
+            assert wait_ev is not None
+            wait_ev.wait(timeout=30.0)
+            with self._lock:
+                if self._quota_cache is not None:
+                    return self._quota_cache[1]
+            # Fallback if leader failed without populating cache
+            return self._fetch_all_quotas()
+
+        assert wait_ev is not None
+        try:
+            payload = self._fetch_all_quotas()
+            with self._lock:
+                self._quota_cache = (time.monotonic(), payload)
+            return payload
+        finally:
+            with self._lock:
+                if self._quota_inflight is wait_ev:
+                    self._quota_inflight = None
+            wait_ev.set()
 
     def get_analytics(self, *, days: int | None = None, project_id: str | None = None) -> dict[str, Any]:
+        version = int(getattr(self.db, "_analytics_version", 0))
+        cache_key = (days, project_id, version)
+        now_mono = time.monotonic()
+        with self._lock:
+            entry = self._analytics_cache.get(cache_key)
+            if entry is not None and (now_mono - entry[0]) < self._analytics_ttl:
+                return entry[1]
+
         now_ts = time.time()
         since_iso = (
             (datetime.fromtimestamp(now_ts, tz=timezone.utc) - timedelta(days=days)).strftime("%Y-%m-%dT%H:%M:%S.%fZ")
@@ -579,7 +695,7 @@ class InsightsService:
                     "backend": backend_id,
                     "model": t.get("model", ""),
                     "duration_seconds": dur,
-                    "input_tokens": inp,
+                    "input_tokens": total_prompt,
                     "output_tokens": out,
                     "cache_read_tokens": cache,
                     "thinking_tokens": think,
@@ -628,9 +744,8 @@ class InsightsService:
             qa_cost += a_est
         qa_total_tokens = qa_in + qa_out + qa_think
 
-        sorted_durs = sorted(durations)
         avg_dur = round(sum(durations) / len(durations), 1) if durations else 0.0
-        med_dur = round(sorted_durs[len(sorted_durs) // 2], 1) if sorted_durs else 0.0
+        med_dur = round(float(statistics.median(durations)), 1) if durations else 0.0
         total_runs = len(rows)
         cache_eff = round((total_cache / total_in) * 100.0, 1) if total_in > 0 else 0.0
 
@@ -651,7 +766,7 @@ class InsightsService:
             key=lambda x: -x["estimated_cost_usd"],
         )
 
-        return {
+        result = {
             "summary": {
                 "total_runs": total_runs,
                 "swarm_missions": swarm_missions,
@@ -686,3 +801,8 @@ class InsightsService:
             "by_model": model_list,
             "sprints": rows[:100],
         }
+        with self._lock:
+            if len(self._analytics_cache) >= 32:
+                self._analytics_cache.clear()
+            self._analytics_cache[cache_key] = (time.monotonic(), result)
+        return result

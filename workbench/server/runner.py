@@ -119,6 +119,7 @@ class TaskRunner(DagRecoveryMixin, ReleaseMixin, ShippingMixin, QuickAskMixin):
         self._ask_cancels: dict[str, threading.Event] = {}
         self._ask_procs: dict[str, dict[str, Any]] = {}
         self._ask_active: set[str] = set()
+        self._ask_gen: dict[str, int] = {}
         self._pending: deque[tuple[str, bool, str, bool, bool]] = deque()
         self._pending_ids: set[str] = set()
         self._merge_locks: dict[str, threading.Lock] = {}
@@ -663,18 +664,6 @@ class TaskRunner(DagRecoveryMixin, ReleaseMixin, ShippingMixin, QuickAskMixin):
                     self.db.update_task(task_id, init_patch, emit_event=False)
         return _on_event
 
-    def _record_usage(self, task_id: str, res: TurnResult) -> None:
-        u = res.usage
-        if any((u.input_tokens, u.output_tokens, u.cache_read_tokens, u.thinking_tokens, u.cost_usd)):
-            self.db.add_usage(
-                task_id,
-                input_tokens=u.input_tokens,
-                output_tokens=u.output_tokens,
-                cache_read_tokens=u.cache_read_tokens,
-                thinking_tokens=u.thinking_tokens,
-                cost_usd=u.cost_usd,
-            )
-
     @staticmethod
     def _execution_idle_timeout_seconds(model: str, effort: str) -> int:
         """Give deep-thinking/high/carbon models a wider non-tool idle window (600s vs 300s)."""
@@ -754,7 +743,7 @@ class TaskRunner(DagRecoveryMixin, ReleaseMixin, ShippingMixin, QuickAskMixin):
             if ephem_env:
                 turn_kwargs["extra_env"] = ephem_env
             turn_res = backend.run_turn(**turn_kwargs)
-            self._record_usage(task_id, turn_res)
+            self._record_usage(task_id, turn_res, backend=getattr(backend, "id", ""), model=model)
             if save_session and turn_res.session_id:
                 try:
                     self.db.update_task(task_id, {"session_id": turn_res.session_id}, emit_event=False)
@@ -916,7 +905,7 @@ class TaskRunner(DagRecoveryMixin, ReleaseMixin, ShippingMixin, QuickAskMixin):
             cancel_event=cancel_ev,
             proc_holder=proc_holder,
         )
-        self._record_usage(task_id, rev_res)
+        self._record_usage(task_id, rev_res, backend=getattr(backend, "id", ""), model=model)
         if self._shutting_down.is_set():
             self._record_shutdown_checkpoint(task_id)
             return
@@ -1039,7 +1028,7 @@ class TaskRunner(DagRecoveryMixin, ReleaseMixin, ShippingMixin, QuickAskMixin):
                 cancel_event=cancel_ev,
                 proc_holder=proc_holder,
             )
-            self._record_usage(task_id, triage_res)
+            self._record_usage(task_id, triage_res, backend=backend_id, model=model)
             if self._shutting_down.is_set():
                 self._record_shutdown_checkpoint(task_id)
                 return
@@ -1074,7 +1063,7 @@ class TaskRunner(DagRecoveryMixin, ReleaseMixin, ShippingMixin, QuickAskMixin):
                     cancel_event=cancel_ev,
                     proc_holder=proc_holder,
                 )
-                self._record_usage(task_id, triage_res)
+                self._record_usage(task_id, triage_res, backend=backend_id, model=model)
                 if self._shutting_down.is_set():
                     self._record_shutdown_checkpoint(task_id)
                     return

@@ -6,64 +6,26 @@ import json
 import os
 import sqlite3
 import threading
-import uuid
 from contextlib import contextmanager
-from datetime import datetime, timedelta, timezone
+from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any, Iterator
 
 from .db_schema import (
+    _ANALYTICS_ASK_COLS,
+    _ANALYTICS_TASK_COLS,
+    _COMPACT_TASK_COLS,
     ACTIVE_EXEC_STATUSES,
     DEFAULT_SETTINGS,
     SCHEMA_SQL,
     EventQueue,
+    _parse_iso_ts,
     init_and_migrate_schema,
+    new_id,
+    parse_depends_on,
     prune_events_locked,
+    utcnow,
 )
-
-
-def _parse_iso_ts(raw: str) -> float | None:
-    if not raw:
-        return None
-    try:
-        clean = raw.strip()
-        if clean.endswith("Z"):
-            clean = clean[:-1] + "+00:00"
-        return datetime.fromisoformat(clean).timestamp()
-    except Exception:
-        return None
-
-
-def utcnow() -> str:
-    return datetime.now(timezone.utc).strftime("%Y-%m-%dT%H:%M:%S.%fZ")
-
-
-def new_id(prefix: str = "") -> str:
-    raw = uuid.uuid4().hex[:12]
-    return f"{prefix}{raw}" if prefix else raw
-
-
-def parse_depends_on(raw: Any) -> list[str]:
-    """Normalize a task's prerequisite task IDs from a JSON string or sequence."""
-    items: Any = raw
-    if isinstance(raw, str):
-        raw_s = raw.strip()
-        if not raw_s:
-            return []
-        try:
-            items = json.loads(raw_s)
-        except Exception:
-            return []
-    if not isinstance(items, (list, tuple)):
-        return []
-    out: list[str] = []
-    seen: set[str] = set()
-    for it in items:
-        tid = str(it or "").strip()
-        if tid and tid not in seen:
-            seen.add(tid)
-            out.append(tid)
-    return out
 
 
 class Database:
@@ -84,6 +46,11 @@ class Database:
             init_and_migrate_schema(self._conn, utcnow())
         self._subscribers_lock = threading.Lock()
         self._subscribers: list[Any] = []
+        self._analytics_version = 0
+
+    def _bump_analytics_version(self) -> None:
+        with self._lock:
+            self._analytics_version += 1
 
     def close(self) -> None:
         with self._lock:
@@ -151,6 +118,16 @@ class Database:
         for q in subs:
             try:
                 q.put_nowait(event)
+            except Exception:
+                pass
+
+    def close_subscribers(self) -> None:
+        """Push a None shutdown sentinel to every active SSE queue so stream loops exit cleanly."""
+        with self._subscribers_lock:
+            subs = list(self._subscribers)
+        for q in subs:
+            try:
+                q.put_nowait(None)
             except Exception:
                 pass
 
@@ -312,6 +289,7 @@ class Database:
                 """,
                 row,
             )
+        self._bump_analytics_version()
         self.emit("project.created", {"project": row}, project_id=pid)
         return self.get_project(pid) or row
 
@@ -350,12 +328,14 @@ class Database:
             conn.execute(f"UPDATE projects SET {sets} WHERE id = ?", tuple(vals))
         proj = self.get_project(project_id)
         if proj:
+            self._bump_analytics_version()
             self.emit("project.updated", {"project": proj}, project_id=project_id, persist=False)
         return proj
 
     def delete_project(self, project_id: str) -> bool:
         n = self.execute("DELETE FROM projects WHERE id = ?", (project_id,))
         if n:
+            self._bump_analytics_version()
             self.emit("project.deleted", {"project_id": project_id}, project_id=project_id)
         return n > 0
 
@@ -394,6 +374,7 @@ class Database:
         status: str | None = None,
         include_archived: bool = False,
         limit: int = 200,
+        compact: bool = False,
     ) -> list[dict[str, Any]]:
         clauses = []
         params: list[Any] = []
@@ -407,9 +388,10 @@ class Database:
             clauses.append("t.archived = 0")
         where = f"WHERE {' AND '.join(clauses)}" if clauses else ""
         params.append(limit)
+        cols = _COMPACT_TASK_COLS if compact else "t.*"
         rows = self.query_all(
             f"""
-            SELECT t.*, p.name AS project_name, p.repo_slug AS project_repo_slug,
+            SELECT {cols}, p.name AS project_name, p.repo_slug AS project_repo_slug,
                 CASE
                     WHEN t.archived = 1 OR t.status IN ('stopped', 'failed', 'cancelled', 'shipped') THEN 0
                     ELSE (SELECT COUNT(*) FROM questions q WHERE q.task_id = t.id AND q.answer = '')
@@ -447,7 +429,7 @@ class Database:
         project_id: str | None = None,
         since_iso: str | None = None,
     ) -> list[dict[str, Any]]:
-        """Return tasks ordered strictly by recency (`created_at DESC`) with optional SQL date/project filter."""
+        """Return scalar task columns ordered by recency (`created_at DESC`) with optional SQL date/project filter."""
         clauses: list[str] = []
         params: list[Any] = []
         if project_id:
@@ -459,7 +441,7 @@ class Database:
         where = f"WHERE {' AND '.join(clauses)}" if clauses else ""
         return self.query_all(
             f"""
-            SELECT t.*, p.name AS project_name, p.repo_slug AS project_repo_slug
+            SELECT {_ANALYTICS_TASK_COLS}, p.name AS project_name, p.repo_slug AS project_repo_slug
             FROM tasks t
             JOIN projects p ON p.id = t.project_id
             {where}
@@ -489,7 +471,7 @@ class Database:
         where = f"WHERE {' AND '.join(clauses)}" if clauses else ""
         return self.query_all(
             f"""
-            SELECT a.*, p.name AS project_name
+            SELECT {_ANALYTICS_ASK_COLS}, p.name AS project_name
             FROM ask_threads a
             JOIN projects p ON p.id = a.project_id
             {where}
@@ -585,6 +567,7 @@ class Database:
                     )
             conn.execute("UPDATE projects SET updated_at = ? WHERE id = ?", (now, project_id))
         task = self.get_task(tid) or row
+        self._bump_analytics_version()
         self.emit("task.created", {"task": task}, task_id=tid, project_id=project_id)
         return task
 
@@ -741,8 +724,10 @@ class Database:
             vals = list(fields.values()) + [task_id]
             conn.execute(f"UPDATE tasks SET {sets} WHERE id = ?", tuple(vals))
         task = self.get_task(task_id)
-        if task and emit_event:
-            self.emit("task.updated", {"task": task}, task_id=task_id, project_id=task["project_id"])
+        if task:
+            self._bump_analytics_version()
+            if emit_event:
+                self.emit("task.updated", {"task": task}, task_id=task_id, project_id=task["project_id"])
         return task
 
     def archive_completed_tasks(
@@ -822,6 +807,7 @@ class Database:
         placeholders = ", ".join("?" for _ in ids)
         with self.tx() as conn:
             conn.execute(f"UPDATE tasks SET archived = 1 WHERE id IN ({placeholders})", tuple(ids))
+        self._bump_analytics_version()
         self.emit(
             "task.updated",
             {"archived_ids": ids, "archived_count": len(ids)},
@@ -854,6 +840,7 @@ class Database:
                 """,
                 (input_tokens, output_tokens, cache_read_tokens, thinking_tokens, cost_usd, utcnow(), task_id),
             )
+        self._bump_analytics_version()
 
     def flush_active_seconds(self, task_id: str) -> None:
         """Persist elapsed active execution time and pause the active clock (used on clean shutdown)."""
@@ -916,6 +903,7 @@ class Database:
                 Path(p).unlink(missing_ok=True)
             except OSError:
                 pass
+        self._bump_analytics_version()
         self.emit("task.deleted", {"task_id": task_id}, task_id=task_id, project_id=task["project_id"])
         return True
 
@@ -1260,6 +1248,7 @@ class Database:
                 "INSERT INTO ask_messages (id, thread_id, role, content, tools_json, created_at) VALUES (?, ?, 'user', ?, '[]', ?)",
                 (new_id("amsg_"), tid, clean_q, now),
             )
+        self._bump_analytics_version()
         return self.get_ask_thread(tid, include_messages=True) or row
 
     def list_ask_messages(self, thread_id: str) -> list[dict[str, Any]]:
@@ -1325,6 +1314,7 @@ class Database:
         vals = list(fields.values()) + [thread_id]
         with self.tx() as conn:
             conn.execute(f"UPDATE ask_threads SET {sets} WHERE id = ?", tuple(vals))
+        self._bump_analytics_version()
         return self.get_ask_thread(thread_id, include_messages=False)
 
     def add_ask_usage(
@@ -1351,6 +1341,7 @@ class Database:
                 """,
                 (input_tokens, output_tokens, cache_read_tokens, thinking_tokens, cost_usd, utcnow(), thread_id),
             )
+        self._bump_analytics_version()
 
     def add_ask_message(
         self,
@@ -1407,6 +1398,7 @@ class Database:
             return False
         n = self.execute("DELETE FROM ask_threads WHERE id = ?", (thread_id,))
         if n:
+            self._bump_analytics_version()
             self.emit("ask.deleted", {"thread_id": thread_id}, project_id=row["project_id"], persist=False)
         return n > 0
 
@@ -1430,6 +1422,10 @@ class Database:
                 item["payload"] = {}
             out.append(item)
         return out
+
+    def latest_event_seq(self) -> int:
+        row = self.query_one("SELECT COALESCE(MAX(seq), 0) AS max_seq FROM events")
+        return int(row["max_seq"]) if row else 0
 
     def list_events_since(self, last_seq: int, *, limit: int = 200) -> list[dict[str, Any]]:
         rows = self.query_all(

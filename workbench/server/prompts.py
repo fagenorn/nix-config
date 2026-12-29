@@ -761,15 +761,15 @@ def build_sprint_from_ask_thread(
     """Build a full-context (title, prompt) pair for turning a Quick Ask thread into a sprint.
 
     Preserves all messages from SQLite without 1,600-char client truncation (capping only at a
-    generous 32,000-char safety ceiling) and explicitly frames the sprint for implementation.
+    generous safety ceiling) and explicitly frames the sprint for implementation.
     """
-    clean_instructions = (instructions or "").strip()
-    title = derive_sprint_title_from_ask(thread, clean_instructions)
+    clean_instructions = redact_secrets((instructions or "").strip()).strip()
+    title = redact_secrets(derive_sprint_title_from_ask(thread, clean_instructions)).strip()
 
     messages = thread.get("messages") or []
     transcript_blocks: list[str] = []
     for msg in messages:
-        content = str(msg.get("content") or "").strip()
+        content = redact_secrets(str(msg.get("content") or "")).strip()
         if not content:
             continue
         role = str(msg.get("role") or "user").strip().lower()
@@ -777,13 +777,13 @@ def build_sprint_from_ask_thread(
         transcript_blocks.append(f"### {speaker}\n{content}")
 
     if not transcript_blocks:
-        fallback_topic = str(thread.get("title") or "").strip()
+        fallback_topic = redact_secrets(str(thread.get("title") or "")).strip()
         if fallback_topic:
             transcript_blocks.append(f"### User\n{fallback_topic}")
 
     transcript = "\n\n".join(transcript_blocks).strip()
     if max_context_chars > 0 and len(transcript) > max_context_chars:
-        notice = "\n\n[... earlier middle context omitted to stay within the 32,000-character limit ...]\n\n"
+        notice = f"\n\n[... earlier middle context omitted to stay within the {max_context_chars:,}-character limit ...]\n\n"
         head_budget = min(6_000, max_context_chars // 4)
         tail_budget = max(0, max_context_chars - head_budget - len(notice))
         if tail_budget > 0:
@@ -802,7 +802,7 @@ def build_sprint_from_ask_thread(
         "verify tests, and ship cleanly."
     )
 
-    thread_title = str(thread.get("title") or "").strip()
+    thread_title = redact_secrets(str(thread.get("title") or "")).strip()
     header = "## Completed Quick Ask Investigation"
     if thread_title:
         header += f"\nTopic: {thread_title}"

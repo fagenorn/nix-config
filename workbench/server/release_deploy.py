@@ -193,6 +193,9 @@ class ReleaseDeployMixin:
                     or tid in self._ci_remediating
                 ):
                     continue
+                fresh = self.db.get_task(tid)
+                if not fresh or fresh.get("status") not in ("queued", "needs_input", "awaiting_approval", "ready"):
+                    continue
                 if tid in self._pending_ids:
                     self._pending = deque(x for x in self._pending if x[0] != tid)
                     self._pending_ids.discard(tid)
@@ -207,10 +210,10 @@ class ReleaseDeployMixin:
                     },
                 )
             self.clear_ephemeral_env(tid)
-            wt_str = (t.get("worktree_path") or "").strip()
+            wt_str = (fresh.get("worktree_path") or "").strip()
             if wt_str and proj_repo and proj_repo.is_dir():
                 try:
-                    remove_worktree(proj_repo, Path(wt_str), t.get("branch") or "")
+                    remove_worktree(proj_repo, Path(wt_str), fresh.get("branch") or "")
                 except Exception:
                     pass
             self.db.dismiss_open_questions(tid, dismiss_reason, answered_by="system")

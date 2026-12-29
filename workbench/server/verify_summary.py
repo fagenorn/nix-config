@@ -15,6 +15,7 @@ from collections import deque
 from pathlib import Path
 from typing import Any
 
+from .backends import TurnResult
 from .git_ops import (
     commit_wip_if_dirty,
     commit_wip_if_dirty_result,
@@ -22,6 +23,7 @@ from .git_ops import (
     is_worktree_clean,
     redact_secrets,
 )
+from .insights import estimate_api_cost_usd
 from .proc_stream import _kill_process_tree
 from .prompts import (
     SUMMARY_SCHEMA,
@@ -169,6 +171,43 @@ class VerifySummaryMixin:
             return True
         return False
 
+    def _record_usage(
+        self,
+        task_id: str,
+        res: TurnResult,
+        *,
+        backend: str = "",
+        model: str = "",
+    ) -> None:
+        u = res.usage
+        if any((u.input_tokens, u.output_tokens, u.cache_read_tokens, u.thinking_tokens, u.cost_usd)):
+            turn_cost = float(u.cost_usd or 0.0)
+            if turn_cost <= 0.0 and any((u.input_tokens, u.output_tokens, u.cache_read_tokens, u.thinking_tokens)):
+                b_id = (backend or "").strip()
+                m_id = (model or "").strip()
+                if not b_id or not m_id:
+                    task = self.db.get_task(task_id)
+                    if task:
+                        b_id = b_id or str(task.get("backend") or "agy")
+                        m_id = m_id or str(task.get("model") or "")
+                turn_cost = estimate_api_cost_usd(
+                    backend=b_id or "agy",
+                    model=m_id,
+                    input_tokens=u.input_tokens,
+                    output_tokens=u.output_tokens,
+                    cache_read_tokens=u.cache_read_tokens,
+                    thinking_tokens=u.thinking_tokens,
+                    reported_cost_usd=0.0,
+                )
+            self.db.add_usage(
+                task_id,
+                input_tokens=u.input_tokens,
+                output_tokens=u.output_tokens,
+                cache_read_tokens=u.cache_read_tokens,
+                thinking_tokens=u.thinking_tokens,
+                cost_usd=turn_cost,
+            )
+
     def _verify_worktree_with_autofix(
         self,
         *,
@@ -184,6 +223,7 @@ class VerifySummaryMixin:
         context_note: str = "",
         update_task_status: bool = False,
         timeout_seconds: int = 1500,
+        commit_dirty: bool = True,
     ) -> tuple[bool, str, bool]:
         """Run `verify_cmd` in `wt_dir` (skipping when a matching `(tree_sha, verify_cmd)` proof already exists).
 
@@ -191,7 +231,9 @@ class VerifySummaryMixin:
         Returns `(ok, error_message, interrupted_or_cancelled)`.
         """
         effective_verify = verify_cmd
-        if is_worktree_clean(wt_dir):
+        if not commit_dirty:
+            cur_tree = get_head_tree_sha(wt_dir)
+        elif is_worktree_clean(wt_dir):
             cur_tree = get_head_tree_sha(wt_dir)
         else:
             cm = commit_wip_if_dirty_result(wt_dir, task["title"])
@@ -461,7 +503,7 @@ STRICT RULES (never violate):
             read_only=True,
             timeout_seconds=90,
         )
-        self._record_usage(task_id, res)
+        self._record_usage(task_id, res, backend=backend_id, model=model)
         if res.ok and isinstance(res.structured, dict) and res.structured.get("headline"):
             clean = {
                 "headline": redact_secrets(str(res.structured["headline"])).strip(),
