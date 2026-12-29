@@ -65,7 +65,7 @@ interface Props {
   backends: BackendStatus[];
   settings: Settings;
   onCreated: (taskId: string, mode: Task["mode"]) => void;
-  onQuickAsk: (opts: { projectId: string; question: string; backend: string; model: string }) => void;
+  onQuickAsk: (opts: { projectId: string; question: string; backend: string; model: string }) => Promise<void> | void;
 }
 
 export function TaskComposer({
@@ -77,7 +77,10 @@ export function TaskComposer({
   onQuickAsk,
 }: Props) {
   const [projectId, setProjectId] = useState<string>(selectedProjectId || projects[0]?.id || "");
-  const effectiveProjectId = selectedProjectId || projectId || projects[0]?.id || "";
+  const validSelected =
+    selectedProjectId && projects.some((p) => p.id === selectedProjectId) ? selectedProjectId : "";
+  const validLocal = projectId && projects.some((p) => p.id === projectId) ? projectId : "";
+  const effectiveProjectId = validSelected || validLocal || projects[0]?.id || "";
   const activeProject = projects.find((p) => p.id === effectiveProjectId);
 
   const [prompt, setPrompt] = useState("");
@@ -87,7 +90,9 @@ export function TaskComposer({
   const [showEnvPanel, setShowEnvPanel] = useState(false);
   const [envText, setEnvText] = useState("");
   const [attachments, setAttachments] = useState<Attachment[]>([]);
+  const [uploadingCount, setUploadingCount] = useState(0);
   const [submitting, setSubmitting] = useState(false);
+  const submittingRef = useRef(false);
   const [error, setError] = useState("");
   const [dictationPhase, setDictationPhase] = useState<DictationPhase>("idle");
   const fileRef = useRef<HTMLInputElement>(null);
@@ -207,6 +212,7 @@ export function TaskComposer({
         setError(`File ${file.name} is over 15 MB`);
         continue;
       }
+      setUploadingCount((c) => c + 1);
       const reader = new FileReader();
       reader.onload = async () => {
         try {
@@ -214,19 +220,38 @@ export function TaskComposer({
           setAttachments((prev) => [...prev, res.attachment]);
         } catch (e: unknown) {
           setError(e instanceof Error ? e.message : "Upload failed");
+        } finally {
+          setUploadingCount((c) => Math.max(0, c - 1));
         }
+      };
+      reader.onerror = () => {
+        setError(`Failed to read ${file.name}`);
+        setUploadingCount((c) => Math.max(0, c - 1));
+      };
+      reader.onabort = () => {
+        setUploadingCount((c) => Math.max(0, c - 1));
       };
       reader.readAsDataURL(file);
     }
   }
 
   async function submit() {
-    if (!prompt.trim() || !effectiveProjectId || submitting || dictationPhase !== "idle") return;
+    if (
+      !prompt.trim() ||
+      !effectiveProjectId ||
+      submittingRef.current ||
+      submitting ||
+      uploadingCount > 0 ||
+      dictationPhase !== "idle"
+    ) {
+      return;
+    }
     const envParsed = parseEphemeralEnvText(envText);
     if (envParsed.error) {
       showTransientError(envParsed.error);
       return;
     }
+    submittingRef.current = true;
     setSubmitting(true);
     setError("");
     try {
@@ -251,19 +276,31 @@ export function TaskComposer({
     } catch (e: unknown) {
       setError(e instanceof Error ? e.message : "Failed to start task");
     } finally {
+      submittingRef.current = false;
       setSubmitting(false);
     }
   }
 
-  function triggerAsk() {
-    if (!effectiveProjectId || submitting || dictationPhase !== "idle") return;
-    const q = prompt.trim();
-    if (q) {
-      promptRef.current = "";
-      setPrompt("");
+  async function triggerAsk() {
+    if (!effectiveProjectId || submittingRef.current || submitting || uploadingCount > 0 || dictationPhase !== "idle") {
+      return;
     }
+    const q = prompt.trim();
+    submittingRef.current = true;
+    setSubmitting(true);
     setError("");
-    onQuickAsk({ projectId: effectiveProjectId, question: q, backend, model });
+    try {
+      await onQuickAsk({ projectId: effectiveProjectId, question: q, backend, model });
+      if (q) {
+        promptRef.current = "";
+        setPrompt("");
+      }
+    } catch (e: unknown) {
+      setError(e instanceof Error ? e.message : "Failed to send question");
+    } finally {
+      submittingRef.current = false;
+      setSubmitting(false);
+    }
   }
 
   const idlePlaceholder = activeProject
@@ -349,7 +386,7 @@ export function TaskComposer({
           }`}
         />
 
-        {attachments.length > 0 && (
+        {(attachments.length > 0 || uploadingCount > 0) && (
           <div className="flex flex-wrap gap-2 mt-2">
             {attachments.map((att) => (
               <div
@@ -367,6 +404,12 @@ export function TaskComposer({
                 </button>
               </div>
             ))}
+            {uploadingCount > 0 && (
+              <div className="flex items-center gap-1.5 rounded-md border border-zinc-800 bg-zinc-900/70 px-2 py-1 text-xs text-zinc-400">
+                <Loader2 className="w-3 h-3 animate-spin" />
+                <span>Uploading {uploadingCount > 1 ? `${uploadingCount} files…` : "attachment…"}</span>
+              </div>
+            )}
           </div>
         )}
         {questionDetected && (
@@ -552,7 +595,7 @@ export function TaskComposer({
               <button
                 type="button"
                 onClick={submit}
-                disabled={!prompt.trim() || !effectiveProjectId || submitting || dictationUi.isLocked}
+                disabled={!prompt.trim() || !effectiveProjectId || submitting || uploadingCount > 0 || dictationUi.isLocked}
                 title="Launch a full sprint instead (⌘⇧Enter)"
                 className="inline-flex items-center gap-1.5 rounded-md border border-zinc-800 bg-zinc-900/90 px-2.5 py-1.5 text-xs font-medium text-zinc-300 hover:text-zinc-100 hover:bg-zinc-800 hover:border-zinc-700 disabled:opacity-35 disabled:cursor-not-allowed transition"
               >
@@ -566,8 +609,8 @@ export function TaskComposer({
 
               <button
                 type="button"
-                onClick={triggerAsk}
-                disabled={!effectiveProjectId || submitting || dictationUi.isLocked}
+                onClick={() => void triggerAsk()}
+                disabled={!effectiveProjectId || submitting || uploadingCount > 0 || dictationUi.isLocked}
                 data-composer-primary-button="ask"
                 title={
                   activeProject
@@ -584,8 +627,8 @@ export function TaskComposer({
             <>
               <button
                 type="button"
-                onClick={triggerAsk}
-                disabled={!effectiveProjectId || submitting || dictationUi.isLocked}
+                onClick={() => void triggerAsk()}
+                disabled={!effectiveProjectId || submitting || uploadingCount > 0 || dictationUi.isLocked}
                 title={
                   activeProject
                     ? `Quick read-only question about ${activeProject.name} (⌘⇧Enter)`
@@ -600,7 +643,7 @@ export function TaskComposer({
               <button
                 type="button"
                 onClick={submit}
-                disabled={!prompt.trim() || !effectiveProjectId || submitting || dictationUi.isLocked}
+                disabled={!prompt.trim() || !effectiveProjectId || submitting || uploadingCount > 0 || dictationUi.isLocked}
                 data-composer-primary-button="sprint"
                 title="Start a sprint (⌘Enter)"
                 className="inline-flex items-center gap-1.5 rounded-md bg-zinc-100 px-3 py-1.5 text-xs font-medium text-zinc-950 hover:bg-white disabled:opacity-35 disabled:cursor-not-allowed transition"

@@ -83,7 +83,8 @@ export type TaskStatus =
   | "shipping"
   | "shipped"
   | "failed"
-  | "stopped";
+  | "stopped"
+  | "cancelled";
 
 export interface StructuredPlanStep {
   title: string;
@@ -101,6 +102,7 @@ export interface Task {
   id: string;
   project_id: string;
   parent_task_id: string;
+  depends_on_json?: string;
   project_name?: string;
   project_repo_slug?: string;
   title: string;

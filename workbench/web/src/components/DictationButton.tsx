@@ -55,6 +55,7 @@ const SPLIT_SEARCH_WINDOW_MS = 2500; // look back up to 2.5 s to split between w
 const SEGMENT_OVERLAP_MS = 700; // keep 700 ms overlap across forced mid-speech splits so no word is cut
 const SEGMENT_OVERLAP_SAMPLES = Math.round((SEGMENT_OVERLAP_MS / 1000) * TARGET_SAMPLE_RATE);
 const FAILSAFE_BUFFER_DURATION_MS = 24_000; // if commits keep failing, advance safely so buffer never snowballs
+const FATAL_SPEECH_ERRORS = new Set(["not-allowed", "service-not-allowed", "audio-capture", "network"]);
 
 // Shared short-TTL status probe so multiple composers don't repeat /api/transcribe/status on mount.
 let cachedStatus: { value: TranscribeStatus; at: number } | null = null;
@@ -160,6 +161,8 @@ export const DictationButton = forwardRef<DictationHandle, Props>(function Dicta
   const abortRef = useRef<AbortController | null>(null);
 
   const sessionIdRef = useRef(0);
+  const mountedRef = useRef(true);
+  const isStartingRef = useRef(false);
   const inFlightRef = useRef(false);
   const cancelledRef = useRef(false);
   const stoppingRef = useRef(false);
@@ -172,6 +175,7 @@ export const DictationButton = forwardRef<DictationHandle, Props>(function Dicta
   const speechRecRef = useRef<BrowserSpeechRecognition | null>(null);
   const speechTrackerRef = useRef<BrowserSpeechTracker>(createBrowserSpeechTracker());
   const speechRestartsRef = useRef(0);
+  const speechFatalErrorRef = useRef(false);
 
   // Direct DOM refs for the 3 hairline level bars — zero React re-renders per animation frame.
   const bar0Ref = useRef<HTMLSpanElement>(null);
@@ -212,6 +216,7 @@ export const DictationButton = forwardRef<DictationHandle, Props>(function Dicta
     if (stream) {
       for (const track of stream.getTracks()) {
         try {
+          track.onended = null;
           track.stop();
         } catch {
           // ignore
@@ -639,6 +644,7 @@ export const DictationButton = forwardRef<DictationHandle, Props>(function Dicta
           cancelledRef.current = false;
           stoppingRef.current = false;
           speechRestartsRef.current = 0;
+          speechFatalErrorRef.current = false;
         }
 
         rec.onresult = (ev) => {
@@ -666,6 +672,9 @@ export const DictationButton = forwardRef<DictationHandle, Props>(function Dicta
         rec.onerror = (ev) => {
           if (cancelledRef.current) return;
           const code = ev?.error || "unknown";
+          if (FATAL_SPEECH_ERRORS.has(code)) {
+            speechFatalErrorRef.current = true;
+          }
           if (code !== "no-speech" && code !== "aborted") {
             cbRef.current.onError?.(`Voice input error (${code})`);
           }
@@ -673,11 +682,13 @@ export const DictationButton = forwardRef<DictationHandle, Props>(function Dicta
 
         rec.onend = () => {
           speechRecRef.current = null;
-          if (cancelledRef.current) {
+          if (cancelledRef.current || !mountedRef.current) {
             stopMeterAndTimer();
             phaseRef.current = "idle";
-            setPhase("idle");
-            setElapsedSec(0);
+            if (mountedRef.current) {
+              setPhase("idle");
+              setElapsedSec(0);
+            }
             segmentTextRef.current = "";
             committedPartsRef.current = [];
             stoppingRef.current = false;
@@ -694,9 +705,9 @@ export const DictationButton = forwardRef<DictationHandle, Props>(function Dicta
           }
 
           // Browsers (especially Chrome/Safari) auto-end SpeechRecognition after ~60 s.
-          // If the user has NOT clicked Stop, seamlessly restart recognition so long
-          // dictations keep going without silently dropping out or losing text.
-          if (!stoppingRef.current && speechRestartsRef.current < 8) {
+          // If the user has NOT clicked Stop and no fatal error occurred, seamlessly restart
+          // recognition so long dictations keep going without silently dropping out or losing text.
+          if (!stoppingRef.current && !speechFatalErrorRef.current && speechRestartsRef.current < 8) {
             speechRestartsRef.current += 1;
             if (attachAndStart(true)) {
               return;
@@ -729,6 +740,7 @@ export const DictationButton = forwardRef<DictationHandle, Props>(function Dicta
         }
         return true;
       } catch {
+        speechRecRef.current = null;
         return false;
       }
     };
@@ -753,6 +765,22 @@ export const DictationButton = forwardRef<DictationHandle, Props>(function Dicta
       mr.ondataavailable = (ev) => {
         if (ev.data && ev.data.size > 0) {
           chunksRef.current.push(ev.data);
+        }
+      };
+
+      mr.onerror = () => {
+        if (recorderRef.current === mr) recorderRef.current = null;
+        chunksRef.current = [];
+        releaseTracks();
+        stopMeterAndTimer();
+        stoppingRef.current = false;
+        phaseRef.current = "idle";
+        if (mountedRef.current) {
+          setPhase("idle");
+          setElapsedSec(0);
+        }
+        if (!cancelledRef.current) {
+          cbRef.current.onError?.("Audio recording error");
         }
       };
 
@@ -823,92 +851,131 @@ export const DictationButton = forwardRef<DictationHandle, Props>(function Dicta
   );
 
   const start = useCallback(async () => {
-    if (disabled || phaseRef.current !== "idle") return;
+    if (disabled || phaseRef.current !== "idle" || isStartingRef.current || !mountedRef.current) return;
+    isStartingRef.current = true;
     cbRef.current.onError?.("");
     cancelledRef.current = false;
     stoppingRef.current = false;
-
-    let status = sttStatus ?? (await fetchStatusCached());
-    // Re-probe if previously downloading or unavailable so the user recovers immediately once ready.
-    if (!status.available) {
-      status = await fetchStatusCached(true);
-    }
-    setSttStatus(status);
-
-    if (status.state === "downloading") {
-      cbRef.current.onError?.(
-        status.message || "Voice model is finishing its one-time download — try again in a moment."
-      );
-      return;
-    }
-
-    // If local oMLX is unreachable, gracefully fall back to browser SpeechRecognition if available.
-    if (!status.available) {
-      const startedFallback = startBrowserSpeechFallback();
-      if (!startedFallback) {
-        cbRef.current.onError?.(
-          status.message || "Local speech server is unavailable and browser voice input is unsupported"
-        );
-      }
-      return;
-    }
-
-    if (!navigator.mediaDevices?.getUserMedia) {
-      const startedFallback = startBrowserSpeechFallback();
-      if (!startedFallback) {
-        cbRef.current.onError?.("Microphone recording requires HTTPS or localhost");
-      }
-      return;
-    }
-
-    let stream: MediaStream;
-    try {
-      stream = await navigator.mediaDevices.getUserMedia({
-        audio: {
-          channelCount: 1,
-          echoCancellation: true,
-          noiseSuppression: true,
-          autoGainControl: true,
-        },
-      });
-    } catch (err: unknown) {
-      const name = err instanceof DOMException ? err.name : "";
-      if (name === "NotAllowedError" || name === "PermissionDeniedError") {
-        cbRef.current.onError?.("Microphone permission denied");
-      } else if (name === "NotFoundError") {
-        cbRef.current.onError?.("No microphone detected");
-      } else {
-        cbRef.current.onError?.(err instanceof Error ? err.message : "Could not access microphone");
-      }
-      return;
-    }
-
-    streamRef.current = stream;
     sessionIdRef.current += 1;
-    segmentTextRef.current = "";
-    lastGoodSnapshotSamplesRef.current = 0;
-    lastCommittedTailRef.current = "";
-    pendingOverlapDedupeRef.current = false;
-    committedPartsRef.current = [];
-    inFlightRef.current = false;
+    const mySession = sessionIdRef.current;
+
+    const isStale = () =>
+      !mountedRef.current || cancelledRef.current || mySession !== sessionIdRef.current;
 
     try {
-      const capture = new LivePcmCapture(stream);
-      cbRef.current.onBeforeStart?.();
-      captureRef.current = capture;
-      phaseRef.current = "recording";
-      setPhase("recording");
-      startElapsedTimer();
-      startLevelMeterFromAnalyser(capture.getAnalyser());
-      pollTimerRef.current = window.setInterval(pollLiveTick, LIVE_CADENCE_MS);
-    } catch {
-      // Fallback to MediaRecorder if Web Audio PCM capture is unavailable
-      if (typeof MediaRecorder !== "undefined") {
-        startMediaRecorderFallback(stream);
-      } else {
-        releaseTracks();
-        cbRef.current.onError?.("Browser audio capture is not supported");
+      let status = sttStatus ?? (await fetchStatusCached());
+      if (isStale()) return;
+
+      // Re-probe if previously downloading or unavailable so the user recovers immediately once ready.
+      if (!status.available) {
+        status = await fetchStatusCached(true);
+        if (isStale()) return;
       }
+      setSttStatus(status);
+
+      if (status.state === "downloading") {
+        cbRef.current.onError?.(
+          status.message || "Voice model is finishing its one-time download — try again in a moment."
+        );
+        return;
+      }
+
+      // If local oMLX is unreachable, gracefully fall back to browser SpeechRecognition if available.
+      if (!status.available) {
+        const startedFallback = startBrowserSpeechFallback();
+        if (!startedFallback) {
+          cbRef.current.onError?.(
+            status.message || "Local speech server is unavailable and browser voice input is unsupported"
+          );
+        }
+        return;
+      }
+
+      if (!navigator.mediaDevices?.getUserMedia) {
+        const startedFallback = startBrowserSpeechFallback();
+        if (!startedFallback) {
+          cbRef.current.onError?.("Microphone recording requires HTTPS or localhost");
+        }
+        return;
+      }
+
+      let stream: MediaStream;
+      try {
+        stream = await navigator.mediaDevices.getUserMedia({
+          audio: {
+            channelCount: 1,
+            echoCancellation: true,
+            noiseSuppression: true,
+            autoGainControl: true,
+          },
+        });
+      } catch (err: unknown) {
+        if (isStale()) return;
+        const name = err instanceof DOMException ? err.name : "";
+        if (name === "NotAllowedError" || name === "PermissionDeniedError") {
+          cbRef.current.onError?.("Microphone permission denied");
+        } else if (name === "NotFoundError") {
+          cbRef.current.onError?.("No microphone detected");
+        } else {
+          cbRef.current.onError?.(err instanceof Error ? err.message : "Could not access microphone");
+        }
+        return;
+      }
+
+      // If unmounted or cancelled while awaiting microphone permission, immediately stop tracks!
+      if (isStale()) {
+        for (const track of stream.getTracks()) {
+          try {
+            track.stop();
+          } catch {
+            // ignore
+          }
+        }
+        return;
+      }
+
+      streamRef.current = stream;
+      for (const track of stream.getTracks()) {
+        track.onended = () => {
+          if (
+            phaseRef.current === "recording" &&
+            !stoppingRef.current &&
+            !cancelledRef.current &&
+            mySession === sessionIdRef.current
+          ) {
+            cbRef.current.onError?.("Microphone disconnected");
+            void stopAndTranscribe();
+          }
+        };
+      }
+
+      segmentTextRef.current = "";
+      lastGoodSnapshotSamplesRef.current = 0;
+      lastCommittedTailRef.current = "";
+      pendingOverlapDedupeRef.current = false;
+      committedPartsRef.current = [];
+      inFlightRef.current = false;
+
+      try {
+        const capture = new LivePcmCapture(stream);
+        cbRef.current.onBeforeStart?.();
+        captureRef.current = capture;
+        phaseRef.current = "recording";
+        setPhase("recording");
+        startElapsedTimer();
+        startLevelMeterFromAnalyser(capture.getAnalyser());
+        pollTimerRef.current = window.setInterval(pollLiveTick, LIVE_CADENCE_MS);
+      } catch {
+        // Fallback to MediaRecorder if Web Audio PCM capture is unavailable
+        if (typeof MediaRecorder !== "undefined") {
+          startMediaRecorderFallback(stream);
+        } else {
+          releaseTracks();
+          cbRef.current.onError?.("Browser audio capture is not supported");
+        }
+      }
+    } finally {
+      isStartingRef.current = false;
     }
   }, [
     disabled,
@@ -918,6 +985,7 @@ export const DictationButton = forwardRef<DictationHandle, Props>(function Dicta
     startElapsedTimer,
     startLevelMeterFromAnalyser,
     startMediaRecorderFallback,
+    stopAndTranscribe,
     sttStatus,
   ]);
 
@@ -948,21 +1016,25 @@ export const DictationButton = forwardRef<DictationHandle, Props>(function Dicta
   }, [phase]);
 
   // Esc cancels active recording (or final pass) from anywhere and reverts session text cleanly.
+  // Use capture phase + stopImmediatePropagation so Escape cancels dictation without closing parent drawers.
   useEffect(() => {
     if (phase === "idle") return;
     const onKey = (e: KeyboardEvent) => {
       if (e.key === "Escape") {
         e.preventDefault();
+        e.stopImmediatePropagation();
         cancel();
       }
     };
-    window.addEventListener("keydown", onKey);
-    return () => window.removeEventListener("keydown", onKey);
+    window.addEventListener("keydown", onKey, true);
+    return () => window.removeEventListener("keydown", onKey, true);
   }, [phase, cancel]);
 
   // Always release mic tracks, abort in-flight HTTP, and free audio resources on unmount.
   useEffect(() => {
+    mountedRef.current = true;
     return () => {
+      mountedRef.current = false;
       cancelledRef.current = true;
       sessionIdRef.current += 1;
       try {
@@ -1064,6 +1136,15 @@ export const DictationButton = forwardRef<DictationHandle, Props>(function Dicta
       >
         <Loader2 className="w-3 h-3 animate-spin text-zinc-300 shrink-0" />
         <span>Finalizing…</span>
+        <button
+          type="button"
+          onClick={cancel}
+          className="inline-flex items-center justify-center rounded p-0.5 text-zinc-400 hover:bg-zinc-800/80 hover:text-zinc-100 transition"
+          title="Cancel transcription (Esc)"
+          aria-label="Cancel transcription"
+        >
+          <X className="w-3 h-3" />
+        </button>
       </div>
     );
   }

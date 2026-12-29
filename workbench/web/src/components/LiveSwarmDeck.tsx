@@ -1,9 +1,9 @@
 import { useEffect, useState } from "react";
-import { ArrowUpRight, Loader2, Square } from "lucide-react";
+import { ArrowUpRight, Clock, Loader2, Square } from "lucide-react";
 import type { Task, ToolEvent } from "../types";
 import { ACTIVE_STATUSES, StatusDot } from "./StatusBadge";
 import { StarterBadge } from "./StarterBadge";
-import { humanizePhase, humanizeTool } from "./humanize";
+import { formatWaitingOn, getUnmetPrerequisites, humanizePhase, humanizeTool } from "./humanize";
 
 interface ActiveMissionGroup {
   mission: Task;
@@ -16,7 +16,6 @@ interface Props {
   taskById: Map<string, Task>;
   currentActor: string;
   showProjectBadge: boolean;
-  liveTextByTask: Record<string, string>;
   liveToolsByTask: Record<string, ToolEvent[]>;
   lastToolByTask: Record<string, ToolEvent>;
   onInspect: (taskId: string) => void;
@@ -48,6 +47,7 @@ export function LiveSwarmDeck({
   onStop,
 }: Props) {
   const [stoppingIds, setStoppingIds] = useState<Record<string, boolean>>({});
+  const [deckError, setDeckError] = useState("");
   const [nowMs, setNowMs] = useState(() => Date.now());
 
   useEffect(() => {
@@ -60,8 +60,11 @@ export function LiveSwarmDeck({
 
   async function handleStop(taskId: string) {
     setStoppingIds((p) => ({ ...p, [taskId]: true }));
+    setDeckError("");
     try {
       await onStop(taskId);
+    } catch (e: unknown) {
+      setDeckError(e instanceof Error ? e.message : "Failed to stop agent");
     } finally {
       setStoppingIds((p) => {
         const next = { ...p };
@@ -79,6 +82,12 @@ export function LiveSwarmDeck({
         <h2 className="text-xs font-medium text-zinc-300">In progress</h2>
         <span className="text-xs text-zinc-500 tabular-nums">{activeAgents.length} active</span>
       </div>
+
+      {deckError && (
+        <div className="rounded-lg border border-rose-500/35 bg-rose-500/10 px-3 py-2 text-xs text-rose-200">
+          {deckError}
+        </div>
+      )}
 
       {/* Parallel Parent Compact 1-Line Progress Strips */}
       {activeMissions.length > 0 && (
@@ -158,9 +167,11 @@ export function LiveSwarmDeck({
             const parent = t.parent_task_id ? taskById.get(t.parent_task_id) : undefined;
             const activeTools = liveToolsByTask[t.id] || [];
             const latestTool = activeTools[activeTools.length - 1] || lastToolByTask[t.id];
-            const activityLine = latestTool ? humanizeTool(latestTool) : humanizePhase(t.status);
+            const waitingLabel =
+              t.status === "queued" ? formatWaitingOn(getUnmetPrerequisites(t, taskById)) : "";
+            const activityLine = waitingLabel || (latestTool ? humanizeTool(latestTool) : humanizePhase(t.status));
             const isStopping = Boolean(stoppingIds[t.id]);
-            const elapsed = formatElapsed(t.started_at || t.updated_at, nowMs);
+            const elapsed = t.started_at ? formatElapsed(t.started_at, nowMs) : "";
 
             return (
               <div
@@ -196,7 +207,11 @@ export function LiveSwarmDeck({
                   )}
                   <span className="text-zinc-700 hidden md:inline shrink-0">·</span>
                   <span className="inline-flex items-center gap-1.5 text-xs text-zinc-400 truncate min-w-0 flex-1">
-                    <Loader2 className="w-3 h-3 text-zinc-500 animate-spin shrink-0 hidden md:inline" />
+                    {waitingLabel ? (
+                      <Clock className="w-3 h-3 text-zinc-500 shrink-0 hidden md:inline" />
+                    ) : (
+                      <Loader2 className="w-3 h-3 text-zinc-500 animate-spin shrink-0 hidden md:inline" />
+                    )}
                     <span className="truncate">{activityLine}</span>
                   </span>
                 </div>

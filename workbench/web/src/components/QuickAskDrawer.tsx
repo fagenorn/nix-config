@@ -58,6 +58,36 @@ function formatDurationSeconds(sec?: number): string {
   return `${mins}m ${rem}s`;
 }
 
+function ElapsedClock({
+  startedAt,
+  fallbackStartMs,
+}: {
+  startedAt?: string;
+  fallbackStartMs: number;
+}) {
+  const [elapsedMs, setElapsedMs] = useState(() => {
+    const parsed = startedAt ? Date.parse(startedAt) : Number.NaN;
+    const baseMs = Number.isNaN(parsed) ? fallbackStartMs : parsed;
+    return Math.max(0, Date.now() - baseMs);
+  });
+
+  useEffect(() => {
+    const parsed = startedAt ? Date.parse(startedAt) : Number.NaN;
+    const baseMs = Number.isNaN(parsed) ? fallbackStartMs : parsed;
+    setElapsedMs(Math.max(0, Date.now() - baseMs));
+    const timer = window.setInterval(() => {
+      setElapsedMs(Math.max(0, Date.now() - baseMs));
+    }, 100);
+    return () => window.clearInterval(timer);
+  }, [startedAt, fallbackStartMs]);
+
+  return (
+    <span className="font-mono text-[11px] tabular-nums text-zinc-400 shrink-0">
+      {(elapsedMs / 1000).toFixed(1)}s
+    </span>
+  );
+}
+
 function getStarterQuestions(project: Project | null): string[] {
   const name = project?.name || "this project";
   const stackLow = `${project?.stack || ""} ${name}`.toLowerCase();
@@ -96,17 +126,19 @@ export function QuickAskDrawer({
 }: Props) {
   const [input, setInput] = useState("");
   const [submitting, setSubmitting] = useState(false);
+  const sendingRef = useRef(false);
+  const startingSprintRef = useRef(false);
   const [showHistory, setShowHistory] = useState(false);
   const [expandedTools, setExpandedTools] = useState<Record<string, boolean>>({});
   const [copied, setCopied] = useState(false);
   const [error, setError] = useState("");
-  const [elapsedMs, setElapsedMs] = useState(0);
   const [dictationPhase, setDictationPhase] = useState<DictationPhase>("idle");
   const [showSprintConfirm, setShowSprintConfirm] = useState(false);
   const [sprintInstructions, setSprintInstructions] = useState("");
   const [startingSprint, setStartingSprint] = useState(false);
 
   const scrollRef = useRef<HTMLDivElement>(null);
+  const isNearBottomRef = useRef(true);
   const inputRef = useRef<HTMLTextAreaElement>(null);
   const sprintInputRef = useRef<HTMLInputElement>(null);
   const inputValRef = useRef(input);
@@ -116,7 +148,13 @@ export function QuickAskDrawer({
   const errorTimerRef = useRef<number | null>(null);
   const fallbackStartMsRef = useRef<number>(Date.now());
 
-  const effectiveProjectId = activeThread?.project_id || projectId || projects[0]?.id || "";
+  const validThreadProjectId =
+    activeThread?.project_id && projects.some((p) => p.id === activeThread.project_id)
+      ? activeThread.project_id
+      : "";
+  const validPropProjectId =
+    projectId && projects.some((p) => p.id === projectId) ? projectId : "";
+  const effectiveProjectId = validThreadProjectId || validPropProjectId || projects[0]?.id || "";
   const activeProject = projects.find((p) => p.id === effectiveProjectId) || null;
   const messages = activeThread?.messages || [];
   const isRunning = activeThread?.status === "running";
@@ -131,21 +169,6 @@ export function QuickAskDrawer({
   const lastAssistantMsg = [...messages].reverse().find((m) => m.role === "assistant");
   const lastUserMsg = [...messages].reverse().find((m) => m.role === "user");
 
-  // Track live ticking elapsed timer while running (updates smoothly every 100ms)
-  useEffect(() => {
-    if (!isRunning) {
-      setElapsedMs(0);
-      return;
-    }
-    const parsedStart = liveStatus?.started_at ? Date.parse(liveStatus.started_at) : Number.NaN;
-    const baseMs = Number.isNaN(parsedStart) ? fallbackStartMsRef.current : parsedStart;
-    setElapsedMs(Math.max(0, Date.now() - baseMs));
-    const timer = window.setInterval(() => {
-      setElapsedMs(Math.max(0, Date.now() - baseMs));
-    }, 100);
-    return () => window.clearInterval(timer);
-  }, [isRunning, liveStatus?.started_at, activeThread?.id]);
-
   useEffect(() => {
     if (isRunning) {
       fallbackStartMsRef.current = Date.now();
@@ -158,11 +181,12 @@ export function QuickAskDrawer({
     };
   }, []);
 
-  // Reset inline sprint confirmation when closing drawer or switching threads
+  // Reset inline sprint confirmation and scroll stickiness when closing drawer or switching threads
   useEffect(() => {
     setShowSprintConfirm(false);
     setSprintInstructions("");
     setStartingSprint(false);
+    isNearBottomRef.current = true;
   }, [open, activeThread?.id]);
 
   // Focus inline sprint direction input when confirmation bar opens
@@ -173,11 +197,12 @@ export function QuickAskDrawer({
     }
   }, [showSprintConfirm]);
 
-  // Escape closes the drawer unless voice dictation or inline sprint confirm is active first
+  // Escape closes the drawer unless voice dictation or inline sprint confirm handled it first
   useEffect(() => {
     if (!open) return;
     const onKey = (e: KeyboardEvent) => {
       if (e.key === "Escape") {
+        if (e.defaultPrevented) return;
         if (dictationRef.current?.isRecording()) {
           e.preventDefault();
           dictationRef.current.cancel();
@@ -204,9 +229,9 @@ export function QuickAskDrawer({
     }
   }, [open, activeThread?.id, isRunning]);
 
-  // Smooth auto-scroll on new messages, tool progress, or streaming deltas
+  // Auto-scroll only when the user is already near the bottom
   useEffect(() => {
-    if (!open) return;
+    if (!open || !isNearBottomRef.current) return;
     const el = scrollRef.current;
     if (el) {
       el.scrollTop = el.scrollHeight;
@@ -302,14 +327,16 @@ export function QuickAskDrawer({
   async function send(text?: string) {
     if (!text && dictationPhase !== "idle") return;
     const q = (text ?? inputValRef.current).trim();
-    if (!q || !effectiveProjectId || submitting || isRunning) return;
+    if (!q || !effectiveProjectId || sendingRef.current || submitting || isRunning) return;
     if (dictationRef.current?.isRecording()) {
       dictationRef.current.cancel();
     }
     dictationSessionRef.current = null;
+    sendingRef.current = true;
     setSubmitting(true);
     setError("");
     setShowHistory(false);
+    isNearBottomRef.current = true;
     fallbackStartMsRef.current = Date.now();
     try {
       inputValRef.current = "";
@@ -320,12 +347,14 @@ export function QuickAskDrawer({
       inputValRef.current = q;
       setInput(q);
     } finally {
+      sendingRef.current = false;
       setSubmitting(false);
     }
   }
 
   async function handleStartSprint() {
-    if (!activeThread || startingSprint || isRunning) return;
+    if (!activeThread || startingSprintRef.current || startingSprint || isRunning) return;
+    startingSprintRef.current = true;
     setStartingSprint(true);
     setError("");
     try {
@@ -335,7 +364,26 @@ export function QuickAskDrawer({
     } catch (e: unknown) {
       setError(e instanceof Error ? e.message : "Failed to start sprint");
     } finally {
+      startingSprintRef.current = false;
       setStartingSprint(false);
+    }
+  }
+
+  async function handleStop(threadId: string) {
+    setError("");
+    try {
+      await onStop(threadId);
+    } catch (e: unknown) {
+      setError(e instanceof Error ? e.message : "Failed to stop Quick Ask");
+    }
+  }
+
+  async function handleDelete(threadId: string) {
+    setError("");
+    try {
+      await onDeleteThread(threadId);
+    } catch (e: unknown) {
+      setError(e instanceof Error ? e.message : "Failed to delete thread");
     }
   }
 
@@ -354,7 +402,6 @@ export function QuickAskDrawer({
   const livePhaseLabel = streamingText
     ? "Writing answer…"
     : humanizeAskPhase(liveStatus?.phase);
-  const elapsedLabel = `${(elapsedMs / 1000).toFixed(1)}s`;
   const isAnsweringPhase = Boolean(streamingText) || liveStatus?.phase === "answering";
 
   return (
@@ -486,7 +533,7 @@ export function QuickAskDrawer({
                         type="button"
                         onClick={(e) => {
                           e.stopPropagation();
-                          onDeleteThread(item.id);
+                          void handleDelete(item.id);
                         }}
                         className="rounded p-1 text-zinc-600 opacity-0 group-hover:opacity-100 hover:text-rose-400 hover:bg-zinc-800 transition"
                         title="Delete thread"
@@ -502,7 +549,15 @@ export function QuickAskDrawer({
         )}
 
         {/* Conversation Body */}
-        <div ref={scrollRef} className="flex-1 overflow-y-auto px-4 py-5 space-y-4">
+        <div
+          ref={scrollRef}
+          onScroll={() => {
+            const el = scrollRef.current;
+            if (!el) return;
+            isNearBottomRef.current = el.scrollHeight - el.scrollTop - el.clientHeight < 96;
+          }}
+          className="flex-1 overflow-y-auto px-4 py-5 space-y-4"
+        >
           {messages.length === 0 && !isRunning ? (
             <div className="py-10 space-y-6">
               <div className="space-y-1.5">
@@ -624,9 +679,10 @@ export function QuickAskDrawer({
                           {livePhaseLabel}
                         </span>
                       </div>
-                      <span className="font-mono text-[11px] tabular-nums text-zinc-400 shrink-0">
-                        {elapsedLabel}
-                      </span>
+                      <ElapsedClock
+                        startedAt={liveStatus?.started_at}
+                        fallbackStartMs={fallbackStartMsRef.current}
+                      />
                     </div>
 
                     <div className="border-t border-zinc-800/70 bg-[#0d0d10]/80 px-3.5 py-2 space-y-1.5">
@@ -685,24 +741,24 @@ export function QuickAskDrawer({
                   ) : null}
                 </div>
               )}
-
-              {/* Error banner */}
-              {(activeThread?.status === "error" && activeThread.error) || error ? (
-                <div className="rounded-lg border border-rose-500/30 bg-rose-500/10 px-3 py-2.5 text-xs text-rose-200 flex items-center justify-between gap-2">
-                  <span className="min-w-0 break-words">{error || activeThread?.error}</span>
-                  {lastUserMsg && !isRunning && (
-                    <button
-                      type="button"
-                      onClick={() => send(lastUserMsg.content)}
-                      className="inline-flex items-center gap-1 rounded border border-rose-400/30 bg-rose-500/15 px-2 py-1 text-[11px] font-medium text-rose-100 hover:bg-rose-500/25 shrink-0"
-                    >
-                      <RotateCcw className="w-3 h-3" /> Retry
-                    </button>
-                  )}
-                </div>
-              ) : null}
             </>
           )}
+
+          {/* Error banner — always visible regardless of message count */}
+          {(activeThread?.status === "error" && activeThread.error) || error ? (
+            <div className="rounded-lg border border-rose-500/30 bg-rose-500/10 px-3 py-2.5 text-xs text-rose-200 flex items-center justify-between gap-2">
+              <span className="min-w-0 break-words">{error || activeThread?.error}</span>
+              {lastUserMsg && !isRunning && (
+                <button
+                  type="button"
+                  onClick={() => send(lastUserMsg.content)}
+                  className="inline-flex items-center gap-1 rounded border border-rose-400/30 bg-rose-500/15 px-2 py-1 text-[11px] font-medium text-rose-100 hover:bg-rose-500/25 shrink-0"
+                >
+                  <RotateCcw className="w-3 h-3" /> Retry
+                </button>
+              )}
+            </div>
+          ) : null}
         </div>
 
         {/* Footer: Actions + Voice-Enabled Follow-up Input */}
@@ -734,7 +790,7 @@ export function QuickAskDrawer({
                 )}
                 <button
                   type="button"
-                  onClick={() => onDeleteThread(activeThread.id)}
+                  onClick={() => void handleDelete(activeThread.id)}
                   className="inline-flex items-center gap-1 rounded-md px-2 py-1 text-[11px] text-zinc-500 hover:text-rose-400 hover:bg-zinc-900 transition"
                 >
                   <Trash2 className="w-3 h-3" />
@@ -917,7 +973,7 @@ export function QuickAskDrawer({
               {isRunning && activeThread ? (
                 <button
                   type="button"
-                  onClick={() => onStop(activeThread.id)}
+                  onClick={() => void handleStop(activeThread.id)}
                   className="inline-flex items-center gap-1.5 rounded-md border border-zinc-700 bg-zinc-900 px-2.5 py-1 text-xs font-medium text-zinc-200 hover:text-white hover:bg-zinc-800 transition shrink-0"
                   title="Stop"
                 >

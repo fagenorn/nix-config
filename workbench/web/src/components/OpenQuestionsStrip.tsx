@@ -19,7 +19,7 @@ interface TaskQuestionGroup {
   questions: Question[];
 }
 
-const TERMINAL_TASK_STATUSES = new Set(["stopped", "failed", "cancelled", "shipped"]);
+const NEEDS_INPUT_STATUS = "needs_input";
 
 export function OpenQuestionsStrip({
   questions,
@@ -30,13 +30,16 @@ export function OpenQuestionsStrip({
   onOpenTask,
 }: Props) {
   const [submittingKeys, setSubmittingKeys] = useState<Record<string, boolean>>({});
+  const [stripError, setStripError] = useState("");
   const submittingRef = useRef<Set<string>>(new Set());
+  const inputRefs = useRef<Record<string, HTMLInputElement | null>>({});
+  const submitBtnRefs = useRef<Record<string, HTMLButtonElement | null>>({});
 
   const visibleQuestions = questions.filter(
     (q) =>
       !q.answer &&
       !q.task_archived &&
-      (!q.task_status || !TERMINAL_TASK_STATUSES.has(q.task_status))
+      q.task_status === NEEDS_INPUT_STATUS
   );
 
   if (visibleQuestions.length === 0) return null;
@@ -65,8 +68,11 @@ export function OpenQuestionsStrip({
     if (submittingRef.current.has(q.id) || submittingRef.current.has(q.task_id)) return;
     submittingRef.current.add(q.id);
     setSubmittingKeys((prev) => ({ ...prev, [q.id]: true }));
+    setStripError("");
     try {
       await onAnswer(q, answer);
+    } catch (e: unknown) {
+      setStripError(e instanceof Error ? e.message : "Failed to submit answer");
     } finally {
       submittingRef.current.delete(q.id);
       setSubmittingKeys((prev) => {
@@ -82,11 +88,13 @@ export function OpenQuestionsStrip({
     const payload: Record<string, string> = {};
     for (const q of group.questions) {
       const val = (inlineAnswers[q.id] || q.recommended || "").trim();
-      if (val) payload[q.id] = val;
+      if (!val) return;
+      payload[q.id] = val;
     }
-    if (!Object.keys(payload).length) return;
+    if (Object.keys(payload).length !== group.questions.length) return;
     submittingRef.current.add(group.taskId);
     setSubmittingKeys((prev) => ({ ...prev, [group.taskId]: true }));
+    setStripError("");
     try {
       if (onAnswerBatch) {
         await onAnswerBatch(group.taskId, payload);
@@ -97,6 +105,8 @@ export function OpenQuestionsStrip({
           }
         }
       }
+    } catch (e: unknown) {
+      setStripError(e instanceof Error ? e.message : "Failed to submit answers");
     } finally {
       submittingRef.current.delete(group.taskId);
       setSubmittingKeys((prev) => {
@@ -120,11 +130,16 @@ export function OpenQuestionsStrip({
           {hasMultiTask ? "Select options and submit" : "Click an option to reply immediately"}
         </span>
       </div>
+      {stripError && (
+        <div className="rounded-lg border border-rose-500/35 bg-rose-500/10 px-3 py-2 text-xs text-rose-200">
+          {stripError}
+        </div>
+      )}
       <div className="space-y-3">
         {groups.map((group) => {
           const isMulti = group.questions.length > 1;
           const groupBusy = Boolean(submittingKeys[group.taskId]);
-          const canSubmitBatch = group.questions.some((q) => Boolean((inlineAnswers[q.id] || q.recommended || "").trim()));
+          const canSubmitBatch = group.questions.every((q) => Boolean((inlineAnswers[q.id] || q.recommended || "").trim()));
 
           return (
             <div
@@ -206,19 +221,44 @@ export function OpenQuestionsStrip({
                     )}
                     <div className="flex gap-2 pt-0.5">
                       <input
+                        ref={(el) => {
+                          inputRefs.current[q.id] = el;
+                        }}
                         value={currentVal}
                         disabled={qBusy}
                         onChange={(e) => onChangeAnswer(q.id, e.target.value)}
                         onKeyDown={(e) => {
                           if (e.key === "Enter") {
                             if (isMulti) {
-                              submitBatch(group);
+                              e.preventDefault();
+                              if (e.metaKey || e.ctrlKey) {
+                                if (canSubmitBatch) submitBatch(group);
+                                return;
+                              }
+                              const qIdx = group.questions.findIndex((item) => item.id === q.id);
+                              const remaining = [
+                                ...group.questions.slice(qIdx + 1),
+                                ...group.questions.slice(0, qIdx),
+                              ];
+                              const nextUnanswered = remaining.find(
+                                (item) => !(inlineAnswers[item.id] || item.recommended || "").trim()
+                              );
+                              const nextTarget = nextUnanswered || group.questions[qIdx + 1];
+                              if (nextTarget && inputRefs.current[nextTarget.id]) {
+                                inputRefs.current[nextTarget.id]?.focus();
+                              } else {
+                                submitBtnRefs.current[group.taskId]?.focus();
+                              }
                             } else {
                               submitSingle(q, currentVal || q.recommended || "");
                             }
                           }
                         }}
-                        placeholder="Or type a custom answer..."
+                        placeholder={
+                          isMulti
+                            ? "Or type a custom answer… (⌘Enter to submit all)"
+                            : "Or type a custom answer..."
+                        }
                         className="flex-1 rounded-lg border border-zinc-800 bg-zinc-950 px-3 py-1.5 text-xs text-zinc-100 placeholder-zinc-600 focus:outline-none focus:border-amber-400 disabled:opacity-50"
                       />
                       {!isMulti && (
@@ -240,6 +280,9 @@ export function OpenQuestionsStrip({
               {isMulti && (
                 <div className="flex justify-end pt-0.5">
                   <button
+                    ref={(el) => {
+                      submitBtnRefs.current[group.taskId] = el;
+                    }}
                     type="button"
                     onClick={() => submitBatch(group)}
                     disabled={groupBusy || !canSubmitBatch}

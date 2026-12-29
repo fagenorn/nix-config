@@ -1,4 +1,4 @@
-import type { ReactNode } from "react";
+import { memo, type ReactNode } from "react";
 
 /**
  * Lightweight, dependency-free Markdown renderer for assistant summaries and plans.
@@ -61,7 +61,13 @@ function renderInline(text: string): ReactNode[] {
   return out;
 }
 
-export function MarkdownView({ content, className = "" }: { content: string; className?: string }) {
+export const MarkdownView = memo(function MarkdownView({
+  content,
+  className = "",
+}: {
+  content: string;
+  className?: string;
+}) {
   // Strip internal control blocks (`needs_input` / `post_merge` / `learning` / `summary`) from visual prose
   const clean = (content || "")
     .replace(/```(?:needs_input|post_merge|learning|summary)\s*\{[\s\S]*?\}\s*```/g, "")
@@ -227,4 +233,4 @@ export function MarkdownView({ content, className = "" }: { content: string; cla
   }
 
   return <div className={`space-y-2.5 ${className}`}>{blocks}</div>;
-}
+});

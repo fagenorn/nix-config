@@ -71,9 +71,9 @@ export const api = {
   bootstrapProject: (payload: Record<string, unknown>) =>
     req<{ ok: boolean; project: Project; task: Task | null }>("/api/projects/bootstrap", { method: "POST", body: JSON.stringify(payload) }),
   updateProject: (id: string, patch: Partial<Project>) =>
-    req<{ ok: boolean; project: Project }>(`/api/projects/${id}`, { method: "PATCH", body: JSON.stringify(patch) }),
+    req<{ ok: boolean; project: Project }>(`/api/projects/${encodeURIComponent(id)}`, { method: "PATCH", body: JSON.stringify(patch) }),
   deleteProject: (id: string) =>
-    req<{ ok: boolean }>(`/api/projects/${id}`, { method: "DELETE" }),
+    req<{ ok: boolean }>(`/api/projects/${encodeURIComponent(id)}`, { method: "DELETE" }),
   releaseProject: (id: string) =>
     req<{
       ok: boolean;
@@ -86,36 +86,38 @@ export const api = {
       already_up_to_date?: boolean;
       error?: string;
     }>(
-      `/api/projects/${id}/release`,
+      `/api/projects/${encodeURIComponent(id)}/release`,
       { method: "POST", body: "{}" }
     ),
 
   // Tasks
   createTask: (payload: Record<string, unknown>) =>
     req<{ ok: boolean; task: Task }>("/api/tasks", { method: "POST", body: JSON.stringify(payload) }),
-  getTask: (id: string) => req<TaskDetailData>(`/api/tasks/${id}`),
-  getDiff: (id: string) => req<DiffInfo>(`/api/tasks/${id}/diff`),
+  getTask: (id: string, signal?: AbortSignal) =>
+    req<TaskDetailData>(`/api/tasks/${encodeURIComponent(id)}`, signal ? { signal } : undefined),
+  getDiff: (id: string, signal?: AbortSignal) =>
+    req<DiffInfo>(`/api/tasks/${encodeURIComponent(id)}/diff`, signal ? { signal } : undefined),
   answerQuestions: (taskId: string, answers: Record<string, string>) =>
-    req<{ ok: boolean; open_questions: number }>(`/api/tasks/${taskId}/answer`, { method: "POST", body: JSON.stringify({ answers }) }),
+    req<{ ok: boolean; open_questions: number }>(`/api/tasks/${encodeURIComponent(taskId)}/answer`, { method: "POST", body: JSON.stringify({ answers }) }),
   approvePlan: (taskId: string) =>
-    req<{ ok: boolean }>(`/api/tasks/${taskId}/approve`, { method: "POST", body: "{}" }),
+    req<{ ok: boolean }>(`/api/tasks/${encodeURIComponent(taskId)}/approve`, { method: "POST", body: "{}" }),
   sendMessage: (taskId: string, content: string) =>
-    req<{ ok: boolean }>(`/api/tasks/${taskId}/message`, { method: "POST", body: JSON.stringify({ content }) }),
+    req<{ ok: boolean }>(`/api/tasks/${encodeURIComponent(taskId)}/message`, { method: "POST", body: JSON.stringify({ content }) }),
   stopTask: (taskId: string) =>
-    req<{ ok: boolean; stopped: boolean }>(`/api/tasks/${taskId}/stop`, { method: "POST", body: "{}" }),
+    req<{ ok: boolean; stopped: boolean }>(`/api/tasks/${encodeURIComponent(taskId)}/stop`, { method: "POST", body: "{}" }),
   retryTask: (taskId: string, skip_clarify = true) =>
-    req<{ ok: boolean }>(`/api/tasks/${taskId}/retry`, { method: "POST", body: JSON.stringify({ skip_clarify }) }),
+    req<{ ok: boolean }>(`/api/tasks/${encodeURIComponent(taskId)}/retry`, { method: "POST", body: JSON.stringify({ skip_clarify }) }),
   shipTask: (taskId: string, opts: { push?: boolean; run_deploy?: boolean } = {}) =>
-    req<{ ok: boolean; head?: string; error?: string }>(`/api/tasks/${taskId}/ship`, { method: "POST", body: JSON.stringify(opts) }),
+    req<{ ok: boolean; head?: string; error?: string }>(`/api/tasks/${encodeURIComponent(taskId)}/ship`, { method: "POST", body: JSON.stringify(opts) }),
   createPr: (taskId: string) =>
-    req<{ ok: boolean; pr_url?: string; error?: string }>(`/api/tasks/${taskId}/pr`, { method: "POST", body: "{}" }),
+    req<{ ok: boolean; pr_url?: string; error?: string }>(`/api/tasks/${encodeURIComponent(taskId)}/pr`, { method: "POST", body: "{}" }),
   summarizeTask: (taskId: string, force = true) =>
-    req<{ ok: boolean; summary?: Record<string, unknown>; error?: string }>(`/api/tasks/${taskId}/summarize`, {
+    req<{ ok: boolean; summary?: Record<string, unknown>; error?: string }>(`/api/tasks/${encodeURIComponent(taskId)}/summarize`, {
       method: "POST",
       body: JSON.stringify({ force }),
     }),
   archiveTask: (taskId: string, archived?: boolean) =>
-    req<{ ok: boolean; archived: boolean; task: Task }>(`/api/tasks/${taskId}/archive`, {
+    req<{ ok: boolean; archived: boolean; task: Task }>(`/api/tasks/${encodeURIComponent(taskId)}/archive`, {
       method: "POST",
       body: JSON.stringify(archived === undefined ? {} : { archived }),
     }),
@@ -125,7 +127,7 @@ export const api = {
       body: JSON.stringify(opts),
     }),
   deleteTask: (taskId: string) =>
-    req<{ ok: boolean }>(`/api/tasks/${taskId}`, { method: "DELETE" }),
+    req<{ ok: boolean }>(`/api/tasks/${encodeURIComponent(taskId)}`, { method: "DELETE" }),
 
   // Attachments
   uploadAttachment: (filename: string, mime: string, data_base64: string, task_id = "") =>
@@ -141,7 +143,7 @@ export const api = {
     const q = p.toString();
     return req<{ asks: AskThread[] }>(`/api/ask${q ? `?${q}` : ""}`);
   },
-  getAsk: (id: string) => req<{ ask: AskThread }>(`/api/ask/${id}`),
+  getAsk: (id: string) => req<{ ask: AskThread }>(`/api/ask/${encodeURIComponent(id)}`),
   ask: (payload: {
     project_id?: string;
     thread_id?: string;
@@ -150,7 +152,7 @@ export const api = {
     model?: string;
   }) => req<{ ok: boolean; ask: AskThread }>("/api/ask", { method: "POST", body: JSON.stringify(payload) }),
   stopAsk: (id: string) =>
-    req<{ ok: boolean; stopped: boolean }>(`/api/ask/${id}/stop`, { method: "POST", body: "{}" }),
+    req<{ ok: boolean; stopped: boolean }>(`/api/ask/${encodeURIComponent(id)}/stop`, { method: "POST", body: "{}" }),
   turnAskIntoSprint: (
     id: string,
     opts: {
@@ -160,36 +162,68 @@ export const api = {
       skip_clarify?: boolean;
     } = {}
   ) =>
-    req<{ ok: boolean; task: Task }>(`/api/ask/${id}/to-sprint`, {
+    req<{ ok: boolean; task: Task }>(`/api/ask/${encodeURIComponent(id)}/to-sprint`, {
       method: "POST",
       body: JSON.stringify(opts),
     }),
-  deleteAsk: (id: string) => req<{ ok: boolean }>(`/api/ask/${id}`, { method: "DELETE" }),
+  deleteAsk: (id: string) => req<{ ok: boolean }>(`/api/ask/${encodeURIComponent(id)}`, { method: "DELETE" }),
 
   // Local Voice-to-Text (oMLX Parakeet v3)
   transcribeStatus: () => req<TranscribeStatus>("/api/transcribe/status"),
   transcribeAudio: async (
     audio: Blob,
-    opts: { filename?: string; model?: string; language?: string; signal?: AbortSignal } = {}
+    opts: { filename?: string; model?: string; language?: string; signal?: AbortSignal; timeoutMs?: number } = {}
   ): Promise<TranscribeResult> => {
     const params = new URLSearchParams();
     if (opts.filename) params.set("filename", opts.filename);
     if (opts.model) params.set("model", opts.model);
     if (opts.language) params.set("language", opts.language);
     const qs = params.toString();
-    const res = await fetch(`/api/transcribe${qs ? `?${qs}` : ""}`, {
-      method: "POST",
-      headers: {
-        "Content-Type": audio.type || "audio/wav",
-        ...(opts.filename ? { "X-Audio-Filename": opts.filename } : {}),
-      },
-      body: audio,
-      signal: opts.signal,
-    });
-    const data = await res.json().catch(() => ({}));
-    if (!res.ok) {
-      throw new Error(data.error || `Transcription failed (HTTP ${res.status})`);
+
+    const timeoutMs = opts.timeoutMs ?? 25_000;
+    const ctrl = new AbortController();
+    let timedOut = false;
+    const onExternalAbort = () => ctrl.abort();
+    if (opts.signal) {
+      if (opts.signal.aborted) {
+        ctrl.abort();
+      } else {
+        opts.signal.addEventListener("abort", onExternalAbort, { once: true });
+      }
     }
-    return data as TranscribeResult;
+    const timer =
+      timeoutMs > 0
+        ? globalThis.setTimeout(() => {
+            timedOut = true;
+            ctrl.abort();
+          }, timeoutMs)
+        : null;
+
+    try {
+      const res = await fetch(`/api/transcribe${qs ? `?${qs}` : ""}`, {
+        method: "POST",
+        headers: {
+          "Content-Type": audio.type || "audio/wav",
+          ...(opts.filename ? { "X-Audio-Filename": opts.filename } : {}),
+        },
+        body: audio,
+        signal: ctrl.signal,
+      });
+      const data = await res.json().catch(() => ({}));
+      if (!res.ok) {
+        throw new Error(data.error || `Transcription failed (HTTP ${res.status})`);
+      }
+      return data as TranscribeResult;
+    } catch (err: unknown) {
+      if (timedOut) {
+        throw new Error("Voice transcription timed out — please try again");
+      }
+      throw err;
+    } finally {
+      if (timer !== null) globalThis.clearTimeout(timer);
+      if (opts.signal) {
+        opts.signal.removeEventListener("abort", onExternalAbort);
+      }
+    }
   },
 };

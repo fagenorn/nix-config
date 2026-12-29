@@ -37,7 +37,8 @@ export function ProjectReleaseControl({
   const rStatus = project.release_status || "";
   const isRel = isTriggering || rStatus === "releasing";
   const detail = (project.release_detail || "").trim();
-  const elapsed = formatReleaseElapsed(project.release_started_at, clockMs);
+  const suppressStaleMeta = isTriggering && rStatus !== "releasing" && rStatus !== "watching_ci";
+  const elapsed = suppressStaleMeta ? "" : formatReleaseElapsed(project.release_started_at, clockMs);
 
   if (rStatus === "healing") {
     const healBase = detail || "Auto-fixing failing checks…";
@@ -106,7 +107,9 @@ export function ProjectReleaseControl({
   }
 
   if (rStatus === "watching_ci" || isRel) {
-    const activeBase = detail || (isCommandRelease ? "Activating update…" : "Releasing to production…");
+    const activeBase =
+      (suppressStaleMeta ? "" : detail) ||
+      (isCommandRelease ? "Activating update…" : "Releasing to production…");
     const activeLabel = elapsed ? `${activeBase} · ${elapsed}` : activeBase;
     const activeTitle = project.release_pr_url
       ? `${activeLabel} — Click to open release PR on GitHub`
@@ -158,16 +161,29 @@ export function ProjectReleaseControl({
   if (pending > 0 || rStatus === "needs_attention") {
     if (rStatus === "needs_attention" && pending === 0 && project.release_pr_url) {
       return (
-        <a
-          href={project.release_pr_url}
-          target="_blank"
-          rel="noreferrer"
-          className="inline-flex items-center gap-1.5 rounded-lg border border-rose-500/40 bg-rose-500/10 px-3 py-1.5 text-xs font-semibold text-rose-200 hover:bg-rose-500/20 transition"
-          title={`${project.release_error || "Production deploy failed"} — Click to open failed run on GitHub`}
-        >
-          <span>{detail || "Deploy failed"}</span>
-          <ExternalLink className="w-3 h-3 text-rose-300/80 shrink-0" />
-        </a>
+        <div className="inline-flex items-center gap-1.5 flex-wrap">
+          <a
+            href={project.release_pr_url}
+            target="_blank"
+            rel="noreferrer"
+            className="inline-flex items-center gap-1.5 rounded-lg border border-rose-500/40 bg-rose-500/10 px-3 py-1.5 text-xs font-semibold text-rose-200 hover:bg-rose-500/20 transition"
+            title={`${project.release_error || "Production deploy failed"} — Click to open failed run on GitHub`}
+          >
+            <span>{detail || "Deploy failed"}</span>
+            <ExternalLink className="w-3 h-3 text-rose-300/80 shrink-0" />
+          </a>
+          <button
+            type="button"
+            onClick={() => onTriggerRelease(project.id)}
+            className="inline-flex items-center gap-1.5 rounded-lg border border-rose-500/40 bg-rose-500/10 px-3 py-1.5 text-xs font-semibold text-rose-200 hover:bg-rose-500/20 transition"
+            title={
+              project.release_error ||
+              (isBranchRelease ? `Retry promoting ${project.default_branch} to ${relBranch}` : `Retry ${deployCmd}`)
+            }
+          >
+            Retry Release
+          </button>
+        </div>
       );
     }
     return (

@@ -16,10 +16,13 @@ export const HOME_ROUTE: RouteState = {
   selectedTaskId: null,
 };
 
-function safeDecodeSegment(raw: string): string | null {
+export function safeDecodeSegment(raw: string): string | null {
   try {
     const decoded = decodeURIComponent(raw).trim();
-    return decoded.length > 0 ? decoded : null;
+    if (!decoded || decoded.includes("/") || decoded.includes("\\") || decoded.includes("..")) {
+      return null;
+    }
+    return decoded;
   } catch {
     return null;
   }
@@ -56,7 +59,8 @@ export function parseRoute(pathname: string, search = ""): RouteState {
     const tid = safeDecodeSegment(taskMatch[1]);
     if (tid) {
       const params = new URLSearchParams(search);
-      const pid = params.get("project")?.trim() || null;
+      const rawPid = params.get("project");
+      const pid = rawPid ? safeDecodeSegment(rawPid) : null;
       return {
         nav: pid ? "project" : "all",
         selectedProjectId: pid,

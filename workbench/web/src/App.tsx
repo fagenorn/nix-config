@@ -1,5 +1,6 @@
-import { useCallback, useEffect, useMemo, useRef, useState } from "react";
+import { useCallback, useEffect, useMemo, useState } from "react";
 import {
+  AlertCircle,
   Archive,
   ChevronDown,
   ChevronRight,
@@ -33,6 +34,7 @@ import { TaskComposer } from "./components/TaskComposer";
 import { TaskDetail } from "./components/TaskDetail";
 import { TaskRowItem, type TaskRowGroup } from "./components/TaskRowItem";
 import { matchesStarterSearch } from "./components/starter";
+import { useSwarmStream } from "./hooks/useSwarmStream";
 import {
   canGoBackInApp,
   commitHistory,
@@ -43,17 +45,11 @@ import {
   type RouteState,
 } from "./router";
 import type {
-  AskLiveStatus,
-  AskPhase,
   AskThread,
-  AskTool,
-  BootstrapData,
   Project,
   ProviderQuotas,
   Question,
-  SwarmEvent,
   Task,
-  ToolEvent,
 } from "./types";
 
 const RECENT_PUBLISHED_MAX_HOURS = 48;
@@ -66,12 +62,28 @@ function taskTimestampMs(t: Task): number {
 }
 
 export default function App() {
-  const [data, setData] = useState<BootstrapData | null>(null);
-  const [connected, setConnected] = useState(false);
-  const initialUiVersionRef = useRef<string | null>(null);
-  const [updateAvailable, setUpdateAvailable] = useState(false);
   const [route, setRoute] = useState<RouteState>(() => readCurrentRoute());
   const { nav, selectedProjectId, selectedTaskId } = route;
+  const {
+    data,
+    connected,
+    updateAvailable,
+    liveTextByTask,
+    liveToolsByTask,
+    lastToolByTask,
+    refreshTick,
+    activeAsk,
+    setActiveAsk,
+    askHistory,
+    setAskHistory,
+    askLiveTextById,
+    askLiveToolsById,
+    askLiveStatusById,
+    refresh,
+    refreshAskHistory,
+    submitQuickAsk: submitQuickAskThread,
+  } = useSwarmStream(selectedTaskId);
+
   const [loadedTaskMeta, setLoadedTaskMeta] = useState<{ id: string; title: string } | null>(null);
   const [statusFilter, setStatusFilter] = useState<string>("all");
   const [search, setSearch] = useState("");
@@ -87,24 +99,16 @@ export default function App() {
   const [releasingId, setReleasingId] = useState<string>("");
   const [releaseClockMs, setReleaseClockMs] = useState<number>(() => Date.now());
   const [quotas, setQuotas] = useState<ProviderQuotas | null>(null);
-
-  // Live streaming buffers keyed by taskId
-  const [liveTextByTask, setLiveTextByTask] = useState<Record<string, string>>({});
-  const [liveToolsByTask, setLiveToolsByTask] = useState<Record<string, ToolEvent[]>>({});
-  const [lastToolByTask, setLastToolByTask] = useState<Record<string, ToolEvent>>({});
-  const [refreshTick, setRefreshTick] = useState(0);
+  const [actionError, setActionError] = useState<string>("");
 
   // Quick Ask drawer state (strictly separate from Activity tasks)
   const [askOpen, setAskOpen] = useState(false);
   const [askProjectId, setAskProjectId] = useState<string>("");
-  const [activeAsk, setActiveAsk] = useState<AskThread | null>(null);
-  const [askHistory, setAskHistory] = useState<AskThread[]>([]);
-  const [askLiveTextById, setAskLiveTextById] = useState<Record<string, string>>({});
-  const [askLiveToolsById, setAskLiveToolsById] = useState<Record<string, AskTool[]>>({});
-  const [askLiveStatusById, setAskLiveStatusById] = useState<Record<string, AskLiveStatus>>({});
 
   // Inline quick-answer state for open questions
   const [inlineAnswers, setInlineAnswers] = useState<Record<string, string>>({});
+
+  const handleCloseAsk = useCallback(() => setAskOpen(false), []);
 
   const navigate = useCallback((next: RouteState, opts?: { replace?: boolean }) => {
     commitHistory(next, opts);
@@ -119,10 +123,20 @@ export default function App() {
       syncInitialHistory(next);
       setRoute(next);
       setSidebarOpen(false);
+      setAskOpen(false);
+      setShowPalette(false);
+      setEditingProject(null);
+      setShowNewProject(false);
     };
     window.addEventListener("popstate", onPopState);
     return () => window.removeEventListener("popstate", onPopState);
   }, []);
+
+  // Reset list filters when switching projects or top-level nav views
+  useEffect(() => {
+    setStatusFilter("all");
+    setSearch("");
+  }, [nav, selectedProjectId]);
 
   // Gracefully fall back if a deep-linked project ID does not exist
   useEffect(() => {
@@ -151,31 +165,8 @@ export default function App() {
     );
   }, []);
 
-  const checkUiVersion = useCallback((nextVersion?: string | null) => {
-    const v = (nextVersion || "").trim();
-    if (!v) return;
-    if (initialUiVersionRef.current === null) {
-      initialUiVersionRef.current = v;
-      return;
-    }
-    if (v !== initialUiVersionRef.current) {
-      setUpdateAvailable(true);
-    }
-  }, []);
-
-  const refresh = useCallback(async () => {
-    try {
-      const boot = await api.bootstrap();
-      checkUiVersion(boot.ui_version);
-      setData(boot);
-      setRefreshTick((t) => t + 1);
-    } catch {
-      // keep existing state on transient hiccup
-    }
-  }, [checkUiVersion]);
-
   useEffect(() => {
-    refresh();
+    void refresh({ immediate: true, bumpDetail: true });
     api.quotas().then(setQuotas).catch(() => {});
     const qTimer = setInterval(() => {
       api.quotas().then(setQuotas).catch(() => {});
@@ -209,213 +200,6 @@ export default function App() {
     window.addEventListener("keydown", onKey);
     return () => window.removeEventListener("keydown", onKey);
   }, []);
-
-  const refreshAskHistory = useCallback(async (projectId?: string) => {
-    try {
-      const res = await api.listAsks(projectId || undefined, 50);
-      setAskHistory(res.asks);
-    } catch {
-      // ignore transient errors
-    }
-  }, []);
-
-  // Live SSE subscription
-  useEffect(() => {
-    const es = new EventSource("/api/events");
-    let hasOpenedOnce = false;
-    es.onopen = () => {
-      setConnected(true);
-      if (hasOpenedOnce) {
-        refresh();
-      }
-      hasOpenedOnce = true;
-    };
-    es.onerror = () => setConnected(false);
-
-    const handleEvent = (raw: MessageEvent) => {
-      try {
-        const ev = JSON.parse(raw.data) as SwarmEvent;
-        if (ev.kind === "server.hello") {
-          checkUiVersion(String(ev.payload.ui_version || ""));
-          return;
-        }
-        if (ev.kind === "ask.status") {
-          const tid = String(ev.payload.thread_id || "");
-          const phase = String(ev.payload.phase || "searching") as AskPhase;
-          const startedAt = String(ev.payload.started_at || "");
-          if (tid) {
-            setAskLiveStatusById((prev) => ({
-              ...prev,
-              [tid]: {
-                phase,
-                started_at: startedAt || prev[tid]?.started_at || new Date().toISOString(),
-              },
-            }));
-          }
-          return;
-        }
-        if (ev.kind === "ask.delta") {
-          const tid = String(ev.payload.thread_id || "");
-          const delta = String(ev.payload.delta || "");
-          const startedAt = String(ev.payload.started_at || "");
-          if (tid && delta) {
-            setAskLiveTextById((prev) => ({ ...prev, [tid]: (prev[tid] || "") + delta }));
-            setAskLiveStatusById((prev) => ({
-              ...prev,
-              [tid]: {
-                phase: "answering",
-                started_at: prev[tid]?.started_at || startedAt || new Date().toISOString(),
-              },
-            }));
-          }
-          return;
-        }
-        if (ev.kind === "ask.tool") {
-          const tid = String(ev.payload.thread_id || "");
-          if (tid) {
-            const tool = ev.payload as unknown as AskTool;
-            if (tool.phase || tool.started_at) {
-              setAskLiveStatusById((prev) => ({
-                ...prev,
-                [tid]: {
-                  phase: (tool.phase || prev[tid]?.phase || "searching") as AskPhase,
-                  started_at: prev[tid]?.started_at || tool.started_at || new Date().toISOString(),
-                },
-              }));
-            }
-            setAskLiveToolsById((prev) => {
-              const cur = [...(prev[tid] || [])];
-              const incomingSig = `${tool.name}:${JSON.stringify(tool.parameters || {})}`;
-              if (tool.state === "DONE") {
-                for (let i = cur.length - 1; i >= 0; i -= 1) {
-                  const sig = `${cur[i].name}:${JSON.stringify(cur[i].parameters || {})}`;
-                  if (cur[i].state !== "DONE" && (sig === incomingSig || cur[i].name === tool.name)) {
-                    cur[i] = { ...cur[i], ...tool, state: "DONE" };
-                    return { ...prev, [tid]: cur.slice(-16) };
-                  }
-                }
-              } else {
-                const last = cur[cur.length - 1];
-                if (
-                  last &&
-                  last.state !== "DONE" &&
-                  `${last.name}:${JSON.stringify(last.parameters || {})}` === incomingSig
-                ) {
-                  return prev;
-                }
-              }
-              return { ...prev, [tid]: [...cur, tool].slice(-16) };
-            });
-          }
-          return;
-        }
-        if (ev.kind === "ask.done") {
-          const tid = String(ev.payload.thread_id || "");
-          const updatedThread = ev.payload.thread as AskThread | undefined;
-          if (tid) {
-            setAskLiveTextById((prev) => {
-              const next = { ...prev };
-              delete next[tid];
-              return next;
-            });
-            setAskLiveToolsById((prev) => {
-              const next = { ...prev };
-              delete next[tid];
-              return next;
-            });
-            setAskLiveStatusById((prev) => {
-              const next = { ...prev };
-              delete next[tid];
-              return next;
-            });
-            if (updatedThread) {
-              setActiveAsk((prev) => (prev && prev.id === tid ? updatedThread : prev));
-            } else {
-              api
-                .getAsk(tid)
-                .then((r) => setActiveAsk((prev) => (prev && prev.id === tid ? r.ask : prev)))
-                .catch(() => {});
-            }
-          }
-          refreshAskHistory();
-          return;
-        }
-        if (ev.kind === "ask.deleted") {
-          const tid = String(ev.payload.thread_id || "");
-          if (tid) {
-            setAskHistory((prev) => prev.filter((a) => a.id !== tid));
-            setActiveAsk((prev) => (prev && prev.id === tid ? null : prev));
-          }
-          return;
-        }
-        if (ev.kind === "stream.delta") {
-          const delta = String(ev.payload.delta || "");
-          if (delta && ev.task_id) {
-            setLiveTextByTask((prev) => ({ ...prev, [ev.task_id]: (prev[ev.task_id] || "") + delta }));
-          }
-          return;
-        }
-        if (ev.kind === "stream.tool") {
-          const tool = ev.payload as unknown as ToolEvent;
-          if (ev.task_id) {
-            setLastToolByTask((prev) => ({ ...prev, [ev.task_id]: tool }));
-            setLiveToolsByTask((prev) => {
-              const cur = prev[ev.task_id] || [];
-              if (tool.state === "DONE") {
-                return { ...prev, [ev.task_id]: cur.filter((t) => t.state !== "ACTIVE") };
-              }
-              return { ...prev, [ev.task_id]: [...cur.slice(-15), tool] };
-            });
-            if (tool.state === "DONE") {
-              setRefreshTick((t) => t + 1);
-            }
-          }
-          return;
-        }
-        if (ev.kind === "message.created" || ev.kind === "task.updated") {
-          if (ev.task_id && ev.kind === "message.created") {
-            setLiveTextByTask((prev) => {
-              const next = { ...prev };
-              delete next[ev.task_id];
-              return next;
-            });
-          }
-          refresh();
-          return;
-        }
-        refresh();
-      } catch {
-        // ignore parse issues
-      }
-    };
-
-    const kinds = [
-      "server.hello",
-      "ask.status",
-      "ask.delta",
-      "ask.tool",
-      "ask.done",
-      "ask.deleted",
-      "stream.delta",
-      "stream.tool",
-      "stream.subagent",
-      "task.created",
-      "task.updated",
-      "task.deleted",
-      "message.created",
-      "questions.created",
-      "question.answered",
-      "project.created",
-      "project.updated",
-      "project.deleted",
-      "settings.updated",
-    ];
-    for (const k of kinds) {
-      es.addEventListener(k, handleEvent as EventListener);
-    }
-
-    return () => es.close();
-  }, [refresh, refreshAskHistory, checkUiVersion]);
 
   const tasks = data?.tasks || [];
 
@@ -461,10 +245,11 @@ export default function App() {
   const projects = data.projects;
   const openQuestions = data.open_questions.filter((q) => {
     if (q.answer || q.task_archived) return false;
-    if (q.task_status && ["stopped", "failed", "cancelled", "shipped"].includes(q.task_status)) return false;
     const t = taskById.get(q.task_id);
-    if (t && (t.archived || ["stopped", "failed", "cancelled", "shipped"].includes(t.status))) return false;
-    return true;
+    if (t) {
+      return !t.archived && t.status === "needs_input";
+    }
+    return q.task_status === "needs_input";
   });
   const needsYouTasks = tasks.filter((t) => NEEDS_YOU_STATUSES.includes(t.status) && !t.archived);
   const activeProject = selectedProjectId ? projects.find((p) => p.id === selectedProjectId) || null : null;
@@ -506,11 +291,15 @@ export default function App() {
               (mission.status === "swarming" || workers.some((w) => LIVE_AGENT_STATUSES.includes(w.status)))
           );
 
-  // Track IDs already shown in the top In Progress panel so the default All list never duplicates them
+  // Track IDs already shown in the top In Progress panel so the default All list never duplicates them.
+  // Exclude missions whenever any child worker needs attention, failed, or is ready so sibling workers stay visible.
   const deckDisplayedIds = new Set<string>();
   for (const a of deckAgents) deckDisplayedIds.add(a.id);
   for (const { mission, workers } of deckMissions) {
-    if (!workers.some((w) => NEEDS_YOU_STATUSES.includes(w.status))) {
+    const keepVisibleInList = workers.some(
+      (w) => NEEDS_YOU_STATUSES.includes(w.status) || w.status === "failed" || w.status === "ready"
+    );
+    if (!keepVisibleInList) {
       deckDisplayedIds.add(mission.id);
     }
   }
@@ -546,7 +335,7 @@ export default function App() {
       if (statusFilter === "needs_you" && !NEEDS_YOU_STATUSES.includes(t.status)) return false;
       if (statusFilter === "ready" && t.status !== "ready") return false;
       if (statusFilter === "shipped" && t.status !== "shipped") return false;
-      if (statusFilter === "failed" && t.status !== "failed" && t.status !== "stopped") return false;
+      if (statusFilter === "failed" && t.status !== "failed" && t.status !== "stopped" && t.status !== "cancelled") return false;
     }
     if (search.trim()) {
       const s = search.toLowerCase();
@@ -623,38 +412,62 @@ export default function App() {
 
   async function quickAnswer(q: Question, ans: string) {
     if (!ans.trim()) return;
-    await api.answerQuestions(q.task_id, { [q.id]: ans.trim() });
-    setInlineAnswers((p) => {
-      const n = { ...p };
-      delete n[q.id];
-      return n;
-    });
-    await refresh();
+    setActionError("");
+    try {
+      await api.answerQuestions(q.task_id, { [q.id]: ans.trim() });
+      setInlineAnswers((p) => {
+        const n = { ...p };
+        delete n[q.id];
+        return n;
+      });
+      await refresh({ immediate: true, bumpDetail: true });
+    } catch (e: unknown) {
+      const msg = e instanceof Error ? e.message : "Failed to submit answer";
+      setActionError(msg);
+      throw e;
+    }
   }
 
   async function quickAnswerBatch(taskId: string, answers: Record<string, string>) {
     if (!Object.keys(answers).length) return;
-    await api.answerQuestions(taskId, answers);
-    setInlineAnswers((p) => {
-      const n = { ...p };
-      for (const qid of Object.keys(answers)) {
-        delete n[qid];
-      }
-      return n;
-    });
-    await refresh();
+    setActionError("");
+    try {
+      await api.answerQuestions(taskId, answers);
+      setInlineAnswers((p) => {
+        const n = { ...p };
+        for (const qid of Object.keys(answers)) {
+          delete n[qid];
+        }
+        return n;
+      });
+      await refresh({ immediate: true, bumpDetail: true });
+    } catch (e: unknown) {
+      const msg = e instanceof Error ? e.message : "Failed to submit answers";
+      setActionError(msg);
+      throw e;
+    }
   }
 
   async function stopAgent(taskId: string) {
-    await api.stopTask(taskId);
-    refresh();
+    setActionError("");
+    try {
+      await api.stopTask(taskId);
+      await refresh({ immediate: true, bumpDetail: true });
+    } catch (e: unknown) {
+      const msg = e instanceof Error ? e.message : "Failed to stop agent";
+      setActionError(msg);
+      throw e;
+    }
   }
 
   async function toggleArchive(t: Task) {
     setArchivingId(t.id);
+    setActionError("");
     try {
       await api.archiveTask(t.id, !Boolean(t.archived));
-      await refresh();
+      await refresh({ immediate: true, bumpDetail: true });
+    } catch (e: unknown) {
+      setActionError(e instanceof Error ? e.message : "Failed to update archive state");
     } finally {
       setArchivingId("");
     }
@@ -662,6 +475,7 @@ export default function App() {
 
   async function archiveOlderPublished() {
     setArchivingOlder(true);
+    setActionError("");
     try {
       const projectOpt = activeProject ? { project_id: activeProject.id } : {};
       if (unarchivedOlderPublished.length > 0) {
@@ -673,7 +487,9 @@ export default function App() {
       } else {
         await api.archiveCompleted(projectOpt);
       }
-      await refresh();
+      await refresh({ immediate: true });
+    } catch (e: unknown) {
+      setActionError(e instanceof Error ? e.message : "Failed to archive published tasks");
     } finally {
       setArchivingOlder(false);
     }
@@ -684,6 +500,7 @@ export default function App() {
       <TaskRowItem
         key={group.task.id}
         group={group}
+        taskById={taskById}
         currentActor={data?.actor || "owner"}
         muted={opts?.muted}
         showProjectBadge={!activeProject}
@@ -744,22 +561,8 @@ export default function App() {
     threadId?: string,
     opts?: { backend?: string; model?: string }
   ) {
-    const res = await api.ask({
-      project_id: threadId ? undefined : projectId,
-      thread_id: threadId,
-      question,
-      backend: opts?.backend,
-      model: opts?.model,
-    });
-    setAskProjectId(res.ask.project_id);
-    setActiveAsk(res.ask);
-    setAskLiveTextById((prev) => ({ ...prev, [res.ask.id]: "" }));
-    setAskLiveToolsById((prev) => ({ ...prev, [res.ask.id]: [] }));
-    setAskLiveStatusById((prev) => ({
-      ...prev,
-      [res.ask.id]: { phase: "searching", started_at: new Date().toISOString() },
-    }));
-    refreshAskHistory();
+    const ask = await submitQuickAskThread(question, projectId, threadId, opts);
+    setAskProjectId(ask.project_id);
   }
 
   async function openQuickAsk(opts: {
@@ -926,8 +729,27 @@ export default function App() {
           </div>
         )}
 
+        {/* Dismissible global action error banner */}
+        {actionError && (
+          <div className="border-b border-rose-500/35 bg-rose-500/10 px-4 py-2 flex items-center justify-between gap-3 text-xs text-rose-200">
+            <span className="inline-flex items-center gap-2 min-w-0">
+              <AlertCircle className="w-3.5 h-3.5 text-rose-300 shrink-0" />
+              <span className="truncate">{actionError}</span>
+            </span>
+            <button
+              type="button"
+              onClick={() => setActionError("")}
+              className="rounded p-0.5 text-rose-300/80 hover:text-rose-100 hover:bg-rose-500/20 shrink-0"
+              aria-label="Dismiss error"
+            >
+              <X className="w-3.5 h-3.5" />
+            </button>
+          </div>
+        )}
+
         {selectedTaskId ? (
           <TaskDetail
+            key={selectedTaskId}
             taskId={selectedTaskId}
             allTasks={tasks}
             currentActor={data.actor}
@@ -943,7 +765,7 @@ export default function App() {
                   : HOME_ROUTE,
                 { replace: true }
               );
-              refresh();
+              void refresh({ immediate: true });
             }}
             onNotFound={handleTaskNotFound}
             onTaskLoaded={handleTaskLoaded}
@@ -954,7 +776,12 @@ export default function App() {
           </div>
         ) : nav === "settings" ? (
           <div className="flex-1 overflow-y-auto">
-            <SettingsView backends={data.backends} settings={data.settings} host={data.host} onRefresh={refresh} />
+            <SettingsView
+              backends={data.backends}
+              settings={data.settings}
+              host={data.host}
+              onRefresh={() => refresh({ immediate: true })}
+            />
           </div>
         ) : (
           <div className="flex-1 overflow-y-auto">
@@ -998,9 +825,15 @@ export default function App() {
                       clockMs={releaseClockMs}
                       onTriggerRelease={async (pid) => {
                         setReleasingId(pid);
+                        setActionError("");
                         try {
-                          await api.releaseProject(pid);
-                          await refresh();
+                          const res = await api.releaseProject(pid);
+                          if (res && res.ok === false && res.error) {
+                            setActionError(res.error);
+                          }
+                          await refresh({ immediate: true });
+                        } catch (e: unknown) {
+                          setActionError(e instanceof Error ? e.message : "Failed to trigger release");
                         } finally {
                           setReleasingId("");
                         }
@@ -1034,11 +867,9 @@ export default function App() {
                   backends={data.backends}
                   settings={data.settings}
                   onCreated={() => {
-                    refresh();
+                    void refresh({ immediate: true });
                   }}
-                  onQuickAsk={(opts) => {
-                    openQuickAsk(opts).catch(() => {});
-                  }}
+                  onQuickAsk={(opts) => openQuickAsk(opts)}
                 />
               )}
 
@@ -1050,7 +881,6 @@ export default function App() {
                   taskById={taskById}
                   currentActor={data.actor}
                   showProjectBadge={!activeProject}
-                  liveTextByTask={liveTextByTask}
                   liveToolsByTask={liveToolsByTask}
                   lastToolByTask={lastToolByTask}
                   onInspect={openTask}
@@ -1215,7 +1045,7 @@ export default function App() {
           onClose={() => setShowNewProject(false)}
           onAdded={(proj, taskId) => {
             setShowNewProject(false);
-            refresh();
+            void refresh({ immediate: true });
             if (taskId) {
               openTask(taskId, proj.id);
             } else {
@@ -1230,11 +1060,13 @@ export default function App() {
           project={editingProject}
           backends={data.backends}
           onClose={() => setEditingProject(null)}
-          onUpdated={refresh}
+          onUpdated={() => {
+            void refresh({ immediate: true });
+          }}
           onDeleted={() => {
             setEditingProject(null);
             navigate(HOME_ROUTE, { replace: true });
-            refresh();
+            void refresh({ immediate: true });
           }}
         />
       )}
@@ -1248,7 +1080,9 @@ export default function App() {
           onSelectProject={openProject}
           onSelectTask={openTask}
           onOpenQuickAsk={(q) => {
-            openQuickAsk({ question: q }).catch(() => {});
+            openQuickAsk({ question: q }).catch((e: unknown) => {
+              setActionError(e instanceof Error ? e.message : "Failed to start Quick Ask");
+            });
           }}
           onOpenNewProject={() => setShowNewProject(true)}
           onOpenSettings={() => {
@@ -1266,7 +1100,7 @@ export default function App() {
         streamingText={activeAsk ? askLiveTextById[activeAsk.id] || "" : ""}
         liveTools={activeAsk ? askLiveToolsById[activeAsk.id] || [] : []}
         liveStatus={activeAsk ? askLiveStatusById[activeAsk.id] || null : null}
-        onClose={() => setAskOpen(false)}
+        onClose={handleCloseAsk}
         onChangeProject={(pid) => {
           setAskProjectId(pid);
           if (activeAsk && activeAsk.project_id !== pid) {

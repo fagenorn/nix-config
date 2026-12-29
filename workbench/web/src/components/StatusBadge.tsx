@@ -1,5 +1,6 @@
 import {
   AlertCircle,
+  Ban,
   Check,
   CircleDashed,
   GitMerge,
@@ -33,6 +34,8 @@ export const LIVE_AGENT_STATUSES: TaskStatus[] = [
 
 export const NEEDS_YOU_STATUSES: TaskStatus[] = ["needs_input", "awaiting_approval"];
 
+export const ARCHIVABLE_STATUSES: TaskStatus[] = ["shipped", "failed", "stopped", "cancelled"];
+
 const STATUS_META: Record<
   TaskStatus,
   { label: string; cls: string; spin?: boolean; icon: typeof Loader2 }
@@ -51,6 +54,7 @@ const STATUS_META: Record<
   shipped: { label: "Published", cls: "bg-zinc-900/60 text-zinc-400 border-zinc-800/80", icon: GitMerge },
   failed: { label: "Needs attention", cls: "bg-rose-500/10 text-rose-300 border-rose-500/25", icon: AlertCircle },
   stopped: { label: "Paused", cls: "bg-zinc-900/60 text-zinc-500 border-zinc-800/80", icon: Pause },
+  cancelled: { label: "Cancelled", cls: "bg-zinc-900/60 text-zinc-500 border-zinc-800/80", icon: Ban },
 };
 
 export function StatusBadge({ status, compact = false }: { status: TaskStatus; compact?: boolean }) {

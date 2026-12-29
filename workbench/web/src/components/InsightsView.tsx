@@ -1,5 +1,5 @@
-import { useCallback, useEffect, useState } from "react";
-import { ArrowUpRight, Clock, Coins, Gauge, Layers, Loader2, RefreshCw } from "lucide-react";
+import { useCallback, useEffect, useRef, useState } from "react";
+import { AlertCircle, ArrowUpRight, Clock, Coins, Gauge, Layers, Loader2, RefreshCw } from "lucide-react";
 import { api } from "../api";
 import type { InsightsData, Project, QuotaBucket } from "../types";
 import { formatTokens, StatusBadge, timeAgo } from "./StatusBadge";
@@ -98,21 +98,33 @@ export function InsightsView({ projects, currentActor, onSelectTask }: Props) {
   const [data, setData] = useState<InsightsData | null>(null);
   const [loading, setLoading] = useState(true);
   const [refreshing, setRefreshing] = useState(false);
+  const [error, setError] = useState("");
+  const loadSeqRef = useRef(0);
+  const hasDataRef = useRef(false);
 
   const load = useCallback(
     async (forceRefresh = false) => {
+      const seq = ++loadSeqRef.current;
       if (forceRefresh) setRefreshing(true);
-      else setLoading((prev) => prev && !data);
+      else if (!hasDataRef.current) setLoading(true);
+      setError("");
       try {
         const res = await api.insights({
           days,
           projectId: projectId || null,
           refresh: forceRefresh,
         });
+        if (seq !== loadSeqRef.current) return;
+        hasDataRef.current = true;
         setData(res);
+      } catch (e: unknown) {
+        if (seq !== loadSeqRef.current) return;
+        setError(e instanceof Error ? e.message : "Failed to load insights");
       } finally {
-        setLoading(false);
-        setRefreshing(false);
+        if (seq === loadSeqRef.current) {
+          setLoading(false);
+          setRefreshing(false);
+        }
       }
     },
     [days, projectId]
@@ -130,7 +142,30 @@ export function InsightsView({ projects, currentActor, onSelectTask }: Props) {
     );
   }
 
-  if (!data) return null;
+  if (!data) {
+    return (
+      <div className="max-w-5xl mx-auto px-4 sm:px-6 py-10">
+        <div className="rounded-xl border border-rose-500/35 bg-rose-500/10 p-5 flex items-center justify-between gap-4 flex-wrap">
+          <div className="flex items-start gap-2.5 text-xs text-rose-200">
+            <AlertCircle className="w-4 h-4 text-rose-300 shrink-0 mt-0.5" />
+            <div className="space-y-1">
+              <div className="font-semibold text-rose-100">Could not load insights</div>
+              <div>{error || "An unexpected error occurred while fetching usage data."}</div>
+            </div>
+          </div>
+          <button
+            type="button"
+            onClick={() => load(true)}
+            disabled={refreshing}
+            className="inline-flex items-center gap-1.5 rounded-lg border border-rose-400/35 bg-rose-500/15 px-3 py-1.5 text-xs font-medium text-rose-100 hover:bg-rose-500/25 disabled:opacity-50"
+          >
+            <RefreshCw className={`w-3.5 h-3.5 ${refreshing ? "animate-spin" : ""}`} />
+            Retry
+          </button>
+        </div>
+      </div>
+    );
+  }
 
   const { quotas, analytics } = data;
   const { summary, by_project, sprints, quick_ask } = analytics;
@@ -155,6 +190,23 @@ export function InsightsView({ projects, currentActor, onSelectTask }: Props) {
           Refresh quotas
         </button>
       </div>
+
+      {error && (
+        <div className="rounded-xl border border-rose-500/35 bg-rose-500/10 px-4 py-2.5 flex items-center justify-between gap-3 text-xs text-rose-200">
+          <span className="inline-flex items-center gap-2 min-w-0">
+            <AlertCircle className="w-3.5 h-3.5 text-rose-300 shrink-0" />
+            <span className="truncate">{error}</span>
+          </span>
+          <button
+            type="button"
+            onClick={() => load(true)}
+            disabled={refreshing}
+            className="inline-flex items-center gap-1 rounded border border-rose-400/35 bg-rose-500/15 px-2.5 py-1 text-[11px] font-medium text-rose-100 hover:bg-rose-500/25 shrink-0"
+          >
+            Retry
+          </button>
+        </div>
+      )}
 
       {/* Section 1: Live Account Quotas & Reset Windows */}
       <section className="space-y-3">

@@ -1,7 +1,7 @@
-import { Archive, ArchiveRestore, ChevronDown, ChevronRight, Loader2 } from "lucide-react";
-import { ACTIVE_STATUSES, StatusBadge, StatusDot, timeAgo } from "./StatusBadge";
+import { Archive, ArchiveRestore, ChevronDown, ChevronRight, Clock, Loader2 } from "lucide-react";
+import { ACTIVE_STATUSES, ARCHIVABLE_STATUSES, StatusBadge, StatusDot, timeAgo } from "./StatusBadge";
 import { StarterBadge } from "./StarterBadge";
-import { humanizeDiffSummary } from "./humanize";
+import { formatWaitingOn, getUnmetPrerequisites, humanizeDiffSummary } from "./humanize";
 import type { Task } from "../types";
 
 export interface TaskRowGroup {
@@ -12,6 +12,7 @@ export interface TaskRowGroup {
 
 interface Props {
   group: TaskRowGroup;
+  taskById: Map<string, Task>;
   currentActor: string;
   muted?: boolean;
   showProjectBadge: boolean;
@@ -24,6 +25,7 @@ interface Props {
 
 export function TaskRowItem({
   group: { task: t, children, allChildren },
+  taskById,
   currentActor,
   muted,
   showProjectBadge,
@@ -39,7 +41,9 @@ export function TaskRowItem({
   const donePct = isMission ? Math.round((readyKids / allChildren.length) * 100) : 0;
   const activePct = isMission ? Math.round((activeKids / allChildren.length) * 100) : 0;
   const isArchived = Boolean(t.archived);
-  const canArchiveToggle = t.status === "shipped" || isArchived;
+  const canArchiveToggle = ARCHIVABLE_STATUSES.includes(t.status) || isArchived;
+  const waitingLabel =
+    t.status === "queued" ? formatWaitingOn(getUnmetPrerequisites(t, taskById)) : "";
 
   return (
     <div className={isMission ? "bg-[#111116]/60" : ""}>
@@ -113,6 +117,12 @@ export function TaskRowItem({
                   </div>
                 </>
               ) : null}
+              {waitingLabel && (
+                <span className="inline-flex items-center gap-1 text-zinc-400 truncate max-w-[260px]" title={waitingLabel}>
+                  <Clock className="w-3 h-3 text-zinc-500 shrink-0" />
+                  <span className="truncate">{waitingLabel}</span>
+                </span>
+              )}
               {t.diff_summary && !isMission && (
                 <span className="text-zinc-400">{humanizeDiffSummary(t.diff_summary)}</span>
               )}
@@ -161,42 +171,52 @@ export function TaskRowItem({
       {isMission && !isCollapsed && children.length > 0 && (
         <div className="pl-6 pr-3 pb-2.5 space-y-1">
           <div className="border-l border-zinc-800 pl-3 space-y-1">
-            {children.map((w) => (
-              <button
-                key={w.id}
-                onClick={() => onOpenTask(w.id)}
-                className="w-full flex items-center justify-between gap-3 rounded-lg px-3 py-2 text-left bg-zinc-950/60 hover:bg-zinc-900/90 border border-zinc-800/60 hover:border-zinc-700 transition group"
-              >
-                <div className="flex items-center gap-2.5 min-w-0">
-                  <StatusDot status={w.status} />
-                  <div className="min-w-0">
-                    <div className="text-xs font-medium text-zinc-200 truncate group-hover:text-white">
-                      {w.title}
-                    </div>
-                    <div className="flex items-center gap-2 mt-0.5 text-[10px] text-zinc-500 flex-wrap">
-                      {(w.created_by || "") !== (t.created_by || "") && (
-                        <StarterBadge
-                          createdBy={w.created_by}
-                          currentActor={currentActor}
-                          variant="inline"
-                        />
-                      )}
-                      {w.diff_summary && (
-                        <span className="text-zinc-400">{humanizeDiffSummary(w.diff_summary)}</span>
-                      )}
-                      {w.error && (
-                        <span className="text-rose-400 truncate max-w-[220px]">{w.error}</span>
-                      )}
-                      <span>{timeAgo(w.updated_at)}</span>
+            {children.map((w) => {
+              const wWaiting =
+                w.status === "queued" ? formatWaitingOn(getUnmetPrerequisites(w, taskById)) : "";
+              return (
+                <button
+                  key={w.id}
+                  onClick={() => onOpenTask(w.id)}
+                  className="w-full flex items-center justify-between gap-3 rounded-lg px-3 py-2 text-left bg-zinc-950/60 hover:bg-zinc-900/90 border border-zinc-800/60 hover:border-zinc-700 transition group"
+                >
+                  <div className="flex items-center gap-2.5 min-w-0">
+                    <StatusDot status={w.status} />
+                    <div className="min-w-0">
+                      <div className="text-xs font-medium text-zinc-200 truncate group-hover:text-white">
+                        {w.title}
+                      </div>
+                      <div className="flex items-center gap-2 mt-0.5 text-[10px] text-zinc-500 flex-wrap">
+                        {(w.created_by || "") !== (t.created_by || "") && (
+                          <StarterBadge
+                            createdBy={w.created_by}
+                            currentActor={currentActor}
+                            variant="inline"
+                          />
+                        )}
+                        {wWaiting && (
+                          <span className="inline-flex items-center gap-1 text-zinc-400 truncate max-w-[240px]" title={wWaiting}>
+                            <Clock className="w-2.5 h-2.5 text-zinc-500 shrink-0" />
+                            <span className="truncate">{wWaiting}</span>
+                          </span>
+                        )}
+                        {w.diff_summary && (
+                          <span className="text-zinc-400">{humanizeDiffSummary(w.diff_summary)}</span>
+                        )}
+                        {w.error && (
+                          <span className="text-rose-400 truncate max-w-[220px]">{w.error}</span>
+                        )}
+                        <span>{timeAgo(w.updated_at)}</span>
+                      </div>
                     </div>
                   </div>
-                </div>
-                <div className="flex items-center gap-1.5 shrink-0">
-                  <StatusBadge status={w.status} compact />
-                  <ChevronRight className="w-3.5 h-3.5 text-zinc-600 group-hover:text-zinc-400" />
-                </div>
-              </button>
-            ))}
+                  <div className="flex items-center gap-1.5 shrink-0">
+                    <StatusBadge status={w.status} compact />
+                    <ChevronRight className="w-3.5 h-3.5 text-zinc-600 group-hover:text-zinc-400" />
+                  </div>
+                </button>
+              );
+            })}
           </div>
         </div>
       )}

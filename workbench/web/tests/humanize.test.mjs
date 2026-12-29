@@ -1,0 +1,49 @@
+import assert from "node:assert/strict";
+import test from "node:test";
+import {
+  formatWaitingOn,
+  getProgressSteps,
+  getUnmetPrerequisites,
+  humanizePhase,
+  parseDependsOn,
+} from "../src/components/humanize.ts";
+
+test("parseDependsOn parses valid JSON arrays, dedupes, and ignores malformed values", () => {
+  assert.deepEqual(parseDependsOn(undefined), []);
+  assert.deepEqual(parseDependsOn(""), []);
+  assert.deepEqual(parseDependsOn("not-json"), []);
+  assert.deepEqual(parseDependsOn('{"a": 1}'), []);
+  assert.deepEqual(parseDependsOn('["t1", "t2", "t1", "", 42, "  t3  "]'), ["t1", "t2", "t3"]);
+});
+
+test("getUnmetPrerequisites and formatWaitingOn resolve prerequisite titles and ignore ready/shipped deps", () => {
+  const tasks = [
+    { id: "t1", title: "Schema migration", status: "shipped" },
+    { id: "t2", title: "API endpoints", status: "running" },
+    { id: "t3", title: "UI types", status: "ready" },
+    { id: "t4", title: "Auth middleware", status: "queued" },
+    { id: "t5", title: "Worker tests", status: "failed" },
+  ];
+  const byId = new Map(tasks.map((t) => [t.id, t]));
+
+  const unmetOne = getUnmetPrerequisites({ depends_on_json: '["t1", "t2", "t3"]' }, byId);
+  assert.deepEqual(unmetOne, [{ id: "t2", title: "API endpoints", status: "running" }]);
+  assert.equal(formatWaitingOn(unmetOne), "Waiting on API endpoints");
+
+  const unmetTwo = getUnmetPrerequisites({ depends_on_json: '["t2", "t4"]' }, byId);
+  assert.equal(formatWaitingOn(unmetTwo), "Waiting on API endpoints, Auth middleware");
+
+  const unmetThree = getUnmetPrerequisites({ depends_on_json: '["t2", "t4", "t5"]' }, byId);
+  assert.equal(formatWaitingOn(unmetThree), "Waiting on API endpoints, Auth middleware +1 more");
+
+  // Unknown prerequisite ID falls back gracefully to the ID
+  const unmetMissing = getUnmetPrerequisites({ depends_on_json: '["t_missing"]' }, byId);
+  assert.equal(formatWaitingOn(unmetMissing), "Waiting on t_missing");
+});
+
+test("cancelled status is supported in humanizePhase and getProgressSteps", () => {
+  assert.equal(humanizePhase("cancelled"), "Cancelled");
+  const steps = getProgressSteps("cancelled");
+  assert.equal(steps.length, 4);
+  assert.ok(steps.every((s) => s.state === "pending"));
+});

@@ -276,7 +276,79 @@ export function humanizePhase(status: TaskStatus): string {
       return "Ran into an issue — see details below";
     case "stopped":
       return "Paused";
+    case "cancelled":
+      return "Cancelled";
   }
+}
+
+export interface PrereqRef {
+  id: string;
+  title: string;
+  status?: TaskStatus;
+}
+
+/**
+ * Safely parse a task's `depends_on_json` JSON array into prerequisite task IDs.
+ */
+export function parseDependsOn(dependsOnJson?: string): string[] {
+  if (!dependsOnJson) return [];
+  try {
+    const parsed = JSON.parse(dependsOnJson);
+    if (!Array.isArray(parsed)) return [];
+    const seen = new Set<string>();
+    const out: string[] = [];
+    for (const item of parsed) {
+      if (typeof item === "string") {
+        const trimmed = item.trim();
+        if (trimmed && !seen.has(trimmed)) {
+          seen.add(trimmed);
+          out.push(trimmed);
+        }
+      }
+    }
+    return out;
+  } catch {
+    return [];
+  }
+}
+
+/**
+ * Return prerequisites in `depends_on_json` that are not yet ready or shipped.
+ */
+export function getUnmetPrerequisites(
+  task: Pick<Task, "depends_on_json">,
+  taskLookup: Map<string, Task> | Task[]
+): PrereqRef[] {
+  const depIds = parseDependsOn(task.depends_on_json);
+  if (depIds.length === 0) return [];
+  const map =
+    taskLookup instanceof Map
+      ? taskLookup
+      : new Map(taskLookup.map((t) => [t.id, t]));
+  const unmet: PrereqRef[] = [];
+  for (const id of depIds) {
+    const dep = map.get(id);
+    if (dep && (dep.status === "ready" || dep.status === "shipped")) {
+      continue;
+    }
+    unmet.push({
+      id,
+      title: dep?.title || id,
+      status: dep?.status,
+    });
+  }
+  return unmet;
+}
+
+/**
+ * Format unmet prerequisites into a concise "Waiting on <prereq title(s)>" label.
+ */
+export function formatWaitingOn(prereqs: PrereqRef[]): string {
+  if (prereqs.length === 0) return "";
+  if (prereqs.length <= 2) {
+    return `Waiting on ${prereqs.map((p) => p.title).join(", ")}`;
+  }
+  return `Waiting on ${prereqs[0].title}, ${prereqs[1].title} +${prereqs.length - 2} more`;
 }
 
 /**
@@ -362,6 +434,8 @@ export function getProgressSteps(status: TaskStatus): ProgressStep[] {
       break;
     case "stopped":
       steps[0].state = "done";
+      break;
+    case "cancelled":
       break;
   }
   return steps;

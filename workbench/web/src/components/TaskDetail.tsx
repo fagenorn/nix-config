@@ -7,6 +7,7 @@ import {
   Check,
   ChevronDown,
   ChevronRight,
+  Clock,
   ExternalLink,
   FileCode2,
   GitBranch,
@@ -36,12 +37,22 @@ import type { DiffInfo, Task, TaskDetailData, ToolEvent } from "../types";
 import { DictationButton, type DictationHandle } from "./DictationButton";
 import { ProposedPlanCard } from "./ProposedPlanCard";
 import { StarterBadge } from "./StarterBadge";
-import { ACTIVE_STATUSES, formatTokens, NEEDS_YOU_STATUSES, StatusBadge, StatusDot, timeAgo } from "./StatusBadge";
+import {
+  ACTIVE_STATUSES,
+  ARCHIVABLE_STATUSES,
+  formatTokens,
+  NEEDS_YOU_STATUSES,
+  StatusBadge,
+  StatusDot,
+  timeAgo,
+} from "./StatusBadge";
 import { formatStarter } from "./starter";
 import {
   extractExecutiveSummary,
   extractStructuredPlan,
+  formatWaitingOn,
   getProgressSteps,
+  getUnmetPrerequisites,
   humanizeDiffSummary,
   humanizePhase,
   humanizeTool,
@@ -83,6 +94,7 @@ export function TaskDetail({
   const [planTweak, setPlanTweak] = useState("");
   const [answers, setAnswers] = useState<Record<string, string>>({});
   const [busy, setBusy] = useState<string>("");
+  const actionLockRef = useRef(false);
   const submittingAnswerRef = useRef(false);
   const [actionError, setActionError] = useState("");
   const [expandedTools, setExpandedTools] = useState<Record<number, boolean>>({});
@@ -90,17 +102,28 @@ export function TaskDetail({
   const [showFullNotes, setShowFullNotes] = useState(false);
   const [replyVoiceError, setReplyVoiceError] = useState("");
   const [replyDictationPhase, setReplyDictationPhase] = useState<DictationPhase>("idle");
+  const bodyScrollRef = useRef<HTMLDivElement>(null);
+  const isNearBottomRef = useRef(true);
   const bottomRef = useRef<HTMLDivElement>(null);
   const replyInputRef = useRef<HTMLInputElement>(null);
   const replyDictationRef = useRef<DictationHandle>(null);
   const replySessionRef = useRef<LiveDictationSession | null>(null);
+  const questionInputRefs = useRef<Record<string, HTMLInputElement | null>>({});
+  const submitAnswersBtnRef = useRef<HTMLButtonElement>(null);
   const replyRef = useRef(reply);
   replyRef.current = reply;
   const replyErrTimerRef = useRef<number | null>(null);
 
+  const activeTaskIdRef = useRef(taskId);
+  activeTaskIdRef.current = taskId;
+  const detailSeqRef = useRef(0);
+  const loadAbortRef = useRef<AbortController | null>(null);
+
   useEffect(() => {
     return () => {
       if (replyErrTimerRef.current !== null) window.clearTimeout(replyErrTimerRef.current);
+      loadAbortRef.current?.abort();
+      loadAbortRef.current = null;
     };
   }, []);
 
@@ -110,40 +133,69 @@ export function TaskDetail({
   onTaskLoadedRef.current = onTaskLoaded;
 
   useEffect(() => {
+    replyDictationRef.current?.cancel();
+    replySessionRef.current = null;
+    replyRef.current = "";
+    setReply("");
+    setPlanTweak("");
+    setAnswers({});
+    setExpandedTools({});
+    setShowRequest(false);
+    setShowFullNotes(false);
+    setReplyVoiceError("");
     setDetail((prev) => (prev && prev.task.id === taskId ? prev : null));
     setDiff(null);
     setTab("overview");
     setActionError("");
+    isNearBottomRef.current = true;
   }, [taskId]);
 
   useEffect(() => {
-    let cancelled = false;
+    loadAbortRef.current?.abort();
+    const ctrl = new AbortController();
+    loadAbortRef.current = ctrl;
+    const seq = ++detailSeqRef.current;
+    const reqTaskId = taskId;
+
     api
-      .getTask(taskId)
+      .getTask(reqTaskId, ctrl.signal)
       .then((d) => {
-        if (!cancelled) {
-          setDetail(d);
-          onTaskLoadedRef.current?.(d.task);
+        if (ctrl.signal.aborted || detailSeqRef.current !== seq || activeTaskIdRef.current !== reqTaskId) {
+          return;
         }
+        if (!d?.task?.id) {
+          setActionError("Received invalid task payload from server");
+          return;
+        }
+        setDetail(d);
+        onTaskLoadedRef.current?.(d.task);
       })
       .catch((err) => {
-        if (!cancelled && err instanceof ApiError && err.status === 404) {
+        if (ctrl.signal.aborted || detailSeqRef.current !== seq || activeTaskIdRef.current !== reqTaskId) {
+          return;
+        }
+        if (err instanceof ApiError && err.status === 404) {
           onNotFoundRef.current?.();
         }
       });
+
     api
-      .getDiff(taskId)
+      .getDiff(reqTaskId, ctrl.signal)
       .then((df) => {
-        if (!cancelled) setDiff(df);
+        if (ctrl.signal.aborted || detailSeqRef.current !== seq || activeTaskIdRef.current !== reqTaskId) {
+          return;
+        }
+        setDiff(df);
       })
       .catch(() => {});
+
     return () => {
-      cancelled = true;
+      ctrl.abort();
     };
   }, [taskId, refreshTick]);
 
   useEffect(() => {
-    if (tab === "technical" && liveText) {
+    if (tab === "technical" && liveText && isNearBottomRef.current) {
       bottomRef.current?.scrollIntoView({ behavior: "smooth", block: "end" });
     }
   }, [liveText, liveTools.length, tab]);
@@ -157,14 +209,18 @@ export function TaskDetail({
   }
 
   const { task, messages, questions, attachments, events } = detail;
+  const isArchived = Boolean(task.archived);
   const isActive = ACTIVE_STATUSES.includes(task.status);
   const canStop = isActive || NEEDS_YOU_STATUSES.includes(task.status);
+  const canArchive = ARCHIVABLE_STATUSES.includes(task.status) || isArchived;
   const isTerminalOrArchived =
-    Boolean(task.archived) || ["stopped", "failed", "cancelled", "shipped"].includes(task.status);
+    isArchived || ["stopped", "failed", "cancelled", "shipped"].includes(task.status);
   const parentMission = task.parent_task_id
     ? allTasks.find((t) => t.id === task.parent_task_id) || null
     : null;
   const childWorkers = allTasks.filter((t) => t.parent_task_id === task.id);
+  const unmetPrereqs = task.status === "queued" ? getUnmetPrerequisites(task, allTasks) : [];
+  const waitingOnText = formatWaitingOn(unmetPrereqs);
   const openQuestions = isTerminalOrArchived ? [] : questions.filter((q) => !q.answer);
   const persistedTools: ToolEvent[] = events
     .filter((e) => e.kind === "stream.tool")
@@ -173,12 +229,13 @@ export function TaskDetail({
   const latestTool = allTools[allTools.length - 1];
   const progressSteps = getProgressSteps(task.status);
 
-  const replyIdlePlaceholder =
-    task.status === "awaiting_approval"
-      ? "Tweak this plan (fast update, no build started yet)…"
-      : isActive
-      ? "Add a note or adjust direction while it works…"
-      : "Ask for a follow-up change or tweak…";
+  const replyIdlePlaceholder = isArchived
+    ? "Restore this archived task to send a follow-up…"
+    : task.status === "awaiting_approval"
+    ? "Tweak this plan (fast update, no build started yet)…"
+    : isActive
+    ? "Add a note or adjust direction while it works…"
+    : "Ask for a follow-up change or tweak…";
   const replyDictationUi = getDictationInputPresentation(replyDictationPhase, replyIdlePlaceholder);
 
   // Separate human-facing conversation from internal system/plumbing logs
@@ -197,59 +254,100 @@ export function TaskDetail({
     !showPlanInOverview &&
     (summary?.structured || !["needs_input", "planning", "triaging", "queued", "awaiting_approval"].includes(task.status));
 
-  async function runAction(name: string, fn: () => Promise<unknown>) {
+  async function runAction(name: string, fn: () => Promise<unknown>): Promise<boolean> {
+    if (actionLockRef.current) return false;
+    actionLockRef.current = true;
     setBusy(name);
     setActionError("");
+    const reqTaskId = taskId;
     try {
       await fn();
-      const [d, df] = await Promise.all([api.getTask(taskId), api.getDiff(taskId)]);
-      setDetail(d);
-      setDiff(df);
+      if (activeTaskIdRef.current !== reqTaskId) {
+        return true;
+      }
+      loadAbortRef.current?.abort();
+      const ctrl = new AbortController();
+      loadAbortRef.current = ctrl;
+      const seq = ++detailSeqRef.current;
+      const [d, df] = await Promise.all([
+        api.getTask(reqTaskId, ctrl.signal),
+        api.getDiff(reqTaskId, ctrl.signal),
+      ]);
+      if (!ctrl.signal.aborted && detailSeqRef.current === seq && activeTaskIdRef.current === reqTaskId) {
+        if (d?.task?.id) {
+          setDetail(d);
+          onTaskLoadedRef.current?.(d.task);
+        }
+        setDiff(df);
+      }
+      return true;
     } catch (e: unknown) {
-      setActionError(e instanceof Error ? e.message : "Action failed");
+      if (
+        (e instanceof DOMException && e.name === "AbortError") ||
+        (e instanceof Error && e.name === "AbortError")
+      ) {
+        return true;
+      }
+      if (activeTaskIdRef.current === reqTaskId) {
+        setActionError(e instanceof Error ? e.message : "Action failed");
+      }
+      return false;
     } finally {
+      actionLockRef.current = false;
       setBusy("");
     }
   }
 
+  const canSubmitAllAnswers =
+    openQuestions.length > 0 &&
+    openQuestions.every((q) => Boolean((answers[q.id] || q.recommended || "").trim()));
+
   async function submitAllAnswers() {
-    if (submittingAnswerRef.current || busy === "answer") return;
+    if (submittingAnswerRef.current || busy === "answer" || !canSubmitAllAnswers) return;
     const payload: Record<string, string> = {};
     for (const q of openQuestions) {
       const val = (answers[q.id] || q.recommended || "").trim();
-      if (val) payload[q.id] = val;
+      if (!val) return;
+      payload[q.id] = val;
     }
-    if (!Object.keys(payload).length) return;
     submittingAnswerRef.current = true;
     try {
-      await runAction("answer", () => api.answerQuestions(taskId, payload));
-      setAnswers({});
+      const ok = await runAction("answer", () => api.answerQuestions(taskId, payload));
+      if (ok) {
+        setAnswers({});
+      }
     } finally {
       submittingAnswerRef.current = false;
     }
   }
 
   async function sendSteering() {
-    if (!reply.trim() || replyDictationPhase !== "idle") return;
+    if (isArchived || !reply.trim() || replyDictationPhase !== "idle" || actionLockRef.current) return;
     const text = reply.trim();
-    replyRef.current = "";
-    setReply("");
-    await runAction("message", () => api.sendMessage(taskId, text));
+    const ok = await runAction("message", () => api.sendMessage(taskId, text));
+    if (ok) {
+      replyRef.current = "";
+      setReply("");
+    }
   }
 
   async function sendPlanTweak() {
-    if (!planTweak.trim()) return;
+    if (isArchived || !planTweak.trim() || actionLockRef.current) return;
     const text = planTweak.trim();
-    setPlanTweak("");
-    await runAction("tweak", () => api.sendMessage(taskId, text));
+    const ok = await runAction("tweak", () => api.sendMessage(taskId, text));
+    if (ok) {
+      setPlanTweak("");
+    }
   }
 
   async function answerSinglePill(questionId: string, option: string) {
     if (submittingAnswerRef.current || busy === "answer" || !option.trim()) return;
     submittingAnswerRef.current = true;
     try {
-      await runAction("answer", () => api.answerQuestions(taskId, { [questionId]: option.trim() }));
-      setAnswers({});
+      const ok = await runAction("answer", () => api.answerQuestions(taskId, { [questionId]: option.trim() }));
+      if (ok) {
+        setAnswers({});
+      }
     } finally {
       submittingAnswerRef.current = false;
     }
@@ -415,7 +513,7 @@ export function TaskDetail({
                 <Square className="w-3 h-3 fill-current" /> Stop
               </button>
             )}
-            {task.status === "awaiting_approval" && (
+            {task.status === "awaiting_approval" && !isArchived && (
               <button
                 onClick={() => runAction("approve", () => api.approvePlan(taskId))}
                 disabled={busy === "approve"}
@@ -424,26 +522,26 @@ export function TaskDetail({
                 <Check className="w-3.5 h-3.5" /> Approve & Start
               </button>
             )}
-            {task.worktree_path && !isActive && task.status !== "shipped" && (
-              <>
-                <button
-                  onClick={() => runAction("ship", () => api.shipTask(taskId, { push: true, run_deploy: true }))}
-                  disabled={busy === "ship"}
-                  className="inline-flex items-center gap-1.5 rounded-lg bg-zinc-100 px-3 py-1.5 text-xs font-semibold text-zinc-950 hover:bg-white disabled:opacity-50"
-                >
-                  {busy === "ship" ? <Loader2 className="w-3.5 h-3.5 animate-spin" /> : <GitMerge className="w-3.5 h-3.5" />}
-                  Publish
-                </button>
-                <button
-                  onClick={() => runAction("pr", () => api.createPr(taskId))}
-                  disabled={busy === "pr"}
-                  className="inline-flex items-center gap-1.5 rounded-lg border border-zinc-700 bg-zinc-900 px-2.5 py-1.5 text-xs font-medium text-zinc-200 hover:bg-zinc-800"
-                  title="Open a GitHub Pull Request for review"
-                >
-                  {busy === "pr" ? <Loader2 className="w-3.5 h-3.5 animate-spin" /> : <GitPullRequest className="w-3.5 h-3.5" />}
-                  Review Link
-                </button>
-              </>
+            {task.worktree_path && !isArchived && task.status === "ready" && (
+              <button
+                onClick={() => runAction("ship", () => api.shipTask(taskId, { push: true, run_deploy: true }))}
+                disabled={busy === "ship"}
+                className="inline-flex items-center gap-1.5 rounded-lg bg-zinc-100 px-3 py-1.5 text-xs font-semibold text-zinc-950 hover:bg-white disabled:opacity-50"
+              >
+                {busy === "ship" ? <Loader2 className="w-3.5 h-3.5 animate-spin" /> : <GitMerge className="w-3.5 h-3.5" />}
+                Publish
+              </button>
+            )}
+            {task.worktree_path && !isActive && !isArchived && task.status === "ready" && (
+              <button
+                onClick={() => runAction("pr", () => api.createPr(taskId))}
+                disabled={busy === "pr"}
+                className="inline-flex items-center gap-1.5 rounded-lg border border-zinc-700 bg-zinc-900 px-2.5 py-1.5 text-xs font-medium text-zinc-200 hover:bg-zinc-800"
+                title="Open a GitHub Pull Request for review"
+              >
+                {busy === "pr" ? <Loader2 className="w-3.5 h-3.5 animate-spin" /> : <GitPullRequest className="w-3.5 h-3.5" />}
+                Review Link
+              </button>
             )}
             {task.pr_url && (
               <a
@@ -455,7 +553,7 @@ export function TaskDetail({
                 GitHub Review <ExternalLink className="w-3 h-3" />
               </a>
             )}
-            {!isActive && (task.status === "failed" || task.status === "stopped") && (
+            {!isActive && !isArchived && (task.status === "failed" || task.status === "stopped") && (
               <button
                 onClick={() => runAction("retry", () => api.retryTask(taskId, true))}
                 disabled={busy === "retry"}
@@ -464,30 +562,42 @@ export function TaskDetail({
                 <RotateCcw className="w-3.5 h-3.5" /> Try Again
               </button>
             )}
-            {(task.status === "shipped" || Boolean(task.archived)) && (
+            {canArchive && (
               <button
-                onClick={() => runAction("archive", () => api.archiveTask(taskId, !Boolean(task.archived)))}
+                onClick={() => runAction("archive", () => api.archiveTask(taskId, !isArchived))}
                 disabled={busy === "archive"}
                 className="inline-flex items-center gap-1 rounded-lg border border-zinc-800 bg-zinc-900 px-2.5 py-1.5 text-xs text-zinc-300 hover:text-zinc-100 hover:bg-zinc-800"
-                title={task.archived ? "Restore to activity feed" : "Archive sprint (keeps usage history)"}
+                title={isArchived ? "Restore to activity feed" : "Archive sprint (keeps usage history)"}
               >
                 {busy === "archive" ? (
                   <Loader2 className="w-3.5 h-3.5 animate-spin" />
-                ) : task.archived ? (
+                ) : isArchived ? (
                   <ArchiveRestore className="w-3.5 h-3.5" />
                 ) : (
                   <Archive className="w-3.5 h-3.5" />
                 )}
-                {task.archived ? "Restore" : "Archive"}
+                {isArchived ? "Restore" : "Archive"}
               </button>
             )}
             <button
               onClick={async () => {
+                if (actionLockRef.current) return;
                 if (!confirm("Delete this task?")) return;
-                await api.deleteTask(taskId);
-                onDeleted();
+                actionLockRef.current = true;
+                setBusy("delete");
+                setActionError("");
+                try {
+                  await api.deleteTask(taskId);
+                  onDeleted();
+                } catch (e: unknown) {
+                  setActionError(e instanceof Error ? e.message : "Failed to delete task");
+                } finally {
+                  actionLockRef.current = false;
+                  setBusy("");
+                }
               }}
-              className="rounded-lg p-1.5 text-zinc-500 hover:text-rose-400 hover:bg-zinc-900"
+              disabled={busy === "delete"}
+              className="rounded-lg p-1.5 text-zinc-500 hover:text-rose-400 hover:bg-zinc-900 disabled:opacity-40"
               title="Delete"
             >
               <Trash2 className="w-3.5 h-3.5" />
@@ -591,9 +701,32 @@ export function TaskDetail({
       </div>
 
       {/* Body */}
-      <div className="flex-1 overflow-y-auto px-4 sm:px-6 py-5 space-y-4">
+      <div
+        ref={bodyScrollRef}
+        onScroll={() => {
+          const el = bodyScrollRef.current;
+          if (!el) return;
+          isNearBottomRef.current = el.scrollHeight - el.scrollTop - el.clientHeight < 96;
+        }}
+        className="flex-1 overflow-y-auto px-4 sm:px-6 py-5 space-y-4"
+      >
         {tab === "overview" && (
           <>
+            {isArchived && (
+              <div className="rounded-xl border border-zinc-800 bg-zinc-900/50 px-4 py-2.5 flex items-center justify-between gap-2 text-xs text-zinc-400">
+                <span>This task is archived. Restore it to retry, publish, or send follow-up instructions.</span>
+                <button
+                  type="button"
+                  onClick={() => runAction("archive", () => api.archiveTask(taskId, false))}
+                  disabled={busy === "archive"}
+                  className="inline-flex items-center gap-1 rounded-md border border-zinc-700 bg-zinc-900 px-2.5 py-1 text-[11px] font-medium text-zinc-200 hover:bg-zinc-800 shrink-0"
+                >
+                  <ArchiveRestore className="w-3 h-3" />
+                  Restore
+                </button>
+              </div>
+            )}
+
             {/* Error Banner (Plain + 1-click drilldown to Technical Log) */}
             {(task.error || actionError) && (
               <div className="rounded-xl border border-rose-500/30 bg-rose-500/5 p-4 space-y-2">
@@ -620,8 +753,18 @@ export function TaskDetail({
               <div className="rounded-xl border border-zinc-800 bg-[#111114] px-4 py-3.5 space-y-2">
                 <div className="flex items-center justify-between gap-2 flex-wrap">
                   <div className="flex items-center gap-2 text-xs font-medium text-zinc-100">
-                    <Loader2 className="w-3.5 h-3.5 text-emerald-400 animate-spin shrink-0" />
-                    <span>{latestTool ? humanizeTool(latestTool) : humanizePhase(task.status)}</span>
+                    {unmetPrereqs.length > 0 ? (
+                      <Clock className="w-3.5 h-3.5 text-zinc-400 shrink-0" />
+                    ) : (
+                      <Loader2 className="w-3.5 h-3.5 text-emerald-400 animate-spin shrink-0" />
+                    )}
+                    <span>
+                      {unmetPrereqs.length > 0
+                        ? waitingOnText
+                        : latestTool
+                        ? humanizeTool(latestTool)
+                        : humanizePhase(task.status)}
+                    </span>
                   </div>
                   <button
                     onClick={() => setTab("technical")}
@@ -630,7 +773,24 @@ export function TaskDetail({
                     View live technical log →
                   </button>
                 </div>
-                <p className="text-xs text-zinc-500">{humanizePhase(task.status)}</p>
+                {unmetPrereqs.length > 0 ? (
+                  <div className="flex items-center gap-1.5 flex-wrap text-xs text-zinc-400">
+                    <span>Queued until prerequisites finish:</span>
+                    {unmetPrereqs.map((dep) => (
+                      <button
+                        key={dep.id}
+                        type="button"
+                        onClick={() => onSelectTask(dep.id)}
+                        className="inline-flex items-center gap-1 rounded-md border border-zinc-800 bg-zinc-900 px-2 py-0.5 text-[11px] text-zinc-200 hover:border-zinc-700 hover:text-white transition"
+                      >
+                        {dep.status && <StatusDot status={dep.status} />}
+                        <span>{dep.title}</span>
+                      </button>
+                    ))}
+                  </div>
+                ) : (
+                  <p className="text-xs text-zinc-500">{humanizePhase(task.status)}</p>
+                )}
               </div>
             )}
 
@@ -662,26 +822,32 @@ export function TaskDetail({
                     )}
                   </div>
                   <div className="grid grid-cols-1 sm:grid-cols-2 gap-2">
-                    {childWorkers.map((w) => (
-                      <button
-                        key={w.id}
-                        onClick={() => onSelectTask(w.id)}
-                        className="flex items-center justify-between gap-2 rounded-lg border border-zinc-800/80 bg-[#0b0b0e] px-3 py-2 text-left hover:border-zinc-700 hover:bg-zinc-900/70 transition"
-                      >
-                        <div className="flex items-center gap-2 min-w-0">
-                          <StatusDot status={w.status} />
-                          <div className="min-w-0">
-                            <div className="text-xs font-medium text-zinc-100 truncate">{w.title}</div>
-                            {w.diff_summary && (
-                              <div className="text-[11px] text-zinc-500 truncate">
-                                {humanizeDiffSummary(w.diff_summary)}
-                              </div>
-                            )}
+                    {childWorkers.map((w) => {
+                      const wUnmet = w.status === "queued" ? getUnmetPrerequisites(w, allTasks) : [];
+                      const wWaiting = formatWaitingOn(wUnmet);
+                      return (
+                        <button
+                          key={w.id}
+                          onClick={() => onSelectTask(w.id)}
+                          className="flex items-center justify-between gap-2 rounded-lg border border-zinc-800/80 bg-[#0b0b0e] px-3 py-2 text-left hover:border-zinc-700 hover:bg-zinc-900/70 transition"
+                        >
+                          <div className="flex items-center gap-2 min-w-0">
+                            <StatusDot status={w.status} />
+                            <div className="min-w-0">
+                              <div className="text-xs font-medium text-zinc-100 truncate">{w.title}</div>
+                              {wWaiting ? (
+                                <div className="text-[11px] text-zinc-400 truncate">{wWaiting}</div>
+                              ) : w.diff_summary ? (
+                                <div className="text-[11px] text-zinc-500 truncate">
+                                  {humanizeDiffSummary(w.diff_summary)}
+                                </div>
+                              ) : null}
+                            </div>
                           </div>
-                        </div>
-                        <StatusBadge status={w.status} compact />
-                      </button>
-                    ))}
+                          <StatusBadge status={w.status} compact />
+                        </button>
+                      );
+                    })}
                   </div>
                 </div>
               );
@@ -750,15 +916,36 @@ export function TaskDetail({
                         )}
                         <div className="flex items-center gap-2 pt-0.5">
                           <input
+                            ref={(el) => {
+                              questionInputRefs.current[q.id] = el;
+                            }}
                             type="text"
                             value={current}
                             onChange={(e) => setAnswers((p) => ({ ...p, [q.id]: e.target.value }))}
                             onKeyDown={(e) => {
                               if (e.key === "Enter") {
-                                if (singleQuestion && current.trim()) {
-                                  answerSinglePill(q.id, current.trim());
+                                if (singleQuestion) {
+                                  const val = current.trim() || q.recommended || "";
+                                  if (val) answerSinglePill(q.id, val);
+                                } else if (e.metaKey || e.ctrlKey) {
+                                  e.preventDefault();
+                                  if (canSubmitAllAnswers) submitAllAnswers();
                                 } else {
-                                  submitAllAnswers();
+                                  e.preventDefault();
+                                  const qIdx = openQuestions.findIndex((item) => item.id === q.id);
+                                  const remaining = [
+                                    ...openQuestions.slice(qIdx + 1),
+                                    ...openQuestions.slice(0, qIdx),
+                                  ];
+                                  const nextUnanswered = remaining.find(
+                                    (item) => !(answers[item.id] || item.recommended || "").trim()
+                                  );
+                                  const nextTarget = nextUnanswered || openQuestions[qIdx + 1];
+                                  if (nextTarget && questionInputRefs.current[nextTarget.id]) {
+                                    questionInputRefs.current[nextTarget.id]?.focus();
+                                  } else {
+                                    submitAnswersBtnRef.current?.focus();
+                                  }
                                 }
                               }
                             }}
@@ -787,9 +974,10 @@ export function TaskDetail({
                 </div>
                 {openQuestions.length > 1 && (
                   <button
+                    ref={submitAnswersBtnRef}
                     onClick={submitAllAnswers}
-                    disabled={busy === "answer"}
-                    className="inline-flex items-center gap-1.5 rounded-lg bg-amber-400 px-3.5 py-1.5 text-xs font-semibold text-zinc-950 hover:bg-amber-300 disabled:opacity-50"
+                    disabled={busy === "answer" || !canSubmitAllAnswers}
+                    className="inline-flex items-center gap-1.5 rounded-lg bg-amber-400 px-3.5 py-1.5 text-xs font-semibold text-zinc-950 hover:bg-amber-300 disabled:opacity-40 disabled:cursor-not-allowed"
                   >
                     {busy === "answer" ? <Loader2 className="w-3.5 h-3.5 animate-spin" /> : <Send className="w-3.5 h-3.5" />}
                     Submit &amp; Continue
@@ -806,9 +994,9 @@ export function TaskDetail({
               <div className="flex flex-wrap gap-2">
                 {attachments.map((att) =>
                   att.mime.startsWith("image/") ? (
-                    <a key={att.id} href={`/api/attachments/${att.id}`} target="_blank" rel="noreferrer">
+                    <a key={att.id} href={`/api/attachments/${encodeURIComponent(att.id)}`} target="_blank" rel="noreferrer">
                       <img
-                        src={`/api/attachments/${att.id}`}
+                        src={`/api/attachments/${encodeURIComponent(att.id)}`}
                         alt={att.filename}
                         className="h-24 rounded-lg border border-zinc-800 object-cover hover:border-zinc-600"
                       />
@@ -816,7 +1004,7 @@ export function TaskDetail({
                   ) : (
                     <a
                       key={att.id}
-                      href={`/api/attachments/${att.id}`}
+                      href={`/api/attachments/${encodeURIComponent(att.id)}`}
                       target="_blank"
                       rel="noreferrer"
                       className="rounded-lg border border-zinc-800 bg-zinc-900 px-2.5 py-1.5 text-xs text-zinc-300 hover:border-zinc-600"
@@ -1051,7 +1239,8 @@ export function TaskDetail({
                   Tool Activity ({allTools.length})
                 </div>
                 {allTools.slice(-60).map((t, idx) => {
-                  const open = Boolean(expandedTools[idx]);
+                  const absIdx = Math.max(0, allTools.length - 60) + idx;
+                  const open = Boolean(expandedTools[absIdx]);
                   const summary =
                     (t.parameters?.CommandLine as string) ||
                     (t.parameters?.command as string) ||
@@ -1060,12 +1249,12 @@ export function TaskDetail({
                     JSON.stringify(t.parameters || {}).slice(0, 90);
                   return (
                     <div
-                      key={idx}
+                      key={absIdx}
                       className="rounded-lg border border-zinc-800/80 bg-zinc-950/70 text-xs overflow-hidden"
                     >
                       <button
                         type="button"
-                        onClick={() => setExpandedTools((p) => ({ ...p, [idx]: !open }))}
+                        onClick={() => setExpandedTools((p) => ({ ...p, [absIdx]: !open }))}
                         className="w-full flex items-center justify-between gap-2 px-3 py-1.5 text-left hover:bg-zinc-900/60"
                       >
                         <div className="flex items-center gap-2 min-w-0">
@@ -1201,15 +1390,17 @@ export function TaskDetail({
               ref={replyInputRef}
               type="text"
               value={reply}
+              disabled={isArchived}
               readOnly={replyDictationUi.isLocked}
               aria-readonly={replyDictationUi.isLocked || undefined}
               onChange={(e) => {
-                if (replyDictationUi.isLocked) return;
+                if (replyDictationUi.isLocked || isArchived) return;
                 const nextVal = e.target.value;
                 replyRef.current = nextVal;
                 setReply(nextVal);
               }}
               onKeyDown={(e) => {
+                if (isArchived) return;
                 if (e.altKey && e.code === "Space") {
                   e.preventDefault();
                   replyDictationRef.current?.toggle();
@@ -1233,7 +1424,7 @@ export function TaskDetail({
               data-dictation-phase={replyDictationPhase}
               data-dictation-locked={replyDictationUi.isLocked ? "true" : undefined}
               className={`flex-1 min-w-0 bg-transparent py-2 text-sm focus:outline-none transition-colors ${
-                replyDictationUi.isLocked
+                replyDictationUi.isLocked || isArchived
                   ? "text-zinc-500 placeholder-zinc-600 cursor-not-allowed opacity-70"
                   : "text-zinc-100 placeholder-zinc-500"
               }`}
@@ -1248,12 +1439,12 @@ export function TaskDetail({
             onCancel={handleReplyCancelDictation}
             onPhaseChange={setReplyDictationPhase}
             onError={showReplyVoiceError}
-            disabled={busy === "message"}
+            disabled={busy === "message" || isArchived}
             compact
           />
           <button
             onClick={sendSteering}
-            disabled={!reply.trim() || busy === "message" || replyDictationUi.isLocked}
+            disabled={isArchived || !reply.trim() || busy === "message" || replyDictationUi.isLocked}
             className="inline-flex items-center gap-1.5 rounded-lg bg-zinc-100 px-3.5 py-2 text-xs font-semibold text-zinc-950 hover:bg-white disabled:opacity-40"
           >
             {busy === "message" ? <Loader2 className="w-3.5 h-3.5 animate-spin" /> : <Send className="w-3.5 h-3.5" />}
