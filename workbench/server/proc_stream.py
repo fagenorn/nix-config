@@ -2,7 +2,9 @@
 
 from __future__ import annotations
 
+import codecs
 import os
+import selectors
 import signal
 import subprocess
 import threading
@@ -171,13 +173,18 @@ def _kill_process_tree(
         except Exception:
             pass
 
-    # 2. Wait up to grace_seconds for both leader AND all tracked descendants to exit
+    # 2. Wait up to grace_seconds for both leader AND all tracked descendants to exit.
+    # Poll _pid_is_alive every 50ms and throttle `ps -ax` rescans to ~0.5s to avoid a fork storm.
     deadline = time.monotonic() + max(0.0, grace_seconds)
+    last_ps_check = time.monotonic()
     while time.monotonic() < deadline:
         leader_alive = proc.poll() is None if proc is not None else _pid_is_alive(pid)
-        fresh = _inspect_descendant_activity(pid)
-        if fresh:
-            desc_pids.update(fresh.pids)
+        now = time.monotonic()
+        if (now - last_ps_check) >= 0.5:
+            last_ps_check = now
+            fresh = _inspect_descendant_activity(pid)
+            if fresh is not None:
+                desc_pids = {p for p in desc_pids if _pid_is_alive(p)} | set(fresh.pids)
         desc_alive = any(_pid_is_alive(dpid) for dpid in desc_pids)
         if not leader_alive and not desc_alive:
             break
@@ -185,8 +192,8 @@ def _kill_process_tree(
 
     # 3. Always escalate surviving leader/PGID/descendants to SIGKILL even if leader already exited
     fresh = _inspect_descendant_activity(pid)
-    if fresh:
-        desc_pids.update(fresh.pids)
+    if fresh is not None:
+        desc_pids = {p for p in desc_pids if _pid_is_alive(p)} | set(fresh.pids)
     try:
         os.killpg(pid, signal.SIGKILL)
     except Exception:
@@ -236,10 +243,7 @@ def _spawn_and_stream(
         stdin=subprocess.PIPE if stdin_text is not None else subprocess.DEVNULL,
         stdout=subprocess.PIPE,
         stderr=subprocess.PIPE,
-        text=True,
-        encoding="utf-8",
-        errors="replace",
-        bufsize=1,
+        bufsize=0,
         start_new_session=True,
     )
     if proc_holder is not None:
@@ -254,25 +258,64 @@ def _spawn_and_stream(
             return False
 
     stderr_cap = max(4096, int(max_stderr_bytes))
+    stderr_lock = threading.Lock()
     stderr_chunks: deque[str] = deque()
     stderr_size = 0
+    done_reading = threading.Event()
+    abort_reading = threading.Event()
+
+    def _append_stderr(text: str) -> None:
+        nonlocal stderr_size
+        if not text:
+            return
+        chunk = text[-stderr_cap:] if len(text) > stderr_cap else text
+        with stderr_lock:
+            stderr_chunks.append(chunk)
+            stderr_size += len(chunk)
+            while stderr_size > stderr_cap and len(stderr_chunks) > 1:
+                stderr_size -= len(stderr_chunks.popleft())
 
     def _read_stderr() -> None:
-        nonlocal last_activity, stderr_size
+        nonlocal last_activity
         assert proc.stderr is not None
+        decoder = codecs.getincrementaldecoder("utf-8")(errors="replace")
+        err_fd = proc.stderr.fileno()
+        sel = selectors.DefaultSelector()
         try:
-            for line in proc.stderr:
+            sel.register(err_fd, selectors.EVENT_READ)
+            drain_deadline: float | None = None
+            while True:
+                if done_reading.is_set() and drain_deadline is None:
+                    drain_deadline = time.monotonic() + 0.5
+                timeout = 0.1 if done_reading.is_set() else 0.2
+                events = sel.select(timeout=timeout)
+                if not events:
+                    if done_reading.is_set():
+                        break
+                    continue
+                try:
+                    raw = os.read(err_fd, 4096)
+                except OSError:
+                    break
+                if not raw:
+                    break
                 # Only treat stderr as liveness while a tool is actively running;
                 # repetitive stderr spam during non-tool turns must not keep hung turns alive.
                 if _is_tool_running():
                     last_activity = time.monotonic()
-                chunk = line[-stderr_cap:] if len(line) > stderr_cap else line
-                stderr_chunks.append(chunk)
-                stderr_size += len(chunk)
-                while stderr_size > stderr_cap and len(stderr_chunks) > 1:
-                    stderr_size -= len(stderr_chunks.popleft())
+                _append_stderr(decoder.decode(raw, final=False))
+                if drain_deadline is not None and time.monotonic() >= drain_deadline:
+                    break
+            tail = decoder.decode(b"", final=True)
+            if tail:
+                _append_stderr(tail)
         except Exception:
             pass
+        finally:
+            try:
+                sel.close()
+            except Exception:
+                pass
 
     err_thread = threading.Thread(target=_read_stderr, daemon=True)
     err_thread.start()
@@ -282,7 +325,7 @@ def _spawn_and_stream(
         def _write_stdin() -> None:
             assert proc.stdin is not None
             try:
-                proc.stdin.write(stdin_text)
+                proc.stdin.write(stdin_text.encode("utf-8", errors="replace"))
                 proc.stdin.flush()
             except Exception:
                 pass
@@ -295,17 +338,19 @@ def _spawn_and_stream(
         stdin_thread = threading.Thread(target=_write_stdin, daemon=True)
         stdin_thread.start()
 
+    desc_lock = threading.Lock()
     captured_descendants: set[int] = set()
     kill_lock = threading.Lock()
 
     def _kill_proc_group() -> None:
         with kill_lock:
-            _kill_process_tree(proc, extra_pids=set(captured_descendants), grace_seconds=3.0)
+            with desc_lock:
+                extra = set(captured_descendants)
+            _kill_process_tree(proc, extra_pids=extra, grace_seconds=3.0)
 
     timed_out = False
     stalled_seconds = 0
     cancelled = False
-    done_reading = threading.Event()
 
     def _watchdog() -> None:
         nonlocal timed_out, stalled_seconds, cancelled
@@ -322,15 +367,18 @@ def _spawn_and_stream(
             if cancel_event is not None and cancel_event.is_set():
                 cancelled = True
                 _kill_proc_group()
+                abort_reading.set()
                 return
             now = time.monotonic()
             # Keep watchdog alive after leader exits until stdout hits EOF;
-            # kill surviving descendants holding stdout open after grace period.
+            # kill surviving descendants holding stdout open after grace period, then abort reader
+            # so detached (setsid/start_new_session) grandchildren in other PGIDs cannot deadlock us.
             if proc.poll() is not None:
                 if exited_at is None:
                     exited_at = now
                 elif (now - exited_at) >= max(0.1, float(eof_grace_seconds)):
                     _kill_proc_group()
+                    abort_reading.set()
                     return
                 done_reading.wait(timeout=0.1)
                 continue
@@ -338,18 +386,23 @@ def _spawn_and_stream(
             if now > deadline:
                 timed_out = True
                 _kill_proc_group()
+                abort_reading.set()
                 return
             if last_activity != seen_activity:
                 seen_activity = last_activity
                 last_snap = None
                 last_probe_ts = 0.0
                 consecutive_idle_probes = 0
+                with desc_lock:
+                    captured_descendants.clear()
             tool_active = _is_tool_running()
             if tool_active != prev_tool_active:
                 prev_tool_active = tool_active
                 last_snap = None
                 last_probe_ts = 0.0
                 consecutive_idle_probes = 0
+                with desc_lock:
+                    captured_descendants.clear()
             idle_limit = tool_idle_timeout_seconds if tool_active else idle_timeout_seconds
             idle_elapsed = now - last_activity
             if idle_limit > 0 and idle_elapsed >= idle_limit:
@@ -359,70 +412,132 @@ def _spawn_and_stream(
                     if proc.poll() is None:
                         stalled_seconds = max(1, int(idle_elapsed))
                         _kill_proc_group()
+                        abort_reading.set()
                     return
                 active_ceiling = max(idle_limit, active_tool_idle_timeout_seconds)
                 if idle_elapsed >= active_ceiling:
                     if proc.poll() is None:
                         stalled_seconds = max(1, int(idle_elapsed))
                         _kill_proc_group()
+                        abort_reading.set()
                     return
                 probe_interval = (
                     descendant_probe_interval
                     if descendant_probe_interval is not None
                     else max(0.4, min(5.0, idle_limit * 0.25))
                 )
-                if last_snap is None:
+                if last_snap is None and (last_probe_ts == 0.0 or (now - last_probe_ts) >= probe_interval):
                     snap = _inspect_descendant_activity(proc.pid)
-                    if snap is None or not snap.pids:
-                        if proc.poll() is None:
-                            stalled_seconds = max(1, int(idle_elapsed))
-                            _kill_proc_group()
-                        return
-                    captured_descendants.update(snap.pids)
-                    last_snap = snap
-                    last_probe_ts = now
-                    consecutive_idle_probes = 0
-                elif (now - last_probe_ts) >= probe_interval:
-                    snap = _inspect_descendant_activity(proc.pid)
-                    if snap is None or not snap.pids:
-                        if proc.poll() is None:
-                            stalled_seconds = max(1, int(idle_elapsed))
-                            _kill_proc_group()
-                        return
-                    captured_descendants.update(snap.pids)
-                    making_progress = (
-                        snap.has_active_state
-                        or (snap.cpu_seconds > last_snap.cpu_seconds + 1e-6)
-                        or (snap.pids != last_snap.pids)
-                    )
-                    if making_progress:
-                        consecutive_idle_probes = 0
-                        last_snap = snap
-                        last_probe_ts = now
-                    else:
+                    if snap is None:
+                        # Transient `ps -ax` timeout under heavy CPU load: count conservatively
+                        # toward stall_consecutive_probes instead of SIGKILLing on a single failure.
                         consecutive_idle_probes += 1
-                        last_snap = snap
                         last_probe_ts = now
                         if consecutive_idle_probes >= required_idle_probes:
                             if proc.poll() is None:
                                 stalled_seconds = max(1, int(idle_elapsed))
                                 _kill_proc_group()
+                                abort_reading.set()
                             return
+                    elif not snap.pids:
+                        if proc.poll() is None:
+                            stalled_seconds = max(1, int(idle_elapsed))
+                            _kill_proc_group()
+                            abort_reading.set()
+                        return
+                    else:
+                        with desc_lock:
+                            captured_descendants.clear()
+                            captured_descendants.update(snap.pids)
+                        last_snap = snap
+                        last_probe_ts = now
+                        consecutive_idle_probes = 0
+                elif last_snap is not None and (now - last_probe_ts) >= probe_interval:
+                    snap = _inspect_descendant_activity(proc.pid)
+                    if snap is None:
+                        consecutive_idle_probes += 1
+                        last_probe_ts = now
+                        if consecutive_idle_probes >= required_idle_probes:
+                            if proc.poll() is None:
+                                stalled_seconds = max(1, int(idle_elapsed))
+                                _kill_proc_group()
+                                abort_reading.set()
+                            return
+                    elif not snap.pids:
+                        if proc.poll() is None:
+                            stalled_seconds = max(1, int(idle_elapsed))
+                            _kill_proc_group()
+                            abort_reading.set()
+                        return
+                    else:
+                        with desc_lock:
+                            captured_descendants.clear()
+                            captured_descendants.update(snap.pids)
+                        making_progress = (
+                            snap.has_active_state
+                            or (snap.cpu_seconds > last_snap.cpu_seconds + 1e-6)
+                            or (snap.pids != last_snap.pids)
+                        )
+                        if making_progress:
+                            consecutive_idle_probes = 0
+                            last_snap = snap
+                            last_probe_ts = now
+                        else:
+                            consecutive_idle_probes += 1
+                            last_snap = snap
+                            last_probe_ts = now
+                            if consecutive_idle_probes >= required_idle_probes:
+                                if proc.poll() is None:
+                                    stalled_seconds = max(1, int(idle_elapsed))
+                                    _kill_proc_group()
+                                    abort_reading.set()
+                                return
             done_reading.wait(timeout=0.25)
 
     wd_thread = threading.Thread(target=_watchdog, daemon=True)
     wd_thread.start()
 
     assert proc.stdout is not None
+    out_sel = selectors.DefaultSelector()
     try:
-        for raw in proc.stdout:
+        out_fd = proc.stdout.fileno()
+        out_sel.register(out_fd, selectors.EVENT_READ)
+        decoder = codecs.getincrementaldecoder("utf-8")(errors="replace")
+        buf = ""
+        while True:
+            if abort_reading.is_set() or (cancel_event is not None and cancel_event.is_set()):
+                break
+            events = out_sel.select(timeout=0.15)
+            if not events:
+                if abort_reading.is_set() or (cancel_event is not None and cancel_event.is_set()):
+                    break
+                continue
+            try:
+                raw = os.read(out_fd, 8192)
+            except OSError:
+                break
+            if not raw:
+                break
             last_activity = time.monotonic()
-            line = raw.rstrip("\r\n")
-            if line:
-                try:
-                    on_line(line)
-                except Exception:
-                    pass
+            buf += decoder.decode(raw, final=False)
+            while "\n" in buf:
+                raw_line, buf = buf.split("\n", 1)
+                line = raw_line.rstrip("\r")
+                if line:
+                    try:
+                        on_line(line)
+                    except Exception:
+                        pass
+        if not abort_reading.is_set() and not (cancel_event is not None and cancel_event.is_set()):
+            tail = buf + decoder.decode(b"", final=True)
+            if tail:
+                for raw_line in tail.splitlines():
+                    line = raw_line.rstrip("\r\n")
+                    if line:
+                        try:
+                            on_line(line)
+                        except Exception:
+                            pass
     except BaseException:
         _kill_proc_group()
         try:
@@ -432,8 +547,12 @@ def _spawn_and_stream(
             pass
         raise
     finally:
+        try:
+            out_sel.close()
+        except Exception:
+            pass
         done_reading.set()
-        wd_thread.join(timeout=2)
+        wd_thread.join(timeout=5.0)
         try:
             if proc.stdout:
                 proc.stdout.close()
@@ -450,18 +569,23 @@ def _spawn_and_stream(
         except Exception:
             pass
         err_thread.join(timeout=2)
+        if err_thread.is_alive():
+            _kill_proc_group()
+            err_thread.join(timeout=1)
         if stdin_thread is not None:
             stdin_thread.join(timeout=2)
-        try:
-            if proc.stderr:
+        # Never call proc.stderr.close() while err_thread is still alive (CPython I/O lock deadlock).
+        if proc.stderr and not err_thread.is_alive():
+            try:
                 proc.stderr.close()
-        except Exception:
-            pass
+            except Exception:
+                pass
         if proc_holder is not None:
             proc_holder.pop("proc", None)
 
     dur = time.monotonic() - t0
-    stderr_text = "".join(stderr_chunks).strip()
+    with stderr_lock:
+        stderr_text = "".join(stderr_chunks).strip()
     if cancelled or (cancel_event is not None and cancel_event.is_set()):
         return -15, "Stopped by user", dur
     if stalled_seconds:

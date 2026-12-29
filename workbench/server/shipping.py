@@ -261,14 +261,15 @@ class ShippingMixin:
                 f"{_build_execute_prompt(project, task, self.db, answered_qa=answered_qa)}\n\n"
                 f"Latest verification failure to fix:\n{fix_prompt}"
             )
+            fix_sid = (task.get("session_id") or "").strip()
             fix_res, _ = self._run_turn_with_recovery(
                 task_id=task_id,
                 project_id=project["id"],
                 backend=backend,
                 cwd=wt_dir,
-                prompt=fix_prompt,
+                prompt=fix_prompt if fix_sid else full_fix_fresh,
                 fresh_prompt=full_fix_fresh,
-                session_id=task.get("session_id", ""),
+                session_id=fix_sid,
                 model=model,
                 effort=effort,
                 timeout_seconds=1800,
@@ -596,6 +597,8 @@ STRICT RULES (never violate):
             err = pr_res.get("error", "PR creation failed")
             self.db.update_task(task_id, {"status": "ready", "error": err, "finished_at": utcnow()})
             self.db.add_message(task_id, "system", f"PR creation failed: {err}", project_id=project["id"])
+            self._sync_parent_mission(task_id)
+            self._on_task_terminal_state(task_id, "ready")
             return {"ok": False, "error": err}
 
         head = commit_wip_if_dirty(wt, task["title"])
@@ -631,13 +634,33 @@ STRICT RULES (never violate):
 
     def poll_ci_once(self) -> None:
         """Single deterministic pass over all `watching_ci` tasks (also callable directly from tests)."""
+        def _is_busy_locked(task_id: str) -> bool:
+            return (
+                task_id in self._active
+                or task_id in self._pending_ids
+                or task_id in self._shipping_active
+                or task_id in self._shipping_inflight
+                or task_id in self._ci_remediating
+            )
+
+        def _still_watching_unbusy(task_id: str, *, claim_remediating: bool = False) -> dict[str, Any] | None:
+            with self._lock:
+                if _is_busy_locked(task_id):
+                    return None
+                fresh = self.db.get_task(task_id)
+                if not fresh or fresh.get("status") != "watching_ci":
+                    return None
+                if claim_remediating:
+                    self._ci_remediating.add(task_id)
+                return fresh
+
         watching = self.db.list_tasks(status="watching_ci", limit=100)
         for task in watching:
             if self._ci_stop.is_set():
                 return
             tid = task["id"]
             with self._lock:
-                if tid in self._active or tid in self._pending_ids or tid in self._ci_remediating:
+                if _is_busy_locked(tid):
                     continue
             project = self.db.get_project(task["project_id"])
             if not project:
@@ -661,25 +684,47 @@ STRICT RULES (never violate):
             head = task.get("head_commit") or ""
 
             if state == "MERGED":
-                sync_local_default_branch(repo, project["default_branch"])
-                self._finalize_shipped(tid, project, head, run_deploy=True, via_pr=info.get("url") or pr_ref)
+                fresh = _still_watching_unbusy(tid, claim_remediating=True)
+                if fresh is None:
+                    continue
+                try:
+                    sync_local_default_branch(repo, project["default_branch"])
+                    self._finalize_shipped(
+                        tid,
+                        project,
+                        fresh.get("head_commit") or head,
+                        run_deploy=True,
+                        via_pr=info.get("url") or pr_ref,
+                    )
+                finally:
+                    with self._lock:
+                        self._ci_remediating.discard(tid)
                 continue
 
             if state == "CLOSED":
+                if _still_watching_unbusy(tid) is None:
+                    continue
                 self.db.update_task(tid, {"status": "stopped", "error": "PR closed externally", "finished_at": utcnow()})
                 self.db.add_message(tid, "system", "PR was closed externally — stopped watching CI.", project_id=project["id"])
                 self._sync_parent_mission(tid)
                 self._on_task_terminal_state(tid, "stopped")
                 continue
 
+            fresh = _still_watching_unbusy(tid)
+            if fresh is None:
+                continue
+            head = fresh.get("head_commit") or head
+
             # Update live CI summary suffix on diff_summary when it changes
-            base_diff = (task.get("diff_summary") or "").split(" · CI")[0].strip()
+            base_diff = (fresh.get("diff_summary") or "").split(" · CI")[0].strip()
             new_summary = f"{base_diff} · {summary}" if base_diff else summary
-            if summary and new_summary != task.get("diff_summary"):
+            if summary and new_summary != fresh.get("diff_summary"):
                 self.db.update_task(tid, {"diff_summary": new_summary})
 
             # 1. Failed CI check -> self-heal automatically (up to 3 rounds)
             if failed and self._ci_handled_head.get(tid) != head:
+                if _still_watching_unbusy(tid) is None:
+                    continue
                 attempts = self._ci_fix_attempts.get(tid, 0) + 1
                 if attempts > 3:
                     names = ", ".join(f["name"] for f in failed[:4])
@@ -704,6 +749,8 @@ STRICT RULES (never violate):
                     header = f"Check `{f['name']}` failed ({f.get('details_url', '')})"
                     logs_parts.append(f"{header}\n```\n{log_txt or '(no log output available)'}\n```")
                 joined_logs = "\n\n".join(logs_parts)
+                if _still_watching_unbusy(tid) is None:
+                    continue
                 self.db.add_message(
                     tid,
                     "system",
@@ -722,22 +769,24 @@ STRICT RULES (never violate):
             if merge_state in ("BEHIND", "DIRTY") and (merge_state == "DIRTY" or not pending):
                 rb_attempts = self._ci_rebase_attempts.get(tid, 0) + 1
                 if rb_attempts > 5:
+                    if _still_watching_unbusy(tid) is None:
+                        continue
                     err = f"PR remained {merge_state} after 5 automatic rebase attempts"
                     self.db.update_task(tid, {"status": "ready", "error": err, "finished_at": utcnow()})
                     self.db.add_message(tid, "system", err, project_id=project["id"])
                     self._sync_parent_mission(tid)
                     self._on_task_terminal_state(tid, "ready")
                     continue
+                if _still_watching_unbusy(tid, claim_remediating=True) is None:
+                    continue
                 self._ci_rebase_attempts[tid] = rb_attempts
-                with self._lock:
-                    self._ci_remediating.add(tid)
                 self._pool.submit(self._remediate_pr_rebase, tid, project)
                 continue
 
             # 3. All green & mergeable -> serialized auto-merge!
             if not pending and not failed and not info.get("is_draft") and merge_state in ("CLEAN", "HAS_HOOKS"):
-                with self._lock:
-                    self._ci_remediating.add(tid)
+                if _still_watching_unbusy(tid, claim_remediating=True) is None:
+                    continue
                 self._pool.submit(self._merge_green_pr, tid, project, info.get("url") or pr_ref)
 
     def _remediate_pr_rebase(self, task_id: str, project: dict[str, Any]) -> None:

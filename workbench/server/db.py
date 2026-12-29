@@ -106,7 +106,7 @@ class Database:
                 else:
                     if self._conn.in_transaction:
                         self._conn.execute(f"RELEASE SAVEPOINT sp_{depth}")
-            except Exception:
+            except BaseException:
                 if self._conn.in_transaction:
                     if depth == 0:
                         self._conn.execute("ROLLBACK")

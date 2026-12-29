@@ -943,15 +943,18 @@ def _make_handler(app: WorkbenchApp) -> type[BaseHTTPRequestHandler]:
                         )
                         still_open = app.db.list_questions(task_id=tid, only_open=True)
                         if not still_open and task["status"] in ("needs_input", "awaiting_approval"):
-                            app.db.update_task(tid, {"status": "queued", "error": "", "finished_at": ""})
                             if task.get("mode") == "plan" and not task.get("worktree_path"):
                                 follow = "User answered your clarifying questions:\n" + "\n".join(summary_lines)
-                                enq_ok = app.runner.enqueue(tid, revise_plan=True, follow_up_prompt=follow)
+                                enq_ok = app.runner.interrupt_and_requeue(
+                                    tid, revise_plan=True, follow_up_prompt=follow, reset_status=True
+                                )
                             elif task.get("session_id"):
                                 follow = "Here are the user's answers to your questions:\n" + "\n".join(summary_lines) + "\n\nPlease proceed cleanly and finish implementing."
-                                enq_ok = app.runner.enqueue(tid, skip_clarify=True, follow_up_prompt=follow)
+                                enq_ok = app.runner.interrupt_and_requeue(
+                                    tid, skip_clarify=True, follow_up_prompt=follow, reset_status=True
+                                )
                             else:
-                                enq_ok = app.runner.enqueue(tid, skip_clarify=True)
+                                enq_ok = app.runner.interrupt_and_requeue(tid, skip_clarify=True, reset_status=True)
                             if not enq_ok:
                                 self._send_json({"error": "Task could not be queued right now"}, 409)
                                 return
@@ -969,8 +972,7 @@ def _make_handler(app: WorkbenchApp) -> type[BaseHTTPRequestHandler]:
                             self._send_json({"error": "Task is currently shipping"}, 409)
                             return
                         app.db.add_message(tid, "user", "Plan approved — proceed!", author=self._actor(), project_id=task["project_id"])
-                        app.db.update_task(tid, {"status": "queued", "error": "", "finished_at": ""})
-                        enq_ok = app.runner.interrupt_and_requeue(tid, skip_clarify=True)
+                        enq_ok = app.runner.interrupt_and_requeue(tid, skip_clarify=True, reset_status=True)
                         if not enq_ok:
                             self._send_json({"error": "Task could not be queued right now"}, 409)
                             return
@@ -985,18 +987,27 @@ def _make_handler(app: WorkbenchApp) -> type[BaseHTTPRequestHandler]:
                         if task["status"] == "shipping" or app.runner.is_shipping(tid):
                             self._send_json({"error": "Cannot send follow-up message while task is shipping"}, 409)
                             return
+                        is_plan_iteration = (
+                            not task.get("worktree_path")
+                            and (
+                                task["status"] in ("awaiting_approval", "planning")
+                                or task.get("mode") == "plan"
+                            )
+                        )
                         app.db.dismiss_open_questions(tid, "Dismissed: user sent a follow-up message.", answered_by="system")
                         app.db.add_message(tid, "user", content, author=self._actor(), project_id=task["project_id"])
-                        is_plan_iteration = task["status"] in ("awaiting_approval", "planning") and not task.get("worktree_path")
-                        app.db.update_task(tid, {"status": "queued", "error": "", "finished_at": ""})
                         if is_plan_iteration:
-                            enq_ok = app.runner.interrupt_and_requeue(tid, revise_plan=True, follow_up_prompt=content)
+                            enq_ok = app.runner.interrupt_and_requeue(
+                                tid, revise_plan=True, follow_up_prompt=content, reset_status=True
+                            )
                             if not enq_ok:
                                 self._send_json({"error": "Task could not be queued right now"}, 409)
                                 return
                             self._send_json({"ok": True, "mode": "plan_revision"})
                             return
-                        enq_ok = app.runner.interrupt_and_requeue(tid, skip_clarify=True, follow_up_prompt=content)
+                        enq_ok = app.runner.interrupt_and_requeue(
+                            tid, skip_clarify=True, follow_up_prompt=content, reset_status=True
+                        )
                         if not enq_ok:
                             self._send_json({"error": "Task could not be queued right now"}, 409)
                             return
@@ -1012,16 +1023,18 @@ def _make_handler(app: WorkbenchApp) -> type[BaseHTTPRequestHandler]:
                         if (
                             app.runner.is_running(tid)
                             or app.runner.is_shipping(tid)
-                            or task["status"] in ("shipping", "shipped")
+                            or task["status"] in ("shipping", "shipped", "swarming")
                         ):
                             self._send_json(
-                                {"error": f"Cannot retry task in status '{task['status']}' while active or shipped"},
+                                {"error": f"Cannot retry task in status '{task['status']}' while active, swarming, or shipped"},
                                 409,
                             )
                             return
+                        is_unstarted_plan = task.get("mode") == "plan" and not task.get("worktree_path")
+                        default_skip = False if is_unstarted_plan else True
+                        skip_clarify = bool(body.get("skip_clarify", default_skip))
                         app.db.dismiss_open_questions(tid, "Dismissed: task retried.", answered_by="system")
-                        app.db.update_task(tid, {"status": "queued", "error": "", "finished_at": ""})
-                        enq_ok = app.runner.enqueue(tid, skip_clarify=bool(body.get("skip_clarify", True)))
+                        enq_ok = app.runner.enqueue(tid, skip_clarify=skip_clarify, reset_status=True)
                         if not enq_ok:
                             self._send_json({"error": "Task could not be queued right now"}, 409)
                             return

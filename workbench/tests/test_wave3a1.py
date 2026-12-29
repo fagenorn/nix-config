@@ -20,6 +20,8 @@ from typing import Any
 from unittest import mock
 
 from workbench.server import cli as cli_mod
+from workbench.server import git_ops as git_ops_mod
+from workbench.server import proc_stream as proc_stream_mod
 from workbench.server.api import WorkbenchApp, WorkbenchServer
 from workbench.server.backends import (
     AgentBackend,
@@ -409,14 +411,14 @@ class Wave3A1HardeningTest(unittest.TestCase):
         c_bad3, _ = self._req(base, "POST", f"/api/tasks/{t_a['id']}/answer", {"answers": {}})
         self.assertEqual(c_bad3, 400)
 
-        # Answering on a ready task does NOT enqueue it
+        # Answering on a ready task does NOT enqueue/requeue it
         t_ready = self.db.create_task(project_id=proj["id"], title="Ready Task", prompt="R")
         self.db.update_task(t_ready["id"], {"status": "ready"})
         qr = self.db.add_questions(t_ready["id"], [{"question": "Stale?", "options": ["Ok"]}], project_id=proj["id"])
-        with mock.patch.object(self.runner, "enqueue", return_value=True) as mock_enq:
+        with mock.patch.object(self.runner, "interrupt_and_requeue", return_value=True) as mock_req:
             c_ready_ans, _ = self._req(base, "POST", f"/api/tasks/{t_ready['id']}/answer", {"answers": {qr[0]["id"]: "Ok"}})
             self.assertEqual(c_ready_ans, 200)
-            mock_enq.assert_not_called()
+            mock_req.assert_not_called()
 
         # /retry dismisses open questions on failed task
         t_fail = self.db.create_task(project_id=proj["id"], title="Failed Task", prompt="F")
@@ -1016,6 +1018,601 @@ class Wave3A1HardeningTest(unittest.TestCase):
         self.assertTrue(_is_session_error("Failed to resume session abc"))
         self.assertFalse(_is_transient_backend_error("bash: syntax error near unexpected token `EOF`"))
         self.assertTrue(_is_transient_backend_error("unexpected EOF while reading stream"))
+
+    # ------------------------------------------------------------------
+    # 5. Wave 3A-1b Adversarial Review Regression Tests
+    # ------------------------------------------------------------------
+
+    def test_proc_stream_detached_stdout_and_stderr_holders_do_not_deadlock(self) -> None:
+        """Detached start_new_session=True grandchildren holding stdout or stderr open never deadlock _spawn_and_stream."""
+        # Case A: Detached grandchild in its own session inherits stdout and sleeps 60s
+        out_pid_file = self.tmp / "detached_out.pid"
+        out_leader = self.tmp / "detached_out_leader.py"
+        out_leader.write_text(
+            "#!/usr/bin/env python3\n"
+            "import pathlib, subprocess, sys\n"
+            "p = subprocess.Popen([sys.executable, '-c', 'import time; time.sleep(60)'], start_new_session=True)\n"
+            f"pathlib.Path({str(out_pid_file)!r}).write_text(str(p.pid))\n"
+            "print('DETACHED_STDOUT_LEADER_DONE', flush=True)\n"
+        )
+        lines: list[str] = []
+        gc_out_pid = 0
+        try:
+            rc, _err, dur = _spawn_and_stream(
+                [sys.executable, str(out_leader)],
+                cwd=self.tmp,
+                env=_clean_env(),
+                timeout_seconds=15,
+                on_line=lines.append,
+                eof_grace_seconds=0.3,
+            )
+            gc_out_pid = int(out_pid_file.read_text().strip())
+            self.assertEqual(rc, 0)
+            self.assertIn("DETACHED_STDOUT_LEADER_DONE", lines)
+            self.assertLess(dur, 6.0)
+        finally:
+            if gc_out_pid > 0:
+                try:
+                    os.kill(gc_out_pid, signal.SIGKILL)
+                except OSError:
+                    pass
+
+        # Case B: Detached grandchild closes stdout but holds stderr open after stdout EOF
+        err_pid_file = self.tmp / "detached_err.pid"
+        err_leader = self.tmp / "detached_err_leader.py"
+        err_leader.write_text(
+            "#!/usr/bin/env python3\n"
+            "import pathlib, subprocess, sys\n"
+            "p = subprocess.Popen(\n"
+            "    [sys.executable, '-c', 'import time; time.sleep(60)'],\n"
+            "    stdout=subprocess.DEVNULL,\n"
+            "    start_new_session=True,\n"
+            ")\n"
+            f"pathlib.Path({str(err_pid_file)!r}).write_text(str(p.pid))\n"
+            "sys.stderr.write('STDERR_BEFORE_EXIT\\n')\n"
+            "sys.stderr.flush()\n"
+            "print('STDOUT_EOF_NOW', flush=True)\n"
+        )
+        lines2: list[str] = []
+        gc_err_pid = 0
+        try:
+            rc2, stderr2, dur2 = _spawn_and_stream(
+                [sys.executable, str(err_leader)],
+                cwd=self.tmp,
+                env=_clean_env(),
+                timeout_seconds=15,
+                on_line=lines2.append,
+                eof_grace_seconds=0.3,
+            )
+            gc_err_pid = int(err_pid_file.read_text().strip())
+            self.assertEqual(rc2, 0)
+            self.assertIn("STDOUT_EOF_NOW", lines2)
+            self.assertIn("STDERR_BEFORE_EXIT", stderr2)
+            self.assertLess(dur2, 5.0)
+        finally:
+            if gc_err_pid > 0:
+                try:
+                    os.kill(gc_err_pid, signal.SIGKILL)
+                except OSError:
+                    pass
+
+    def test_proc_stream_kills_hung_tool_child_survives_transient_ps_none_and_throttles_ps(self) -> None:
+        """Truly hung tool_active=True child is killed after stall_consecutive_probes; single ps timeout survives; _kill_process_tree throttles ps."""
+        # 1. Truly hung sleeping child under tool_active=True is killed after stall_consecutive_probes
+        hung_pid_file = self.tmp / "hung_child.pid"
+        hung_script = self.tmp / "hung_tool.py"
+        hung_script.write_text(
+            "#!/usr/bin/env python3\n"
+            "import pathlib, subprocess, sys\n"
+            "p = subprocess.Popen([sys.executable, '-c', 'import time; time.sleep(60)'])\n"
+            f"pathlib.Path({str(hung_pid_file)!r}).write_text(str(p.pid))\n"
+            "p.wait()\n"
+        )
+        rc_h, err_h, dur_h = _spawn_and_stream(
+            [sys.executable, str(hung_script)],
+            cwd=self.tmp,
+            env=_clean_env(),
+            timeout_seconds=20,
+            on_line=lambda _l: None,
+            idle_timeout_seconds=0.3,
+            tool_idle_timeout_seconds=0.3,
+            active_tool_idle_timeout_seconds=15,
+            is_tool_active=lambda: True,
+            descendant_probe_interval=0.2,
+            stall_consecutive_probes=3,
+        )
+        self.assertEqual(rc_h, -9)
+        self.assertIn("Stalled", err_h)
+        self.assertLess(dur_h, 7.0)
+        hung_pid = int(hung_pid_file.read_text().strip())
+        time.sleep(0.1)
+        self.assertFalse(_pid_is_alive(hung_pid), "Hung tool child must be killed after stall_consecutive_probes")
+
+        # 2. Single transient ps failure (snap is None) must NOT immediately kill a healthy tool turn
+        real_inspect = proc_stream_mod._inspect_descendant_activity
+        probe_calls = 0
+
+        def _flaky_inspect(pid: int) -> Any:
+            nonlocal probe_calls
+            probe_calls += 1
+            if probe_calls == 1:
+                return None
+            return real_inspect(pid)
+
+        healthy_script = self.tmp / "healthy_tool.py"
+        healthy_script.write_text(
+            "#!/usr/bin/env python3\n"
+            "import subprocess, sys\n"
+            "p = subprocess.Popen([sys.executable, '-c', 'import time; time.sleep(1.0)'])\n"
+            "p.wait()\n"
+            "print('SURVIVED_PS_TIMEOUT', flush=True)\n"
+        )
+        out_lines: list[str] = []
+        with mock.patch.object(proc_stream_mod, "_inspect_descendant_activity", side_effect=_flaky_inspect):
+            rc_ok, err_ok, _ = _spawn_and_stream(
+                [sys.executable, str(healthy_script)],
+                cwd=self.tmp,
+                env=_clean_env(),
+                timeout_seconds=15,
+                on_line=out_lines.append,
+                idle_timeout_seconds=0.25,
+                tool_idle_timeout_seconds=0.25,
+                active_tool_idle_timeout_seconds=10,
+                is_tool_active=lambda: True,
+                descendant_probe_interval=0.2,
+                stall_consecutive_probes=4,
+            )
+        self.assertEqual(rc_ok, 0, f"Single transient ps failure should not kill healthy tool: {err_ok}")
+        self.assertIn("SURVIVED_PS_TIMEOUT", out_lines)
+        self.assertGreaterEqual(probe_calls, 2)
+
+        # 3. _kill_process_tree throttles ps -ax calls instead of calling every 50ms
+        stubborn = subprocess.Popen(
+            [sys.executable, "-c", "import signal, time; signal.signal(signal.SIGTERM, signal.SIG_IGN); time.sleep(30)"],
+            start_new_session=True,
+        )
+        ps_count = 0
+
+        def _counting_inspect(pid: int) -> Any:
+            nonlocal ps_count
+            ps_count += 1
+            return real_inspect(pid)
+
+        try:
+            with mock.patch.object(proc_stream_mod, "_inspect_descendant_activity", side_effect=_counting_inspect):
+                proc_stream_mod._kill_process_tree(stubborn, grace_seconds=0.8)
+            self.assertIsNotNone(stubborn.poll())
+            # 1 initial + at most ~2 throttled (every 0.5s) + 1 final before SIGKILL (vs 16+ without throttle)
+            self.assertLessEqual(ps_count, 5, f"Expected throttled ps calls, got {ps_count}")
+        finally:
+            if stubborn.poll() is None:
+                stubborn.kill()
+                stubborn.wait(timeout=2)
+
+    def test_clear_active_and_dispatch_resets_db_status_before_publishing_pending(self) -> None:
+        """_clear_active_and_dispatch resets DB status to queued while task_id is still in _active and before releasing _lock."""
+        repo = _init_repo(self.tmp / "repo-lockorder")
+        proj = onboard_local_project(self.db, path=str(repo), name="lockorder-demo", verify_cmd="", ship_mode="manual")
+        task = self.db.create_task(project_id=proj["id"], title="Race Task", prompt="work")
+        self.db.update_task(task["id"], {"status": "running"})
+
+        with self.runner._lock:
+            self.runner._active.add(task["id"])
+            self.runner._requeue_after_cancel[task["id"]] = (True, "follow up", False, False)
+
+        observations: list[dict[str, Any]] = []
+        orig_update = self.db.update_task
+
+        def _spy_update(tid: str, patch: dict[str, Any], **kw: Any) -> Any:
+            if tid == task["id"] and patch.get("status") == "queued":
+                observations.append(
+                    {
+                        "lock_held": self.runner._lock.locked(),
+                        "still_active": tid in self.runner._active,
+                        "already_pending": tid in self.runner._pending_ids,
+                    }
+                )
+            return orig_update(tid, patch, **kw)
+
+        with (
+            mock.patch.object(self.db, "update_task", side_effect=_spy_update),
+            mock.patch.object(self.runner, "_dispatch_pending"),
+        ):
+            requeued = self.runner._clear_active_and_dispatch(task["id"])
+
+        self.assertTrue(requeued)
+        self.assertEqual(len(observations), 1)
+        self.assertTrue(observations[0]["lock_held"])
+        self.assertTrue(observations[0]["still_active"])
+        self.assertFalse(observations[0]["already_pending"])
+        self.assertEqual(self.db.get_task(task["id"])["status"], "queued")
+        self.assertNotIn(task["id"], self.runner._active)
+        self.assertIn(task["id"], self.runner._pending_ids)
+
+    def test_answer_while_still_active_and_409_does_not_mutate_db_status(self) -> None:
+        """POST /answer succeeds via interrupt_and_requeue even while task is still in _active; 409 rejections never clobber DB status."""
+        repo = _init_repo(self.tmp / "repo-ansrace")
+        proj = onboard_local_project(self.db, path=str(repo), name="ansrace-demo", verify_cmd="", ship_mode="manual")
+        base = self._start_server()
+
+        executed_prompts: list[str] = []
+
+        class QuickBackend(_BaseFakeBackend):
+            def run_turn(self, *, cwd: Path, prompt: str, json_schema: Any = None, **kwargs: Any) -> TurnResult:
+                if json_schema is not None:
+                    return TurnResult(
+                        ok=True,
+                        structured={"headline": "Ok.", "what_changed": ["Done."], "why_it_matters": "Ok.", "status_note": "Ok."},
+                    )
+                executed_prompts.append(prompt)
+                return TurnResult(ok=True, session_id="sid-ans", text="Done after answer.")
+
+        self.backends._map["agy"] = QuickBackend()
+
+        # 1. Fast-SSE race: status is already needs_input, but _run_safe's finally hasn't cleared _active yet!
+        task = self.db.create_task(project_id=proj["id"], title="Fast SSE Task", prompt="Build feature")
+        self.db.update_task(task["id"], {"status": "needs_input"})
+        qs = self.db.add_questions(task["id"], [{"question": "Pick DB?", "options": ["SQLite", "Postgres"]}], project_id=proj["id"])
+        with self.runner._lock:
+            self.runner._active.add(task["id"])
+
+        code, body = self._req(base, "POST", f"/api/tasks/{task['id']}/answer", {"answers": {qs[0]["id"]: "SQLite"}})
+        self.assertEqual(code, 200, body)
+        self.assertTrue(body.get("ok"))
+        # Now simulate _run_safe's finally clearing _active -> should atomically requeue and execute!
+        self.assertTrue(self.runner._clear_active_and_dispatch(task["id"]))
+        done = self._wait_status(task["id"], {"ready"})
+        self.assertEqual(done["status"], "ready")
+        self.assertEqual(len(executed_prompts), 1)
+        self.assertIn("SQLite", executed_prompts[0])
+
+        # 2. When runner rejects (409 because shipping_inflight), DB status must NOT be overwritten to "queued"
+        t_rej = self.db.create_task(project_id=proj["id"], title="Reject Check", prompt="X")
+        self.db.update_task(t_rej["id"], {"status": "needs_input", "error": "orig-err"})
+        qr = self.db.add_questions(t_rej["id"], [{"question": "Q?", "options": ["A"]}], project_id=proj["id"])
+        with self.runner._lock:
+            self.runner._shipping_inflight.add(t_rej["id"])
+        try:
+            c_ans, _ = self._req(base, "POST", f"/api/tasks/{t_rej['id']}/answer", {"answers": {qr[0]["id"]: "A"}})
+            self.assertEqual(c_ans, 409)
+            self.assertEqual(self.db.get_task(t_rej["id"])["status"], "needs_input")
+            self.assertEqual(self.db.get_task(t_rej["id"])["error"], "orig-err")
+
+            self.db.update_task(t_rej["id"], {"status": "failed", "error": "boom"})
+            with mock.patch.object(self.runner, "is_running", return_value=False), mock.patch.object(
+                self.runner, "is_shipping", return_value=False
+            ):
+                c_ret, _ = self._req(base, "POST", f"/api/tasks/{t_rej['id']}/retry", {})
+            self.assertEqual(c_ret, 409)
+            self.assertEqual(self.db.get_task(t_rej["id"])["status"], "failed")
+        finally:
+            with self.runner._lock:
+                self.runner._shipping_inflight.discard(t_rej["id"])
+
+    def test_plan_mode_retry_and_message_never_bypass_planning_and_retry_rejects_swarming(self) -> None:
+        """mode='plan' tasks without worktree stay in planning on /retry and /message (needs_input/failed/stopped); /retry rejects swarming."""
+        repo = _init_repo(self.tmp / "repo-plan-guard")
+        proj = onboard_local_project(self.db, path=str(repo), name="plan-guard", verify_cmd="", ship_mode="manual")
+        base = self._start_server()
+
+        # 1. /retry rejects status == "swarming" with 409
+        t_sw = self.db.create_task(project_id=proj["id"], title="Swarming Parent", prompt="S", mode="swarm")
+        self.db.update_task(t_sw["id"], {"status": "swarming"})
+        c_sw, _ = self._req(base, "POST", f"/api/tasks/{t_sw['id']}/retry", {})
+        self.assertEqual(c_sw, 409)
+        self.assertEqual(self.db.get_task(t_sw["id"])["status"], "swarming")
+
+        # 2. Backend that records whether non-read-only Stage 2 was ever invoked
+        stage2_called = False
+
+        class PlanOnlyBackend(_BaseFakeBackend):
+            def run_turn(self, *, read_only: bool = False, json_schema: Any = None, **kwargs: Any) -> TurnResult:
+                nonlocal stage2_called
+                if not read_only:
+                    stage2_called = True
+                return TurnResult(
+                    ok=True,
+                    structured={
+                        "clear": True,
+                        "title": "Planned Task",
+                        "scope": "single",
+                        "needs_plan_approval": True,
+                        "plan_summary": "Step 1: design cleanly.",
+                        "plan": {"summary": "Step 1: design cleanly.", "steps": ["Design", "Verify"]},
+                        "questions": [],
+                        "subtasks": [],
+                    },
+                )
+
+        self.backends._map["agy"] = PlanOnlyBackend()
+
+        # /retry on failed mode="plan" (no worktree) -> runs read-only triage and lands in awaiting_approval
+        t_plan_retry = self.db.create_task(project_id=proj["id"], title="Plan Retry", prompt="Design API", mode="plan")
+        self.db.update_task(t_plan_retry["id"], {"status": "failed", "error": "prior hiccup"})
+        c_pr, _ = self._req(base, "POST", f"/api/tasks/{t_plan_retry['id']}/retry", {})
+        self.assertEqual(c_pr, 200)
+        done_retry = self._wait_status(t_plan_retry["id"], {"awaiting_approval"})
+        self.assertEqual(done_retry["status"], "awaiting_approval")
+        self.assertEqual(done_retry["worktree_path"], "")
+        self.assertFalse(stage2_called, "/retry on unstarted plan task must never jump to Stage 2")
+
+        # /message on mode="plan" without worktree in needs_input, failed, and stopped -> plan_revision, never Stage 2
+        for st in ("needs_input", "failed", "stopped"):
+            t_pm = self.db.create_task(project_id=proj["id"], title=f"Plan Msg {st}", prompt="Design X", mode="plan")
+            self.db.update_task(t_pm["id"], {"status": st})
+            c_msg, body_msg = self._req(base, "POST", f"/api/tasks/{t_pm['id']}/message", {"content": "Please include rollback plan"})
+            self.assertEqual(c_msg, 200, body_msg)
+            self.assertEqual(body_msg.get("mode"), "plan_revision")
+            done_msg = self._wait_status(t_pm["id"], {"awaiting_approval"})
+            self.assertEqual(done_msg["status"], "awaiting_approval")
+            self.assertEqual(done_msg["worktree_path"], "")
+        self.assertFalse(stage2_called, "/message on unstarted plan task must never jump to Stage 2")
+
+    def test_empty_session_followup_and_verify_autofix_keep_full_context_and_default_idle_timeout(self) -> None:
+        """Empty session_id uses full prompt on Attempt 0 for follow-ups & verify autofix; _run_turn_with_recovery defaults deep-thinking idle timeout."""
+        repo = _init_repo(self.tmp / "repo-empty-sid")
+        proj = onboard_local_project(self.db, path=str(repo), name="empty-sid", verify_cmd="false", ship_mode="manual")
+
+        seen_calls: list[dict[str, Any]] = []
+
+        class InspectingBackend(_BaseFakeBackend):
+            def run_turn(
+                self,
+                *,
+                cwd: Path,
+                prompt: str,
+                session_id: str = "",
+                idle_timeout_seconds: int = 300,
+                json_schema: Any = None,
+                **kwargs: Any,
+            ) -> TurnResult:
+                if json_schema is not None:
+                    return TurnResult(
+                        ok=True,
+                        structured={"headline": "Ok.", "what_changed": ["Done."], "why_it_matters": "Ok.", "status_note": "Ok."},
+                    )
+                seen_calls.append({"prompt": prompt, "session_id": session_id, "idle_timeout": idle_timeout_seconds})
+                # Keep session_id empty so verify autofix also has empty session_id!
+                return TurnResult(ok=True, session_id="", text="Attempted fix.")
+
+        self.backends._map["agy"] = InspectingBackend()
+        task = self.db.create_task(
+            project_id=proj["id"],
+            title="Full Context Task",
+            prompt="ORIGINAL_CORE_SPEC_999",
+            model="gemini-4-carbon-high",
+            effort="high",
+        )
+        self.runner.enqueue(task["id"], skip_clarify=True, follow_up_prompt="FOLLOW_UP_NOTE_777")
+        self._wait_status(task["id"], {"ready"})
+
+        # Call 0 = Stage 2 execution with empty session_id + follow_up_prompt
+        self.assertGreaterEqual(len(seen_calls), 2)
+        self.assertEqual(seen_calls[0]["session_id"], "")
+        self.assertIn("ORIGINAL_CORE_SPEC_999", seen_calls[0]["prompt"])
+        self.assertIn("FOLLOW_UP_NOTE_777", seen_calls[0]["prompt"])
+        self.assertEqual(seen_calls[0]["idle_timeout"], 600)
+
+        # Call 1 = Stage 3 verify autofix with empty session_id -> gets full context AND default 600s idle timeout!
+        self.assertEqual(seen_calls[1]["session_id"], "")
+        self.assertIn("ORIGINAL_CORE_SPEC_999", seen_calls[1]["prompt"])
+        self.assertIn("verification command", seen_calls[1]["prompt"].lower())
+        self.assertEqual(seen_calls[1]["idle_timeout"], 600)
+
+    def test_poll_ci_once_toctou_exclusion_and_auto_pr_zero_file_dag_and_pr_failure_and_last_child_delete(self) -> None:
+        """poll_ci_once rechecks mutex & status after inspect_pull_request; auto_pr 0-file completes DAG; PR failure notifies dependents; last-child delete unsticks swarming parent."""
+        repo = _init_repo(self.tmp / "repo-ci-toctou")
+        proj = onboard_local_project(self.db, path=str(repo), name="ci-toctou", verify_cmd="", ship_mode="auto_pr")
+
+        # 1. poll_ci_once TOCTOU: task enters _shipping_inflight while inspect_pull_request is running -> must NOT finalize
+        t_ci = self.db.create_task(project_id=proj["id"], title="Watching PR", prompt="P")
+        self.db.update_task(t_ci["id"], {"status": "watching_ci", "pr_url": "https://github.com/org/repo/pull/99"})
+
+        def _racy_inspect(_cwd: Path, _ref: str) -> dict[str, Any]:
+            with self.runner._lock:
+                self.runner._shipping_inflight.add(t_ci["id"])
+            return {"ok": True, "state": "MERGED", "merge_state": "CLEAN", "checks_pending": [], "checks_failed": []}
+
+        try:
+            with (
+                mock.patch.object(git_ops_mod, "inspect_pull_request", side_effect=_racy_inspect),
+                mock.patch.object(self.runner, "_finalize_shipped") as mock_fin,
+            ):
+                self.runner.poll_ci_once()
+                mock_fin.assert_not_called()
+        finally:
+            with self.runner._lock:
+                self.runner._shipping_inflight.discard(t_ci["id"])
+
+        # Also test _enter_auto_pr_mode failure notifies parent mission & blocks Wave 2 dependent
+        parent_pr = self.db.create_task(project_id=proj["id"], title="PR Parent", prompt="P", mode="swarm")
+        self.db.update_task(parent_pr["id"], {"status": "swarming"})
+        c1 = self.db.create_task(project_id=proj["id"], parent_task_id=parent_pr["id"], title="PR Fail Child", prompt="C1")
+        c2 = self.db.create_task(project_id=proj["id"], parent_task_id=parent_pr["id"], title="Wave 2 Child", prompt="C2", depends_on=[c1["id"]])
+        wt_c1, br_c1, _ = ensure_worktree(
+            repo=repo,
+            worktrees_root=self.runner.worktrees_root,
+            project_id=proj["id"],
+            task_id=c1["id"],
+            title=c1["title"],
+            default_branch="main",
+        )
+        self.db.update_task(c1["id"], {"worktree_path": str(wt_c1), "branch": br_c1, "status": "running"})
+        with mock.patch.object(git_ops_mod, "create_pull_request", return_value={"ok": False, "error": "gh auth failed"}):
+            res_pr = self.runner._enter_auto_pr_mode(c1["id"])
+        self.assertFalse(res_pr["ok"])
+        self.assertEqual(self.db.get_task(c1["id"])["status"], "ready")
+        self.assertEqual(self.db.get_task(c2["id"])["status"], "failed")
+        self.assertEqual(self.db.get_task(parent_pr["id"])["status"], "failed")
+
+        # 2. Deleting last child of a swarming parent transitions parent out of swarming
+        p_last = self.db.create_task(project_id=proj["id"], title="Last Child Parent", prompt="P", mode="swarm")
+        self.db.update_task(p_last["id"], {"status": "swarming"})
+        only_child = self.db.create_task(project_id=proj["id"], parent_task_id=p_last["id"], title="Only Child", prompt="C")
+        self.db.delete_task(only_child["id"])
+        self.runner._sync_parent_mission_by_id(p_last["id"])
+        self.assertEqual(self.db.get_task(p_last["id"])["status"], "stopped")
+
+        # 3. Clean 0-file auto_pr task ships immediately and unblocks Wave 2 dependent
+        summary_block = '```summary\n{"headline":"Audit passed.","what_changed":["Checked code."],"why_it_matters":"Unblocks next step.","status_note":"Done."}\n```'
+
+        class AutoPrZeroFileBackend(_BaseFakeBackend):
+            def run_turn(self, *, cwd: Path, prompt: str, json_schema: Any = None, **kwargs: Any) -> TurnResult:
+                if json_schema is not None:
+                    return TurnResult(
+                        ok=True,
+                        structured={"headline": "Ok.", "what_changed": ["Done."], "why_it_matters": "Ok.", "status_note": "Ok."},
+                    )
+                if "AUTOPR_W1" in prompt:
+                    return TurnResult(ok=True, session_id="s-ap1", text=f"No edits needed.\n{summary_block}")
+                (cwd / "w2_pr.txt").write_text("wave 2\n")
+                subprocess.run(["git", "-C", str(cwd), "add", "w2_pr.txt"], check=True)
+                subprocess.run(["git", "-C", str(cwd), "commit", "-m", "w2", "--no-gpg-sign"], check=True, capture_output=True)
+                return TurnResult(ok=True, session_id="s-ap2", text=f"Done.\n{summary_block}")
+
+        self.backends._map["agy"] = AutoPrZeroFileBackend()
+        w1 = self.db.create_task(project_id=proj["id"], title="AutoPR Audit", prompt="AUTOPR_W1")
+        w2 = self.db.create_task(project_id=proj["id"], title="AutoPR Wave2", prompt="AUTOPR_W2", depends_on=[w1["id"]])
+        with mock.patch.object(
+            git_ops_mod, "create_pull_request", return_value={"ok": True, "pr_url": "https://github.com/org/repo/pull/101"}
+        ):
+            self.runner.enqueue(w1["id"], skip_clarify=True)
+            w1_done = self._wait_status(w1["id"], {"shipped"})
+            self.assertEqual(w1_done["worktree_path"], "")
+            w2_done = self._wait_status(w2["id"], {"watching_ci"})
+            self.assertEqual(w2_done["pr_url"], "https://github.com/org/repo/pull/101")
+
+    def test_session_error_regex_codex_reconnecting_effort_max_failed_cmd_and_agy_nondict_usage(self) -> None:
+        """Real Claude/Codex session errors match; Codex Reconnecting+turn.completed succeeds; effort=max->xhigh; failed cmd & Agy non-dict usage handled."""
+        # 1. Real Claude & Codex session error strings
+        for msg in (
+            "No conversation found with session ID: 123e4567-e89b-12d3-a456-426614174000",
+            "No rollout found for thread id 01955e4c-7a12-7000-8000-000000000001",
+            "No recorded session found",
+            "Could not find session abc-123",
+            "No session found for xyz",
+        ):
+            self.assertTrue(_is_session_error(msg), f"Expected session error match for: {msg!r}")
+
+        for neg in (
+            "not found",
+            "bash: foo: command not found",
+            "thread 'main' panicked at src/main.rs:42",
+            "thread 'main' panicked: file not found",
+        ):
+            self.assertFalse(_is_session_error(neg), f"Expected NO session error match for: {neg!r}")
+
+        # 2. Codex non-fatal Reconnecting... error followed by turn.completed succeeds,
+        #    effort="max" maps to xhigh, and command_execution status="failed" with exit_code=None sets tool_err
+        cx_argv = self.tmp / "cx_reconnect_argv.json"
+        fake_cx = self.tmp / "fake_cx_reconnect.py"
+        fake_cx.write_text(
+            "#!/usr/bin/env python3\n"
+            "import json, pathlib, sys\n"
+            "_ = sys.stdin.read()\n"
+            f"pathlib.Path({str(cx_argv)!r}).write_text(json.dumps(sys.argv[1:]))\n"
+            "print(json.dumps({'type':'error','message':'Reconnecting... 1/5'}), flush=True)\n"
+            "print(json.dumps({'type':'item.completed','item':{'id':'c1','type':'command_execution','command':'false','status':'failed','exit_code':None,'aggregated_output':'err'}}), flush=True)\n"
+            "print(json.dumps({'type':'item.completed','item':{'id':'m1','type':'agent_message','text':'Recovered final answer'}}), flush=True)\n"
+            "print(json.dumps({'type':'turn.completed','usage':{'input_tokens':10,'output_tokens':5,'cached_input_tokens':2}}), flush=True)\n"
+        )
+        fake_cx.chmod(0o755)
+        cx = CodexBackend()
+        cx.binary = lambda: str(fake_cx)  # type: ignore[method-assign]
+        evs: list[dict[str, Any]] = []
+        res_cx = cx.run_turn(cwd=self.tmp, prompt="hi", effort="max", on_event=evs.append)
+        argv = json.loads(cx_argv.read_text())
+        self.assertEqual(argv[argv.index("-c") + 1], "model_reasoning_effort=xhigh")
+        self.assertTrue(res_cx.ok, f"Completed turn after Reconnecting... should succeed: {res_cx.error}")
+        self.assertEqual(res_cx.error, "")
+        self.assertEqual(res_cx.text, "Recovered final answer")
+        tool_evs = [e for e in evs if e.get("type") == "tool"]
+        self.assertEqual(len(tool_evs), 1)
+        self.assertIsNotNone(tool_evs[0].get("error"))
+
+        # 3. AgyBackend handles non-dict `usage` cleanly without AttributeError
+        fake_agy = self.tmp / "fake_agy_bad_usage.py"
+        fake_agy.write_text(
+            "#!/usr/bin/env python3\n"
+            "import json, sys\n"
+            "_ = sys.stdin.read()\n"
+            "print(json.dumps({'event':'result','result':{'conversation_id':'a9','status':'SUCCESS','response':'ok','usage':'not-a-dict'}}), flush=True)\n"
+        )
+        fake_agy.chmod(0o755)
+        agy = AgyBackend()
+        agy.binary = lambda: str(fake_agy)  # type: ignore[method-assign]
+        res_agy = agy.run_turn(cwd=self.tmp, prompt="hi")
+        self.assertTrue(res_agy.ok)
+        self.assertEqual(res_agy.text, "ok")
+
+    def test_medium_fixes_resume_skip_clarify_tx_baseexception_and_shutdown_ci_ask(self) -> None:
+        """resume_interrupted preserves skip_clarify in running/verifying; db.tx() rolls back on BaseException; shutdown tracks _ci_remediating and _ask_active."""
+        repo = _init_repo(self.tmp / "repo-med")
+        proj = onboard_local_project(self.db, path=str(repo), name="med-demo", verify_cmd="", ship_mode="manual")
+
+        # 1. resume_interrupted running/verifying preserve skip_clarify for swarm-release / parent_task_id / has_worktree
+        t_run_wt = self.db.create_task(project_id=proj["id"], title="Run WT", prompt="R")
+        wt, br, _ = ensure_worktree(
+            repo=repo,
+            worktrees_root=self.runner.worktrees_root,
+            project_id=proj["id"],
+            task_id=t_run_wt["id"],
+            title=t_run_wt["title"],
+            default_branch="main",
+        )
+        self.db.update_task(t_run_wt["id"], {"status": "running", "worktree_path": str(wt), "branch": br, "session_id": ""})
+
+        t_ver_rel = self.db.create_task(
+            project_id=proj["id"], title="Ver Release", prompt="V", created_by="swarm-release"
+        )
+        self.db.update_task(t_ver_rel["id"], {"status": "verifying", "worktree_path": "", "session_id": ""})
+
+        enq_calls: list[tuple[str, dict[str, Any]]] = []
+        with mock.patch.object(self.runner, "enqueue", side_effect=lambda tid, **kw: enq_calls.append((tid, kw)) or True):
+            self.runner.resume_interrupted()
+
+        by_tid = {tid: kw for tid, kw in enq_calls}
+        self.assertTrue(by_tid[t_run_wt["id"]].get("skip_clarify"))
+        self.assertTrue(by_tid[t_ver_rel["id"]].get("skip_clarify"))
+
+        # 2. db.tx() catches BaseException (e.g. KeyboardInterrupt) and rolls back cleanly
+        with self.assertRaises(KeyboardInterrupt):
+            with self.db.tx() as conn:
+                conn.execute(
+                    "INSERT INTO settings (key, value_json, updated_at) VALUES (?, ?, ?)",
+                    ("kb_int_key", '"should_rollback"', "2026-01-01T00:00:00Z"),
+                )
+                raise KeyboardInterrupt("simulated interrupt")
+        self.assertEqual(self.db._tx_depth, 0)
+        self.assertIsNone(self.db.get_setting("kb_int_key"))
+        # Subsequent transaction succeeds cleanly
+        self.db.set_setting("after_kb_int", "ok")
+        self.assertEqual(self.db.get_setting("after_kb_int"), "ok")
+
+        # 3. shutdown() checkpoints _ci_remediating tasks and waits for _ask_active to unwind
+        t_ci_rem = self.db.create_task(project_id=proj["id"], title="CI Remediating", prompt="C")
+        self.db.update_task(t_ci_rem["id"], {"status": "shipping"})
+        with self.runner._lock:
+            self.runner._ci_remediating.add(t_ci_rem["id"])
+        with self.runner._ask_lock:
+            self.runner._ask_active.add("ask_test_1")
+
+        def _release_soon() -> None:
+            time.sleep(0.15)
+            with self.runner._lock:
+                self.runner._ci_remediating.discard(t_ci_rem["id"])
+            with self.runner._ask_lock:
+                self.runner._ask_active.discard("ask_test_1")
+
+        t_rel = threading.Thread(target=_release_soon, daemon=True)
+        t_rel.start()
+        t_start = time.monotonic()
+        self.runner.shutdown()
+        elapsed = time.monotonic() - t_start
+        t_rel.join(timeout=2.0)
+        self.assertGreaterEqual(elapsed, 0.1)
+        msgs = self.db.list_messages(t_ci_rem["id"])
+        self.assertTrue(any("Paused cleanly for system update" in m["content"] for m in msgs))
 
 
 if __name__ == "__main__":

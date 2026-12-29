@@ -172,7 +172,13 @@ class DagRecoveryMixin:
                     elif has_worktree and wt_path is not None:
                         cleanup_interrupted_git_state(wt_path)
                         with self._lock:
-                            if tid in self._active or tid in self._pending_ids or tid in self._shipping_active:
+                            if (
+                                tid in self._active
+                                or tid in self._pending_ids
+                                or tid in self._shipping_active
+                                or tid in self._shipping_inflight
+                                or tid in self._ci_remediating
+                            ):
                                 continue
                             self._shipping_active.add(tid)
                         self._pool.submit(self._resume_ship_safe, tid)
@@ -202,7 +208,13 @@ class DagRecoveryMixin:
                         if self.enqueue(tid, skip_clarify=True, verify_only=True):
                             resumed.append(tid)
                     else:
-                        if self.enqueue(tid, skip_clarify=has_session):
+                        skip_c = (
+                            has_session
+                            or has_worktree
+                            or bool(t.get("parent_task_id"))
+                            or t.get("created_by") == "swarm-release"
+                        )
+                        if self.enqueue(tid, skip_clarify=skip_c):
                             resumed.append(tid)
                 elif status == "running":
                     if has_worktree and wt_path is not None:
@@ -211,7 +223,13 @@ class DagRecoveryMixin:
                         if self.enqueue(tid, skip_clarify=True, follow_up_prompt=_RESUME_CONTINUATION_PROMPT):
                             resumed.append(tid)
                     else:
-                        if self.enqueue(tid, skip_clarify=has_session):
+                        skip_c = (
+                            has_session
+                            or has_worktree
+                            or bool(t.get("parent_task_id"))
+                            or t.get("created_by") == "swarm-release"
+                        )
+                        if self.enqueue(tid, skip_clarify=skip_c):
                             resumed.append(tid)
                 elif status == "planning":
                     has_plan = bool((t.get("plan_text") or "").strip() or (t.get("plan_json") or "").strip())
@@ -284,6 +302,15 @@ class DagRecoveryMixin:
             return
         children = self.db.list_child_tasks(parent_id)
         if not children:
+            if parent.get("status") == "swarming":
+                self.db.update_task(
+                    parent_id,
+                    {
+                        "status": "stopped",
+                        "diff_summary": "0/0 workers done",
+                        "finished_at": utcnow(),
+                    },
+                )
             return
         statuses = [c["status"] for c in children]
         total = len(children)

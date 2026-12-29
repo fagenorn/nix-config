@@ -224,7 +224,7 @@ class TaskRunner(DagRecoveryMixin, ReleaseMixin, ShippingMixin, QuickAskMixin):
                     stored[k] = ""
                 stored.clear()
             self._ephemeral_env.clear()
-            active_task_ids = list(self._active | self._shipping_active)
+            active_task_ids = list(self._active | self._shipping_active | self._ci_remediating)
             for ev in self._cancels.values():
                 ev.set()
             for holder in self._procs.values():
@@ -277,8 +277,10 @@ class TaskRunner(DagRecoveryMixin, ReleaseMixin, ShippingMixin, QuickAskMixin):
         while time.monotonic() < deadline:
             procs_alive = any(p.poll() is None for p, _ in tracked_procs)
             with self._lock:
-                workers_alive = bool(self._active or self._shipping_active)
-            if not procs_alive and not workers_alive:
+                workers_alive = bool(self._active or self._shipping_active or self._ci_remediating)
+            with self._ask_lock:
+                asks_alive = bool(self._ask_active)
+            if not procs_alive and not workers_alive and not asks_alive:
                 break
             time.sleep(0.05)
 
@@ -329,32 +331,34 @@ class TaskRunner(DagRecoveryMixin, ReleaseMixin, ShippingMixin, QuickAskMixin):
         """Clear active state; atomically re-enqueue if interrupted for requeue. Returns True if requeued."""
         requeued = False
         with self._lock:
+            requeue_spec = self._requeue_after_cancel.pop(task_id, None)
+            if (
+                requeue_spec is not None
+                and not self._shutting_down.is_set()
+                and task_id not in self._pending_ids
+                and task_id not in self._shipping_active
+                and task_id not in self._shipping_inflight
+                and task_id not in self._ci_remediating
+            ):
+                # Reset DB status to "queued" BEFORE publishing task_id into _pending
+                # and BEFORE releasing self._lock (while task_id is still excluded from _pop_next_locked).
+                try:
+                    cur = self.db.get_task(task_id)
+                    if cur and cur.get("status") != "queued":
+                        self.db.update_task(
+                            task_id,
+                            {"status": "queued", "error": "", "finished_at": ""},
+                            emit_event=False,
+                        )
+                except Exception:
+                    pass
+                sc, fu, rp, vo = requeue_spec
+                self._pending.append((task_id, sc, fu, rp, vo))
+                self._pending_ids.add(task_id)
+                requeued = True
             self._active.discard(task_id)
             self._cancels.pop(task_id, None)
             self._procs.pop(task_id, None)
-            requeue_spec = self._requeue_after_cancel.pop(task_id, None)
-            if requeue_spec is not None and not self._shutting_down.is_set():
-                sc, fu, rp, vo = requeue_spec
-                if (
-                    task_id not in self._pending_ids
-                    and task_id not in self._shipping_active
-                    and task_id not in self._shipping_inflight
-                    and task_id not in self._ci_remediating
-                ):
-                    self._pending.append((task_id, sc, fu, rp, vo))
-                    self._pending_ids.add(task_id)
-                    requeued = True
-        if requeued:
-            try:
-                cur = self.db.get_task(task_id)
-                if cur and cur.get("status") != "queued":
-                    self.db.update_task(
-                        task_id,
-                        {"status": "queued", "error": "", "finished_at": ""},
-                        emit_event=False,
-                    )
-            except Exception:
-                pass
         self._dispatch_pending()
         return requeued
 
@@ -428,6 +432,7 @@ class TaskRunner(DagRecoveryMixin, ReleaseMixin, ShippingMixin, QuickAskMixin):
         follow_up_prompt: str = "",
         revise_plan: bool = False,
         verify_only: bool = False,
+        reset_status: bool = False,
     ) -> bool:
         """Cancel an active turn WITHOUT marking it stopped or clearing ephemeral_env, atomically re-enqueuing on exit."""
         if self._shutting_down.is_set():
@@ -459,6 +464,8 @@ class TaskRunner(DagRecoveryMixin, ReleaseMixin, ShippingMixin, QuickAskMixin):
                             pass
                 return True
             if task_id in self._pending_ids:
+                if reset_status:
+                    self.db.update_task(task_id, {"status": "queued", "error": "", "finished_at": ""})
                 self._pending = deque(x for x in self._pending if x[0] != task_id)
                 self._pending.append((task_id, skip_clarify, follow_up_prompt, revise_plan, verify_only))
                 need_dispatch = True
@@ -471,6 +478,7 @@ class TaskRunner(DagRecoveryMixin, ReleaseMixin, ShippingMixin, QuickAskMixin):
             follow_up_prompt=follow_up_prompt,
             revise_plan=revise_plan,
             verify_only=verify_only,
+            reset_status=reset_status,
         )
 
     def stop_task(self, task_id: str, *, _cascade: bool = False) -> bool:
@@ -539,6 +547,7 @@ class TaskRunner(DagRecoveryMixin, ReleaseMixin, ShippingMixin, QuickAskMixin):
         follow_up_prompt: str = "",
         revise_plan: bool = False,
         verify_only: bool = False,
+        reset_status: bool = False,
     ) -> bool:
         """Schedule a task on the bounded concurrent pool; excess or dependency-gated tasks wait cleanly."""
         if self._shutting_down.is_set():
@@ -560,6 +569,8 @@ class TaskRunner(DagRecoveryMixin, ReleaseMixin, ShippingMixin, QuickAskMixin):
                 or task_id in self._ci_remediating
             ):
                 return False
+            if reset_status:
+                self.db.update_task(task_id, {"status": "queued", "error": "", "finished_at": ""})
             self._pending.append((task_id, skip_clarify, follow_up_prompt, revise_plan, verify_only))
             self._pending_ids.add(task_id)
         self._dispatch_pending()
@@ -703,6 +714,11 @@ class TaskRunner(DagRecoveryMixin, ReleaseMixin, ShippingMixin, QuickAskMixin):
         When `early_done_check` returns True after a failed turn, recovery short-circuits immediately.
         """
         base_fresh_prompt = (fresh_prompt or prompt).strip()
+        effective_idle_timeout = (
+            idle_timeout_seconds
+            if idle_timeout_seconds is not None
+            else self._execution_idle_timeout_seconds(model, effort)
+        )
 
         def _invoke(turn_prompt: str, sid: str) -> TurnResult:
             turn_kwargs: dict[str, Any] = {
@@ -722,8 +738,8 @@ class TaskRunner(DagRecoveryMixin, ReleaseMixin, ShippingMixin, QuickAskMixin):
                 "cancel_event": cancel_ev,
                 "proc_holder": proc_holder,
             }
-            if idle_timeout_seconds is not None and self._backend_accepts_kwarg(backend, "idle_timeout_seconds"):
-                turn_kwargs["idle_timeout_seconds"] = idle_timeout_seconds
+            if effective_idle_timeout is not None and self._backend_accepts_kwarg(backend, "idle_timeout_seconds"):
+                turn_kwargs["idle_timeout_seconds"] = effective_idle_timeout
             ephem_env = self._get_ephemeral_env(task_id)
             if ephem_env:
                 turn_kwargs["extra_env"] = ephem_env
@@ -934,9 +950,15 @@ class TaskRunner(DagRecoveryMixin, ReleaseMixin, ShippingMixin, QuickAskMixin):
             )
             return
 
-        # Keep task in awaiting_approval with prior plan intact if revision failed
+        # Keep task in awaiting_approval with prior plan intact if revision failed;
+        # if no plan exists yet, mark failed so we never offer Approve on an empty plan.
+        has_prior_plan = bool((task.get("plan_text") or "").strip() or (task.get("plan_json") or "").strip())
         err = rev_res.error or "Could not update the plan — please try again."
-        self.db.update_task(task_id, {"status": "awaiting_approval", "error": err})
+        fail_status = "awaiting_approval" if has_prior_plan else "failed"
+        fail_patch: dict[str, Any] = {"status": fail_status, "error": err}
+        if fail_status == "failed":
+            fail_patch["finished_at"] = utcnow()
+        self.db.update_task(task_id, fail_patch)
         self.db.add_message(task_id, "system", f"Plan update failed: {err}", project_id=project["id"])
 
     def _execute_pipeline(
@@ -1228,11 +1250,12 @@ class TaskRunner(DagRecoveryMixin, ReleaseMixin, ShippingMixin, QuickAskMixin):
                 if q.get("answer") and q.get("answered_by") != "system"
             ]
             full_execute_prompt = _build_execute_prompt(project, task, self.db, answered_qa=answered_qa)
+            existing_sid = (task.get("session_id") or "").strip()
             if follow_up_prompt:
-                exec_prompt = follow_up_prompt
                 fresh_fallback_prompt = (
                     f"{full_execute_prompt}\n\nLatest follow-up / continuation instructions:\n{follow_up_prompt}"
                 )
+                exec_prompt = follow_up_prompt if existing_sid else fresh_fallback_prompt
             else:
                 exec_prompt = full_execute_prompt
                 fresh_fallback_prompt = full_execute_prompt
@@ -1336,7 +1359,7 @@ class TaskRunner(DagRecoveryMixin, ReleaseMixin, ShippingMixin, QuickAskMixin):
         ship_mode = project.get("ship_mode", "auto_merge")
         pr_body = _strip_control_blocks(res_text)
         has_repo_changes = bool(diff["files"] or diff.get("commits") or diff.get("commit_count"))
-        if ship_mode == "auto_merge" and not has_repo_changes:
+        if ship_mode in ("auto_merge", "auto_pr") and not has_repo_changes:
             # Clean 0-file completion (e.g. read-only audit/research worker): transition to shipped
             # so downstream DAG `depends_on` workers unblock immediately instead of deadlocking in `ready`.
             self.clear_ephemeral_env(task_id)

@@ -567,7 +567,9 @@ class AgyBackend(AgentBackend):
                 text = str(final_result["response"]).strip()
             if isinstance(final_result.get("structured_output"), dict):
                 structured = final_result["structured_output"]
-            u = final_result.get("usage") or {}
+            u = final_result.get("usage")
+            if not isinstance(u, dict):
+                u = {}
             usage = TokenUsage(
                 input_tokens=int(u.get("input_tokens") or 0),
                 output_tokens=int(u.get("output_tokens") or 0),
@@ -975,6 +977,8 @@ class CodexBackend(AgentBackend):
         if model:
             cmd += ["-m", model]
         clean_effort = (effort or "").strip().lower()
+        if clean_effort == "max":
+            clean_effort = "xhigh"
         if clean_effort in ("minimal", "low", "medium", "high", "xhigh"):
             cmd += ["-c", f"model_reasoning_effort={clean_effort}"]
         if json_schema is not None:
@@ -1061,9 +1065,13 @@ class CodexBackend(AgentBackend):
                     else:
                         active_tools.add(item_id)
                     exit_code = item.get("exit_code")
+                    item_status = str(item.get("status") or "").strip().lower()
                     tool_err = item.get("error")
-                    if itype == "command_execution" and exit_code is not None and exit_code != 0 and not tool_err:
-                        tool_err = {"message": f"exit code {exit_code}", "exit_code": exit_code}
+                    if itype == "command_execution" and not tool_err:
+                        if exit_code is not None and exit_code != 0:
+                            tool_err = {"message": f"exit code {exit_code}", "exit_code": exit_code}
+                        elif item_status == "failed":
+                            tool_err = {"message": "command execution failed"}
                     if on_event:
                         tool_ev: dict[str, Any] = {
                             "type": "tool",
@@ -1078,6 +1086,8 @@ class CodexBackend(AgentBackend):
                         on_event(tool_ev)
             elif etype == "turn.completed":
                 active_tools.clear()
+                turn_failed = False
+                turn_error = ""
                 u = ev.get("usage")
                 if isinstance(u, dict):
                     usage.input_tokens += int(u.get("input_tokens") or 0)
