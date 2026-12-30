@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import json
+import math
 import os
 import re
 import shutil
@@ -585,8 +586,15 @@ class AgyBackend(AgentBackend):
                             "parameters": tinfo.get("parameters") if isinstance(tinfo.get("parameters"), dict) else {},
                             "output": _truncate_head_tail(str(tinfo.get("output", "")), 4000),
                             "error": tinfo.get("error"),
-                            "duration_seconds": su.get("duration_seconds"),
                         }
+                        raw_dur = su.get("duration_seconds")
+                        if (
+                            isinstance(raw_dur, (int, float))
+                            and not isinstance(raw_dur, bool)
+                            and math.isfinite(raw_dur)
+                            and raw_dur >= 0
+                        ):
+                            tool_ev["duration_seconds"] = raw_dur
                         raw_ec = tinfo.get("exit_code")
                         if raw_ec is None:
                             raw_ec = tinfo.get("exitCode")
@@ -900,18 +908,18 @@ class ClaudeBackend(AgentBackend):
                                 else None
                             )
                             if on_event:
-                                on_event(
-                                    {
-                                        "type": "tool",
-                                        "state": "DONE",
-                                        "name": (meta or {}).get("name", "tool"),
-                                        "parameters": (meta or {}).get("parameters", {}),
-                                        "output": _truncate_head_tail(out_text, 4000),
-                                        "error": {"message": out_text[:500] or "Tool error"} if is_err else None,
-                                        "is_error": is_err,
-                                        "duration_seconds": dur_s,
-                                    }
-                                )
+                                tool_ev = {
+                                    "type": "tool",
+                                    "state": "DONE",
+                                    "name": (meta or {}).get("name", "tool"),
+                                    "parameters": (meta or {}).get("parameters", {}),
+                                    "output": _truncate_head_tail(out_text, 4000),
+                                    "error": {"message": out_text[:500] or "Tool error"} if is_err else None,
+                                    "is_error": is_err,
+                                }
+                                if dur_s is not None and math.isfinite(dur_s) and dur_s >= 0:
+                                    tool_ev["duration_seconds"] = dur_s
+                                on_event(tool_ev)
             elif etype == "result":
                 active_tools.clear()
                 final_result = ev

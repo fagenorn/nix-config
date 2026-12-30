@@ -1,7 +1,14 @@
 import type { RefObject } from "react";
 import { ChevronDown, ChevronRight, GitBranch, Loader2, Terminal } from "lucide-react";
 import type { Message, Task, ToolEvent } from "../types";
-import { formatTokens, timeAgo } from "./StatusBadge";
+import {
+  formatTokens,
+  formatToolDuration,
+  formatUsd,
+  isFiniteNumber,
+  summarizeToolParameters,
+} from "./formatters";
+import { timeAgo } from "./StatusBadge";
 
 interface Props {
   task: Task;
@@ -24,6 +31,11 @@ export function TaskTechnicalTab({
   onToggleTool,
   bottomRef,
 }: Props) {
+  const totalTokens =
+    (isFiniteNumber(task.input_tokens) ? task.input_tokens : 0) +
+    (isFiniteNumber(task.output_tokens) ? task.output_tokens : 0);
+  const costLabel = formatUsd(task.cost_usd, { hideZero: true });
+
   return (
     <div className="space-y-4">
       {/* Developer Metadata Bar */}
@@ -39,10 +51,10 @@ export function TaskTechnicalTab({
           </span>
         )}
         {task.head_commit && <span>HEAD: {task.head_commit.slice(0, 8)}</span>}
-        {(task.input_tokens > 0 || task.output_tokens > 0) && (
+        {totalTokens > 0 && (
           <span>
-            {formatTokens(task.input_tokens + task.output_tokens)} tokens
-            {task.cost_usd > 0 ? ` · $${task.cost_usd.toFixed(2)}` : ""}
+            {formatTokens(totalTokens)} tokens
+            {costLabel ? ` · ${costLabel}` : ""}
           </span>
         )}
       </div>
@@ -85,12 +97,8 @@ export function TaskTechnicalTab({
           {allTools.slice(-60).map((t, idx) => {
             const absIdx = Math.max(0, allTools.length - 60) + idx;
             const open = Boolean(expandedTools[absIdx]);
-            const summary =
-              (t.parameters?.CommandLine as string) ||
-              (t.parameters?.command as string) ||
-              (t.parameters?.Path as string) ||
-              (t.parameters?.file_path as string) ||
-              JSON.stringify(t.parameters || {}).slice(0, 90);
+            const summary = summarizeToolParameters(t.parameters);
+            const durationLabel = formatToolDuration(t.duration_seconds);
             return (
               <div
                 key={absIdx}
@@ -115,14 +123,14 @@ export function TaskTechnicalTab({
                     <span className="font-mono text-zinc-200 font-medium">{t.name}</span>
                     <span className="font-mono text-zinc-500 truncate">{summary}</span>
                   </div>
-                  {t.duration_seconds !== undefined && (
-                    <span className="font-mono text-[11px] text-zinc-500 shrink-0">{t.duration_seconds.toFixed(1)}s</span>
+                  {durationLabel && (
+                    <span className="font-mono text-[11px] text-zinc-500 shrink-0">{durationLabel}</span>
                   )}
                 </button>
                 {open && (
                   <div className="border-t border-zinc-800/80 p-3 space-y-2 bg-black/40 font-mono text-[11px]">
                     <pre className="text-zinc-400 overflow-x-auto whitespace-pre-wrap">
-                      {JSON.stringify(t.parameters, null, 2)}
+                      {JSON.stringify(t.parameters ?? {}, null, 2)}
                     </pre>
                     {t.output && (
                       <pre className="text-zinc-200 overflow-x-auto whitespace-pre-wrap border-t border-zinc-800 pt-2 max-h-72">

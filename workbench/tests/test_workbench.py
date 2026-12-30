@@ -291,6 +291,7 @@ class WorkbenchEndToEndTest(unittest.TestCase):
             "import json, sys\n"
             "print(json.dumps({'event':'init','conversation_id':'agy-conv-99','init':{'cwd':'.','tools':['run_command']}}))\n"
             "print(json.dumps({'event':'step_update','step_update':{'conversation_id':'agy-conv-99','step_index':1,'state':'ACTIVE','step_type':'agent_response','text_delta':'Hello '}}))\n"
+            "print(json.dumps({'event':'step_update','step_update':{'conversation_id':'agy-conv-99','step_index':2,'state':'ACTIVE','step_type':'tool','tool_name':'run_command','duration_seconds':None,'tool_info':{'name':'run_command','parameters':{'CommandLine':'ls'},'output':''}}}))\n"
             "print(json.dumps({'event':'step_update','step_update':{'conversation_id':'agy-conv-99','step_index':2,'state':'DONE','step_type':'tool','tool_name':'run_command','duration_seconds':0.2,'tool_info':{'name':'run_command','parameters':{'CommandLine':'ls'},'output':'a.py\\n'}}}))\n"
             "print(json.dumps({'event':'result','result':{'conversation_id':'agy-conv-99','status':'SUCCESS','response':'Hello world','structured_output':{'clear':True,'title':'T','plan_summary':'P','questions':[]},'duration_seconds':1.1,'num_turns':1,'usage':{'input_tokens':120,'output_tokens':45,'thinking_tokens':10,'cache_read_tokens':80}}}))\n"
         )
@@ -305,7 +306,12 @@ class WorkbenchEndToEndTest(unittest.TestCase):
         self.assertEqual(res.structured["clear"], True)
         self.assertEqual(res.usage.input_tokens, 120)
         self.assertEqual(res.usage.thinking_tokens, 10)
-        self.assertTrue(any(e["type"] == "tool" and e["name"] == "run_command" for e in events))
+        tool_events = [e for e in events if e["type"] == "tool" and e["name"] == "run_command"]
+        self.assertEqual(len(tool_events), 2)
+        self.assertEqual(tool_events[0]["state"], "ACTIVE")
+        self.assertNotIn("duration_seconds", tool_events[0])
+        self.assertEqual(tool_events[1]["state"], "DONE")
+        self.assertAlmostEqual(tool_events[1]["duration_seconds"], 0.2, places=2)
 
     def test_concurrent_merge_queue_and_conflict_auto_resolve(self) -> None:
         """Two concurrent tasks modify the SAME file; MergeQueue rebases and auto-resolves conflicts."""

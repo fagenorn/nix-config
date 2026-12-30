@@ -105,9 +105,4 @@ export function timeAgo(iso?: string): string {
   return `${Math.floor(hr / 24)}d ago`;
 }
 
-export function formatTokens(n: number): string {
-  if (!n) return "0";
-  if (n >= 1_000_000) return `${(n / 1_000_000).toFixed(1)}M`;
-  if (n >= 1_000) return `${(n / 1_000).toFixed(1)}k`;
-  return String(n);
-}
+export { formatTokens } from "./formatters";

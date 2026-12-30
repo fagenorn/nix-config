@@ -50,7 +50,7 @@ interface Props {
   onTurnIntoSprint: (thread: AskThread, instructions?: string) => Promise<void>;
 }
 
-function formatDurationSeconds(sec?: number): string {
+function formatDurationSeconds(sec?: number | null): string {
   if (typeof sec !== "number" || !Number.isFinite(sec) || sec <= 0) return "";
   if (sec < 60) return `${sec.toFixed(1)}s`;
   const mins = Math.floor(sec / 60);

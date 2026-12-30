@@ -2,24 +2,16 @@ import { useCallback, useEffect, useRef, useState } from "react";
 import { AlertCircle, ArrowUpRight, Clock, Coins, Gauge, Layers, Loader2, RefreshCw } from "lucide-react";
 import { api } from "../api";
 import type { InsightsData, Project, QuotaBucket } from "../types";
-import { formatTokens, StatusBadge, timeAgo } from "./StatusBadge";
+import { formatDuration, formatTokens, formatUsd, isFiniteNumber } from "./formatters";
+import { StatusBadge, timeAgo } from "./StatusBadge";
 import { StarterBadge } from "./StarterBadge";
+
+export { formatDuration };
 
 interface Props {
   projects: Project[];
   currentActor: string;
   onSelectTask: (taskId: string) => void;
-}
-
-export function formatDuration(seconds: number): string {
-  const s = Math.max(0, Math.round(seconds));
-  if (s < 60) return `${s}s`;
-  const m = Math.floor(s / 60);
-  const remS = s % 60;
-  if (m < 60) return remS > 0 ? `${m}m ${remS}s` : `${m}m`;
-  const h = Math.floor(m / 60);
-  const remM = m % 60;
-  return remM > 0 ? `${h}h ${remM}m` : `${h}h`;
 }
 
 export function formatResetCountdown(iso: string): string {
@@ -169,7 +161,10 @@ export function InsightsView({ projects, currentActor, onSelectTask }: Props) {
 
   const { quotas, analytics } = data;
   const { summary, by_project, sprints, quick_ask } = analytics;
-  const maxProjCost = Math.max(0.01, ...by_project.map((p) => p.estimated_cost_usd));
+  const maxProjCost = Math.max(
+    0.01,
+    ...by_project.map((p) => (isFiniteNumber(p.estimated_cost_usd) ? p.estimated_cost_usd : 0))
+  );
 
   return (
     <div className="max-w-5xl mx-auto px-4 sm:px-6 py-6 space-y-6">
@@ -416,10 +411,10 @@ export function InsightsView({ projects, currentActor, onSelectTask }: Props) {
               <Coins className="w-3.5 h-3.5" /> API-Equiv Value
             </div>
             <div className="text-2xl font-semibold text-zinc-100 tabular-nums">
-              ${summary.estimated_cost_usd.toFixed(2)}
+              {formatUsd(summary.estimated_cost_usd) ?? "$0.00"}
             </div>
             <div className="text-[11px] text-zinc-500">
-              ~${summary.avg_cost_usd.toFixed(2)} avg / sprint
+              ~{formatUsd(summary.avg_cost_usd) ?? "$0.00"} avg / sprint
             </div>
           </div>
 
@@ -453,7 +448,7 @@ export function InsightsView({ projects, currentActor, onSelectTask }: Props) {
             <div className="flex items-center gap-3 font-mono text-zinc-300 tabular-nums">
               <span>{formatTokens(quick_ask.total_tokens)} tok</span>
               <span className="text-zinc-500">·</span>
-              <span>${quick_ask.estimated_cost_usd.toFixed(2)} est.</span>
+              <span>{formatUsd(quick_ask.estimated_cost_usd) ?? "$0.00"} est.</span>
             </div>
           </div>
         )}
@@ -464,7 +459,8 @@ export function InsightsView({ projects, currentActor, onSelectTask }: Props) {
             <div className="text-xs font-medium text-zinc-300">By Project</div>
             <div className="space-y-2.5">
               {by_project.map((p) => {
-                const pct = Math.max(4, Math.round((p.estimated_cost_usd / maxProjCost) * 100));
+                const projCost = isFiniteNumber(p.estimated_cost_usd) ? p.estimated_cost_usd : 0;
+                const pct = Math.max(4, Math.round((projCost / maxProjCost) * 100));
                 return (
                   <div key={p.project_id} className="space-y-1">
                     <div className="flex items-center justify-between gap-2 text-xs">
@@ -475,7 +471,7 @@ export function InsightsView({ projects, currentActor, onSelectTask }: Props) {
                         </span>
                       </div>
                       <span className="font-mono text-zinc-200 tabular-nums shrink-0">
-                        ${p.estimated_cost_usd.toFixed(2)}
+                        {formatUsd(p.estimated_cost_usd) ?? "$0.00"}
                       </span>
                     </div>
                     <div className="h-1 w-full rounded-full bg-zinc-900 overflow-hidden">
@@ -534,7 +530,7 @@ export function InsightsView({ projects, currentActor, onSelectTask }: Props) {
 
                   <div className="flex items-center gap-3 shrink-0">
                     <div className="text-right tabular-nums">
-                      <div className="text-xs font-mono text-zinc-200">${s.estimated_cost_usd.toFixed(2)}</div>
+                      <div className="text-xs font-mono text-zinc-200">{formatUsd(s.estimated_cost_usd) ?? "$0.00"}</div>
                       <div className="text-[11px] text-zinc-500">{formatDuration(s.duration_seconds)}</div>
                     </div>
                     <StatusBadge status={s.status} compact />

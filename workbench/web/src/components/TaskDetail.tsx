@@ -57,7 +57,7 @@ import {
   humanizePhase,
   humanizeTool,
 } from "./humanize";
-import { formatDuration } from "./InsightsView";
+import { formatTaskDuration, formatUsd } from "./formatters";
 import { MarkdownView } from "./MarkdownView";
 
 interface Props {
@@ -573,14 +573,18 @@ export function TaskDetail({
                   variant="detail"
                 />
                 {humanizedDiff && <span>· {humanizedDiff}</span>}
-                {task.duration_seconds !== undefined && task.duration_seconds > 0 && (
-                  <span>· {formatDuration(task.duration_seconds)}</span>
-                )}
-                {task.estimated_cost_usd !== undefined && task.estimated_cost_usd > 0 && (
-                  <span title="Estimated API-equivalent token value">
-                    · ~${task.estimated_cost_usd.toFixed(2)} API value
-                  </span>
-                )}
+                {(() => {
+                  const durationLabel = formatTaskDuration(task.duration_seconds);
+                  return durationLabel ? <span>· {durationLabel}</span> : null;
+                })()}
+                {(() => {
+                  const estCostLabel = formatUsd(task.estimated_cost_usd, { hideZero: true });
+                  return estCostLabel ? (
+                    <span title="Estimated API-equivalent token value">
+                      · ~{estCostLabel} API value
+                    </span>
+                  ) : null;
+                })()}
                 <span>· Updated {timeAgo(task.updated_at)}</span>
               </div>
             </div>

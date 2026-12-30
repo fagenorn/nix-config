@@ -134,8 +134,8 @@ export interface Task {
   thinking_tokens: number;
   cost_usd: number;
   archived?: number;
-  duration_seconds?: number;
-  estimated_cost_usd?: number;
+  duration_seconds?: number | null;
+  estimated_cost_usd?: number | null;
   open_questions?: number;
 }
 
@@ -201,7 +201,7 @@ export interface ToolEvent {
   parameters: Record<string, unknown>;
   output: string;
   error?: { message?: string } | null;
-  duration_seconds?: number;
+  duration_seconds?: number | null;
 }
 
 export interface SwarmEvent {
@@ -226,7 +226,7 @@ export interface AskTool {
   phase?: AskPhase;
   parameters?: Record<string, unknown>;
   output?: string;
-  duration_seconds?: number;
+  duration_seconds?: number | null;
   started_at?: string;
 }
 
@@ -236,7 +236,7 @@ export interface AskMessage {
   role: "user" | "assistant";
   content: string;
   tools?: AskTool[];
-  duration_seconds?: number;
+  duration_seconds?: number | null;
   input_tokens?: number;
   output_tokens?: number;
   cache_read_tokens?: number;
