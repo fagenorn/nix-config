@@ -169,6 +169,9 @@ let
   # the auth secrets, so only these keys are owned here. Chunked prefill interleaves a long
   # (cache-miss) prefill with everyone else's decode instead of stalling it, and keeps each
   # prefill's transient Metal buffers small; with 4+ requests in flight it doubled per-request speed.
+  # `max_concurrent_requests = 10` raises the admission cap above oMLX's default 8 so overlap bursts
+  # between local/tailnet Swarm traffic and owner-hosted JarBird (cap 6) avoid hitting the
+  # wait-queue TTFS cliff observed above 8 active requests.
   # Burst decode is kept "off" (max_steps=1, budget=0s) so every decode step flushes immediately to
   # SSE rather than coalescing 200 ms (~19-23 tokens / 72-140 chars) per chunk inside
   # RequestOutputCollector: measured on NemoChonk-Nano-95B-A7B-Uncensored-oQ4e-mtp this cuts
@@ -184,6 +187,7 @@ let
   # closely.
   serverSettings = builtins.toJSON {
     scheduler.chunked_prefill = true;
+    scheduler.max_concurrent_requests = 10;
     server.burst_decode_mode = "off";
     integrations.splash_max_memory_gb = 200;
     # Cap SSD prefix cache so freeing disk space from retired models does not let

@@ -33,8 +33,12 @@ dashboard can already fail with TemplateNotFound.
 
 `NemoChonk-Nano-95B-A7B-Uncensored-oQ4e-mtp`, installed by oMLX's admin
 downloader under `models/dsif2012/`, is the single pinned default model with MTP
-enabled and `max_context_window` capped at 409600 tokens. The memory guard stays
-`custom` at the 192 GB ceiling read from `memory-budget.nix`, and
+enabled and `max_context_window` capped at 409600 tokens. The scheduler declares
+`scheduler.max_concurrent_requests = 10` (up from oMLX's default 8 to absorb
+overlap bursts between local/tailnet Swarm traffic and owner-hosted JarBird
+without hitting the wait-queue TTFS cliff observed above 8 active requests) with
+`scheduler.chunked_prefill = true` and `server.burst_decode_mode = "off"`. The
+memory guard stays `custom` at the 192 GB ceiling read from `memory-budget.nix`, and
 `cache.ssd_cache_max_size` is capped at `"256GB"` so freeing disk space from retired
 models (`TensorFold/GLM-5.3-Flash-MLX-oQ4-MTP`, `unsloth/Qwen3.8-Flash-Next-GGUF`,
 and `incoai/Qwen3.8-Flash-Next-DFlash2`) does not let `"auto"` expand the SSD prefix
@@ -681,10 +685,12 @@ the real schema and executing the real Anthropic endpoint to engine preflight.
 GPU inference is covered separately by deployed Claude-shaped smoke requests.
 
 After a Homebrew update, incompatible patches require checking upstream before
-regenerating or removing them. Two patches are applied: the GLM fix tracks
+regenerating or removing them. Three patches are applied: the GLM fix tracks
 upstream PR4644 (kept while `GLM-5.3-Flash-Abliterated-MLX-4bit` remains on disk),
-and the effort patch is the local compatibility change for nix-config issue410.
-Both were last checked against oMLX 0.8.9, which still needs both.
+the effort patch is the local compatibility change for nix-config issue410, and
+the SSE patch adds `no-transform` to `Cache-Control` on streaming responses.
+All three were last checked against oMLX 0.8.9 (pinned formula) and 0.8.10.dev2,
+which still need all three.
 
 ## Host declaration and `prepare`
 

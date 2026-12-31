@@ -39,6 +39,10 @@ class OmlxDeclarationTest(unittest.TestCase):
             {"is_pinned": False, "is_default": False},
         )
         self.assertEqual(
+            self.got["server"]["scheduler"],
+            {"chunked_prefill": True, "max_concurrent_requests": 10},
+        )
+        self.assertEqual(
             self.got["server"]["memory"],
             {"memory_guard_tier": "custom", "memory_guard_custom_ceiling_gb": 192},
         )

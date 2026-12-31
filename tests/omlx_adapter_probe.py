@@ -42,6 +42,9 @@ class CapturedPreflight(Exception):
 
 
 class Lease:
+    def __init__(self, *args, **kwargs):
+        pass
+
     async def release(self):
         pass
 

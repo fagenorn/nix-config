@@ -87,9 +87,10 @@ class OmlxConfigureTest(unittest.TestCase):
             "from pathlib import Path\n"
             "from omlx.settings import CacheSettings, SchedulerSettings, MemorySettings\n"
             "s = json.load(open(sys.argv[1]))\n"
+            "sched = SchedulerSettings.from_dict(s['scheduler'])\n"
             "m = MemorySettings.from_dict(s['memory'])\n"
             "c = CacheSettings.from_dict(s['cache'])\n"
-            "print(json.dumps([SchedulerSettings.from_dict(s['scheduler']).chunked_prefill,"
+            "print(json.dumps([sched.chunked_prefill, sched.max_concurrent_requests,"
             " m.memory_guard_tier, m.memory_guard_custom_ceiling_gb,"
             " c.ssd_cache_max_size, c.get_ssd_cache_max_size_bytes(Path('/tmp'))]))\n"
         )
@@ -101,7 +102,7 @@ class OmlxConfigureTest(unittest.TestCase):
         self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
         self.assertEqual(
             json.loads(result.stdout),
-            [True, "custom", 192.0, "256GB", 256 * 1024**3],
+            [True, 10, "custom", 192.0, "256GB", 256 * 1024**3],
         )
 
     def test_real_adapter_schema_and_route(self):
@@ -145,6 +146,7 @@ class OmlxConfigureTest(unittest.TestCase):
         self.assertEqual(server["auth"]["api_key"], "test-secret-preserved")
         self.assertEqual(server["scheduler"]["max_num_seqs"], 3)
         self.assertTrue(server["scheduler"]["chunked_prefill"])
+        self.assertEqual(server["scheduler"]["max_concurrent_requests"], 10)
         self.assertEqual(server["cache"]["ssd_cache_max_size"], "256GB")
         self.assertEqual(server["server"]["port"], 8123)
         self.assertNotIn("test-secret-preserved", result.stdout + result.stderr)
