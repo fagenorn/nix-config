@@ -41,7 +41,8 @@ async function req<T>(url: string, init?: RequestInit): Promise<T> {
 }
 
 export const api = {
-  bootstrap: () => req<BootstrapData>("/api/bootstrap"),
+  bootstrap: (refresh = false) =>
+    req<BootstrapData>(`/api/bootstrap${refresh ? "?refresh=1" : ""}`),
   backends: () => req<{ backends: BackendStatus[] }>("/api/backends"),
   quotas: (refresh = false) => req<ProviderQuotas>(`/api/quotas${refresh ? "?refresh=1" : ""}`),
   insights: (opts: { days?: number | null; projectId?: string | null; refresh?: boolean } = {}) => {
@@ -54,7 +55,10 @@ export const api = {
   },
   scanRepos: () => req<{ repos: ScannedRepo[]; templates: Record<string, StackTemplate> }>("/api/projects/scan"),
   updateSettings: (patch: Partial<Settings>) =>
-    req<{ ok: boolean; settings: Settings }>("/api/settings", { method: "POST", body: JSON.stringify(patch) }),
+    req<{ ok: boolean; settings: Settings; settings_version?: number; settings_epoch?: string }>("/api/settings", {
+      method: "POST",
+      body: JSON.stringify(patch),
+    }),
 
   // agy Auth
   agyStartLogin: () => req<{ ok: boolean; url: string; output: string; error?: string }>("/api/backends/agy/login/start", { method: "POST", body: "{}" }),

@@ -52,6 +52,7 @@ from .api_helpers import (
     _sanitize_mime_for_serve,
     _serve_static_file,
     _validate_mime,
+    _validate_settings_patch,
 )
 from .backends import BackendRegistry
 from .db import Database, EventQueue
@@ -443,16 +444,22 @@ def _make_handler(app: WorkbenchApp) -> type[BaseHTTPRequestHandler]:
 
                 if path == "/api/bootstrap":
                     force = qs.get("refresh", ["0"])[0].lower() in ("1", "true", "yes")
+                    # Probe backend statuses BEFORE reading SQLite so slow CLI checks never
+                    # return a stale settings/tasks snapshot captured before the probe finished.
+                    backends = app.backends.all_statuses(force_refresh=force)
+                    settings, settings_version, settings_epoch = app.db.get_settings_with_version()
                     self._send_json(
                         {
                             "actor": self._actor(),
                             "host": _host_health(),
                             "ui_version": app.ui_version,
-                            "settings": app.db.get_settings(),
+                            "settings": settings,
+                            "settings_version": settings_version,
+                            "settings_epoch": settings_epoch,
                             "projects": app.db.list_projects(),
                             "tasks": app.db.list_tasks(include_archived=True, limit=200, compact=True),
                             "open_questions": app.db.list_questions(only_open=True),
-                            "backends": app.backends.all_statuses(force_refresh=force),
+                            "backends": backends,
                             "templates": STACK_TEMPLATES,
                         }
                     )
@@ -490,7 +497,14 @@ def _make_handler(app: WorkbenchApp) -> type[BaseHTTPRequestHandler]:
                     return
 
                 if path == "/api/settings":
-                    self._send_json({"settings": app.db.get_settings()})
+                    settings, settings_version, settings_epoch = app.db.get_settings_with_version()
+                    self._send_json(
+                        {
+                            "settings": settings,
+                            "settings_version": settings_version,
+                            "settings_epoch": settings_epoch,
+                        }
+                    )
                     return
 
                 if path == "/api/learnings":
@@ -652,9 +666,16 @@ def _make_handler(app: WorkbenchApp) -> type[BaseHTTPRequestHandler]:
                 if path == "/api/settings":
                     if not self._require_owner():
                         return
-                    for k, v in body.items():
-                        app.db.set_setting(k, v)
-                    self._send_json({"ok": True, "settings": app.db.get_settings()})
+                    validated = _validate_settings_patch(body)
+                    settings, settings_version, settings_epoch = app.db.set_settings(validated)
+                    self._send_json(
+                        {
+                            "ok": True,
+                            "settings": settings,
+                            "settings_version": settings_version,
+                            "settings_epoch": settings_epoch,
+                        }
+                    )
                     return
 
                 if path == "/api/learnings":

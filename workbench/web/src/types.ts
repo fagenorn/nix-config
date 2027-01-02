@@ -305,6 +305,8 @@ export interface BootstrapData {
   host: HostHealth;
   ui_version?: string;
   settings: Settings;
+  settings_version?: number;
+  settings_epoch?: string;
   projects: Project[];
   tasks: Task[];
   open_questions: Question[];

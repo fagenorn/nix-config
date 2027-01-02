@@ -47,6 +47,8 @@ class Database:
         self._subscribers_lock = threading.Lock()
         self._subscribers: list[Any] = []
         self._analytics_version = 0
+        self._settings_epoch = new_id("se_")
+        self._settings_version = 0
 
     def _bump_analytics_version(self) -> None:
         with self._lock:
@@ -190,15 +192,19 @@ class Database:
 
     # --- Settings ---
 
+    def get_settings_with_version(self) -> tuple[dict[str, Any], int, str]:
+        with self._lock:
+            rows = self._conn.execute("SELECT key, value_json FROM settings").fetchall()
+            out = dict(DEFAULT_SETTINGS)
+            for r in rows:
+                try:
+                    out[r["key"]] = json.loads(r["value_json"])
+                except Exception:
+                    pass
+            return out, self._settings_version, self._settings_epoch
+
     def get_settings(self) -> dict[str, Any]:
-        rows = self.query_all("SELECT key, value_json FROM settings")
-        out = dict(DEFAULT_SETTINGS)
-        for r in rows:
-            try:
-                out[r["key"]] = json.loads(r["value_json"])
-            except Exception:
-                pass
-        return out
+        return self.get_settings_with_version()[0]
 
     def get_setting(self, key: str, default: Any = None) -> Any:
         row = self.query_one("SELECT value_json FROM settings WHERE key = ?", (key,))
@@ -209,20 +215,51 @@ class Database:
         except Exception:
             return default
 
-    def set_setting(self, key: str, value: Any) -> None:
+    def set_settings(self, updates: dict[str, Any]) -> tuple[dict[str, Any], int, str]:
+        """Atomically persist one or more settings in a single transaction and emit one SSE event."""
+        if not updates:
+            return self.get_settings_with_version()
         now = utcnow()
+        keys = list(updates.keys())
         with self.tx() as conn:
-            conn.execute(
-                """
-                INSERT INTO settings (key, value_json, updated_at) VALUES (?, ?, ?)
-                ON CONFLICT(key) DO UPDATE SET value_json = excluded.value_json, updated_at = excluded.updated_at
-                """,
-                (key, json.dumps(value), now),
-            )
-        self.emit("settings.updated", {"key": key, "value": value}, persist=False)
+            for key, value in updates.items():
+                conn.execute(
+                    """
+                    INSERT INTO settings (key, value_json, updated_at) VALUES (?, ?, ?)
+                    ON CONFLICT(key) DO UPDATE SET value_json = excluded.value_json, updated_at = excluded.updated_at
+                    """,
+                    (key, json.dumps(value), now),
+                )
+            self._settings_version += 1
+            merged, version, epoch = self.get_settings_with_version()
+        payload: dict[str, Any] = {
+            "keys": keys,
+            "settings": merged,
+            "settings_version": version,
+            "settings_epoch": epoch,
+        }
+        if len(keys) == 1:
+            k0 = keys[0]
+            payload["key"] = k0
+            payload["value"] = updates[k0]
+        self.emit("settings.updated", payload, persist=False)
+        return merged, version, epoch
+
+    def set_setting(self, key: str, value: Any) -> None:
+        self.set_settings({key: value})
 
     def delete_setting(self, key: str) -> None:
-        self.execute("DELETE FROM settings WHERE key = ?", (key,))
+        with self.tx() as conn:
+            deleted = conn.execute("DELETE FROM settings WHERE key = ?", (key,)).rowcount
+            if deleted:
+                self._settings_version += 1
+                merged, version, epoch = self.get_settings_with_version()
+        if deleted:
+            self.emit(
+                "settings.updated",
+                {"keys": [key], "key": key, "deleted": True, "settings": merged, "settings_version": version, "settings_epoch": epoch},
+                persist=False,
+            )
 
     # --- Projects ---
 

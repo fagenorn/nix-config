@@ -4823,6 +4823,159 @@ class WorkbenchEndToEndTest(unittest.TestCase):
                 )
                 self.assertEqual(res.returncode, 0, f"starter.test.mjs failed:\n{res.stdout}\n{res.stderr}")
 
+    def test_global_defaults_atomic_batch_save_versioning_validation_and_ui_sync(self) -> None:
+        """Multi-field Global Defaults save atomically with one SSE event, monotonic version, fresh bootstrap, and validation."""
+        import queue as queue_mod
+        import shutil
+        import urllib.error
+
+        # Subscribe directly to the in-process SSE bus to assert atomic event emission
+        ev_q: queue_mod.Queue[dict[str, Any]] = queue_mod.Queue()
+        self.db.subscribe(ev_q)
+        try:
+            boot0 = self._get("/api/bootstrap")
+            v0 = boot0["settings_version"]
+            epoch = boot0["settings_epoch"]
+            self.assertIsInstance(v0, int)
+            self.assertTrue(isinstance(epoch, str) and len(epoch) > 0)
+
+            patch1 = {
+                "default_backend": "claude",
+                "default_model": "opus",
+                "default_effort": "medium",
+                "max_parallel_tasks": 8,
+                "auto_clarify": False,
+                "auto_decompose": False,
+            }
+            res1 = self._post("/api/settings", patch1)
+            self.assertTrue(res1["ok"])
+            self.assertEqual(res1["settings_version"], v0 + 1)
+            self.assertEqual(res1["settings_epoch"], epoch)
+            for k, val in patch1.items():
+                self.assertEqual(res1["settings"][k], val, f"Mismatch on saved field {k}")
+
+            # Exactly ONE settings.updated SSE event must be emitted for the entire 6-field save
+            emitted: list[dict[str, Any]] = []
+            while True:
+                try:
+                    ev = ev_q.get_nowait()
+                    if ev and ev.get("kind") == "settings.updated":
+                        emitted.append(ev)
+                except queue_mod.Empty:
+                    break
+            self.assertEqual(len(emitted), 1, f"Expected 1 atomic settings.updated event, got {len(emitted)}: {emitted}")
+            payload = emitted[0]["payload"]
+            self.assertEqual(set(payload["keys"]), set(patch1.keys()))
+            self.assertEqual(payload["settings_version"], v0 + 1)
+            self.assertEqual(payload["settings_epoch"], epoch)
+            for k, val in patch1.items():
+                self.assertEqual(payload["settings"][k], val)
+
+            # GET /api/settings and GET /api/bootstrap immediately agree with all 6 saved values
+            got_settings = self._get("/api/settings")
+            self.assertEqual(got_settings["settings_version"], v0 + 1)
+            self.assertEqual(got_settings["settings_epoch"], epoch)
+            for k, val in patch1.items():
+                self.assertEqual(got_settings["settings"][k], val)
+
+            boot1 = self._get("/api/bootstrap")
+            self.assertEqual(boot1["settings_version"], v0 + 1)
+            for k, val in patch1.items():
+                self.assertEqual(boot1["settings"][k], val)
+
+            # Race test: GET /api/bootstrap blocked in backends.all_statuses() while POST /api/settings commits patch2
+            # must return patch2 (because /api/bootstrap reads SQLite AFTER backend probes finish).
+            entered_probe = threading.Event()
+            release_probe = threading.Event()
+            orig_all_statuses = self.backends.all_statuses
+
+            def _slow_all_statuses(*, force_refresh: bool = False) -> list[dict[str, Any]]:
+                entered_probe.set()
+                release_probe.wait(timeout=5.0)
+                return orig_all_statuses(force_refresh=force_refresh)
+
+            boot_result: dict[str, Any] = {}
+            boot_error: list[BaseException] = []
+
+            def _fetch_boot() -> None:
+                try:
+                    boot_result.update(self._get("/api/bootstrap"))
+                except BaseException as exc:
+                    boot_error.append(exc)
+
+            patch2 = {
+                "default_backend": "codex",
+                "default_model": "gpt-5.4",
+                "default_effort": "xhigh",
+                "max_parallel_tasks": 12,
+                "auto_clarify": True,
+                "auto_decompose": False,
+            }
+            with mock.patch.object(self.backends, "all_statuses", side_effect=_slow_all_statuses):
+                t_boot = threading.Thread(target=_fetch_boot, daemon=True)
+                t_boot.start()
+                self.assertTrue(entered_probe.wait(timeout=3.0), "bootstrap did not enter backend probe")
+                res2 = self._post("/api/settings", patch2)
+                self.assertEqual(res2["settings_version"], v0 + 2)
+                release_probe.set()
+                t_boot.join(timeout=5.0)
+
+            self.assertFalse(boot_error, f"bootstrap failed: {boot_error}")
+            self.assertEqual(boot_result["settings_version"], v0 + 2)
+            for k, val in patch2.items():
+                self.assertEqual(boot_result["settings"][k], val, f"Stale bootstrap field {k}")
+
+            # Atomic validation: invalid patches return HTTP 400 and leave ALL persisted fields untouched
+            bad_patches: list[dict[str, Any]] = [
+                {"default_backend": "agy", "max_parallel_tasks": 99},
+                {"default_backend": "agy", "max_parallel_tasks": True},
+                {"default_backend": "agy", "max_parallel_tasks": 0},
+                {"default_backend": "", "default_effort": "low"},
+                {"default_effort": "bogus", "auto_clarify": False},
+                {"auto_clarify": "yes"},
+                {"auto_decompose": 1},
+                {"default_model": 42},
+            ]
+            for bad in bad_patches:
+                req = urllib.request.Request(
+                    f"{self.base}/api/settings",
+                    data=json.dumps(bad).encode("utf-8"),
+                    headers={"Content-Type": "application/json"},
+                    method="POST",
+                )
+                with self.assertRaises(urllib.error.HTTPError) as ctx:
+                    urllib.request.urlopen(req, timeout=5)
+                self.assertEqual(ctx.exception.code, 400, f"Expected 400 for bad settings patch {bad!r}")
+
+            after_bad = self._get("/api/settings")
+            self.assertEqual(after_bad["settings_version"], v0 + 2)
+            for k, val in patch2.items():
+                self.assertEqual(after_bad["settings"][k], val, f"Invalid patch mutated {k}")
+        finally:
+            self.db.unsubscribe(ev_q)
+
+        # Built UI bundle ships Global Defaults feedback & sync markers
+        assets_dir = self.static_dir / "assets"
+        js_files = list(assets_dir.glob("*.js")) if assets_dir.is_dir() else []
+        self.assertTrue(js_files, f"Expected built JS bundle under {assets_dir}")
+        js_bundle = "\n".join(p.read_text(encoding="utf-8") for p in js_files)
+        for token in ("data-settings-saved", "Defaults saved", "Unsaved changes"):
+            self.assertIn(token, js_bundle, f"Expected settings UI marker {token!r} in built JS bundle")
+
+        # Run real TypeScript settings & stream sync unit tests when Node >= 22 is available
+        node_bin = shutil.which("node")
+        if node_bin:
+            ver = subprocess.run([node_bin, "-p", "process.versions.node.split('.')[0]"], capture_output=True, text=True)
+            if ver.returncode == 0 and int(ver.stdout.strip() or "0") >= 22:
+                web_dir = self.static_dir.parent
+                res = subprocess.run(
+                    [node_bin, "--test", "tests/settingsHelpers.test.mjs", "tests/streamHelpers.test.mjs"],
+                    cwd=str(web_dir),
+                    capture_output=True,
+                    text=True,
+                )
+                self.assertEqual(res.returncode, 0, f"settings web tests failed:\n{res.stdout}\n{res.stderr}")
+
     def test_workbench_source_files_stay_under_b17_line_budget(self) -> None:
         """All non-test Workbench server and web source files stay under B17's 1,500-line ceiling."""
         wb_root = Path(__file__).resolve().parents[1]

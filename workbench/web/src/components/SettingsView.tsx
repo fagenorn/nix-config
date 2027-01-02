@@ -1,23 +1,62 @@
-import { useState } from "react";
-import { CheckCircle2, Cpu, ExternalLink, KeyRound, Loader2, LogIn, RefreshCw, ShieldAlert } from "lucide-react";
+import { useEffect, useRef, useState } from "react";
+import {
+  AlertCircle,
+  Check,
+  CheckCircle2,
+  Cpu,
+  ExternalLink,
+  KeyRound,
+  Loader2,
+  LogIn,
+  RefreshCw,
+  ShieldAlert,
+} from "lucide-react";
 import { api } from "../api";
 import type { BackendStatus, HostHealth, Settings } from "../types";
+import {
+  areGlobalDefaultsEqual,
+  extractGlobalDefaults,
+  getBackendOptions,
+  getEffortOptions,
+  getModelOptionsForBackend,
+  getParallelAgentOptions,
+  reconcileGlobalDefaults,
+  type GlobalDefaultsDraft,
+} from "./settingsHelpers";
 
 interface Props {
   backends: BackendStatus[];
   settings: Settings;
   host: HostHealth;
-  onRefresh: () => void;
+  onRefresh: () => void | Promise<void>;
+  onSettingsSaved: (settings: Settings, meta?: { version?: number; epoch?: string }) => void;
+  onSaveError?: (message: string) => void;
 }
 
-export function SettingsView({ backends, settings, host, onRefresh }: Props) {
-  const [defaultBackend, setDefaultBackend] = useState(settings.default_backend);
-  const [defaultModel, setDefaultModel] = useState(settings.default_model);
-  const [defaultEffort, setDefaultEffort] = useState(settings.default_effort);
-  const [maxParallel, setMaxParallel] = useState(settings.max_parallel_tasks || 6);
-  const [autoClarify, setAutoClarify] = useState(settings.auto_clarify);
-  const [autoDecompose, setAutoDecompose] = useState(settings.auto_decompose ?? true);
+export function SettingsView({
+  backends,
+  settings,
+  host,
+  onRefresh,
+  onSettingsSaved,
+  onSaveError,
+}: Props) {
+  const [formState, setFormState] = useState<{
+    draft: GlobalDefaultsDraft;
+    baseline: GlobalDefaultsDraft;
+  }>(() => {
+    const initial = extractGlobalDefaults(settings);
+    return { draft: initial, baseline: initial };
+  });
+  const formStateRef = useRef(formState);
+  formStateRef.current = formState;
+
   const [saving, setSaving] = useState(false);
+  const savingRef = useRef(false);
+  const [saveError, setSaveError] = useState("");
+  const [savedNotice, setSavedNotice] = useState(false);
+  const savedTimerRef = useRef<number | null>(null);
+  const mountedRef = useRef(true);
 
   // agy login state
   const [loginUrl, setLoginUrl] = useState(backends.find((b) => b.id === "agy")?.login_pending_url || "");
@@ -26,24 +65,109 @@ export function SettingsView({ backends, settings, host, onRefresh }: Props) {
   const [authBusy, setAuthBusy] = useState(false);
   const [authMsg, setAuthMsg] = useState("");
 
+  useEffect(() => {
+    mountedRef.current = true;
+    return () => {
+      mountedRef.current = false;
+      if (savedTimerRef.current !== null) {
+        window.clearTimeout(savedTimerRef.current);
+        savedTimerRef.current = null;
+      }
+    };
+  }, []);
+
+  // Reconcile incoming authoritative server settings without clobbering in-progress edits
+  useEffect(() => {
+    const incoming = extractGlobalDefaults(settings);
+    setFormState((prev) => {
+      const next = reconcileGlobalDefaults(prev.draft, prev.baseline, incoming);
+      if (next.draft === prev.draft && next.baseline === prev.baseline) {
+        return prev;
+      }
+      return next;
+    });
+  }, [settings]);
+
+  const { draft, baseline } = formState;
+  const isDirty = !areGlobalDefaultsEqual(draft, baseline);
+
   const agyBackend = backends.find((b) => b.id === "agy");
   const agySignedIn = Boolean(agyBackend?.authenticated);
-  const activeB = backends.find((b) => b.id === defaultBackend);
+  const backendOptions = getBackendOptions(backends, draft.default_backend);
+  const modelOptions = getModelOptionsForBackend(backends, draft.default_backend, draft.default_model);
+  const effortOptions = getEffortOptions(draft.default_effort);
+  const parallelOptions = getParallelAgentOptions(draft.max_parallel_tasks);
+
+  function updateDraft(patch: Partial<GlobalDefaultsDraft>) {
+    setSaveError("");
+    setSavedNotice(false);
+    if (savedTimerRef.current !== null) {
+      window.clearTimeout(savedTimerRef.current);
+      savedTimerRef.current = null;
+    }
+    setFormState((prev) => ({
+      ...prev,
+      draft: { ...prev.draft, ...patch },
+    }));
+  }
+
+  function resetDraft() {
+    setSaveError("");
+    setSavedNotice(false);
+    setFormState((prev) => ({
+      ...prev,
+      draft: prev.baseline,
+    }));
+  }
 
   async function saveGlobal() {
+    if (savingRef.current) return;
+    const submitted = formStateRef.current.draft;
+    savingRef.current = true;
     setSaving(true);
+    setSaveError("");
+    setSavedNotice(false);
+    if (savedTimerRef.current !== null) {
+      window.clearTimeout(savedTimerRef.current);
+      savedTimerRef.current = null;
+    }
     try {
-      await api.updateSettings({
-        default_backend: defaultBackend,
-        default_model: defaultModel,
-        default_effort: defaultEffort,
-        max_parallel_tasks: maxParallel,
-        auto_clarify: autoClarify,
-        auto_decompose: autoDecompose,
+      const res = await api.updateSettings({
+        default_backend: submitted.default_backend,
+        default_model: submitted.default_model,
+        default_effort: submitted.default_effort,
+        max_parallel_tasks: submitted.max_parallel_tasks,
+        auto_clarify: submitted.auto_clarify,
+        auto_decompose: submitted.auto_decompose,
       });
-      onRefresh();
+      // Immediately sync authoritative server settings into top-level App state,
+      // even if the user navigated away while the save request was in flight.
+      onSettingsSaved(res.settings, {
+        version: res.settings_version,
+        epoch: res.settings_epoch,
+      });
+      if (!mountedRef.current) return;
+      const saved = extractGlobalDefaults(res.settings);
+      setFormState((prev) => reconcileGlobalDefaults(prev.draft, submitted, saved));
+      setSavedNotice(true);
+      savedTimerRef.current = window.setTimeout(() => {
+        savedTimerRef.current = null;
+        if (mountedRef.current) {
+          setSavedNotice(false);
+        }
+      }, 4000);
+    } catch (err: unknown) {
+      const msg = err instanceof Error ? err.message : "Failed to save global defaults";
+      if (!mountedRef.current) {
+        onSaveError?.(msg);
+        return;
+      }
+      setSaveError(msg);
     } finally {
-      setSaving(false);
+      savingRef.current = false;
+      if (mountedRef.current) {
+        setSaving(false);
+      }
     }
   }
 
@@ -58,6 +182,8 @@ export function SettingsView({ backends, settings, host, onRefresh }: Props) {
       } else {
         setAuthMsg(res.output || res.error || "Could not start agy login");
       }
+    } catch (err: unknown) {
+      setAuthMsg(err instanceof Error ? err.message : "Could not start agy login");
     } finally {
       setAuthBusy(false);
     }
@@ -73,10 +199,12 @@ export function SettingsView({ backends, settings, host, onRefresh }: Props) {
         setLoginUrl("");
         setAuthCode("");
         setAuthMsg("Signed into Antigravity CLI successfully!");
-        onRefresh();
+        await onRefresh();
       } else {
         setAuthMsg(res.error || res.output || "Sign-in failed");
       }
+    } catch (err: unknown) {
+      setAuthMsg(err instanceof Error ? err.message : "Sign-in failed");
     } finally {
       setAuthBusy(false);
     }
@@ -88,7 +216,9 @@ export function SettingsView({ backends, settings, host, onRefresh }: Props) {
       await api.agySetApiKey(apiKey);
       setApiKey("");
       setAuthMsg(apiKey ? "Configured GEMINI_API_KEY for agy." : "Cleared GEMINI_API_KEY mode.");
-      onRefresh();
+      await onRefresh();
+    } catch (err: unknown) {
+      setAuthMsg(err instanceof Error ? err.message : "Failed to update GEMINI_API_KEY");
     } finally {
       setAuthBusy(false);
     }
@@ -104,7 +234,7 @@ export function SettingsView({ backends, settings, host, onRefresh }: Props) {
           </p>
         </div>
         <button
-          onClick={onRefresh}
+          onClick={() => void onRefresh()}
           className="inline-flex items-center gap-1.5 rounded-lg border border-zinc-800 bg-zinc-900 px-3 py-1.5 text-xs text-zinc-300 hover:bg-zinc-800"
         >
           <RefreshCw className="w-3.5 h-3.5" /> Refresh Status
@@ -211,19 +341,31 @@ export function SettingsView({ backends, settings, host, onRefresh }: Props) {
 
       {/* Global Defaults */}
       <div className="rounded-xl border border-zinc-800 bg-[#111114] p-5 space-y-4">
-        <h2 className="text-sm font-semibold text-zinc-100">Global Defaults</h2>
+        <div className="flex items-center justify-between gap-2 flex-wrap">
+          <h2 className="text-sm font-semibold text-zinc-100">Global Defaults</h2>
+          {isDirty && (
+            <span className="text-[11px] font-medium text-amber-300">
+              Unsaved changes
+            </span>
+          )}
+        </div>
         <div className="grid grid-cols-1 sm:grid-cols-4 gap-3">
           <div className="space-y-1">
-            <label className="text-xs text-zinc-400">Default Backend</label>
+            <label htmlFor="global-default-backend" className="text-xs text-zinc-400">
+              Default Backend
+            </label>
             <select
-              value={defaultBackend}
+              id="global-default-backend"
+              value={draft.default_backend}
               onChange={(e) => {
-                setDefaultBackend(e.target.value);
-                setDefaultModel("");
+                updateDraft({
+                  default_backend: e.target.value,
+                  default_model: "",
+                });
               }}
               className="w-full rounded-lg border border-zinc-800 bg-zinc-950 px-3 py-2 text-sm text-zinc-100"
             >
-              {backends.map((b) => (
+              {backendOptions.map((b) => (
                 <option key={b.id} value={b.id}>
                   {b.label}
                 </option>
@@ -231,14 +373,17 @@ export function SettingsView({ backends, settings, host, onRefresh }: Props) {
             </select>
           </div>
           <div className="space-y-1">
-            <label className="text-xs text-zinc-400">Default Model</label>
+            <label htmlFor="global-default-model" className="text-xs text-zinc-400">
+              Default Model
+            </label>
             <select
-              value={defaultModel}
-              onChange={(e) => setDefaultModel(e.target.value)}
+              id="global-default-model"
+              value={draft.default_model}
+              onChange={(e) => updateDraft({ default_model: e.target.value })}
               className="w-full rounded-lg border border-zinc-800 bg-zinc-950 px-3 py-2 text-sm text-zinc-100"
             >
               <option value="">Backend Default</option>
-              {(activeB?.models || []).map((m) => (
+              {modelOptions.map((m) => (
                 <option key={m.id} value={m.id}>
                   {m.label}
                 </option>
@@ -246,26 +391,33 @@ export function SettingsView({ backends, settings, host, onRefresh }: Props) {
             </select>
           </div>
           <div className="space-y-1">
-            <label className="text-xs text-zinc-400">Reasoning Effort</label>
+            <label htmlFor="global-default-effort" className="text-xs text-zinc-400">
+              Reasoning Effort
+            </label>
             <select
-              value={defaultEffort}
-              onChange={(e) => setDefaultEffort(e.target.value)}
+              id="global-default-effort"
+              value={draft.default_effort}
+              onChange={(e) => updateDraft({ default_effort: e.target.value })}
               className="w-full rounded-lg border border-zinc-800 bg-zinc-950 px-3 py-2 text-sm text-zinc-100"
             >
-              <option value="low">Low (fastest)</option>
-              <option value="medium">Medium</option>
-              <option value="high">High (recommended)</option>
-              <option value="xhigh">Extra High</option>
+              {effortOptions.map((o) => (
+                <option key={o.value} value={o.value}>
+                  {o.label}
+                </option>
+              ))}
             </select>
           </div>
           <div className="space-y-1">
-            <label className="text-xs text-zinc-400">Max Parallel Agents</label>
+            <label htmlFor="global-max-parallel" className="text-xs text-zinc-400">
+              Max Parallel Agents
+            </label>
             <select
-              value={maxParallel}
-              onChange={(e) => setMaxParallel(Number(e.target.value))}
+              id="global-max-parallel"
+              value={draft.max_parallel_tasks}
+              onChange={(e) => updateDraft({ max_parallel_tasks: Number(e.target.value) })}
               className="w-full rounded-lg border border-zinc-800 bg-zinc-950 px-3 py-2 text-sm text-zinc-100"
             >
-              {[2, 4, 6, 8, 12, 16].map((n) => (
+              {parallelOptions.map((n) => (
                 <option key={n} value={n}>
                   {n} concurrent agents
                 </option>
@@ -277,9 +429,10 @@ export function SettingsView({ backends, settings, host, onRefresh }: Props) {
         <div className="space-y-2.5 pt-1">
           <label className="flex items-center gap-2 text-xs text-zinc-300 cursor-pointer">
             <input
+              id="global-auto-decompose"
               type="checkbox"
-              checked={autoDecompose}
-              onChange={(e) => setAutoDecompose(e.target.checked)}
+              checked={draft.auto_decompose}
+              onChange={(e) => updateDraft({ auto_decompose: e.target.checked })}
               className="rounded border-zinc-700 bg-zinc-900 accent-zinc-100"
             />
             Split large multi-part requests into parallel worktrees (2–5 agents)
@@ -287,23 +440,56 @@ export function SettingsView({ backends, settings, host, onRefresh }: Props) {
 
           <label className="flex items-center gap-2 text-xs text-zinc-300 cursor-pointer">
             <input
+              id="global-auto-clarify"
               type="checkbox"
-              checked={autoClarify}
-              onChange={(e) => setAutoClarify(e.target.checked)}
+              checked={draft.auto_clarify}
+              onChange={(e) => updateDraft({ auto_clarify: e.target.checked })}
               className="rounded border-zinc-700 bg-zinc-900 accent-zinc-100"
             />
             Run fast clarification check before editing (asks only if genuinely ambiguous)
           </label>
         </div>
 
-        <div>
+        {saveError && (
+          <div
+            role="alert"
+            className="flex items-center gap-2 rounded-lg border border-rose-500/35 bg-rose-500/10 px-3 py-2 text-xs text-rose-200"
+          >
+            <AlertCircle className="w-3.5 h-3.5 text-rose-300 shrink-0" />
+            <span>{saveError}</span>
+          </div>
+        )}
+
+        <div className="flex items-center gap-3 flex-wrap">
           <button
+            type="button"
             onClick={saveGlobal}
             disabled={saving}
-            className="rounded-lg bg-zinc-100 px-4 py-1.5 text-xs font-semibold text-zinc-950 hover:bg-white disabled:opacity-40"
+            className="inline-flex items-center gap-1.5 rounded-lg bg-zinc-100 px-4 py-1.5 text-xs font-semibold text-zinc-950 hover:bg-white disabled:opacity-40"
           >
+            {saving && <Loader2 className="w-3.5 h-3.5 animate-spin" />}
             {saving ? "Saving..." : "Save Defaults"}
           </button>
+
+          {isDirty && !saving && (
+            <button
+              type="button"
+              onClick={resetDraft}
+              className="rounded-lg border border-zinc-800 bg-zinc-900 px-3 py-1.5 text-xs text-zinc-400 hover:text-zinc-200 hover:bg-zinc-800"
+            >
+              Reset
+            </button>
+          )}
+
+          {savedNotice && !isDirty && !saveError && (
+            <span
+              role="status"
+              data-settings-saved="true"
+              className="inline-flex items-center gap-1 text-xs font-medium text-emerald-300"
+            >
+              <Check className="w-3.5 h-3.5" /> Defaults saved
+            </span>
+          )}
         </div>
       </div>
 

@@ -145,6 +145,52 @@ _NON_COMPRESSIBLE_MIMES = frozenset(
 )
 
 
+_VALID_EFFORTS = frozenset({"", "minimal", "low", "medium", "high", "xhigh", "max"})
+
+
+def _validate_settings_patch(body: dict[str, Any]) -> dict[str, Any]:
+    """Validate and normalize known Global Defaults fields while preserving other setting keys."""
+    out: dict[str, Any] = {}
+    for raw_k, v in body.items():
+        if not isinstance(raw_k, str) or not raw_k.strip():
+            raise ValueError("Setting key must be a non-empty string")
+        k = raw_k.strip()
+        if k == "default_backend":
+            if not isinstance(v, str) or not v.strip():
+                raise ValueError("default_backend must be a non-empty string")
+            out[k] = v.strip()
+        elif k == "default_model":
+            if not isinstance(v, str):
+                raise ValueError("default_model must be a string")
+            out[k] = v.strip()
+        elif k == "default_effort":
+            if not isinstance(v, str):
+                raise ValueError("default_effort must be a string")
+            clean_eff = v.strip().lower()
+            if clean_eff not in _VALID_EFFORTS:
+                raise ValueError(f"Invalid default_effort: {v!r}")
+            out[k] = clean_eff
+        elif k == "max_parallel_tasks":
+            if isinstance(v, bool):
+                raise ValueError("max_parallel_tasks must be an integer between 1 and 16")
+            if isinstance(v, int):
+                n = v
+            elif isinstance(v, str) and v.strip().isascii() and v.strip().isdigit():
+                n = int(v.strip())
+            else:
+                raise ValueError("max_parallel_tasks must be an integer between 1 and 16")
+            if not (1 <= n <= 16):
+                raise ValueError("max_parallel_tasks must be an integer between 1 and 16")
+            out[k] = n
+        elif k in ("auto_clarify", "auto_decompose"):
+            if not isinstance(v, bool):
+                raise ValueError(f"{k} must be a boolean")
+            out[k] = v
+        else:
+            out[k] = v
+    return out
+
+
 def _is_compressible_mime(content_type: str) -> bool:
     base = (content_type or "").split(";", 1)[0].strip().lower()
     if not base or base in _NON_COMPRESSIBLE_MIMES:

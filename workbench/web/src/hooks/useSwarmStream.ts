@@ -7,14 +7,19 @@ import type {
   AskThread,
   AskTool,
   BootstrapData,
+  Settings,
   SwarmEvent,
   ToolEvent,
 } from "../types";
 
 import {
+  evaluateSettingsUpdate,
   extractTaskUpdatedStatus,
   PURGE_ON_TASK_STATUSES,
+  reconcileBootstrapSettings,
   shouldRefreshOnStreamOpen,
+  type SettingsVersionCursor,
+  type SettingsVersionMeta,
 } from "./streamHelpers";
 
 const REFRESH_COALESCE_MS = 150;
@@ -28,6 +33,7 @@ function capLiveText(text: string): string {
 export interface RefreshOpts {
   immediate?: boolean;
   bumpDetail?: boolean;
+  forceBackends?: boolean;
 }
 
 export function useSwarmStream(selectedTaskId: string | null) {
@@ -56,9 +62,14 @@ export function useSwarmStream(selectedTaskId: string | null) {
   const hasDataRef = useRef(false);
   const refreshInFlightRef = useRef<Promise<void> | null>(null);
   const refreshPendingRef = useRef(false);
+  const refreshPendingImmediateRef = useRef(false);
   const refreshPendingBumpDetailRef = useRef(false);
+  const refreshPendingForceBackendsRef = useRef(false);
   const refreshTimerRef = useRef<number | null>(null);
   const refreshWaitersRef = useRef<Array<() => void>>([]);
+  const settingsCursorRef = useRef<SettingsVersionCursor>({ version: -1, epoch: "" });
+  const settingsMutationSeqRef = useRef(0);
+  const latestSettingsRef = useRef<Settings | null>(null);
 
   const pendingTaskDeltasRef = useRef<Map<string, string>>(new Map());
   const pendingAskDeltasRef = useRef<Map<string, { delta: string; startedAt: string }>>(new Map());
@@ -174,19 +185,44 @@ export function useSwarmStream(selectedTaskId: string | null) {
     }, DELTA_FLUSH_MS);
   }, [flushPendingDeltas]);
 
+  const applySettings = useCallback((nextSettings: Settings, meta?: SettingsVersionMeta) => {
+    const decision = evaluateSettingsUpdate(settingsCursorRef.current, meta);
+    if (!decision.apply) return;
+    settingsCursorRef.current = decision.nextCursor;
+    settingsMutationSeqRef.current += 1;
+    latestSettingsRef.current = nextSettings;
+    setData((prev) => (prev ? { ...prev, settings: nextSettings } : prev));
+  }, []);
+
   const executeBootstrap = useCallback(
-    (bumpDetail: boolean): Promise<void> => {
+    (bumpDetail: boolean, forceBackends = false): Promise<void> => {
       const waiters = refreshWaitersRef.current;
       refreshWaitersRef.current = [];
       const seq = ++requestSeqRef.current;
+      const startedSettingsMutationSeq = settingsMutationSeqRef.current;
 
       const p = (async () => {
         try {
-          const boot = await api.bootstrap();
+          const boot = await api.bootstrap(forceBackends);
           if (seq !== requestSeqRef.current) return;
           checkUiVersion(boot.ui_version);
           hasDataRef.current = true;
-          setData(boot);
+          const reconciled = reconcileBootstrapSettings(latestSettingsRef.current, boot.settings, {
+            cursor: settingsCursorRef.current,
+            bootMeta: {
+              version: boot.settings_version,
+              epoch: boot.settings_epoch,
+            },
+            startedMutationSeq: startedSettingsMutationSeq,
+            currentMutationSeq: settingsMutationSeqRef.current,
+          });
+          settingsCursorRef.current = reconciled.nextCursor;
+          latestSettingsRef.current = reconciled.settings;
+          setData(
+            reconciled.preservedPrevious
+              ? { ...boot, settings: reconciled.settings }
+              : boot
+          );
           if (bumpDetail) {
             setRefreshTick((t) => t + 1);
           }
@@ -227,12 +263,26 @@ export function useSwarmStream(selectedTaskId: string | null) {
           for (const resolve of waiters) resolve();
           if (refreshPendingRef.current) {
             refreshPendingRef.current = false;
-            if (refreshTimerRef.current === null) {
+            const runNow = refreshPendingImmediateRef.current;
+            refreshPendingImmediateRef.current = false;
+            if (runNow) {
+              if (refreshTimerRef.current !== null) {
+                window.clearTimeout(refreshTimerRef.current);
+                refreshTimerRef.current = null;
+              }
+              const shouldBump = refreshPendingBumpDetailRef.current;
+              const shouldForceBackends = refreshPendingForceBackendsRef.current;
+              refreshPendingBumpDetailRef.current = false;
+              refreshPendingForceBackendsRef.current = false;
+              void executeBootstrap(shouldBump, shouldForceBackends);
+            } else if (refreshTimerRef.current === null) {
               refreshTimerRef.current = window.setTimeout(() => {
                 refreshTimerRef.current = null;
                 const shouldBump = refreshPendingBumpDetailRef.current;
+                const shouldForceBackends = refreshPendingForceBackendsRef.current;
                 refreshPendingBumpDetailRef.current = false;
-                void executeBootstrap(shouldBump);
+                refreshPendingForceBackendsRef.current = false;
+                void executeBootstrap(shouldBump, shouldForceBackends);
               }, REFRESH_COALESCE_MS);
             }
           }
@@ -249,10 +299,13 @@ export function useSwarmStream(selectedTaskId: string | null) {
     (opts: RefreshOpts = {}): Promise<void> => {
       const immediate = opts.immediate ?? false;
       const bumpDetail = opts.bumpDetail ?? immediate;
+      const forceBackends = opts.forceBackends ?? false;
 
       if (refreshInFlightRef.current) {
         refreshPendingRef.current = true;
+        if (immediate) refreshPendingImmediateRef.current = true;
         if (bumpDetail) refreshPendingBumpDetailRef.current = true;
+        if (forceBackends) refreshPendingForceBackendsRef.current = true;
         return new Promise<void>((resolve) => {
           refreshWaitersRef.current.push(resolve);
         });
@@ -264,19 +317,26 @@ export function useSwarmStream(selectedTaskId: string | null) {
           refreshTimerRef.current = null;
         }
         const mergedBump = bumpDetail || refreshPendingBumpDetailRef.current;
+        const mergedForceBackends = forceBackends || refreshPendingForceBackendsRef.current;
         refreshPendingBumpDetailRef.current = false;
-        return executeBootstrap(mergedBump);
+        refreshPendingForceBackendsRef.current = false;
+        return executeBootstrap(mergedBump, mergedForceBackends);
       }
 
       if (bumpDetail) {
         refreshPendingBumpDetailRef.current = true;
       }
+      if (forceBackends) {
+        refreshPendingForceBackendsRef.current = true;
+      }
       if (refreshTimerRef.current === null) {
         refreshTimerRef.current = window.setTimeout(() => {
           refreshTimerRef.current = null;
           const shouldBump = refreshPendingBumpDetailRef.current;
+          const shouldForceBackends = refreshPendingForceBackendsRef.current;
           refreshPendingBumpDetailRef.current = false;
-          void executeBootstrap(shouldBump);
+          refreshPendingForceBackendsRef.current = false;
+          void executeBootstrap(shouldBump, shouldForceBackends);
         }, REFRESH_COALESCE_MS);
       }
       return new Promise<void>((resolve) => {
@@ -389,6 +449,9 @@ export function useSwarmStream(selectedTaskId: string | null) {
     let hasOpenedOnce = false;
     es.onopen = () => {
       setConnected(true);
+      if (hasOpenedOnce) {
+        settingsCursorRef.current = { version: -1, epoch: "" };
+      }
       if (shouldRefreshOnStreamOpen(hasOpenedOnce, hasDataRef.current)) {
         void refresh({ immediate: true, bumpDetail: true });
         reconcileRunningAsk();
@@ -580,6 +643,24 @@ export function useSwarmStream(selectedTaskId: string | null) {
           void refresh({ bumpDetail: isSelectedTask || !ev.task_id });
           return;
         }
+        if (ev.kind === "settings.updated") {
+          const nextSettings = ev.payload.settings as Settings | undefined;
+          if (nextSettings && typeof nextSettings === "object") {
+            applySettings(nextSettings, {
+              version:
+                typeof ev.payload.settings_version === "number"
+                  ? ev.payload.settings_version
+                  : undefined,
+              epoch:
+                typeof ev.payload.settings_epoch === "string"
+                  ? ev.payload.settings_epoch
+                  : undefined,
+            });
+            return;
+          }
+          void refresh({ bumpDetail: false });
+          return;
+        }
         const affectsSelected = !ev.task_id || ev.task_id === selectedTaskIdRef.current;
         void refresh({ bumpDetail: affectsSelected });
       } catch {
@@ -615,6 +696,7 @@ export function useSwarmStream(selectedTaskId: string | null) {
 
     return () => es.close();
   }, [
+    applySettings,
     refresh,
     refreshAskHistory,
     reconcileRunningAsk,
@@ -639,6 +721,7 @@ export function useSwarmStream(selectedTaskId: string | null) {
     askLiveTextById,
     askLiveToolsById,
     askLiveStatusById,
+    applySettings,
     refresh,
     refreshAskHistory,
     submitQuickAsk,

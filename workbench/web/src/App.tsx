@@ -79,6 +79,7 @@ export default function App() {
     askLiveTextById,
     askLiveToolsById,
     askLiveStatusById,
+    applySettings,
     refresh,
     refreshAskHistory,
     submitQuickAsk: submitQuickAskThread,
@@ -789,7 +790,9 @@ export default function App() {
               backends={data.backends}
               settings={data.settings}
               host={data.host}
-              onRefresh={() => refresh({ immediate: true })}
+              onRefresh={() => refresh({ immediate: true, forceBackends: true })}
+              onSettingsSaved={applySettings}
+              onSaveError={setActionError}
             />
           </div>
         ) : (
